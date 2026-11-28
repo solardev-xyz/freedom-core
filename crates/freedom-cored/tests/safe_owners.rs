@@ -11,7 +11,8 @@
 //! (`not_proposed`), and a proposal's mark survives a restart of the core.
 //! SAFE-3's C2: a phone owner signs a pending SafeTx and a page's Safe
 //! message through its phone job, the Safe held until the job settles, a
-//! cancel settling a session's job and a restart ending one; and under
+//! cancel settling a session's job and a restart ending one, and its
+//! signature kept, `durable: false`, when the write's flush fails; and under
 //! SAFE-3's field `approval.spend` gives no Safe approval for a
 //! `safe-message`. The test plays main, the chrome and Gnosis.
 
@@ -228,12 +229,19 @@ fn hash_of(text: &Value) -> [u8; 32] {
 
 /// The core on the profile at `root`, both stores moved, its hello done.
 fn started(root: &std::path::Path) -> Core {
+    started_env(root, &[])
+}
+
+/// [`started`], with `env` in the core's environment too.
+fn started_env(root: &std::path::Path, env: &[(&str, &str)]) -> Core {
+    let mut vars = vec![MAINS_WORD];
+    vars.extend_from_slice(env);
     let mut core = spawn_env(
         "serve",
         &root.join("identity"),
         &root.join("locks"),
         &[],
-        &[MAINS_WORD],
+        &vars,
     );
     std::fs::create_dir_all(&core.grant_root).unwrap();
     core.store_moved = vec!["vault_meta", "safe_pending"];
@@ -962,6 +970,102 @@ fn parse_bytes_65(text: &str) -> [u8; 65] {
         .unwrap()
         .try_into()
         .unwrap()
+}
+
+/// The directory flush after the phone's signature is renamed into
+/// `safe-pending.json` fails (`FREEDOM_CORED_TEST_GRANT_WRITE_FAIL`'s
+/// `safe_pending:flush`, fc-store's not-durable outcome): the signature is
+/// committed all the same, so `phone.result` answers `{ state }` with it
+/// counted and `durable: false` (design 0016, "Phone owners": the reply),
+/// the entry holds it, and a restarted core reads it back. The job held
+/// the Safe until then (the sweep `SAFE_BUSY`), and its hold is gone: the
+/// sweep runs. A SafeMessage's session is in the core's memory, so no
+/// flush can fail for it.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_phone_owner_s_signature_whose_flush_fails_is_kept_not_durable() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("identity")).unwrap();
+    let hook = root.path().join("write-fail");
+    std::fs::write(&hook, "").unwrap();
+    let mut core = started_env(
+        root.path(),
+        &[(
+            "FREEDOM_CORED_TEST_GRANT_WRITE_FAIL",
+            hook.to_str().unwrap(),
+        )],
+    );
+    let w = phone_world(&mut core);
+    let prepared = proposed_locked(&mut core, &w, 9);
+    let hash = hash_of(&prepared["safe_tx_hash"]);
+    let params = json!({ "safe": w.index, "owner": w.phone_index,
+                         "safe_tx_hash": prepared["safe_tx_hash"], "target": TARGET });
+    let job = phone_job(&mut core, 12, &w, "safe.sign_owner", params, &hash);
+    // The job holds the Safe.
+    send(
+        &mut core,
+        13,
+        "shell",
+        "safe.sign_owner",
+        json!({ "safe": w.index }),
+    );
+    let reply = core.response(13);
+    assert_eq!(reply["error"]["data"]["safe"], "SAFE_BUSY", "{reply}");
+    std::fs::write(&hook, "safe_pending:flush\n").unwrap();
+    let answer = phone_signs_low_v(&hash);
+    let reply = call(
+        &mut core,
+        14,
+        "chrome",
+        "phone.result",
+        json!({ "job": job, "sender": TARGET, "result": answer }),
+    );
+    let state = &reply["state"];
+    assert_eq!(state["collected"], 1, "{reply}");
+    assert_eq!(state["durable"], false, "{reply}");
+    assert_eq!(state["safeTxHash"], prepared["safe_tx_hash"], "{reply}");
+    assert!(reply.get("signature").is_none());
+    let mut written = parse_bytes_65(&answer);
+    written[64] += 27;
+    let signatures =
+        json!([{ "signer": checksum_address(&phone_address()), "data": to_hex(&written) }]);
+    let key = w.index.to_string();
+    assert_eq!(pending_file(&core)[&key]["signatures"], signatures);
+    // The hold is gone: the sweep, the vault locked, answers at once, the
+    // phone's signature counted.
+    let state = call(
+        &mut core,
+        15,
+        "shell",
+        "safe.sign_owner",
+        json!({ "safe": w.index }),
+    );
+    assert_eq!(state["collected"], 1, "{state}");
+    let phone_row = |state: &Value| {
+        state["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["index"] == w.phone_index)
+            .unwrap()["signed"]
+            .clone()
+    };
+    assert_eq!(phone_row(&state), true, "{state}");
+    // Committed: a restarted core, its flushes no longer failing, reads
+    // the signature back.
+    drop(core);
+    let mut core = started(root.path());
+    assert_eq!(pending_file(&core)[&key]["signatures"], signatures);
+    let state = call(
+        &mut core,
+        2,
+        "shell",
+        "safe.sign_owner",
+        json!({ "safe": w.index }),
+    );
+    assert_eq!(state["collected"], 1, "{state}");
+    assert_eq!(phone_row(&state), true, "{state}");
+    assert!(state.get("durable").is_none(), "{state}");
 }
 
 /// A phone owner's job lives in the core's memory: a restart ends it and
