@@ -7460,5 +7460,1810 @@
         "refused": "threshold"
       }
     }
-  ]
+  ],
+  "phoneOwners": {
+    "meta": {
+      "freedomBrowserCommit": "28ea03d76423ffd51627dcd30df56741b9c12ea3",
+      "nodeVersion": "v24.15.0",
+      "generator": "vectors/generator/generate.js",
+      "packages": {
+        "@safe-global/protocol-kit": "8.0.11",
+        "@safe-global/safe-deployments": "1.37.66",
+        "ethers": "6.17.0",
+        "@safe-global/types-kit": "4.0.1",
+        "viem": "2.57.13"
+      }
+    },
+    "phone": "E",
+    "flows": [
+      {
+        "id": "two-of-three-phone-owner",
+        "safe": {
+          "name": "S4",
+          "owners": [
+            "D",
+            "A",
+            "E"
+          ],
+          "threshold": 2,
+          "saltNonce": "1",
+          "address": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC"
+        },
+        "chainId": 100,
+        "chainNonce": 2,
+        "tx": {
+          "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+          "value": "250000000000000000",
+          "data": "0x"
+        },
+        "steps": [
+          {
+            "step": "start",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "threshold": 2,
+              "collected": 1,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": false
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "awaiting"
+            },
+            "sent": [],
+            "pending": {
+              "chainId": 100,
+              "safeAddress": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+              "safeTxData": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x",
+                "operation": 0,
+                "baseGas": "0",
+                "gasPrice": "0",
+                "gasToken": "0x0000000000000000000000000000000000000000",
+                "refundReceiver": "0x0000000000000000000000000000000000000000",
+                "nonce": 2,
+                "safeTxGas": "0"
+              },
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "typedData": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 2,
+                  "safeTxGas": "0"
+                }
+              },
+              "threshold": 2,
+              "display": {
+                "toAddress": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "asset": null,
+                "amount": "250000000000000000",
+                "symbol": "xDAI",
+                "decimals": 18
+              },
+              "signatures": [
+                {
+                  "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "data": "0xc42bec26614a1e85ed6142b682e095edd46b4695d97b5b0b7fb0400d8441064e1a2a4cef1e882c41917899eb801e8a4b506d80752e0e999399a7588853532ab11c"
+                }
+              ]
+            }
+          },
+          {
+            "step": "execute",
+            "error": {
+              "message": "Not enough signatures yet (1 of 2)"
+            },
+            "sent": [],
+            "pending": {
+              "chainId": 100,
+              "safeAddress": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+              "safeTxData": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x",
+                "operation": 0,
+                "baseGas": "0",
+                "gasPrice": "0",
+                "gasToken": "0x0000000000000000000000000000000000000000",
+                "refundReceiver": "0x0000000000000000000000000000000000000000",
+                "nonce": 2,
+                "safeTxGas": "0"
+              },
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "typedData": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 2,
+                  "safeTxGas": "0"
+                }
+              },
+              "threshold": 2,
+              "display": {
+                "toAddress": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "asset": null,
+                "amount": "250000000000000000",
+                "symbol": "xDAI",
+                "decimals": 18
+              },
+              "signatures": [
+                {
+                  "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "data": "0xc42bec26614a1e85ed6142b682e095edd46b4695d97b5b0b7fb0400d8441064e1a2a4cef1e882c41917899eb801e8a4b506d80752e0e999399a7588853532ab11c"
+                }
+              ]
+            }
+          },
+          {
+            "step": "sign",
+            "owner": "E",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "threshold": 2,
+              "collected": 2,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": true
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "awaiting"
+            },
+            "phone": {
+              "asked": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 2,
+                  "safeTxGas": "0"
+                }
+              },
+              "hash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "payload": {
+                "types": {
+                  "SafeTx": [
+                    {
+                      "name": "to",
+                      "type": "address"
+                    },
+                    {
+                      "name": "value",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "data",
+                      "type": "bytes"
+                    },
+                    {
+                      "name": "operation",
+                      "type": "uint8"
+                    },
+                    {
+                      "name": "safeTxGas",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "baseGas",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "gasPrice",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "gasToken",
+                      "type": "address"
+                    },
+                    {
+                      "name": "refundReceiver",
+                      "type": "address"
+                    },
+                    {
+                      "name": "nonce",
+                      "type": "uint256"
+                    }
+                  ],
+                  "EIP712Domain": [
+                    {
+                      "name": "chainId",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "verifyingContract",
+                      "type": "address"
+                    }
+                  ]
+                },
+                "domain": {
+                  "chainId": "0x64",
+                  "verifyingContract": "0x2e2ddb1ada1cf7145ca4157cf9ca67b4596153fc"
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58a57ed9d8d624cbd12e2c467d34787555bb1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": "0",
+                  "safeTxGas": "0",
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": "2"
+                }
+              },
+              "answered": "0xac108e8cc90725504cbfc73afec671e730e3ca95164d3259dfb32925162ead342f04e8836e92b562209388f8bba8968d8ce9119c091f1ffd0c3eeec486a2f3231c"
+            },
+            "sent": [],
+            "pending": {
+              "chainId": 100,
+              "safeAddress": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+              "safeTxData": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x",
+                "operation": 0,
+                "baseGas": "0",
+                "gasPrice": "0",
+                "gasToken": "0x0000000000000000000000000000000000000000",
+                "refundReceiver": "0x0000000000000000000000000000000000000000",
+                "nonce": 2,
+                "safeTxGas": "0"
+              },
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "typedData": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 2,
+                  "safeTxGas": "0"
+                }
+              },
+              "threshold": 2,
+              "display": {
+                "toAddress": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "asset": null,
+                "amount": "250000000000000000",
+                "symbol": "xDAI",
+                "decimals": 18
+              },
+              "signatures": [
+                {
+                  "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "data": "0xc42bec26614a1e85ed6142b682e095edd46b4695d97b5b0b7fb0400d8441064e1a2a4cef1e882c41917899eb801e8a4b506d80752e0e999399a7588853532ab11c"
+                },
+                {
+                  "signer": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "data": "0xac108e8cc90725504cbfc73afec671e730e3ca95164d3259dfb32925162ead342f04e8836e92b562209388f8bba8968d8ce9119c091f1ffd0c3eeec486a2f3231c"
+                }
+              ]
+            }
+          },
+          {
+            "step": "execute",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "threshold": 2,
+              "collected": 2,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": true
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "executed",
+              "executed": {
+                "hash": "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+                "explorerUrl": "https://gnosisscan.io/tx/0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+              }
+            },
+            "sent": [
+              {
+                "via": "tx-recorder",
+                "executor": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "to": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                "value": "0",
+                "data": "0x6a76120200000000000000000000000058a57ed9d8d624cbd12e2c467d34787555bb1b2500000000000000000000000000000000000000000000000003782dace9d900000000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000082ac108e8cc90725504cbfc73afec671e730e3ca95164d3259dfb32925162ead342f04e8836e92b562209388f8bba8968d8ce9119c091f1ffd0c3eeec486a2f3231cc42bec26614a1e85ed6142b682e095edd46b4695d97b5b0b7fb0400d8441064e1a2a4cef1e882c41917899eb801e8a4b506d80752e0e999399a7588853532ab11c000000000000000000000000000000000000000000000000000000000000",
+                "chainId": 100,
+                "intentKey": "safe-exec:100:0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780"
+              }
+            ],
+            "pending": null
+          }
+        ]
+      },
+      {
+        "id": "phone-owner-v-0",
+        "safe": {
+          "name": "S4",
+          "owners": [
+            "D",
+            "A",
+            "E"
+          ],
+          "threshold": 2,
+          "saltNonce": "1",
+          "address": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC"
+        },
+        "chainId": 100,
+        "chainNonce": 3,
+        "tx": {
+          "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+          "value": "250000000000000000",
+          "data": "0x"
+        },
+        "steps": [
+          {
+            "step": "start",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xd2b9e76b461a8e5882be3bc71487ed0e4beda5c8b2ab046eb05c88c3b0d27e9e",
+              "threshold": 2,
+              "collected": 1,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": false
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "awaiting"
+            },
+            "sent": [],
+            "pending": {
+              "chainId": 100,
+              "safeAddress": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+              "safeTxData": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x",
+                "operation": 0,
+                "baseGas": "0",
+                "gasPrice": "0",
+                "gasToken": "0x0000000000000000000000000000000000000000",
+                "refundReceiver": "0x0000000000000000000000000000000000000000",
+                "nonce": 3,
+                "safeTxGas": "0"
+              },
+              "safeTxHash": "0xd2b9e76b461a8e5882be3bc71487ed0e4beda5c8b2ab046eb05c88c3b0d27e9e",
+              "typedData": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 3,
+                  "safeTxGas": "0"
+                }
+              },
+              "threshold": 2,
+              "display": {
+                "toAddress": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "asset": null,
+                "amount": "250000000000000000",
+                "symbol": "xDAI",
+                "decimals": 18
+              },
+              "signatures": [
+                {
+                  "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "data": "0x0ef825e186c68182e76597a05f88f57a6b4bb7e2c8fa9302d89de21665600e963ce5bb89f4008340c1f6645b0b7d5c36ff2c95296526dc8d84f3b801f7e270c51b"
+                }
+              ]
+            }
+          },
+          {
+            "step": "sign",
+            "owner": "E",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xd2b9e76b461a8e5882be3bc71487ed0e4beda5c8b2ab046eb05c88c3b0d27e9e",
+              "threshold": 2,
+              "collected": 2,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": true
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "awaiting"
+            },
+            "phone": {
+              "asked": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 3,
+                  "safeTxGas": "0"
+                }
+              },
+              "hash": "0xd2b9e76b461a8e5882be3bc71487ed0e4beda5c8b2ab046eb05c88c3b0d27e9e",
+              "payload": {
+                "types": {
+                  "SafeTx": [
+                    {
+                      "name": "to",
+                      "type": "address"
+                    },
+                    {
+                      "name": "value",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "data",
+                      "type": "bytes"
+                    },
+                    {
+                      "name": "operation",
+                      "type": "uint8"
+                    },
+                    {
+                      "name": "safeTxGas",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "baseGas",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "gasPrice",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "gasToken",
+                      "type": "address"
+                    },
+                    {
+                      "name": "refundReceiver",
+                      "type": "address"
+                    },
+                    {
+                      "name": "nonce",
+                      "type": "uint256"
+                    }
+                  ],
+                  "EIP712Domain": [
+                    {
+                      "name": "chainId",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "verifyingContract",
+                      "type": "address"
+                    }
+                  ]
+                },
+                "domain": {
+                  "chainId": "0x64",
+                  "verifyingContract": "0x2e2ddb1ada1cf7145ca4157cf9ca67b4596153fc"
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58a57ed9d8d624cbd12e2c467d34787555bb1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": "0",
+                  "safeTxGas": "0",
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": "3"
+                }
+              },
+              "answered": "0x5650132336e3f91a06a540072805dc29585b0f1f692b70e11b0c12eff56e9f5970af2858686c227fa1e5971c04ac2b67eec14c4767cc811473e27188a32ce4fc00"
+            },
+            "sent": [],
+            "pending": {
+              "chainId": 100,
+              "safeAddress": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+              "safeTxData": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x",
+                "operation": 0,
+                "baseGas": "0",
+                "gasPrice": "0",
+                "gasToken": "0x0000000000000000000000000000000000000000",
+                "refundReceiver": "0x0000000000000000000000000000000000000000",
+                "nonce": 3,
+                "safeTxGas": "0"
+              },
+              "safeTxHash": "0xd2b9e76b461a8e5882be3bc71487ed0e4beda5c8b2ab046eb05c88c3b0d27e9e",
+              "typedData": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 3,
+                  "safeTxGas": "0"
+                }
+              },
+              "threshold": 2,
+              "display": {
+                "toAddress": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "asset": null,
+                "amount": "250000000000000000",
+                "symbol": "xDAI",
+                "decimals": 18
+              },
+              "signatures": [
+                {
+                  "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "data": "0x0ef825e186c68182e76597a05f88f57a6b4bb7e2c8fa9302d89de21665600e963ce5bb89f4008340c1f6645b0b7d5c36ff2c95296526dc8d84f3b801f7e270c51b"
+                },
+                {
+                  "signer": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "data": "0x5650132336e3f91a06a540072805dc29585b0f1f692b70e11b0c12eff56e9f5970af2858686c227fa1e5971c04ac2b67eec14c4767cc811473e27188a32ce4fc00"
+                }
+              ]
+            }
+          },
+          {
+            "step": "execute",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xd2b9e76b461a8e5882be3bc71487ed0e4beda5c8b2ab046eb05c88c3b0d27e9e",
+              "threshold": 2,
+              "collected": 2,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": true
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "executed",
+              "executed": {
+                "hash": "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+                "explorerUrl": "https://gnosisscan.io/tx/0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+              }
+            },
+            "sent": [
+              {
+                "via": "tx-recorder",
+                "executor": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "to": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                "value": "0",
+                "data": "0x6a76120200000000000000000000000058a57ed9d8d624cbd12e2c467d34787555bb1b2500000000000000000000000000000000000000000000000003782dace9d9000000000000000000000000000000000000000000000000000000000000000001400000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000160000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000825650132336e3f91a06a540072805dc29585b0f1f692b70e11b0c12eff56e9f5970af2858686c227fa1e5971c04ac2b67eec14c4767cc811473e27188a32ce4fc000ef825e186c68182e76597a05f88f57a6b4bb7e2c8fa9302d89de21665600e963ce5bb89f4008340c1f6645b0b7d5c36ff2c95296526dc8d84f3b801f7e270c51b000000000000000000000000000000000000000000000000000000000000",
+                "chainId": 100,
+                "intentKey": "safe-exec:100:0xd2b9e76b461a8e5882be3bc71487ed0e4beda5c8b2ab046eb05c88c3b0d27e9e"
+              }
+            ],
+            "pending": null
+          }
+        ],
+        "deviation": "owner-signatures",
+        "core": {
+          "v": 27
+        }
+      },
+      {
+        "id": "phone-owner-v-1",
+        "safe": {
+          "name": "S4",
+          "owners": [
+            "D",
+            "A",
+            "E"
+          ],
+          "threshold": 2,
+          "saltNonce": "1",
+          "address": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC"
+        },
+        "chainId": 100,
+        "chainNonce": 2,
+        "tx": {
+          "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+          "value": "250000000000000000",
+          "data": "0x"
+        },
+        "steps": [
+          {
+            "step": "start",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "threshold": 2,
+              "collected": 1,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": false
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "awaiting"
+            },
+            "sent": [],
+            "pending": {
+              "chainId": 100,
+              "safeAddress": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+              "safeTxData": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x",
+                "operation": 0,
+                "baseGas": "0",
+                "gasPrice": "0",
+                "gasToken": "0x0000000000000000000000000000000000000000",
+                "refundReceiver": "0x0000000000000000000000000000000000000000",
+                "nonce": 2,
+                "safeTxGas": "0"
+              },
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "typedData": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 2,
+                  "safeTxGas": "0"
+                }
+              },
+              "threshold": 2,
+              "display": {
+                "toAddress": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "asset": null,
+                "amount": "250000000000000000",
+                "symbol": "xDAI",
+                "decimals": 18
+              },
+              "signatures": [
+                {
+                  "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "data": "0xc42bec26614a1e85ed6142b682e095edd46b4695d97b5b0b7fb0400d8441064e1a2a4cef1e882c41917899eb801e8a4b506d80752e0e999399a7588853532ab11c"
+                }
+              ]
+            }
+          },
+          {
+            "step": "sign",
+            "owner": "E",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "threshold": 2,
+              "collected": 2,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": true
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "awaiting"
+            },
+            "phone": {
+              "asked": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 2,
+                  "safeTxGas": "0"
+                }
+              },
+              "hash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "payload": {
+                "types": {
+                  "SafeTx": [
+                    {
+                      "name": "to",
+                      "type": "address"
+                    },
+                    {
+                      "name": "value",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "data",
+                      "type": "bytes"
+                    },
+                    {
+                      "name": "operation",
+                      "type": "uint8"
+                    },
+                    {
+                      "name": "safeTxGas",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "baseGas",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "gasPrice",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "gasToken",
+                      "type": "address"
+                    },
+                    {
+                      "name": "refundReceiver",
+                      "type": "address"
+                    },
+                    {
+                      "name": "nonce",
+                      "type": "uint256"
+                    }
+                  ],
+                  "EIP712Domain": [
+                    {
+                      "name": "chainId",
+                      "type": "uint256"
+                    },
+                    {
+                      "name": "verifyingContract",
+                      "type": "address"
+                    }
+                  ]
+                },
+                "domain": {
+                  "chainId": "0x64",
+                  "verifyingContract": "0x2e2ddb1ada1cf7145ca4157cf9ca67b4596153fc"
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58a57ed9d8d624cbd12e2c467d34787555bb1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": "0",
+                  "safeTxGas": "0",
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": "2"
+                }
+              },
+              "answered": "0xac108e8cc90725504cbfc73afec671e730e3ca95164d3259dfb32925162ead342f04e8836e92b562209388f8bba8968d8ce9119c091f1ffd0c3eeec486a2f32301"
+            },
+            "sent": [],
+            "pending": {
+              "chainId": 100,
+              "safeAddress": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+              "safeTxData": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x",
+                "operation": 0,
+                "baseGas": "0",
+                "gasPrice": "0",
+                "gasToken": "0x0000000000000000000000000000000000000000",
+                "refundReceiver": "0x0000000000000000000000000000000000000000",
+                "nonce": 2,
+                "safeTxGas": "0"
+              },
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "typedData": {
+                "types": {
+                  "EIP712Domain": [
+                    {
+                      "type": "uint256",
+                      "name": "chainId"
+                    },
+                    {
+                      "type": "address",
+                      "name": "verifyingContract"
+                    }
+                  ],
+                  "SafeTx": [
+                    {
+                      "type": "address",
+                      "name": "to"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "value"
+                    },
+                    {
+                      "type": "bytes",
+                      "name": "data"
+                    },
+                    {
+                      "type": "uint8",
+                      "name": "operation"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "safeTxGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "baseGas"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "gasPrice"
+                    },
+                    {
+                      "type": "address",
+                      "name": "gasToken"
+                    },
+                    {
+                      "type": "address",
+                      "name": "refundReceiver"
+                    },
+                    {
+                      "type": "uint256",
+                      "name": "nonce"
+                    }
+                  ]
+                },
+                "domain": {
+                  "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                  "chainId": 100
+                },
+                "primaryType": "SafeTx",
+                "message": {
+                  "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "value": "250000000000000000",
+                  "data": "0x",
+                  "operation": 0,
+                  "baseGas": "0",
+                  "gasPrice": "0",
+                  "gasToken": "0x0000000000000000000000000000000000000000",
+                  "refundReceiver": "0x0000000000000000000000000000000000000000",
+                  "nonce": 2,
+                  "safeTxGas": "0"
+                }
+              },
+              "threshold": 2,
+              "display": {
+                "toAddress": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "asset": null,
+                "amount": "250000000000000000",
+                "symbol": "xDAI",
+                "decimals": 18
+              },
+              "signatures": [
+                {
+                  "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "data": "0xc42bec26614a1e85ed6142b682e095edd46b4695d97b5b0b7fb0400d8441064e1a2a4cef1e882c41917899eb801e8a4b506d80752e0e999399a7588853532ab11c"
+                },
+                {
+                  "signer": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "data": "0xac108e8cc90725504cbfc73afec671e730e3ca95164d3259dfb32925162ead342f04e8836e92b562209388f8bba8968d8ce9119c091f1ffd0c3eeec486a2f32301"
+                }
+              ]
+            }
+          },
+          {
+            "step": "execute",
+            "state": {
+              "safeIndex": 22,
+              "chainId": 100,
+              "safeTxHash": "0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780",
+              "threshold": 2,
+              "collected": 2,
+              "owners": [
+                {
+                  "index": 3,
+                  "address": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                  "type": "ledger",
+                  "signed": false
+                },
+                {
+                  "index": 0,
+                  "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "type": "mnemonic",
+                  "signed": true
+                },
+                {
+                  "index": 4,
+                  "address": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+                  "type": "remote",
+                  "signed": true
+                }
+              ],
+              "executorIndex": 0,
+              "call": {
+                "to": "0x58A57ed9d8d624cBD12e2C467D34787555bB1b25",
+                "value": "250000000000000000",
+                "data": "0x"
+              },
+              "status": "executed",
+              "executed": {
+                "hash": "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+                "explorerUrl": "https://gnosisscan.io/tx/0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+              }
+            },
+            "sent": [
+              {
+                "via": "tx-recorder",
+                "executor": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "to": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC",
+                "value": "0",
+                "data": "0x6a76120200000000000000000000000058a57ed9d8d624cbd12e2c467d34787555bb1b2500000000000000000000000000000000000000000000000003782dace9d900000000000000000000000000000000000000000000000000000000000000000140000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000016000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000082ac108e8cc90725504cbfc73afec671e730e3ca95164d3259dfb32925162ead342f04e8836e92b562209388f8bba8968d8ce9119c091f1ffd0c3eeec486a2f32301c42bec26614a1e85ed6142b682e095edd46b4695d97b5b0b7fb0400d8441064e1a2a4cef1e882c41917899eb801e8a4b506d80752e0e999399a7588853532ab11c000000000000000000000000000000000000000000000000000000000000",
+                "chainId": 100,
+                "intentKey": "safe-exec:100:0xb24fcce1e092d3651001609b7eda52eefe48209f54a5bf1ecd6019dd5f7a3780"
+              }
+            ],
+            "pending": null
+          }
+        ],
+        "deviation": "owner-signatures",
+        "core": {
+          "v": 28
+        }
+      }
+    ],
+    "messages": [
+      {
+        "id": "S4-phone-owner",
+        "safe": {
+          "name": "S4",
+          "owners": [
+            "D",
+            "A",
+            "E"
+          ],
+          "threshold": 2,
+          "saltNonce": "1",
+          "address": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC"
+        },
+        "request": {
+          "method": "personal_sign",
+          "params": [
+            "From a phone",
+            "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC"
+          ]
+        },
+        "digest": "0x585d23e3164aa13bcc0206c4f2b7752e41567d4885ce2447c4dccc7e9b438972",
+        "typedData": {
+          "types": {
+            "EIP712Domain": [
+              {
+                "type": "uint256",
+                "name": "chainId"
+              },
+              {
+                "type": "address",
+                "name": "verifyingContract"
+              }
+            ],
+            "SafeMessage": [
+              {
+                "type": "bytes",
+                "name": "message"
+              }
+            ]
+          },
+          "domain": {
+            "chainId": 100,
+            "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC"
+          },
+          "primaryType": "SafeMessage",
+          "message": {
+            "message": "0x585d23e3164aa13bcc0206c4f2b7752e41567d4885ce2447c4dccc7e9b438972"
+          }
+        },
+        "hash": "0xa868e4c0db33ae70a83ffe9833bfe35359bb13f4d17798ec5a9f4f014b85cece",
+        "phone": {
+          "asked": {
+            "types": {
+              "EIP712Domain": [
+                {
+                  "type": "uint256",
+                  "name": "chainId"
+                },
+                {
+                  "type": "address",
+                  "name": "verifyingContract"
+                }
+              ],
+              "SafeMessage": [
+                {
+                  "type": "bytes",
+                  "name": "message"
+                }
+              ]
+            },
+            "domain": {
+              "chainId": 100,
+              "verifyingContract": "0x2E2dDB1Ada1CF7145ca4157Cf9ca67B4596153FC"
+            },
+            "primaryType": "SafeMessage",
+            "message": {
+              "message": "0x585d23e3164aa13bcc0206c4f2b7752e41567d4885ce2447c4dccc7e9b438972"
+            }
+          },
+          "hash": "0xa868e4c0db33ae70a83ffe9833bfe35359bb13f4d17798ec5a9f4f014b85cece",
+          "payload": {
+            "types": {
+              "SafeMessage": [
+                {
+                  "name": "message",
+                  "type": "bytes"
+                }
+              ],
+              "EIP712Domain": [
+                {
+                  "name": "chainId",
+                  "type": "uint256"
+                },
+                {
+                  "name": "verifyingContract",
+                  "type": "address"
+                }
+              ]
+            },
+            "domain": {
+              "chainId": "0x64",
+              "verifyingContract": "0x2e2ddb1ada1cf7145ca4157cf9ca67b4596153fc"
+            },
+            "primaryType": "SafeMessage",
+            "message": {
+              "message": "0x585d23e3164aa13bcc0206c4f2b7752e41567d4885ce2447c4dccc7e9b438972"
+            }
+          },
+          "answered": "0xdce78a67ff3f5a1b9c1f8c80a182763b1dbcdd4d864443ec57703bb5488c96885cf57d639e00ef27e2dcd1a3f0d5b54cdd71998798aec98a3b3522636c90bf2f1c"
+        },
+        "signatures": [
+          {
+            "signer": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "data": "0xfb71fe9b03403392b0dd6a8339db7c5769a16cc3b4db37e8f8c19831c926de2c39ab4176c235710858dca4752262129467845fa73e35e1b4dfc0ac676ff58be41b"
+          },
+          {
+            "signer": "0x44f649fc8Dc77694E6ABEF1aA966983Dd6ED7C64",
+            "data": "0xdce78a67ff3f5a1b9c1f8c80a182763b1dbcdd4d864443ec57703bb5488c96885cf57d639e00ef27e2dcd1a3f0d5b54cdd71998798aec98a3b3522636c90bf2f1c"
+          }
+        ],
+        "signature": "0xdce78a67ff3f5a1b9c1f8c80a182763b1dbcdd4d864443ec57703bb5488c96885cf57d639e00ef27e2dcd1a3f0d5b54cdd71998798aec98a3b3522636c90bf2f1cfb71fe9b03403392b0dd6a8339db7c5769a16cc3b4db37e8f8c19831c926de2c39ab4176c235710858dca4752262129467845fa73e35e1b4dfc0ac676ff58be41b"
+      }
+    ]
+  }
 }

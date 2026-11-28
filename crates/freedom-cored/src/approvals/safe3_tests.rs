@@ -2,8 +2,10 @@
 //! `approval.issue` refuses `executor-send` and APR-4's `safe-send`,
 //! `approval.spend` refuses APR-4's `safe-send` and burns it, and
 //! `sign.transaction` under `shell` signs a transaction to the pinned
-//! Safe proxy factory only with its `executor-send` token. Without the
-//! field each is as before.
+//! Safe proxy factory only with its `executor-send` token. C2: nor does
+//! `approval.spend` give a Safe approval for a `safe-message`, its token
+//! burnt and refused, its standing form forbidden. Without the field each
+//! is as before.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -312,4 +314,90 @@ fn a_deployment_under_shell_needs_its_executor_send_token() {
         .authorize(&shell(), &authorization, signed(), CLOCKS)
         .unwrap_err();
     assert_eq!(reason(&refused), "mismatch");
+}
+
+/// A page's `safe-message` payload: `personal_sign` for the Safe.
+fn message_payload() -> Value {
+    json!({ "safe": SAFE, "chain_id": "100", "method": "personal_sign", "params": ["0x6869", SAFE] })
+}
+
+/// `approval.spend` under SAFE-3's field gives no Safe approval for a
+/// `safe-message` either (C2): its token is refused `mismatch` and burnt,
+/// and the `{ standing }` form is `forbidden`, before any grant is read.
+/// So no Safe approval exists under the field, and a `{ safe }` presented
+/// to a signature is `unknown_token`. Without the field the token is
+/// spent as before, and the standing form reaches the site's rule.
+#[test]
+fn spend_refuses_a_safe_message_under_the_field() {
+    let mut approvals = Approvals::new();
+    let spend_message = |approvals: &mut Approvals, token: &str| {
+        let params = json!({
+            "token": token, "kind": "safe-message", "account": 0,
+            "payload": message_payload(), "handle": HANDLE,
+        });
+        approvals
+            .request(2, "approval.spend", &params, &page(), CLOCKS)
+            .map(|spent| reply(&spent))
+    };
+    let standing = json!({
+        "standing": { "paused": false }, "kind": "safe-message", "account": 0,
+        "payload": message_payload(),
+    });
+    let mint = |approvals: &mut Approvals| {
+        approvals
+            .page_token(
+                &site(),
+                HANDLE,
+                Kind::SafeMessage,
+                0,
+                &message_payload(),
+                CLOCKS,
+            )
+            .unwrap()
+    };
+    // Without the field: a Safe approval; the standing form reads the
+    // site's rule, which there is none of.
+    let token = mint(&mut approvals);
+    let spent = spend_message(&mut approvals, &token).unwrap();
+    assert!(spent["result"]["safe"].is_string(), "{spent}");
+    let ruled = approvals
+        .request(3, "approval.spend", &standing, &page(), CLOCKS)
+        .unwrap_err();
+    assert_eq!(ruled.code, ErrorCode::NotAuthorized, "{ruled:?}");
+    // With it: refused, burnt.
+    let token = mint(&mut approvals);
+    approvals.set_safe3(true);
+    let refused = spend_message(&mut approvals, &token).unwrap_err();
+    assert_eq!(reason(&refused), "mismatch");
+    let refused = approvals
+        .request(3, "approval.spend", &standing, &page(), CLOCKS)
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden, "{refused:?}");
+    assert!(refused.message.contains("SAFE-3"), "{refused:?}");
+    approvals.set_safe3(false);
+    let refused = spend_message(&mut approvals, &token).unwrap_err();
+    assert_eq!(reason(&refused), "unknown_token");
+    // A `{ safe }` no spend gave is no Safe approval.
+    approvals.set_safe3(true);
+    let typed =
+        fc_safe::SafeMessage::new([7; 32]).typed_data(&fc_evm::parse_address(SAFE).unwrap());
+    let mut types = typed["types"].clone();
+    types.as_object_mut().unwrap().remove("EIP712Domain");
+    let fields = json!({ "typed_data": { "domain": typed["domain"], "types": types, "message": typed["message"] } });
+    let view = crate::signing::typed_data_view(fields.as_object().unwrap()).unwrap();
+    let signed = Signed::TypedData {
+        account: 0,
+        fields: fields.as_object().unwrap(),
+        hash: &view.hash,
+        view: &view,
+    };
+    let refused = approvals
+        .authorize(
+            &shell(),
+            &json!({ "safe": "00".repeat(16) }),
+            signed,
+            CLOCKS,
+        )
+        .unwrap_err();
+    assert_eq!(reason(&refused), "unknown_token");
 }

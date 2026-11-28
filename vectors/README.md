@@ -222,6 +222,17 @@ amendment:
 - **0002's `array-suffix-written-form`** isn't carried: the device rebuilds `uint8[2]` from the
   descriptor, while the hash keeps `uint8[02]` (`typed_data_excluded`).
 
+`safe.json` (design 0016, SAFE-1) uses the swarm reference's checkout too
+(`SAFE_REFERENCE_COMMIT` in `generate.js`, the same commit), whose `src/main/wallet/safe/`
+modules its generator (`generator/safe.js`) runs whole over the checkout's installed
+`@safe-global/protocol-kit` 8.0.11, `@safe-global/safe-deployments` 1.37.66 and ethers 6.17.0.
+Its `phoneOwners` (design 0016, "Phone owners"; SAFE-3's C2) come from a reference of their
+own (`SAFE_PHONE_REFERENCE_COMMIT`, freedom-browser `28ea03d7`, `integration/rust-core` with
+cored 0.34.0's pin), the last main JS Safe path before SAFE-3 removes it, the one a phone
+owner signs on: the same modules over the same stubs, its backend switch answering `js`.
+Its lockfile is the swarm reference's, so CI links its `node_modules` to the Radicle
+reference's install as well, and `phoneOwners.meta` names its commit and packages.
+
 | File | Contents |
 | --- | --- |
 | `keys.json` | Six mnemonic seeds; user and publisher keys at indices 0, 1, 2, 1000 and 2147483647; Bee, Radicle and IPFS keys; exact index errors and special JS inputs for every mnemonic. |
@@ -256,6 +267,7 @@ amendment:
 | `swarm-grammar.json` | Design 0015's operation grammar: the `shell.swarm_api` forms, each parent's row (the head probe capped at 81 reads), the reference's requests the core drops (by deviation), `checked` (every request `swarm.json` records, by row and verdict: the generator fails on any that matches no row and isn't a named deviation's), each row's `honest` scenarios (the reference's requests as the core keeps them, readData's verified walks over `dweb-verify.json`'s trees at every redundancy level, one chunk at two positions, a logical leaf with a large span, one chunk at depths 6 and 7 and a leaf at depth 8 under chains of lone-reference wrappers, an over-full intermediate, and main's own `swarm.publish`, `swarm.feed`, `swarm.stamps` and `swarm.upload_status` from publish-service.js and feed-service.js) and `forbidden` alternatives (the nearest wrong call, with the rule that refuses it: an 82nd probe read, the 128-hex PSS recipient, a depth-8 intermediate, a zero-length child among them), and `scenarios_checked`: every readData scenario over level-0 trees played against the design's admission rules, honest ones admitted whole and forbidden ones refused at their last call by their rule. |
 | `ledger.json` | Design 0016's Ledger exchanges (LDG-1), from the ledger reference's `src/main/wallet/ledger/` over a recording transport and a scripted device (`generator/ledger.js`). `cases`: discovery for both schemes (ipc.js's `ledger:get-accounts`), with and without records to check (`meta`, `records`), adding an account (`addLedgerWallet`), transactions of types 0 and 2 at chain IDs 1, 100, 137, 2^32 − 1, 2^32, 2^53 and 2^64 with both parities, every piece-size branch of `safeChunkTransaction`, messages at the first APDU's edge for both path lengths, 0002's typed-data cases that fit (the Safe, x402 and Permit2 ones among them), F-2's value lengths, arrays and names, the hash-only fallback, x402's three forms, faulty answers (another key or digest, high `s`, a flipped `v`, a byte long or short, an address beside another key), another app, a missing device, and each status of `errors.js`'s table and a disconnect at each step. Each records the request, the record, the scripted device, every exchange (APDU and answer, hex), the transport's opens and closes, the events and the result; a case the core answers differently names its deviation. `deviations`: each Ledger deviation of the design's table with its cases, or why none can show it. |
 | `ledger-grammar.json` | Design 0016's APDU grammar as data, by the same generator: the rows, the refusal rules, the bounds, `checked` (every APDU `ledger.json` records checked against its row, and each row's honest APDUs), `honest` (each complete operation's stream as the core sends it), `refused` (the cases the core refuses before the first APDU), `forbidden` (single APDUs with the rule that refuses them: headers, Lc, order, counts, paths, the end, discovery's check out of its records, a vault parent, the hash-only APDU out of turn, a piece's byte), `same_shape` (another schema and message of the same shape for each typed-data case), `name_ascii` (the reference's UTF-16 definitions), `safe_changes` (a SafeTx's or SafeMessage's field, address, chain or digest changed), `x402_changes` (each form's authorization with one thing changed, its APDUs made to match) and `byte_families` (the one-byte changes of every typed-data, transaction and message APDU, as rules with their counts). |
+| `safe.json` | Design 0016's Safe (SAFE-1), from the Safe reference's `src/main/wallet/safe/` (`generator/safe.js`) over the browser's own test chain, `keys.json`'s accounts as the owners (A, B and C abandon-12's accounts 0 to 2, D a Ledger and E a phone, legal-12's accounts 0 and 1; `owners`). `constants`: the pinned Safe 1.4.1 deployment on Gnosis, checked against safe-deployments' files and the factory's code. `addresses`, `created`: predicted addresses and deployments for owner orders and salts, refusals with the core's error kind, and Safes created with drawn salts. `safes`: the Safes the cases use (`S2` 1 of A and B, `S3` 2 of A, B and C, `S4` 2 of D, A and E). `safeTxs`: SafeTxs built for calls and nonces, with their typed data and hash, or the refusal. `executions`: `execTransaction` with the owners' signatures in each order. `ownerSignatures`: one owner's signature in many forms through `signEntryOwner`, what the reference keeps and the core's answer (deviation `owner-signatures`). `flows`: a SafeTx's whole course through `safe-transactions.js` (start, sign, execute, superseded, nonce behind), each step's state, send and pending entry. `messages`: page Safe messages through `safe-messages.js`, the digest, typed data, hash, signatures and the joined signature. `phoneOwners` (C2), from the Safe phone reference, over a scripted phone, safe.json's phone owner E (`phone`): `flows`, a 2-of-3 SafeTx (`S4`) the phone owner signs through `signSafePending` (`two-of-three-phone-owner`), and the phone answering `v` 0 or 1, which the reference keeps and the core writes as 27 or 28 (`phone-owner-v-0`, `-v-1`, deviation `owner-signatures`, `core.v`); `messages`, a page's SafeMessage the phone owner signs through `signSafeMessage` (`S4-phone-owner`). Each phone step records `phone`: the typed data the reference handed the phone's signer (`asked`), its hash, the payload ethers' `getPayload` writes for it, which a Safe owner's job relays as the core's view (design 0002, #88), and the phone's answer. It has its own `meta`. |
 | `ledger-devices/` | Design 0016's device recordings (LDG-3, C1), not generated: one file per Ledger model, `ledger-devices-<model>.json`, exactly as freedom-browser's `scripts/ledger-record.js` writes it in the user's device session with the public test phrase on the device (its `formats` says the form), each the whole session the recorder plays for its model (`meta.complete`, every step done as it asks). Nothing else goes in the directory. `crates/fc-ledger/tests/device_recordings.rs` reads each strictly and replays its core-stream cases against the core's Ledger machine. Until the session the directory is missing or empty, and that test replays the synthetic recordings in `crates/fc-ledger/tests/data/ledger-devices-synthetic/` (the same recorder against the fake node-hid, marked `meta.synthetic`; not device evidence). |
 | `fixtures/colibri/` | `colibri.json`'s worlds, captured once from the live servers by `generator/colibri-capture.js` on 2026-11-22: `sessions.json` (each session's chain, capture time, the parameters it found, such as the block and transaction it read, every case's clock, and each exchange: URL, verb, headers, body, any redirect, and the answer's status, content type, length and SHA-256) and `bodies/` (each answer's bytes, named by their SHA-256: 84 files, 5.0 MB in all; the largest is mainnet's 1.8 MB transaction index). `bodies/` also holds copies of freedom-browser's checkpoint captures' proofs (`checkpoint_proofs`, 0.5 MB of the 5.0), which the generator checks against the reference's own files, so a replay outside the browser has them. `check` fails on a body whose digest differs and on an exchange no case reads. |
 | `fixtures/vaults.json` | Exact vault file contents from real `importVault`, including timestamps and the embedded encrypted JSON string. Five password/mnemonic cases, parsed payloads, successful unlocks, exact failing files/passwords/outcomes, plus one explicitly synthetic positive legacy vault. |
@@ -340,9 +352,9 @@ The checked-in run used Node `v24.15.0` and these installed versions:
 | `@ethersphere/bee-js`, `@ethersphere/core-sdk` | `13.2.0` and `0.2.2` (`swarm.json` and `swarm-grammar.json`, the swarm reference's install) |
 | `@ledgerhq/hw-app-eth`, `hw-transport`, `hw-transport-node-hid`, `-noevents`, `errors`, `evm-tools`; `@x402/evm` | `7.11.1`, `6.36.0` (and `6.35.5`, -noevents' own, whose `Transport` the recording transport extends), `6.33.5`, `6.36.0`, `6.37.0`, `2.0.0`; `2.29.0` (`ledger.json` and `ledger-grammar.json`, the swarm reference's install) |
 
-From clean checkouts at the six commits, install the first two's lockfile
+From clean checkouts at the seven commits, install the first two's lockfile
 dependencies (this changes no tracked files; the approvals and stores references need none,
-and the colibri and swarm references link the Radicle reference's install):
+and the colibri, swarm and Safe phone references link the Radicle reference's install):
 
 ```sh
 cd /root/herdr/freedom-browser
@@ -353,6 +365,8 @@ ln -s /root/herdr/freedom-browser-wt/radicle-reference/node_modules \
   /root/herdr/freedom-browser-wt/colibri-reference/node_modules
 ln -s /root/herdr/freedom-browser-wt/radicle-reference/node_modules \
   /root/herdr/freedom-browser-wt/swarm-reference/node_modules
+ln -s /root/herdr/freedom-browser-wt/radicle-reference/node_modules \
+  /root/herdr/freedom-browser-wt/safe-phone-reference/node_modules
 ```
 
 Then, from the freedom-core worktree:
@@ -363,13 +377,15 @@ node vectors/generator/generate.js generate --freedom-browser /root/herdr/freedo
   --approvals-browser /root/herdr/freedom-browser-wt/approvals-reference \
   --stores-browser /root/herdr/freedom-browser-wt/stores-reference \
   --colibri-browser /root/herdr/freedom-browser-wt/colibri-reference \
-  --swarm-browser /root/herdr/freedom-browser-wt/swarm-reference
+  --swarm-browser /root/herdr/freedom-browser-wt/swarm-reference \
+  --safe-phone-browser /root/herdr/freedom-browser-wt/safe-phone-reference
 node vectors/generator/generate.js check --freedom-browser /root/herdr/freedom-browser \
   --radicle-browser /root/herdr/freedom-browser-wt/radicle-reference \
   --approvals-browser /root/herdr/freedom-browser-wt/approvals-reference \
   --stores-browser /root/herdr/freedom-browser-wt/stores-reference \
   --colibri-browser /root/herdr/freedom-browser-wt/colibri-reference \
-  --swarm-browser /root/herdr/freedom-browser-wt/swarm-reference
+  --swarm-browser /root/herdr/freedom-browser-wt/swarm-reference \
+  --safe-phone-browser /root/herdr/freedom-browser-wt/safe-phone-reference
 node --test vectors/generator/check.test.js
 node --test vectors/generator/colibri-contract.test.js
 cargo build -p freedom-cored --features testhooks
@@ -388,12 +404,13 @@ The integration tests use `/root/herdr/freedom-browser`,
 `/root/herdr/freedom-browser-wt/radicle-reference`,
 `/root/herdr/freedom-browser-wt/approvals-reference`,
 `/root/herdr/freedom-browser-wt/stores-reference`,
-`/root/herdr/freedom-browser-wt/colibri-reference` and
-`/root/herdr/freedom-browser-wt/swarm-reference` by default; set
+`/root/herdr/freedom-browser-wt/colibri-reference`,
+`/root/herdr/freedom-browser-wt/swarm-reference` and
+`/root/herdr/freedom-browser-wt/safe-phone-reference` by default; set
 `FREEDOM_BROWSER_CHECKOUT`, `FREEDOM_BROWSER_RADICLE_CHECKOUT`,
 `FREEDOM_BROWSER_APPROVALS_CHECKOUT`, `FREEDOM_BROWSER_STORES_CHECKOUT`,
-`FREEDOM_BROWSER_COLIBRI_CHECKOUT` and `FREEDOM_BROWSER_SWARM_CHECKOUT` to use other
-clean checkouts. Run with the Node
+`FREEDOM_BROWSER_COLIBRI_CHECKOUT`, `FREEDOM_BROWSER_SWARM_CHECKOUT` and
+`FREEDOM_BROWSER_SAFE_PHONE_CHECKOUT` to use other clean checkouts. Run with the Node
 version in `meta`: the runtime version is part of the byte comparison. The
 generator refuses a different commit or a dirty checkout, for any reference.
 

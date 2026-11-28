@@ -250,6 +250,19 @@ function startSwarm(swarm) {
 // 8.0.11, safe-deployments 1.37.66 and ethers 6.17.0, refusing any other
 // version, which meta names.
 const SAFE_REFERENCE_COMMIT = SWARM_REFERENCE_COMMIT;
+// The Safe phone owners' reference (design 0016, "Phone owners"; SAFE-3's
+// C2): freedom-browser's integration/rust-core before SAFE-3 removes main's
+// own Safe path, the one a phone owner signs on (cored 0.34.0's pin, #1397).
+// safe.js runs its src/main/wallet/safe/ modules for safe.json's
+// `phoneOwners` alone, over its install: its lockfile is the swarm
+// reference's, so it links the Radicle reference's install too. Like the
+// Radicle reference, it moves on its own.
+const SAFE_PHONE_REFERENCE_COMMIT = '28ea03d76423ffd51627dcd30df56741b9c12ea3';
+
+function loadSafePhoneReference(checkout) {
+  const commit = checkedCommit(checkout, SAFE_PHONE_REFERENCE_COMMIT, 'safe phone reference');
+  return { checkout, meta: { freedomBrowserCommit: commit, nodeVersion: process.version, generator: 'vectors/generator/generate.js' } };
+}
 
 function loadReference(checkout) {
   const commit = checkedCommit(checkout, REFERENCE_COMMIT, 'reference');
@@ -673,17 +686,19 @@ async function main() {
   // history-blobs cases read a time without an offset as local time.
   process.env.TZ = 'UTC';
   const args = process.argv.slice(2);
-  assert.ok(args.length === 13 && ['generate', 'check'].includes(args[0]) && args[1] === '--freedom-browser'
+  assert.ok(args.length === 15 && ['generate', 'check'].includes(args[0]) && args[1] === '--freedom-browser'
     && args[3] === '--radicle-browser' && args[5] === '--approvals-browser' && args[7] === '--stores-browser'
-    && args[9] === '--colibri-browser' && args[11] === '--swarm-browser',
-    'Usage: node vectors/generator/generate.js <generate|check> --freedom-browser <checkout> --radicle-browser <checkout> --approvals-browser <checkout> --stores-browser <checkout> --colibri-browser <checkout> --swarm-browser <checkout>');
-  const [mode, , checkout, , radicleCheckout, , approvalsCheckout, , storesCheckout, , colibriCheckout, , swarmCheckout] = args;
+    && args[9] === '--colibri-browser' && args[11] === '--swarm-browser' && args[13] === '--safe-phone-browser',
+    'Usage: node vectors/generator/generate.js <generate|check> --freedom-browser <checkout> --radicle-browser <checkout> --approvals-browser <checkout> --stores-browser <checkout> --colibri-browser <checkout> --swarm-browser <checkout> --safe-phone-browser <checkout>');
+  const [mode, , checkout, , radicleCheckout, , approvalsCheckout, , storesCheckout, , colibriCheckout, , swarmCheckout, ,
+    safePhoneCheckout] = args;
   const reference = loadReference(path.resolve(checkout));
   const radicle = loadRadicleReference(path.resolve(radicleCheckout));
   const approvals = loadApprovalsReference(path.resolve(approvalsCheckout));
   const stores = loadStoresReference(path.resolve(storesCheckout));
   const colibri = loadColibriCheckout(path.resolve(colibriCheckout));
   const swarmReference = loadSwarmReference(path.resolve(swarmCheckout));
+  const safePhoneReference = loadSafePhoneReference(path.resolve(safePhoneCheckout));
   // The swarm vectors run in their own thread from the start; their files
   // join the others at the end.
   const swarmJob = startSwarm(swarmReference);
@@ -808,12 +823,13 @@ async function main() {
     })],
     // Design 0016's Safe (SAFE-1): the Safe reference's src/main/wallet/safe/
     // over its own protocol-kit and safe-deployments and the browser's test
-    // chain, keys.json's accounts as the owners.
+    // chain, keys.json's accounts as the owners; its phone owners (C2) from
+    // the Safe phone reference's.
     ['safe.json', () => buildSafe(swarmReference.checkout, deterministic['keys.json'], {
       freedomBrowserCommit: checkedCommit(swarmReference.checkout, SAFE_REFERENCE_COMMIT, 'safe reference'),
       nodeVersion: process.version,
       generator: 'vectors/generator/generate.js',
-    })],
+    }, safePhoneReference)],
     // Design 0014's Colibri adapter (COL-1): the colibri reference's worker
     // service and checkpoint check over the real c4w.wasm, every call into
     // it recorded, in worlds scripted from vectors/fixtures/colibri/.

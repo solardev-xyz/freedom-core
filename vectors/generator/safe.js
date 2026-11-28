@@ -32,6 +32,16 @@
 //   `networks/chain-data.js`): the same test chain, its answers verified;
 // - safe-service.js's randomness, for the drawn salts: fixed bytes, which
 //   each case records.
+//
+// The phone owners' section (`phoneOwners`, design 0016, "Phone owners";
+// SAFE-3's C2) runs the same modules, unpatched, from the Safe phone
+// reference (generate.js, SAFE_PHONE_REFERENCE_COMMIT), the last main JS
+// Safe path before SAFE-3 removes it, over the same stubs and its own
+// install (the same versions, which loadPackages checks), its backend switch
+// (`safe-backend-kind.js`) answering `js`, main's own path. Its phone is a
+// scripted one: safe.json's own phone owner E, whose signer records the
+// typed data the reference hands it and answers with E's test key, or the
+// case's scripted answer in its place.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -166,7 +176,7 @@ function newWorld(env, { safes = [], deployedSafes = {}, proxyCreationCode = nul
   }
   return {
     records, deployedSafes, proxyCreationCode, draws: [...draws],
-    answers: new Map(), signed: [], sent: [], created: [], pending: new Map(), chain: null,
+    answers: new Map(), signed: [], asked: [], sent: [], created: [], pending: new Map(), chain: null,
   };
 }
 
@@ -186,8 +196,10 @@ function stubs(env, world, refs) {
     const key = keys.get(record.address.toLowerCase());
     return {
       getAddress: async () => record.address,
-      signTypedData: async ({ domain, types, message }) => {
+      signTypedData: async (typedData) => {
+        const { domain, types, message } = typedData;
         if (options.beforeSign) await options.beforeSign();
+        world.asked.push({ index, typedData });
         const honest = await new ethers.Wallet(key.privateKey).signTypedData(domain, refs.withoutDomainType(types), message);
         const answer = world.answers.get(index);
         const answered = answer ? await answer(honest, { domain, types, message }, refs) : honest;
@@ -245,6 +257,13 @@ function stubs(env, world, refs) {
       withConfirmation: async (_confirmation, run) => run(),
     },
     'src/main/wallet/provider-manager.js': { getEip1193Provider: () => ({ request: chainRequest }) },
+    // The Safe phone reference's backend switch (SAFE-3's point 4): main's
+    // own JS path, the one a phone owner signs on there.
+    'src/main/wallet/safe/safe-backend-kind.js': {
+      safeBackendKind: () => 'js',
+      readSafeBackendKind: () => 'js',
+      SAFE_CORE_RENDERER_ARG: '--freedom-safe-core',
+    },
     'src/main/networks/chain-data.js': {
       request: async (_chainId, method, params) => ({ result: await chainRequest({ method, params }), verified: true }),
     },
@@ -922,11 +941,133 @@ async function buildMessages(env, safes) {
   return out;
 }
 
+// ---------------------------------------------------------------------------
+// A Safe's phone owner (design 0016, "Phone owners"; SAFE-3's C2), from the
+// Safe phone reference: the owner's row signed through `signSafePending` and
+// `signSafeMessage` (signature-collection.js's `signEntryOwner`), the
+// scripted phone answering.
+
+/** The phone owner. */
+const PHONE = 'E';
+
+/**
+ * What the phone was asked and answered: the typed data the reference
+ * handed the phone's signer, as it handed it; its hash and the payload
+ * ethers' `getPayload` writes for it, which the core's view of what is
+ * signed reproduces (design 0002, #88) and a Safe owner's job relays; and
+ * the phone's answer.
+ */
+function phoneAsked(env, world, before) {
+  const { ethers } = env;
+  const index = indexOf(PHONE);
+  const asked = world.asked.slice(before).filter((a) => a.index === index);
+  assert.equal(asked.length, 1, 'the phone is asked once');
+  const { typedData } = asked[0];
+  const types = withoutDomain(typedData.types);
+  return {
+    asked: plain(typedData),
+    hash: ethers.TypedDataEncoder.hash(typedData.domain, types, typedData.message),
+    payload: plain(ethers.TypedDataEncoder.getPayload(typedData.domain, types, typedData.message)),
+    answered: world.signed[world.signed.length - 1],
+  };
+}
+
+/** `types` without EIP712Domain, as the signers hand ethers typed data. */
+function withoutDomain(types) {
+  const { EIP712Domain: _domain, ...rest } = types;
+  return rest;
+}
+
+async function buildPhoneOwners(env, safes) {
+  const { keys } = env;
+  const safe = safes.S4;
+  const tx = { to: keys.D.address, value: '250000000000000000', data: '0x' };
+  const v = (sig) => parseInt(sig.slice(-2), 16);
+  // The nonces at which the phone's honest signature has each parity.
+  const nonces = {};
+  for (let nonce = 2; nonces[0] === undefined || nonces[1] === undefined; nonce++) {
+    const { signatures } = await signedSafeTx(env, safe, nonce, tx);
+    nonces[v(signatures[PHONE].data) - 27] ??= nonce;
+  }
+  const flows = [
+    { id: 'two-of-three-phone-owner', nonce: 2, steps: [['start'], ['execute'], ['sign', PHONE], ['execute']] },
+    // The phone's `v` as 0 or 1: the reference keeps it as sent, which Safe
+    // 1.4.1 reads as a contract signature or an approved hash; the core
+    // writes 27 or 28 (deviation `owner-signatures`).
+    { id: 'phone-owner-v-0', nonce: nonces[0], steps: [['start'], ['sign', PHONE], ['execute']],
+      answer: (sig) => withV(sig, v(sig) - 27), deviation: 'owner-signatures', core: { v: 27 } },
+    { id: 'phone-owner-v-1', nonce: nonces[1], steps: [['start'], ['sign', PHONE], ['execute']],
+      answer: (sig) => withV(sig, v(sig) - 27), deviation: 'owner-signatures', core: { v: 28 } },
+  ];
+  const out = { flows: [], messages: [] };
+  for (const flow of flows) {
+    const world = newWorld(env, { safes: [safe], deployedSafes: { [safe.address]: { nonce: flow.nonce, threshold: safe.threshold } } });
+    if (flow.answer) world.answers.set(indexOf(PHONE), flow.answer);
+    out.flows.push(await within(env, world, async ({ transactions }) => {
+      const steps = [];
+      for (const [step, arg] of flow.steps) {
+        const sentBefore = world.sent.length;
+        const askedBefore = world.asked.length;
+        const result = await outcome(async () => {
+          if (step === 'start') {
+            const reservation = transactions.reserveSafeSend(safe.index);
+            try {
+              return await transactions.startSafeSend({
+                safeIndex: safe.index, tx, display: DISPLAY(tx), chainId: CHAIN_ID, approval: APPROVAL, reservation,
+              });
+            } finally {
+              reservation.release();
+            }
+          }
+          if (step === 'sign') return transactions.signSafePending(safe.index, indexOf(arg));
+          return transactions.executeSafePending(safe.index);
+        });
+        steps.push({
+          step, ...(arg ? { owner: arg } : {}),
+          ...(result.error ? { error: result.error } : { state: boardState(result.value) }),
+          ...(step === 'sign' ? { phone: phoneAsked(env, world, askedBefore) } : {}),
+          sent: world.sent.slice(sentBefore),
+          pending: pendingEntry(world, safe.index),
+        });
+      }
+      const entry = { id: flow.id, safe: safeView(safe), chainId: CHAIN_ID, chainNonce: flow.nonce, tx, steps };
+      if (flow.deviation) entry.deviation = flow.deviation;
+      if (flow.core) entry.core = flow.core;
+      return entry;
+    }));
+  }
+  const world = newWorld(env, { safes: [safe] });
+  out.messages.push(await within(env, world, async ({ messages, sessions }) => {
+    const request = { method: 'personal_sign', params: ['From a phone', safe.address] };
+    const started = await messages.startSafeMessage({
+      safeIndex: safe.index, request, display: { site: SITE, method: request.method },
+      requester: { origin: SITE, webContentsId: null }, approval: APPROVAL,
+    });
+    const askedBefore = world.asked.length;
+    await messages.signSafeMessage(safe.index, indexOf(PHONE), started.token);
+    const phone = phoneAsked(env, world, askedBefore);
+    const session = sessions.getSession(safe.index);
+    const complete = await outcome(() => messages.completeSafeMessage(safe.index, started.token));
+    assert.ok(!complete.error, complete.error?.message);
+    return {
+      id: 'S4-phone-owner', safe: safeView(safe), request,
+      digest: session.typedData.message.message, typedData: plain(session.typedData), hash: session.hash,
+      phone, signatures: plain(session.signatures), signature: complete.value.signature,
+    };
+  }));
+  return out;
+}
+
 /** safe.json, whole. */
-async function buildSafe(checkout, keysJson, meta) {
+async function buildSafe(checkout, keysJson, meta, phoneReference) {
   const loaded = loadPackages(checkout);
   const env = { checkout, keys: testKeys(keysJson), ...loaded };
   const safes = await safesOf(env);
+  const phoneLoaded = loadPackages(phoneReference.checkout);
+  const phoneEnv = { checkout: phoneReference.checkout, keys: env.keys, ...phoneLoaded };
+  const phoneSafes = await safesOf(phoneEnv);
+  assert.deepEqual(Object.values(phoneSafes).map(safeView), Object.values(safes).map(safeView),
+    'the Safe phone reference makes the same Safes');
   return {
     meta: { ...meta, packages: loaded.packages },
     encodings: {
@@ -951,6 +1092,11 @@ async function buildSafe(checkout, keysJson, meta) {
     ownerSignatures: await buildOwnerSignatures(env, safes),
     flows: await buildFlows(env, safes),
     messages: await buildMessages(env, safes),
+    phoneOwners: {
+      meta: { ...phoneReference.meta, packages: phoneLoaded.packages },
+      phone: PHONE,
+      ...await buildPhoneOwners(phoneEnv, phoneSafes),
+    },
   };
 }
 

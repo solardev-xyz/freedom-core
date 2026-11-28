@@ -1582,6 +1582,7 @@ impl Vault {
                 clocks,
                 now: Instant::now(),
                 unlocked: self.state.is_unlocked(),
+                phone: &mut self.phone,
             };
             let mut out = self.safes.chain_read(tag, payload, past_due, &mut ctx);
             self.run_safe_marks(&mut out);
@@ -1708,6 +1709,13 @@ impl Vault {
                     &mut self.approvals,
                     clocks,
                 ));
+                // A Safe owner's job answered (design 0016, "Phone
+                // owners"): its hold ends, and its signature goes to the
+                // entry or the session its step read.
+                for answer in self.phone.take_safe_answers() {
+                    out.extend(self.safes.phone_answered(answer, Instant::now()));
+                }
+                self.run_safe_marks(&mut out);
                 out.extend(self.approvals.take_events().into_iter().map(Out::Send));
                 out.extend(self.phone.take_events().into_iter().map(Out::Send));
                 return out;
@@ -1773,6 +1781,7 @@ impl Vault {
                     clocks,
                     now: Instant::now(),
                     unlocked: self.state.is_unlocked(),
+                    phone: &mut self.phone,
                 };
                 out.extend(self.safes.request(id, method, raw, context, &mut ctx));
                 self.run_safe_marks(&mut out);
@@ -2768,6 +2777,7 @@ impl Vault {
                 clocks,
                 now: Instant::now(),
                 unlocked: self.state.is_unlocked(),
+                phone: &mut self.phone,
             };
             out.extend(self.safes.write(id, &self.state, &mut ctx));
             out.extend(self.approvals.take_events().into_iter().map(Out::Send));
@@ -2815,6 +2825,7 @@ impl Vault {
                 clocks,
                 now: Instant::now(),
                 unlocked: self.state.is_unlocked(),
+                phone: &mut self.phone,
             };
             out.extend(self.safes.marked(id, written, &mut ctx));
         }

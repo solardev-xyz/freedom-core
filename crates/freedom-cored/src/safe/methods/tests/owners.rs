@@ -22,7 +22,7 @@ use fc_ledger::{Account, LedgerCode, LedgerPath, Operation, Reply, Signed, Step}
 use fc_vault::state::VaultState;
 
 use super::super::owners::{
-    DISCARDED_WHILE_TEXT, NOT_PROPOSED_TEXT, message_operation, tx_operation,
+    DISCARDED_WHILE_TEXT, NOT_PROPOSED_TEXT, TARGET_TEXT, message_operation, tx_operation,
 };
 use super::messages::{message, session_of, vector_signatures};
 use super::propose::{
@@ -161,7 +161,7 @@ impl Harness {
 
     /// A flow's start through the core: prepared, minted and proposed with
     /// its display, the vault as the harness has it. The SafeTx's hash.
-    fn flow_proposed(&mut self, index: u64, flow: &Value) -> [u8; 32] {
+    pub(super) fn flow_proposed(&mut self, index: u64, flow: &Value) -> [u8; 32] {
         let answer = result(&self.prepare(index, flow["tx"].clone())).clone();
         let token = self.token(index, &self.payload(index, &answer));
         let display = flow["steps"][0]["pending"]["display"].clone();
@@ -434,9 +434,9 @@ fn a_named_vault_owner_signs_past_the_threshold() {
 
 /// Before any read, nothing signed or written: no SafeTx pending; another
 /// one named; one marked superseded; not one of the Safe's owners (the
-/// `not-an-owner` flow); a phone owner (`unsupported`); a Ledger record no
-/// Ledger signs at (D9). Signed already, and a sweep with nothing to sign,
-/// are the state.
+/// `not-an-owner` flow); a phone owner without the window to relay its job
+/// to (`target`, C2's [`super::phones`]); a Ledger record no Ledger signs at
+/// (D9). Signed already, and a sweep with nothing to sign, are the state.
 #[test]
 fn sign_owner_refuses_before_any_read() {
     let mut h = world(S2, 3);
@@ -480,12 +480,14 @@ fn sign_owner_refuses_before_any_read() {
         "This transaction can no longer be signed \u{2014} discard it"
     );
     assert!(h.asked.is_empty());
-    // A phone owner, and a Ledger record whose path isn't a scheme's.
+    // A phone owner with no `target`, and a Ledger record whose path isn't
+    // a scheme's.
     let mut h = world(S4, 2);
     h.flow_proposed(S4, &flow("two-of-three-device-owner"));
     h.asked.clear();
     let reply = h.sign_owner(S4, Some(PHONE_E));
-    assert_eq!(refusal(&reply), "unsupported");
+    assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
+    assert_eq!(reply["error"]["message"], TARGET_TEXT, "{reply}");
     for record in h.meta["derivedWallets"].as_array_mut().unwrap() {
         if record["index"] == LEDGER_D {
             record["path"] = json!(format!("m/{D_PATH}"));

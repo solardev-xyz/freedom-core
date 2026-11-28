@@ -358,6 +358,17 @@ jobs:
           ref: dea09d2f58c18c5ffe5baef464fdf70af1ef40ef
           path: swarm-reference
           persist-credentials: false
+      # The Safe phone owners' own reference (generate.js,
+      # SAFE_PHONE_REFERENCE_COMMIT): integration/rust-core before SAFE-3
+      # removes main's own Safe path, for safe.json's phoneOwners. Its
+      # lockfile is the swarm reference's, so it links the Radicle
+      # reference's install too (below).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: solardev-xyz/freedom-browser
+          ref: 28ea03d76423ffd51627dcd30df56741b9c12ea3
+          path: safe-phone-reference
+          persist-credentials: false
       # The vectors' meta records the Node version; it is part of the check.
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
@@ -376,6 +387,8 @@ jobs:
         run: ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules" colibri-reference/node_modules
       - name: Link the swarm reference to the Radicle reference's install
         run: ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules" swarm-reference/node_modules
+      - name: Link the Safe phone reference to the Radicle reference's install
+        run: ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules" safe-phone-reference/node_modules
       - name: Check every vector against the reference
         env:
           FREEDOM_BROWSER_CHECKOUT: ${{ github.workspace }}/reference
@@ -384,13 +397,15 @@ jobs:
           FREEDOM_BROWSER_STORES_CHECKOUT: ${{ github.workspace }}/stores-reference
           FREEDOM_BROWSER_COLIBRI_CHECKOUT: ${{ github.workspace }}/colibri-reference
           FREEDOM_BROWSER_SWARM_CHECKOUT: ${{ github.workspace }}/swarm-reference
+          FREEDOM_BROWSER_SAFE_PHONE_CHECKOUT: ${{ github.workspace }}/safe-phone-reference
         run: |
           node vectors/generator/generate.js check --freedom-browser "$FREEDOM_BROWSER_CHECKOUT" \
             --radicle-browser "$FREEDOM_BROWSER_RADICLE_CHECKOUT" \
             --approvals-browser "$FREEDOM_BROWSER_APPROVALS_CHECKOUT" \
             --stores-browser "$FREEDOM_BROWSER_STORES_CHECKOUT" \
             --colibri-browser "$FREEDOM_BROWSER_COLIBRI_CHECKOUT" \
-            --swarm-browser "$FREEDOM_BROWSER_SWARM_CHECKOUT"
+            --swarm-browser "$FREEDOM_BROWSER_SWARM_CHECKOUT" \
+            --safe-phone-browser "$FREEDOM_BROWSER_SAFE_PHONE_CHECKOUT"
           node --test vectors/generator/check.test.js
           node --test vectors/generator/colibri-contract.test.js
       # fc-swarm's write-side answers (design 0015, SWM-2) from bee-js 13.2.0

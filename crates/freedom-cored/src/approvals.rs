@@ -32,7 +32,10 @@
 //!   `safe3`, its Safe on the core): `approval.issue` mints no
 //!   `executor-send`, which the core mints itself at `safe.execute` and
 //!   `safe.deploy`, and no `safe-send` of APR-4's form; `approval.spend`
-//!   spends none of APR-4's form; and `sign.transaction` under `shell`
+//!   spends none of APR-4's form, and gives no Safe approval for a
+//!   `safe-message` either (C2): its token is burnt and refused
+//!   (`mismatch`), and the `{ standing }` form is `forbidden`, since
+//!   `safe.message_start` spends both itself; and `sign.transaction` under `shell`
 //!   signs a transaction to the pinned Safe proxy factory, a Safe's
 //!   deployment, only with its `executor-send` token
 //!   ([`Approvals::deployment_check`]). Without the field each is as
@@ -1047,6 +1050,13 @@ impl Approvals {
         clocks: Clocks,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
         if params.get("standing").is_some() {
+            // No Safe approval under SAFE-3's field (design 0016, C2):
+            // `safe.message_start` checks the site's rule itself.
+            if self.safe3 {
+                return Err(forbidden(
+                    "under SAFE-3 a Safe message's standing rule is safe.message_start's",
+                ));
+            }
             return self.spend_standing(id, params, context, clocks);
         }
         let fields = object(
@@ -1072,6 +1082,14 @@ impl Approvals {
         // (design 0016, C1): the core signs the owners' signatures over the
         // SafeTx it built, and main builds none.
         if self.safe3 && kind == Kind::SafeSend {
+            self.tokens.discard(token);
+            return Err(refusal(Refusal::Mismatch));
+        }
+        // Nor does a `safe-message`'s (C2): `safe.message_start` spends it,
+        // so a phone signs a Safe's SafeTx or SafeMessage only through the
+        // Safe's own steps, and no `{ safe }` reaches `phone.job` or
+        // `sign.typed_data`.
+        if self.safe3 && kind == Kind::SafeMessage {
             self.tokens.discard(token);
             return Err(refusal(Refusal::Mismatch));
         }
