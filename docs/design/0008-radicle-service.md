@@ -832,9 +832,9 @@ Main sees the recipient, `enc` and the ciphertext, and never the key.
 - **The core deletes any plaintext `keys/radicle`** under the home gate, as a journaled step of `nodes.write_identity`'s Radicle form ([Identity changes](#identity-changes)). It removes `keys/radicle.pub` with it, which names an identity the node may no longer run as, and which nothing reads now ([Main's side](#mains-side)). The step writes no key, so it needs no vault.
 - **The transition: the form is selected explicitly.**
   - That form is `nodes.write_identity` with `custody: "sealed"`.
-  - Without `custody`, the call keeps today's form, which writes the key pair: the add-on, still the default until the service ships, loads `keys/radicle`, and without it would generate a random key of its own ([Rollback](#rollback)).
-  - So main sends `custody: "sealed"` only for a home the service runs on.
-  - Today's form goes with the add-on (implementation step 10).
+  - Without `custody`, the call keeps today's form, which writes the key pair: the add-on loaded `keys/radicle`, and without it would generate a random key of its own ([Rollback](#rollback)).
+  - So main sent `custody: "sealed"` only for a home the service runs on. With the add-on removed (freedom-browser #1415), main sends only the sealed form.
+  - Today's form goes from the core too (implementation step 10).
 - **Why:** `start_with_key` leaves an old key file in place (`lr:744` documents that), and a later `start` would bring that identity back. Every home from before this design has one: the derived key the core wrote, or the random key libradicle generated.
 - **When:** main runs it when the service refuses with `key_file_present`, then starts again, once.
 - **The old identity stays checked.** The add-on leaves no dirty marker, so nothing records whether it stopped in the middle of a write. The switch therefore adds the old identity's node ID to `node/dirty` ([the dirty marker](#reconciliation)):
@@ -1374,10 +1374,9 @@ Measured against the add-on on linux-x64, macOS arm64 and win-x64:
 
 ### Rollback
 
-- The add-on path stays selectable in dev builds (`FREEDOM_RADICLE_BACKEND=addon`) until the service ships in one stable release.
-- While selected, the add-on runs under `hold-lock`. A build that doesn't take the lock is unsupported on the same home.
-- **It runs only on a home that still has `keys/radicle`.** On a home without one, its `start` would generate a key file of its own (`lr:700`–`720`), so main refuses it there. The service's first start switches a home ([The switch](#the-switch)), so after that the add-on is refused on it.
-- Then the add-on, its fetch script and its `check-binaries.js` rule go.
+- **There is none in the build.** The add-on was removed before a stable release (freedom-browser #1415, [Amendments](#amendments)): `freedom-radicled` is the only Radicle path in every build, with no `FREEDOM_RADICLE_BACKEND` and no dev fallback.
+  - Gone with it: the add-on, its fetch and build scripts, its packaging and its `check-binaries.js` rule.
+  - Until then, the dev fallback ran under `hold-lock`, and only on a home that still had `keys/radicle`: on a home without one, its `start` would have generated a key file of its own (`lr:700`–`720`), so main refused it there.
 - **The switch is one-way.** The home's other files keep their format, but a build from before this design finds no `keys/radicle`:
   - its add-on generates a random key file at start (`lr:700`–`720`), so the node runs as a new identity, with a key at rest again;
   - getting the derived identity back there takes a re-injection, which wipes `node/`, `cobs/` and `storage/` first, as `injectRadicleIdentityNow` in `identity-manager.js` does.
@@ -1481,19 +1480,21 @@ What the service doesn't close, by name:
    - the core's recovery paths take the gate;
    - `nodes.seal_radicle_key`, with HPKE.
 7. **freedom-browser:**
-   - `radicle-embedded.js` on the service, behind `FREEDOM_RADICLE_BACKEND` in dev, with `callStream` and `callScoped`;
+   - `radicle-embedded.js` on the service, behind `FREEDOM_RADICLE_BACKEND` in dev (since removed, step 10), with `callStream` and `callScoped`;
    - admission and cancel for `rad:` and `radapi:`;
    - the limits for other callers;
    - private partitions read-only; later, the Allow seeding from private windows setting and its seed confirmation, and the setting that announces no inventory;
    - the start with the sealed key, the wait for an unlock, the throwaway key on `no_vault`, and the switch on `key_file_present`;
    - the active identity bound to the generation, writes refused while it is a throwaway one, and no more reads of `keys/`;
    - the identity change through the core, and `hold-lock` for the alias and profile removal;
-   - the add-on refused on a home without `keys/radicle`;
+   - the add-on refused on a home without `keys/radicle` (until its removal, step 10);
    - the contract suite against the binary, the gates;
    - then the default switches.
 8. **The raw endpoint** and the viewer's images and downloads.
 9. **Network policy:** the setting, Arti's endpoint and its `RESOLVE` qualification, and the SOCKS, canary, address-policy and family tests.
-10. **Removal,** one stable release later.
+10. **Removal:**
+    - the add-on, its scripts, packaging and CI legs: done ahead of a stable release, in freedom-browser #1415 ([Amendments](#amendments));
+    - `nodes.write_identity`'s key-writing form for Radicle (no `custody`), which nothing sends any more: a core change.
 
 ## Amendments
 
@@ -1505,6 +1506,11 @@ What the service doesn't close, by name:
 - **0010,** amended in this PR: [The memory cap](0010-service-confinement.md#the-memory-cap) specifies the cap for every service process, the import process included, with its read-back, its report, its fail-stop and its tests, and *Windows*' job object takes the limit.
 
 **2026-11-26, the fail-stop as built** (freedom-core M3, on libradicle #41): *Pools and budgets* describes `process_init`'s hooks and the backstop, with the limits the coordinator accepted: zlib's `deflateInit` for a loose-object write stays a request's error (`GIT_ERROR_ZLIB`), and errors already made text, or wrapped where libradicle can't see, can't be classified. *Errors* gives a failed `process_init` exit 77, where the search paths' failure alone was 70. [Upstream item 9](#upstream-changes) and AGENTS.md rule 6 name `process_init` as the service's one unsafe call. After Codex's review of #521, the backstop asks before it allocates, and ends the process allocating nothing: a fixed line, then `_exit(71)`.
+
+**2026-11-29, the add-on removed before a stable release:** the user decided on 2026-11-28 that the new build ships only when everything in it works, so it carries no backend switch, dev-only gate or rollback path: the service is the only path, and problems found in testing are fixed forward. As [0007](0007-ipfs-service.md#amendments) did for IPFS, step 10 therefore didn't wait for a stable release.
+- freedom-browser #1414 first moved the last three features only the add-on served onto the service: the alias rewrite (under `hold-lock`, with the service stopped, as *Identity changes* says), `window.radicle.listSeededRepos()` and the GitHub bridge's lookup by description.
+- freedom-browser #1415 then removes the add-on, its switch, its packaging, its CI legs and the add-on-versus-service cost comparison. A guard test fails if any comes back.
+- [Rollback](#rollback) and the steps follow. The [switch](#the-switch) still runs on homes the add-on left. The contract fixture and the vectors stay as recorded: recording went through the add-on, so a re-recording needs another reference.
 
 ## Open questions
 
