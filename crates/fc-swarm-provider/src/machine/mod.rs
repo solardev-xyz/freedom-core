@@ -220,6 +220,12 @@ pub enum Need {
     /// with [`UPLOAD_CHARGE`] reserved: [`Event::Turn`] once one is free.
     /// The turn is the request's until it ends.
     Upload,
+    /// Memory for what the request itself holds from now on, its charge
+    /// the ask's: [`Event::Reserved`] once the swarm thread's pool has
+    /// reserved it, first in, first out, like any other charge. The request
+    /// keeps it until its answer has gone, as it keeps an upload's turn
+    /// (`swarm.publish`'s list, design 0015's "A folder's list").
+    Reserve,
     /// A signature from the vault (the Feeds and SOCs piece).
     Sign(SignSoc),
     /// A durable write of a store (0013), or the history's statements.
@@ -391,6 +397,8 @@ pub enum Event {
     Inserted(Result<i64, JsString>),
     /// The upload's turn.
     Turn,
+    /// The memory [`Need::Reserve`] asked for is the request's.
+    Reserved,
     /// Main's `swarm.body { for }` for a call whose body streams: the core
     /// sends the head, then the bytes within a window of
     /// [`node::WINDOW`], which [`Event::BodyCredit`] extends.
@@ -594,6 +602,7 @@ enum Kind {
     Write,
     Insert,
     Turn,
+    Reserve,
     Mine,
     Owner,
     Lock,
@@ -644,6 +653,7 @@ impl Asks {
             Need::Write(StoreWrite::HistoryInsert(_)) => Kind::Insert,
             Need::Write(_) => Kind::Write,
             Need::Upload => Kind::Turn,
+            Need::Reserve => Kind::Reserve,
             Need::Mine(_) => Kind::Mine,
             Need::Owner(_) => Kind::Owner,
             Need::Lock(_) => Kind::Lock,
@@ -806,6 +816,7 @@ impl Asks {
             | (Kind::Write, Event::Written(_))
             | (Kind::Insert, Event::Inserted(_))
             | (Kind::Turn, Event::Turn)
+            | (Kind::Reserve, Event::Reserved)
             | (Kind::Mine, Event::Mined(_))
             | (Kind::Owner, Event::Owner(_))
             | (Kind::Lock, Event::Locked)
@@ -928,6 +939,12 @@ impl<W: World> Cx<'_, W> {
     /// A streaming upload's turn, with its memory.
     pub fn turn(&mut self) -> AskId {
         self.asks.push(Need::Upload, UPLOAD_CHARGE)
+    }
+
+    /// `charge` of the swarm thread's memory, the request's until its
+    /// answer has gone.
+    pub fn hold_memory(&mut self, charge: usize) -> AskId {
+        self.asks.push(Need::Reserve, charge)
     }
 
     /// A store write.

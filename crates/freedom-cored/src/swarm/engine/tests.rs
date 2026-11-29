@@ -1249,6 +1249,54 @@ fn a_topic_and_an_upload_turn_go_in_order() {
     let _ = call;
 }
 
+/// A request's own reservation (`swarm.publish`'s list, design 0015's "A
+/// folder's list"): reserved first in, first out like any charge; once
+/// granted, the request's, with no ask left open, until its answer; one
+/// cancelled while it waits is withdrawn, and lets the next through.
+#[test]
+fn a_reservation_is_the_requests_until_its_answer() {
+    let mut engine = engine(Bounds::default());
+    let mut io = Fake::default();
+    let call = to_node_call(&mut engine, &mut io, 1, None);
+    let (_, reference) = chunk();
+    engine
+        .request(
+            &mut io,
+            0,
+            2,
+            read_chunk(&reference, None),
+            Some(page(None)),
+        )
+        .unwrap();
+    engine.ready.clear();
+    let used = engine.memory_used();
+    assert_eq!(used, 2 * BASE + call_charge());
+    let big = memory::POOL - used - 1000;
+    engine.ask(&mut io, 0, 1, AskId(60), Need::Reserve, big);
+    let ready: Vec<_> = engine.ready.drain(..).collect();
+    assert_eq!(ready, vec![(1, AskId(60), Event::Reserved)]);
+    assert_eq!(engine.memory_used(), used + big);
+    assert!(!stages(&engine, 1).contains("Memory"), "no ask left");
+    // One that doesn't fit waits; cancelled, it is withdrawn.
+    engine.ask(&mut io, 0, 2, AskId(61), Need::Reserve, 2000);
+    assert!(engine.ready.is_empty());
+    assert!(stages(&engine, 2).contains("Memory"));
+    engine.cancel_ask(&mut io, 0, 2, AskId(61));
+    assert!(!stages(&engine, 2).contains("Memory"));
+    assert_eq!(engine.memory_used(), used + big);
+    // Waiting again, it is granted once the first request's answer has
+    // gone, which frees its reservation.
+    engine.ask(&mut io, 0, 2, AskId(62), Need::Reserve, 2000);
+    assert!(engine.ready.is_empty());
+    engine.end_holdings(&mut io, 1);
+    let ready: Vec<_> = engine.ready.drain(..).collect();
+    assert_eq!(ready, vec![(2, AskId(62), Event::Reserved)]);
+    assert_eq!(engine.memory_used(), used + 2000);
+    engine.end_holdings(&mut io, 2);
+    assert_eq!(engine.memory_used(), used);
+    let _ = call;
+}
+
 // The mining lane under the engine (SWM-4 PR 8).
 
 use fc_swarm_provider::mining::{JOB_CHARGE, STUCK_MS};

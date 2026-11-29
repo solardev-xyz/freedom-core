@@ -773,6 +773,11 @@ impl Machine {
                 ShellOutcome::Cancelled => Ok(cancelled()),
                 ShellOutcome::Busy => Ok(protocol_busy()),
                 ShellOutcome::Protocol(protocol) => Err(Fault(category(*protocol))),
+                // An entry of `swarm.publish`'s list: refused as params are.
+                ShellOutcome::Invalid(invalid) => Ok(Answer::Error(ErrorBody::new(
+                    ErrorCode::InvalidArgument,
+                    bounded_text(&invalid.0),
+                ))),
             },
         })
     }
@@ -802,6 +807,9 @@ struct Slot {
     base: usize,
     /// What its upload's turn holds, until its answer.
     turn: usize,
+    /// What its own reservations hold ([`Need::Reserve`]: `swarm.publish`'s
+    /// list), until its answer.
+    reserved: usize,
     answered: bool,
     written: bool,
     /// When its upload's streams, idle since, end (D13): while a part or a
@@ -1199,6 +1207,7 @@ impl Engine {
                 placed: false,
                 base: 0,
                 turn: 0,
+                reserved: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1290,6 +1299,7 @@ impl Engine {
                 placed: false,
                 base: 0,
                 turn: 0,
+                reserved: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1824,6 +1834,14 @@ impl Engine {
         ask.held = ask.charge;
         if matches!(ask.need, Need::Upload) {
             self.take_turn(id, ask_id);
+        } else if matches!(ask.need, Need::Reserve) {
+            // The request's from now on, until its answer.
+            if let Some(slot) = self.slots.get_mut(&id)
+                && let Some(ask) = slot.asks.remove(&ask_id)
+            {
+                slot.reserved += ask.held;
+            }
+            self.ready.push_back((id, ask_id, Event::Reserved));
         } else if matches!(ask.need, Need::Mine(_)) {
             ask.stage = Stage::Mine;
             self.mine_queue.push_back((id, ask_id));
@@ -2089,7 +2107,7 @@ impl Engine {
                     .insert((id, ask_id), now.saturating_add(*answer_within_ms));
                 Stage::Outbox
             }
-            Need::Node(_) | Need::Upload | Need::Mine(_) => Stage::Memory,
+            Need::Node(_) | Need::Upload | Need::Reserve | Need::Mine(_) => Stage::Memory,
             // A part's bytes are held under its upload's turn: it needs only
             // a stream's slot.
             Need::Part(_) => Stage::Streams,
@@ -2245,7 +2263,7 @@ impl Engine {
     }
 
     /// The request's answer has gone: its upload's turn and its topics go
-    /// to the next in line.
+    /// to the next in line, and its own reservations to the pool.
     fn end_holdings(&mut self, io: &mut impl Io, id: u64) {
         // A hold its request still has (never: the machine waits for the
         // signature, or cancels it, before it ends) goes with its answer.
@@ -2262,15 +2280,18 @@ impl Engine {
         for hold in holds {
             self.release_hold(io, hold);
         }
-        let turn = self
-            .slots
-            .get_mut(&id)
-            .map_or(0, |slot| std::mem::take(&mut slot.turn));
+        let (turn, reserved) = self.slots.get_mut(&id).map_or((0, 0), |slot| {
+            (
+                std::mem::take(&mut slot.turn),
+                std::mem::take(&mut slot.reserved),
+            )
+        });
         if turn > 0 {
             self.turns = self.turns.saturating_sub(1);
             self.release(turn);
             self.next_turn();
         }
+        self.release(reserved);
         self.release_locks(id);
     }
 

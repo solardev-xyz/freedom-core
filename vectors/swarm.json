@@ -125737,6 +125737,267 @@
       }
     },
     {
+      "id": "publish-collection-list",
+      "method": "swarm.publish",
+      "row": "swarm.publish:collection",
+      "world": {
+        "node": {
+          "stamps": {
+            "stamps": [
+              {
+                "batchID": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "exists": true,
+                "batchTTL": 864000
+              }
+            ]
+          }
+        },
+        "clock": 1767225600123,
+        "vault": "unlocked"
+      },
+      "steps": [
+        {
+          "caller": "shell",
+          "params": {
+            "kind": "collection",
+            "list": {
+              "bytes": 125,
+              "part": 3
+            },
+            "pin": true,
+            "deferred": true
+          },
+          "parts": [
+            {
+              "bytes": 13,
+              "base64": "PGgxPmhvbWU8L2gxPg=="
+            },
+            {
+              "bytes": 1,
+              "base64": "Yg=="
+            },
+            {
+              "bytes": 2,
+              "base64": "w7w="
+            },
+            {
+              "bytes": 125,
+              "base64": "eyJwYXRoIjoiaW5kZXguaHRtbCIsImJ5dGVzIjoxMywicGFydCI6MH0KeyJwYXRoIjoiYS9iLnR4dCIsImJ5dGVzIjoxLCJwYXJ0IjoxfQp7InBhdGgiOiJkb2NzL8O8bsOvLnR4dCIsImJ5dGVzIjoyLCJwYXJ0IjoyfQo="
+            }
+          ],
+          "reference": {
+            "call": "publishCollection",
+            "args": {
+              "array": [
+                {
+                  "array": [
+                    {
+                      "object": [
+                        [
+                          "path",
+                          {
+                            "string": "index.html"
+                          }
+                        ],
+                        [
+                          "bytes",
+                          {
+                            "bytes_elsewhere": 13,
+                            "kind": "Buffer",
+                            "base64": "PGgxPmhvbWU8L2gxPg=="
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "object": [
+                        [
+                          "path",
+                          {
+                            "string": "a/b.txt"
+                          }
+                        ],
+                        [
+                          "bytes",
+                          {
+                            "bytes_elsewhere": 1,
+                            "kind": "Buffer",
+                            "base64": "Yg=="
+                          }
+                        ]
+                      ]
+                    },
+                    {
+                      "object": [
+                        [
+                          "path",
+                          {
+                            "string": "docs/ünï.txt"
+                          }
+                        ],
+                        [
+                          "bytes",
+                          {
+                            "bytes_elsewhere": 2,
+                            "kind": "Buffer",
+                            "base64": "w7w="
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "result": {
+              "reference": "568b93cb022ad0db0cbdda5e27874836e8abf157622b41152d39dbc3f73f0851",
+              "bzzUrl": "bzz://568b93cb022ad0db0cbdda5e27874836e8abf157622b41152d39dbc3f73f0851",
+              "tagUid": 101,
+              "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "bytesSize": 16
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "reference",
+                  {
+                    "string": "568b93cb022ad0db0cbdda5e27874836e8abf157622b41152d39dbc3f73f0851"
+                  }
+                ],
+                [
+                  "tag_uid",
+                  {
+                    "number": "101"
+                  }
+                ],
+                [
+                  "batch",
+                  {
+                    "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                  }
+                ],
+                [
+                  "bytes",
+                  {
+                    "number": "16"
+                  }
+                ]
+              ]
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/stamps",
+              "headers": [
+                [
+                  "accept",
+                  "application/json, text/plain, */*"
+                ]
+              ],
+              "status": 200,
+              "form": "stamps",
+              "reply": {
+                "status": 200,
+                "status_text": "OK",
+                "headers": [
+                  [
+                    "content-type",
+                    "application/json; charset=utf-8"
+                  ],
+                  [
+                    "content-length",
+                    "263"
+                  ]
+                ],
+                "body": {
+                  "bytes": 263,
+                  "base64": "eyJzdGFtcHMiOlt7ImJhdGNoSUQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDB9XX0="
+                }
+              }
+            },
+            {
+              "via": "fetch",
+              "method": "POST",
+              "path": "/bzz",
+              "headers": [
+                [
+                  "content-type",
+                  "application/x-tar"
+                ],
+                [
+                  "accept",
+                  "application/json, text/plain, */*"
+                ],
+                [
+                  "swarm-collection",
+                  "true"
+                ],
+                [
+                  "swarm-postage-batch-id",
+                  "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                ],
+                [
+                  "swarm-pin",
+                  "true"
+                ],
+                [
+                  "swarm-deferred-upload",
+                  "true"
+                ],
+                [
+                  "swarm-index-document",
+                  "index.html"
+                ]
+              ],
+              "body": {
+                "bytes": 4096,
+                "base64": "aW5kZXguaHRtbAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADAwMDA3NzcAMDAwMTc1MAAwMDAxNzUwADAwMDAwMDAwMDE1ADE1MTI1MzM0NDAwADAwNzY3MwAgMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB1c3RhcgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA8aDE+aG9tZTwvaDE+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGEvYi50eHQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwMDAwNzc3ADAwMDE3NTAAMDAwMTc1MAAwMDAwMDAwMDAwMQAxNTEyNTMzNDQwMAAwMDcwNzMAIDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAdXN0YXIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABkb2NzL8O8bsOvLnR4dAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDAwMDc3NwAwMDAxNzUwADAwMDE3NTAAMDAwMDAwMDAwMDIAMTUxMjUzMzQ0MDAAMDExMjAxACAwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHVzdGFyAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMO8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+              },
+              "status": 201,
+              "form": "bzz_tar",
+              "reply": {
+                "status": 201,
+                "status_text": "Created",
+                "headers": [
+                  [
+                    "swarm-tag",
+                    "101"
+                  ],
+                  [
+                    "content-type",
+                    "application/json; charset=utf-8"
+                  ],
+                  [
+                    "content-length",
+                    "80"
+                  ]
+                ],
+                "body": {
+                  "bytes": 80,
+                  "base64": "eyJyZWZlcmVuY2UiOiI1NjhiOTNjYjAyMmFkMGRiMGNiZGRhNWUyNzg3NDgzNmU4YWJmMTU3NjIyYjQxMTUyZDM5ZGJjM2Y3M2YwODUxIn0="
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "history": []
+      }
+    },
+    {
       "id": "feed-create-batch",
       "method": "swarm.feed",
       "row": "swarm.feed:create",

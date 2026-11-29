@@ -331,6 +331,11 @@ pub enum ShellOutcome {
     Busy,
     /// Main broke the protocol: the connection ends (D5).
     Protocol(Protocol),
+    /// Main's params, read strictly, refused after the request started:
+    /// an entry of `swarm.publish`'s list ([`list`]). The answer is the
+    /// protocol error `invalid_argument`, as for params refused before it
+    /// starts.
+    Invalid(Invalid),
 }
 
 /// A plain error.
@@ -385,6 +390,8 @@ pub(crate) fn whole_reply(event: Event) -> Result<Reply, ShellOutcome> {
 
 // ---------------------------------------------------------------------------
 // The params.
+
+pub mod list;
 
 /// Why main's params aren't read: the member and what is wrong with it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -455,12 +462,16 @@ pub struct HistoryEntry {
     pub name: JsString,
 }
 
-/// `swarm.publish`'s params: `{ kind, parts, name?, content_type?,
+/// `swarm.publish`'s params: `{ kind, parts | list, name?, content_type?,
 /// index_document?, encrypt?, batch?, pin, deferred, history? }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishCall {
     pub kind: PublishKind,
+    /// The parts the params name; none when `list` carries them.
     pub parts: Vec<PartSpec>,
+    /// A collection's entries as a part main streams, in pieces
+    /// ([`list`]), instead of `parts`.
+    pub list: Option<list::ListPart>,
     pub name: Option<JsString>,
     pub content_type: Option<JsString>,
     pub index_document: Option<JsString>,
@@ -679,6 +690,7 @@ fn parse_publish(params: &JsValue) -> Result<PublishCall, Invalid> {
         &[
             "kind",
             "parts",
+            "list",
             "name",
             "content_type",
             "index_document",
@@ -696,22 +708,31 @@ fn parse_publish(params: &JsValue) -> Result<PublishCall, Invalid> {
         _ => return Err(m.bad("kind", "not data, file or collection")),
     };
     let collection = kind == PublishKind::Collection;
-    let JsValue::Array(items) = m.need("parts")? else {
-        return Err(m.bad("parts", "not an array"));
+    let list = match m.get("list") {
+        None => None,
+        Some(_) if !collection => return Err(m.bad("list", "only a collection has one")),
+        Some(_) if m.get("parts").is_some() => return Err(m.bad("list", "not with parts")),
+        Some(value) => Some(list::ListPart::parse(value)?),
     };
-    if !collection && items.len() != 1 {
-        return Err(m.bad("parts", "one part for data or a file"));
-    }
-    let mut parts = Vec::with_capacity(items.len());
-    let mut named = Seen::new();
-    for item in items {
-        let part = parse_part(item, collection)?;
-        if let Source::Part(k) = part.source
-            && !named.first(k)
-        {
-            return Err(invalid("params.parts", "a part named twice"));
+    let mut parts = Vec::new();
+    if list.is_none() {
+        let JsValue::Array(items) = m.need("parts")? else {
+            return Err(m.bad("parts", "not an array"));
+        };
+        if !collection && items.len() != 1 {
+            return Err(m.bad("parts", "one part for data or a file"));
         }
-        parts.push(part);
+        parts.reserve_exact(items.len());
+        let mut named = Seen::new();
+        for item in items {
+            let part = parse_part(item, collection)?;
+            if let Source::Part(k) = part.source
+                && !named.first(k)
+            {
+                return Err(invalid("params.parts", "a part named twice"));
+            }
+            parts.push(part);
+        }
     }
     let name = m.string("name")?.cloned();
     if kind == PublishKind::File && name.as_ref().is_none_or(|n| n.is_empty()) {
@@ -778,6 +799,7 @@ fn parse_publish(params: &JsValue) -> Result<PublishCall, Invalid> {
     Ok(PublishCall {
         kind,
         parts,
+        list,
         name,
         content_type,
         index_document,
@@ -791,11 +813,24 @@ fn parse_publish(params: &JsValue) -> Result<PublishCall, Invalid> {
 /// A part: `{ path?, bytes, base64 }` (at most 64 KiB) or `{ path?, bytes,
 /// part }`; a collection's parts have a path, data and a file's don't.
 fn parse_part(value: &JsValue, collection: bool) -> Result<PartSpec, Invalid> {
-    let m = Members::of(
-        value,
-        "params.parts[]",
-        &["path", "bytes", "base64", "part"],
-    )?;
+    read_part(value, collection, "params.parts[]", true)
+}
+
+/// A part as [`parse_part`] reads it, at `at`; with `inline` false (an
+/// entry of a collection's list) only `{ path, bytes, part }`: its bytes
+/// always stream.
+fn read_part(
+    value: &JsValue,
+    collection: bool,
+    at: &'static str,
+    inline: bool,
+) -> Result<PartSpec, Invalid> {
+    let known: &[&str] = if inline {
+        &["path", "bytes", "base64", "part"]
+    } else {
+        &["path", "bytes", "part"]
+    };
+    let m = Members::of(value, at, known)?;
     let path = m.string("path")?.cloned();
     match (&path, collection) {
         (Some(p), true) if !p.is_empty() => {}
@@ -824,6 +859,7 @@ fn parse_part(value: &JsValue, collection: bool) -> Result<PartSpec, Invalid> {
                 .ok_or_else(|| m.bad("part", "not a part number"))?;
             Source::Part(k)
         }
+        (None, None) if !inline => return Err(m.bad("part", "missing")),
         _ => return Err(m.bad("base64", "exactly one of base64 and part")),
     };
     Ok(PartSpec {
@@ -1283,9 +1319,45 @@ mod tests {
                 "params.tag_uid: not a positive safe integer",
             ),
             (ShellMethod::UploadStatus, "[]", "params: not an object"),
+            // A collection's list (design 0015, "A folder's list"): only a
+            // collection's, never with `parts`, within 16 MiB.
+            (
+                ShellMethod::Publish,
+                r#"{"kind":"file","list":{"bytes":32,"part":0},"name":"a","pin":true,"deferred":true}"#,
+                "params.list: only a collection has one",
+            ),
+            (
+                ShellMethod::Publish,
+                r#"{"kind":"collection","parts":[],"list":{"bytes":32,"part":0},"pin":true,"deferred":true}"#,
+                "params.list: not with parts",
+            ),
+            (
+                ShellMethod::Publish,
+                r#"{"kind":"collection","pin":true,"deferred":true}"#,
+                "params.parts: missing",
+            ),
+            (
+                ShellMethod::Publish,
+                r#"{"kind":"collection","list":{"bytes":16777217,"part":0},"pin":true,"deferred":true}"#,
+                "params.list.bytes: past 16 MiB",
+            ),
+            (
+                ShellMethod::Publish,
+                r#"{"kind":"collection","list":{"bytes":32,"part":0},"pin":true,"deferred":false}"#,
+                "params.deferred: a collection defers",
+            ),
         ] {
             assert_eq!(parse(method, text).unwrap_err().0, why, "{text}");
         }
+        let ShellCall::Publish(listed) = parse(
+            ShellMethod::Publish,
+            r#"{"kind":"collection","list":{"bytes":32,"part":7},"index_document":"a","pin":true,"deferred":true}"#,
+        )
+        .unwrap() else {
+            panic!("a publish")
+        };
+        assert_eq!(listed.list, Some(list::ListPart { part: 7, bytes: 32 }));
+        assert!(listed.parts.is_empty());
         let topic = "AB".repeat(32);
         let call = parse(
             ShellMethod::Feed,

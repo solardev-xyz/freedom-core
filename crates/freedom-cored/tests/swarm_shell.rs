@@ -1384,6 +1384,108 @@ fn main_s_own_node_methods_through_the_pipe() {
 /// The test mnemonic's Bee wallet (keys.json's `abandon-12`, the core's
 /// vault in these tests) in `<o>`'s form: the `owner` main names for
 /// `swarm.feed` (K2).
+/// A picked folder of 40,000 files, whose single-frame params would pass
+/// the 1 MiB request frame, through the pipe with its list (design 0015,
+/// "A folder's list"): the core asks for the list's part first, then the
+/// row, `/stamps` and one tar of every file in the list's order, each
+/// file's part asked in turn; the default index document from the list;
+/// the row `completed`. An entry the list's rules refuse is
+/// `invalid_argument`, before any row or node call.
+#[test]
+fn a_folder_past_one_frame_publishes_through_the_pipe() {
+    let mut main = store_main();
+    main.world(json!({ "reset": true, "clock": T0 }));
+    let stamps = usable_stamps();
+    let n = 40_000u32;
+    let mut files = vec![("index.html".to_owned(), b"<h1>".to_vec())];
+    for k in 1..n {
+        files.push((
+            format!("assets/d{:03}/file-{k:05}.txt", k % 500),
+            vec![(k % 251) as u8; (k % 3) as usize],
+        ));
+    }
+    let list_of = |files: &[(String, Vec<u8>)]| -> String {
+        files
+            .iter()
+            .enumerate()
+            .map(|(k, (path, data))| {
+                format!(
+                    "{}\n",
+                    json!({ "path": path, "bytes": data.len(), "part": k })
+                )
+            })
+            .collect()
+    };
+    let list = list_of(&files);
+    assert!(list.len() > 1 << 20, "{} bytes of entries", list.len());
+    let mut own = OwnMain::new(honest(stamps.clone(), None));
+    for (k, (_, data)) in files.iter().enumerate() {
+        own.parts.insert(k as u32, data.clone());
+    }
+    own.parts.insert(n, list.clone().into_bytes());
+    let answer = main.play_own(
+        &mut own,
+        "swarm.publish",
+        &json!({
+            "kind": "collection", "list": { "bytes": list.len(), "part": n },
+            "pin": true, "deferred": true, "history": { "type": "directory", "name": "big-site" },
+        }),
+        "shell",
+    );
+    let result = value_of(got(&answer));
+    assert_eq!(own.parts_asked.len(), n as usize + 1);
+    assert_eq!(own.parts_asked[0], n, "the list first");
+    assert!(own.parts_asked[1..].iter().copied().eq(0..n));
+    let forms: Vec<Form> = own.calls.iter().map(|(c, _)| c.form).collect();
+    assert_eq!(forms, [Form::Stamps, Form::BzzTar]);
+    let (upload, tar) = own.calls.last().unwrap();
+    assert!(
+        upload
+            .headers
+            .contains(&("swarm-index-document".to_owned(), "index.html".to_owned()))
+    );
+    let entries: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, d)| (p.as_str(), d.as_slice()))
+        .collect();
+    assert_eq!(tar, &fc_swarm::tar::write(&entries, T0 / 1000).unwrap());
+    assert_eq!(text_at(&result, "reference"), logic::sha(tar));
+    let size: usize = files.iter().map(|(_, d)| d.len()).sum();
+    assert_eq!(field(&result, "bytes"), &JsValue::Number(size as f64));
+    let rows = history_rows(&mut main);
+    let row = named(&rows, "big-site");
+    assert_eq!(text_at(row, "status"), "completed");
+
+    // An entry its rules refuse: the protocol error, nothing else made.
+    let mut bad = files[..3].to_vec();
+    bad[2].0 = String::new();
+    let list = list_of(&bad);
+    let mut own =
+        OwnMain::new(|call: &NodeCall, _: &[u8]| -> Event { panic!("a node call {}", call.path) });
+    for (k, (_, data)) in bad.iter().enumerate() {
+        own.parts.insert(k as u32, data.clone());
+    }
+    own.parts.insert(3, list.clone().into_bytes());
+    let before = history_rows(&mut main).len();
+    let answer = main.play_own(
+        &mut own,
+        "swarm.publish",
+        &json!({
+            "kind": "collection", "list": { "bytes": list.len(), "part": 3 },
+            "pin": true, "deferred": true, "history": { "type": "directory", "name": "bad-site" },
+        }),
+        "shell",
+    );
+    assert_eq!(got(&answer), Got::Error("invalid_argument".to_owned()));
+    assert_eq!(
+        answer["error"]["message"],
+        "params.list[2].path: a collection's part needs one"
+    );
+    assert_eq!(own.parts_asked, [3]);
+    assert!(own.calls.is_empty());
+    assert_eq!(history_rows(&mut main).len(), before, "no row");
+}
+
 fn bee_owner() -> String {
     bee_owner_of("abandon-12")
 }
@@ -2639,7 +2741,7 @@ fn every_shell_case_through_the_pipe() {
             ("swarm.history", 4),
             ("swarm.identities", 21),
             ("swarm.manifest", 15),
-            ("swarm.publish", 20),
+            ("swarm.publish", 21),
             ("swarm.stamps", 5),
             ("swarm.upload_status", 4),
         ]

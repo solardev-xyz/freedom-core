@@ -4,12 +4,13 @@
 //! - **Reserved before use:** a request's base when it is admitted
 //!   ([`fc_swarm_provider::machine::REQUEST_CHARGE`]), and each ask's charge
 //!   before the ask goes (a whole call's at its form's cap, an upload's
-//!   turn, a mining job's). The pool counts charges, never bytes: what a
+//!   turn, a mining job's, `swarm.publish`'s list's). The pool counts charges, never bytes: what a
 //!   charge covers is the machine's and the transport's to keep within it.
 //! - **First in, first out:** a reservation that doesn't fit, or that
 //!   arrives while another waits, waits behind the ones before it, so a
 //!   large charge is never passed over by a stream of small ones. The
-//!   largest charge, a 5 MiB read at 18.4 MiB, always fits an empty pool.
+//!   largest charge, a 16 MiB list at 26.2 MiB (`swarm.publish`'s list), always
+//!   fits an empty pool, twice.
 //! - **Bounded waits** are the engine's: a reservation still waiting at its
 //!   request's deadline ends the request `busy` (D13: 60 s for a request
 //!   with no total deadline), and is withdrawn here, which lets the ones
