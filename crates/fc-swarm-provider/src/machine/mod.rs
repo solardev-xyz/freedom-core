@@ -222,8 +222,10 @@ pub enum Need {
     Upload,
     /// Memory for what the request itself holds from now on, its charge
     /// the ask's: [`Event::Reserved`] once the swarm thread's pool has
-    /// reserved it, first in, first out, like any other charge. The request
-    /// keeps it until its answer has gone, as it keeps an upload's turn
+    /// reserved it, first in, first out, within the pool's budget for these
+    /// (design 0015, "The swarm thread's memory"). The request keeps it
+    /// until its answer has gone, as it keeps an upload's turn, and asks
+    /// after it only for bounded charges, which come first
     /// (`swarm.publish`'s list, design 0015's "A folder's list").
     Reserve,
     /// A signature from the vault (the Feeds and SOCs piece).

@@ -692,7 +692,7 @@ fn a_cancel_at_each_stage_leaves_no_ask_open_and_no_charge_held() {
                 assert!(stages(&engine, 2).contains("Memory"), "{stage}");
             }
             "slot" => {
-                engine.memory = Pool::new(usize::MAX);
+                engine.memory = Pool::new(usize::MAX, usize::MAX);
                 engine.memory.reserve(Waiter::Base(1), BASE);
                 engine.memory.reserve(Waiter::Base(2), BASE);
                 engine
@@ -704,7 +704,7 @@ fn a_cancel_at_each_stage_leaves_no_ask_open_and_no_charge_held() {
             "gate" => {
                 engine.bounds.api = 2;
                 io.full = true;
-                engine.memory = Pool::new(usize::MAX);
+                engine.memory = Pool::new(usize::MAX, usize::MAX);
                 engine.memory.reserve(Waiter::Base(1), BASE);
                 engine.memory.reserve(Waiter::Base(2), BASE);
                 engine
@@ -715,7 +715,7 @@ fn a_cancel_at_each_stage_leaves_no_ask_open_and_no_charge_held() {
             }
             _ => {
                 engine.bounds.api = 2;
-                engine.memory = Pool::new(usize::MAX);
+                engine.memory = Pool::new(usize::MAX, usize::MAX);
                 engine.memory.reserve(Waiter::Base(1), BASE);
                 engine.memory.reserve(Waiter::Base(2), BASE);
                 engine
@@ -1250,11 +1250,15 @@ fn a_topic_and_an_upload_turn_go_in_order() {
 }
 
 /// A request's own reservation (`swarm.publish`'s list, design 0015's "A
-/// folder's list"): reserved first in, first out like any charge; once
-/// granted, the request's, with no ask left open, until its answer; one
-/// cancelled while it waits is withdrawn, and lets the next through.
+/// folder's list"): it takes room in the own budget
+/// ([`memory::OWN_BUDGET`]), first in, first out; once granted, it is the
+/// request's, with no ask left open, until its answer. One past the budget
+/// waits for room apart, though the pool has it, and the pool's other
+/// charges pass it; cancelled, it is withdrawn; it is granted once the
+/// first request's answer gives the room back.
 #[test]
 fn a_reservation_is_the_requests_until_its_answer() {
+    use fc_swarm_provider::machine::NodeCall;
     let mut engine = engine(Bounds::default());
     let mut io = Fake::default();
     let call = to_node_call(&mut engine, &mut io, 1, None);
@@ -1271,30 +1275,126 @@ fn a_reservation_is_the_requests_until_its_answer() {
     engine.ready.clear();
     let used = engine.memory_used();
     assert_eq!(used, 2 * BASE + call_charge());
-    let big = memory::POOL - used - 1000;
+    let big = memory::OWN_BUDGET - 1000;
     engine.ask(&mut io, 0, 1, AskId(60), Need::Reserve, big);
     let ready: Vec<_> = engine.ready.drain(..).collect();
     assert_eq!(ready, vec![(1, AskId(60), Event::Reserved)]);
     assert_eq!(engine.memory_used(), used + big);
     assert!(!stages(&engine, 1).contains("Memory"), "no ask left");
-    // One that doesn't fit waits; cancelled, it is withdrawn.
+    // One past the budget waits, with room in the pool; cancelled, it is
+    // withdrawn.
+    assert!(memory::POOL - engine.memory_used() > 2000 + call_charge());
     engine.ask(&mut io, 0, 2, AskId(61), Need::Reserve, 2000);
     assert!(engine.ready.is_empty());
     assert!(stages(&engine, 2).contains("Memory"));
     engine.cancel_ask(&mut io, 0, 2, AskId(61));
     assert!(!stages(&engine, 2).contains("Memory"));
     assert_eq!(engine.memory_used(), used + big);
-    // Waiting again, it is granted once the first request's answer has
-    // gone, which frees its reservation.
+    // Waiting again, it holds nothing back: a charge of a request that
+    // holds nothing goes past it.
     engine.ask(&mut io, 0, 2, AskId(62), Need::Reserve, 2000);
     assert!(engine.ready.is_empty());
+    engine.ask(
+        &mut io,
+        0,
+        2,
+        AskId(63),
+        Need::Node(NodeCall::stamps()),
+        call_charge(),
+    );
+    assert_eq!(engine.memory_used(), used + big + call_charge());
+    // The first request's answer gives its room back: the second's is
+    // granted.
     engine.end_holdings(&mut io, 1);
     let ready: Vec<_> = engine.ready.drain(..).collect();
     assert_eq!(ready, vec![(2, AskId(62), Event::Reserved)]);
-    assert_eq!(engine.memory_used(), used + 2000);
+    assert_eq!(engine.memory_used(), used + call_charge() + 2000);
     engine.end_holdings(&mut io, 2);
-    assert_eq!(engine.memory_used(), used);
+    assert_eq!(engine.memory_used(), used + call_charge());
     let _ = call;
+}
+
+/// A holder's charges come first (design 0015, "The swarm thread's
+/// memory"; PR #559's round 1). A request that holds what it keeps until
+/// its answer, a list's reservation or an upload's charge, asks the pool
+/// only for the bounded steps that let it answer (`/stamps`, the upload's
+/// turn and call), and those pass the charges of requests that hold
+/// nothing yet, which keep their order among themselves.
+#[test]
+fn a_holders_charges_pass_the_waiting_ones() {
+    use fc_swarm_provider::machine::NodeCall;
+    use fc_swarm_provider::machine::shell::list::{LIST_MAX_BYTES, list_charge};
+    let mut engine = engine(Bounds::default());
+    let mut io = Fake::default();
+    let calls: Vec<u64> = (1..=4)
+        .map(|id| to_node_call(&mut engine, &mut io, id, None))
+        .collect();
+    engine.ready.clear();
+    // 1 holds a list's reservation at the bound; 3 an upload's charge and
+    // its turn.
+    engine.ask(
+        &mut io,
+        0,
+        1,
+        AskId(60),
+        Need::Reserve,
+        list_charge(LIST_MAX_BYTES),
+    );
+    engine.ask(&mut io, 0, 3, AskId(61), Need::Upload, UPLOAD_CHARGE);
+    let ready: Vec<_> = engine.ready.drain(..).collect();
+    assert_eq!(
+        ready,
+        [(1, AskId(60), Event::Reserved), (3, AskId(61), Event::Turn)]
+    );
+    // 2, which holds nothing, asks for more than the pool has left: it
+    // waits. 4's small charge, which would fit, waits behind it.
+    let left = memory::POOL - engine.memory_used();
+    engine.ask(
+        &mut io,
+        0,
+        2,
+        AskId(62),
+        Need::Node(NodeCall::stamps()),
+        left + 1,
+    );
+    engine.ask(
+        &mut io,
+        0,
+        4,
+        AskId(63),
+        Need::Node(NodeCall::stamps()),
+        call_charge(),
+    );
+    assert!(stages(&engine, 2).contains("Memory"));
+    assert!(stages(&engine, 4).contains("Memory"));
+    // 1's `/stamps` and 3's upload call pass them both.
+    let used = engine.memory_used();
+    engine.ask(
+        &mut io,
+        0,
+        1,
+        AskId(64),
+        Need::Node(NodeCall::stamps()),
+        whole_charge(Form::Stamps),
+    );
+    engine.ask(
+        &mut io,
+        0,
+        3,
+        AskId(65),
+        Need::Node(NodeCall::stamps()),
+        call_charge(),
+    );
+    assert!(!stages(&engine, 1).contains("Memory"), "1's /stamps waits");
+    assert!(!stages(&engine, 3).contains("Memory"), "3's call waits");
+    assert_eq!(
+        engine.memory_used(),
+        used + whole_charge(Form::Stamps) + call_charge()
+    );
+    // 2 withdrawn, 4 goes.
+    engine.cancel_ask(&mut io, 0, 2, AskId(62));
+    assert!(!stages(&engine, 4).contains("Memory"));
+    let _ = calls;
 }
 
 // The mining lane under the engine (SWM-4 PR 8).

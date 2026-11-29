@@ -1065,3 +1065,171 @@ fn an_invalid_texts_bound_holds_its_ellipsis() {
     assert_eq!(error.code, ErrorCode::InvalidArgument);
     assert!(error.message.len() <= most, "{}", error.message.len());
 }
+
+/// A usable batch: depth 22, nothing used.
+const USABLE_STAMPS: &str = r#"{"stamps":[{"batchID":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","utilization":0,"usable":true,"label":"freedom","depth":22,"amount":"100000000000","bucketDepth":16,"blockNumber":1000,"immutableFlag":true,"exists":true,"batchTTL":864000}]}"#;
+
+/// A list at the bound (design 0015, "A folder's list"): exactly
+/// `LIST_MAX_BYTES`, in `entries` entries of the longest length an entry
+/// may have, each file empty and its path mostly JSON escapes of `a`
+/// (a backslash, `u` and four hex digits: six bytes for one), so the tar
+/// stays a few MiB.
+fn list_at_the_bound(entries: u32) -> Vec<u8> {
+    use fc_swarm_provider::machine::shell::list::{ENTRY_MAX_BYTES, LIST_MAX_BYTES};
+    let escape: String = ['\\', 'u', '0', '0', '6', '1'].into_iter().collect();
+    let mut list = Vec::new();
+    for k in 0..entries {
+        // `{"path":"`, `","bytes":0,"part":`, `}` and the newline.
+        let room = ENTRY_MAX_BYTES - 30 - k.to_string().len();
+        let prefix = format!("{k:03}/");
+        let rest = room - prefix.len();
+        let path = format!(
+            "{prefix}{}{}",
+            escape.repeat(rest / 6),
+            "b".repeat(rest % 6)
+        );
+        let entry = format!(r#"{{"path":"{path}","bytes":0,"part":{k}}}"#);
+        list.extend_from_slice(entry.as_bytes());
+        list.push(b'\n');
+    }
+    assert_eq!(list.len() as u64, LIST_MAX_BYTES);
+    list
+}
+
+/// Three `swarm.publish` folders, each with a list at the bound: 16 MiB,
+/// 26.2 MiB of charge, so an empty pool would hold two (design 0015, "A
+/// folder's list"; PR #559's round 1). Before the fix, the first two
+/// reserved their lists and read them while the third's reservation
+/// waited at the head of the pool's queue; their next charges (the
+/// first's `/stamps`, the second's upload turn, its batch given) queued
+/// behind it, nothing could free the room it waited for, and all three
+/// ended `busy` at D13's memory wait. Now a list waits for room in the
+/// lists' own budget, outside the pool's queue, and a holder's charges
+/// come first: each publish runs to its reference in turn, one list at
+/// the bound at a time, with no `busy`, all at one instant.
+#[test]
+fn three_lists_at_the_bound_each_publish_in_turn() {
+    const FRAME: usize = 64 * 1024;
+    let entries = 256u32;
+    let list = list_at_the_bound(entries);
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake::default();
+    for id in 1..=3u64 {
+        let batch = if id == 2 {
+            format!(r#","batch":"{}""#, "a1".repeat(32))
+        } else {
+            String::new()
+        };
+        let params = format!(
+            r#"{{"kind":"collection","list":{{"bytes":{},"part":{entries}}},"pin":true,"deferred":true{batch}}}"#,
+            list.len()
+        );
+        engine
+            .shell(&mut io, 0, id, ShellMethod::Publish, Some(&params))
+            .unwrap();
+    }
+    let node_reply = serde_json::json!({
+        "status": 201, "status_text": "Created", "headers": [["swarm-tag", "41"]],
+        "body_base64": fc_swarm_provider::value::encode_base64(
+            format!(r#"{{"reference":"{}"}}"#, "b2".repeat(32)).as_bytes(),
+        ),
+    })
+    .to_string();
+    // Main and the node: each of the core's requests answered in order,
+    // each body taken as it comes and its call answered once it has ended.
+    // (body, call, bytes taken, answered)
+    let mut bodies: Vec<(u64, u64, usize, bool)> = Vec::new();
+    // Each list as its part is asked, with the requests answered by then.
+    let mut lists_read: Vec<(u64, Vec<u64>)> = Vec::new();
+    let mut next = 0;
+    loop {
+        if let Some((core, method, params, _)) = io.sent.get(next).cloned() {
+            next += 1;
+            match (method, params["form"].as_str()) {
+                ("shell.swarm_part", _) => {
+                    let id = params["for"].as_u64().unwrap();
+                    let bytes: &[u8] = if params["part"] == entries {
+                        let answered = io.answers.iter().map(|(a, _)| *a).collect();
+                        lists_read.push((id, answered));
+                        &list
+                    } else {
+                        &[]
+                    };
+                    let head = format!(r#"{{"bytes":{}}}"#, bytes.len());
+                    engine.response(&mut io, 0, core, Ok(&head)).unwrap();
+                    for frame in bytes.chunks(FRAME) {
+                        engine
+                            .stream_data(&mut io, 0, core, frame.to_vec())
+                            .unwrap();
+                    }
+                    engine.stream_end(&mut io, 0, core, None).unwrap();
+                }
+                ("shell.swarm_api", Some("stamps")) => engine
+                    .response(
+                        &mut io,
+                        0,
+                        core,
+                        Ok(&whole_json(200, USABLE_STAMPS.as_bytes())),
+                    )
+                    .unwrap(),
+                ("shell.swarm_api", Some("bzz_tar")) => {
+                    let body = 900 + core;
+                    let ask = format!(r#"{{"for":{core}}}"#);
+                    engine.body_request(&mut io, 0, body, Some(&ask)).unwrap();
+                    bodies.push((body, core, 0, false));
+                }
+                other => panic!("{other:?}"),
+            }
+            continue;
+        }
+        let mut moved_on = false;
+        for (body, call, taken, answered) in &mut bodies {
+            if *answered {
+                continue;
+            }
+            let ended = io.bodies.contains(&(*body, BodyOut::End));
+            let out: usize = io
+                .bodies
+                .iter()
+                .filter(|(b, _)| b == body)
+                .map(|(_, out)| match out {
+                    BodyOut::Data(bytes) => bytes.len(),
+                    _ => 0,
+                })
+                .sum();
+            if ended {
+                engine.response(&mut io, 0, *call, Ok(&node_reply)).unwrap();
+                *answered = true;
+                moved_on = true;
+            } else if out > *taken {
+                engine.body_credit(&mut io, 0, *body, out - *taken).unwrap();
+                *taken = out;
+                moved_on = true;
+            }
+        }
+        if !moved_on {
+            break;
+        }
+    }
+    // Nothing left to answer. Before the fix the three waited here, and
+    // ended at the memory wait.
+    if io.answers.len() < 3 {
+        engine.tick(&mut io, MEMORY_WAIT_MS).unwrap();
+    }
+    for id in 1..=3 {
+        let text = result_of(io.answer_of(id));
+        assert!(text.contains(&"b2".repeat(32)), "{id}: {text}");
+    }
+    assert_eq!(bodies.len(), 3);
+    // One list at the bound at a time: each read once the one before it
+    // had answered.
+    assert_eq!(
+        lists_read,
+        [(1, vec![]), (2, vec![1]), (3, vec![1, 2])],
+        "the lists read, and what had answered by each"
+    );
+    for id in 1..=3 {
+        engine.written(&mut io, 0, id).unwrap();
+    }
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}

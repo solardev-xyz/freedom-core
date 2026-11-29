@@ -29,8 +29,8 @@ use crate::machine::node::WINDOW;
 use crate::value::Source;
 
 /// The longest list: 16 MiB of entries, some 200,000 files at 80 bytes an
-/// entry. Its charge ([`list_charge`]) is then 26.2 MiB, which an empty
-/// pool of 64 MiB holds twice.
+/// entry. Its charge ([`list_charge`]) is then 26.2 MiB, which the swarm
+/// thread's 32 MiB budget for lists holds once, beside smaller ones.
 pub const LIST_MAX_BYTES: u64 = 16 << 20;
 
 /// The longest entry, with its newline: 64 KiB, a path of more than 21,000

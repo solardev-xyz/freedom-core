@@ -118,9 +118,10 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Job, KNOWN_METHODS,
-    Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, Request,
-    STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World,
+    AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Form, Job,
+    KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS,
+    Reads, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS,
+    World, whole_charge,
 };
 use fc_swarm_provider::mining::{Batch, Ran};
 use fc_swarm_provider::ops;
@@ -808,7 +809,8 @@ struct Slot {
     /// What its upload's turn holds, until its answer.
     turn: usize,
     /// What its own reservations hold ([`Need::Reserve`]: `swarm.publish`'s
-    /// list), until its answer.
+    /// list), until its answer: taken from the pool's own budget, and given
+    /// back to it ([`memory::OWN_BUDGET`]).
     reserved: usize,
     answered: bool,
     written: bool,
@@ -850,6 +852,18 @@ impl Slot {
             }
         }
         (due != Ms::MAX).then_some(due)
+    }
+
+    /// It keeps a charge until its answer beside its base: an upload's (its
+    /// turn's, or one waiting for its turn), or its own reservation. Its
+    /// charges come first (memory.rs).
+    fn holds(&self) -> bool {
+        self.turn > 0
+            || self.reserved > 0
+            || self
+                .asks
+                .values()
+                .any(|ask| matches!(ask.need, Need::Upload) && ask.held > 0)
     }
 
     /// Its `busy` (D5): 4900 inside `{ error_typed }` for a page, the
@@ -1030,7 +1044,7 @@ impl Engine {
             slots: BTreeMap::new(),
             admission: VecDeque::new(),
             running: 0,
-            memory: Pool::new(bounds.memory),
+            memory: Pool::new(bounds.memory, memory::OWN_BUDGET),
             api_open: 0,
             api_queue: VecDeque::new(),
             outbox: VecDeque::new(),
@@ -2225,9 +2239,35 @@ impl Engine {
             self.outbox.push_back((id, ask_id));
         } else if stage == Stage::Streams {
             self.stream_queue.push_back((id, ask_id));
-        } else if stage == Stage::Memory && self.memory.reserve(Waiter::Ask(id, ask_id), charge) {
+        } else if stage == Stage::Memory && self.reserve(id, ask_id, charge) {
             self.charged(id, ask_id);
         }
+    }
+
+    /// An ask's charge, reserved in the pool's order (memory.rs): its own
+    /// reservation in the own budget; a holder's ahead of the requests that
+    /// hold nothing yet; any other first in, first out.
+    fn reserve(&mut self, id: u64, ask_id: AskId, charge: usize) -> bool {
+        let Some(slot) = self.slots.get(&id) else {
+            return false;
+        };
+        let who = Waiter::Ask(id, ask_id);
+        if slot
+            .asks
+            .get(&ask_id)
+            .is_some_and(|ask| matches!(ask.need, Need::Reserve))
+        {
+            return self.memory.reserve_own(who, charge);
+        }
+        if slot.holds() {
+            // memory.rs's "why no wait is a cycle" counts on it.
+            debug_assert!(
+                charge <= whole_charge(Form::Stamps),
+                "a holder asks {charge} bytes"
+            );
+            return self.memory.reserve_first(who, charge);
+        }
+        self.memory.reserve(who, charge)
     }
 
     fn take_turn(&mut self, id: u64, ask_id: AskId) {
@@ -2291,7 +2331,10 @@ impl Engine {
             self.release(turn);
             self.next_turn();
         }
-        self.release(reserved);
+        if reserved > 0 {
+            let granted = self.memory.release_own(reserved);
+            self.grant(granted);
+        }
         self.release_locks(id);
     }
 

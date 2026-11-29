@@ -1381,9 +1381,6 @@ fn main_s_own_node_methods_through_the_pipe() {
     );
 }
 
-/// The test mnemonic's Bee wallet (keys.json's `abandon-12`, the core's
-/// vault in these tests) in `<o>`'s form: the `owner` main names for
-/// `swarm.feed` (K2).
 /// A picked folder of 40,000 files, whose single-frame params would pass
 /// the 1 MiB request frame, through the pipe with its list (design 0015,
 /// "A folder's list"): the core asks for the list's part first, then the
@@ -1486,6 +1483,9 @@ fn a_folder_past_one_frame_publishes_through_the_pipe() {
     assert_eq!(history_rows(&mut main).len(), before, "no row");
 }
 
+/// The test mnemonic's Bee wallet (keys.json's `abandon-12`, the core's
+/// vault in these tests) in `<o>`'s form: the `owner` main names for
+/// `swarm.feed` (K2).
 fn bee_owner() -> String {
     bee_owner_of("abandon-12")
 }
