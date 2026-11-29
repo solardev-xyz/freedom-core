@@ -64,13 +64,11 @@
 //!   and a standing rule sign none (`approval.check` says so), and an
 //!   `executor-send`'s signature ends the approval whose SafeTx it
 //!   executes, as the approval's own executor signature does.
-//! - `swarm.sign_soc`'s `authorization` (APR-3c): `{ swarm, soc }` from a
-//!   page, checked against the page's Swarm grant at the same point. **A
-//!   page's SOC needs it** (APR-4c): without one it is refused `no_token`,
-//!   and where the grant doesn't cover it with the grant's reason, before a
-//!   key is touched. Main's own SOCs, under `shell`, take none and sign on
-//!   main's word. The chrome's, which no token kind binds, are refused, and
-//!   so is a `{ swarm, soc }` from `chrome` or `shell` (`no_rule`).
+//! - A page's SOC (design 0012, "A page's SOC"): the core's Swarm machine
+//!   makes it inside `swarm.request`, and the vault checks the page's Swarm
+//!   grant again before it signs ([`Approvals::swarm_soc_covered`], design
+//!   0015's D15). `swarm.sign_soc` and its `{ swarm, soc }` went at SWM-9
+//!   (design 0002's amendment).
 //!
 //! - The grant stores (APR-3b; [`crate::grants`] holds the files):
 //!   `approval.check { request, chain_id?, paused? }` asks a site's
@@ -105,7 +103,7 @@ use fc_approval::safe::{
 };
 use fc_approval::standing::{
     AccountKind, DappAsk, DappRequest, Decision, RadicleAsk, RadicleRequest, Rules, Send,
-    Signed as RuleSigned, SocApproval, SocAsk, SocRequest, Standing, page_soc,
+    Signed as RuleSigned, SocAsk, Standing, page_soc,
 };
 use fc_approval::stores::{
     Applied, CapStore, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, StoreKind, SwarmFlag,
@@ -449,23 +447,6 @@ fn hash_needs_page() -> ErrorBody {
         "no_token",
         "a 32-byte message signs only for a page, under its sign-message token",
     )
-}
-
-/// `swarm.sign_soc` without an `authorization` (design 0012, Q8): main's
-/// own SOC, under `shell`, signs on main's word as before. A page's needs
-/// its Swarm grant, presented as `{ swarm, soc }` (APR-4c), and is refused
-/// before a key is touched. The chrome never gets here: from SWM-4 the
-/// method table refuses its call (design 0015); its arm refuses all the
-/// same.
-pub fn soc_without_authorization(context: &Context) -> Result<(), ErrorBody> {
-    match context.caller {
-        CallerKind::Shell => Ok(()),
-        CallerKind::Page => Err(not_authorized(
-            "no_token",
-            "a page's SOC needs its Swarm grant, presented as { swarm, soc }",
-        )),
-        CallerKind::Chrome => Err(chrome_needs_token()),
-    }
 }
 
 fn minter(caller: CallerKind) -> Minter {
@@ -1588,70 +1569,12 @@ impl Approvals {
         self.tokens.discard(token);
     }
 
-    /// Checks `swarm.sign_soc`'s `authorization`, `{ swarm, soc }`, after
-    /// the chunk's public work and before any key is derived (design 0012,
-    /// "A page's SOC"), which a page's SOC needs (APR-4c). Only a page
-    /// presents one (`no_rule` from another caller): the core reads the
-    /// page's Swarm grant for `PageContext.origin` from the swarm store as
-    /// it stands, main's file until it moves. `swarm` is `user` (main's word
-    /// that its prompt was answered) or `auto` (the site's flag); `soc`
-    /// names the request, `feed` (a feed write) or `raw` (a raw SOC), as
-    /// main names the key and the identifier until 0015.
-    pub fn authorize_soc(
-        &self,
-        context: &Context,
-        authorization: &Value,
-        clocks: Clocks,
-    ) -> Result<(), ErrorBody> {
-        if !authorization.is_object() {
-            return Err(invalid("authorization: expected an object"));
-        }
-        let fields = object(authorization, &["swarm", "soc"], &[])?;
-        let approval = match string(fields, "swarm")? {
-            "user" => SocApproval::User,
-            "auto" => SocApproval::Auto,
-            _ => return Err(invalid("swarm: expected user or auto")),
-        };
-        let request = match string(fields, "soc")? {
-            "feed" => SocRequest::Feed,
-            "raw" => SocRequest::Raw,
-            _ => return Err(invalid("soc: expected feed or raw")),
-        };
-        // A grant answers only a page, as a standing rule does on `sign.*`:
-        // main's own SOC takes none. The chrome reaches no SOC (design
-        // 0015, SWM-4: the method table refuses it).
-        let Some(page) = page_context(context)? else {
-            return Err(not_authorized(
-                "no_rule",
-                "a Swarm grant answers only a page's SOC",
-            ));
-        };
-        let store = self.grants.view::<SwarmStore>(clocks.wall_ms / 1000);
-        let ask = SocAsk {
-            key: &page.origin,
-            agent: page.agent,
-            approval,
-            request,
-            // The feed grant is in main's feed store (`swarm-feeds.json`)
-            // until 0015 moves it: main's word, as main sends a page's SOC
-            // only once the site holds it, after its prompt has granted it.
-            feed_grant: true,
-        };
-        match page_soc(&store, &ask) {
-            Decision::Covered => Ok(()),
-            Decision::NotCovered(reason) => Err(not_authorized(
-                reason.name(),
-                "the page's Swarm grant doesn't cover this SOC",
-            )),
-        }
-    }
-
     /// Design 0015's D15: a page's SOC that the swarm thread hands the
-    /// vault, decided again as 0012 decides one (`page_soc`), over the
-    /// Swarm grants as they stand, though the machine already checked. The
-    /// caller names the page's key, how it was approved, the SOC's kind and
-    /// the site's feed grant, which the core's own feed store holds from
-    /// SWM-4. The reason it isn't covered, if it isn't.
+    /// vault, checked again (`page_soc`) over the Swarm grants as they
+    /// stand, though the machine already checked: the site connected, with
+    /// its feed grant. The caller names the page's key and the site's feed
+    /// grant, which the core's own feed store holds from SWM-4. The reason
+    /// it isn't covered, if it isn't.
     pub fn swarm_soc_covered(&self, ask: &SocAsk<'_>, clocks: Clocks) -> Result<(), &'static str> {
         let store = self.grants.view::<SwarmStore>(clocks.wall_ms / 1000);
         match page_soc(&store, ask) {

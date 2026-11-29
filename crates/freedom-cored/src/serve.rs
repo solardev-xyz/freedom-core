@@ -268,7 +268,6 @@ const CAPABILITIES: &[&str] = &[
     // (LDG-2's L3).
     "ledger.accounts",
     "ledger.add",
-    "swarm.sign_soc",
     "typed_data.hash",
     "naming.configure",
     "naming.availability",

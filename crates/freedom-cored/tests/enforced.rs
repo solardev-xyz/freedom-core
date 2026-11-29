@@ -408,20 +408,6 @@ fn refused_before_the_key_and_burnt_while_locked() {
             None,
         );
     }
-    // The chrome reaches no SOC (design 0015, SWM-4): the method table
-    // refuses it, locked or not.
-    let soc = json!({ "key": { "kind": "publisher", "origin_index": 0 },
-        "identifier": format!("0x{}", "ab".repeat(32)), "payload": "0x01" });
-    refused(
-        &call_as(&mut core, &mut id, &chrome(), "swarm.sign_soc", soc.clone()),
-        "forbidden",
-        None,
-    );
-    refused(
-        &call_as(&mut core, &mut id, &shell(), "swarm.sign_soc", soc),
-        "vault_locked",
-        None,
-    );
     // Unlocked again: every token presented while locked is gone.
     let unlocked = call_as(
         &mut core,
@@ -451,8 +437,7 @@ fn refused_before_the_key_and_burnt_while_locked() {
 /// The chrome signs nothing without a wallet-kind token, and mints none
 /// (APS-3): each method is refused without one, with main's wallet-send
 /// token (another caller's), with a page's token, with a standing rule and
-/// with a Safe approval. A SOC it can't ask for at all (design 0015,
-/// SWM-4: `forbidden`). Main's own signature, under `shell`, signs without
+/// with a Safe approval. Main's own signature, under `shell`, signs without
 /// one, as before.
 #[test]
 fn the_chrome_needs_a_wallet_kind_token() {
@@ -553,15 +538,6 @@ fn the_chrome_needs_a_wallet_kind_token() {
             Some("no_rule"),
         );
     }
-    let soc = json!({ "key": { "kind": "publisher", "origin_index": 0 },
-        "identifier": format!("0x{}", "ab".repeat(32)), "payload": "0x01" });
-    refused(
-        &call_as(&mut core, &mut id, &chrome(), "swarm.sign_soc", soc.clone()),
-        "forbidden",
-        None,
-    );
-    let own = call_as(&mut core, &mut id, &shell(), "swarm.sign_soc", soc);
-    assert!(result(&own)["signature"].is_string());
 }
 
 fn approvals_vectors() -> Value {
