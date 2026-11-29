@@ -901,8 +901,8 @@ fn replace_lock_dir(locks: &Path, away: &Path) {
     std::fs::write(locks, b"not a lock directory").unwrap();
 }
 
-/// The Radicle gate files in `locks`.
-#[cfg(unix)]
+/// The Radicle gate files in `locks` (every OS: the key-writing form's
+/// refusal test checks none is made).
 fn radicle_gate_files(locks: &Path) -> usize {
     std::fs::read_dir(locks)
         .unwrap()
