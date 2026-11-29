@@ -190,7 +190,7 @@ Electron main (profile P) ──spawn──▶ freedom-radicled serve --home <ra
   2. `rad.hello`;
   3. **`rad.identity`:** the node key arrives, sealed by the core, or, on a profile without a vault, the service makes a throwaway key ([Keys](#keys)). On a profile with a vault, a start while the vault is locked waits in main, before the spawn ([When the node can start](#when-the-node-can-start));
   4. **`rad.reconcile`,** a phase of its own, with its own deadline ([Reconciliation](#reconciliation)). Its reply is the boundary main can see: the home is consistent;
-  5. `rad.start`, which runs `Embedded::start_with_key` with today's options, the [network policy](#network-policy) from `--network` and the key from `rad.identity`, and returns `{ did, nid, alias }`;
+  5. `rad.start`, which runs `Embedded::start_with_key` with today's options, the [network policy](#network-policy) from `--network`, the [inventory mode](#inventory) main sends and the key from `rad.identity`, and returns `{ did, nid, alias, inventory }`;
   6. `RUNNING`;
   7. main runs today's background `rad.connect_seeds` and default-repository `rad.clone`.
 
@@ -432,7 +432,7 @@ The rules this design relies on, as 0007 specifies them:
 | `rad.reconcile` | none | `{ was_dirty, repaired, quarantined: { count, first } }`: counts per step, and up to 16 quarantine entries | 300 s ([the bound](#reconciliation)); on failure or deadline, the process exits |
 | `rad.quarantine_list` | `page` | `{ entries, next_page }`: up to 64 entries `{ rid, qid, kind, step, unit, since }` per page | read pool; 60 s |
 | `rad.remove_repo` | `rid`, `qid` | `{ removed }`, or `not_quarantined` when no record with that `qid` exists ([the escape](#the-escape)) | write queue; 60 s |
-| `rad.start` | `alias` | `did`, `nid`, `alias`; the node runs as the key from `rad.identity` | 30 s; on failure, the process exits |
+| `rad.start` | `alias`, `inventory` (`"announce"` or `"none"`; absent is `"announce"`) | `did`, `nid`, `alias`, `inventory` (the mode the node was started with); the node runs as the key from `rad.identity` | 30 s; on failure, the process exits |
 | `rad.stats` | none | `node`, `node_alive`, `connected_peers`, the repair unit in progress and its elapsed time, `quarantined_count`, pool and budget use, and the network's NAT64 state ([below](#stats)) | inline: answered at once on the reader, in every phase from the handshake on, never waiting |
 | `rad.shutdown` | none | none: the process exits | main kills after 10 s |
 | `rad.read` | `op`, `args` | head `{ content_type: "application/json", bytes, body: true }`, then the JSON as a body stream | read pool; 60 s to the head |
@@ -443,6 +443,12 @@ The rules this design relies on, as 0007 specifies them:
 | `rad.write` | `op` (`create_issue`, `comment_issue`, `edit_issue_state`, `comment_patch`), `args` | today's JSON | write queue; 60 s |
 | `rad.import_repo` | `path`, `name`, `description`, `default_branch` | `{ rid }`: the text libradicle's `json::rid` writes, as the add-on's `importRepo` returns it | the import process only, once `rad.reconcile` has succeeded ([Writes](#writes)); 300 s from admission |
 
+- <a id="inventory"></a>**`rad.start`'s `inventory`** is the user's "Don't announce what I seed" setting ([Seeding and serving](#seeding-and-serving)), which main reads before each start:
+  - `"announce"`, the default, and what an absent `inventory` means, is Radicle's model: the node's signed inventory lists the repositories it seeds;
+  - `"none"` is the setting on: heartwood's `InventoryMode::None` ([upstream](#upstream-changes), heartwood item 17), with no relay (libradicle item 9c);
+  - any other value, `null` included, is `invalid_argument`, as any param `rad.start` doesn't take is, and the process exits;
+  - the service passes the mode to libradicle at every start, so `config.json`'s `node.inventory` never decides it. A change takes a restart: main stops the service and starts it again with the new value;
+  - the reply's `inventory` echoes the mode the node was started with, `"announce"` or `"none"`.
 - **`rad.write`'s `args`** are today's arguments, by name, and each result is today's:
   - `create_issue`: `{ rid, title, description, labels }`, giving `{ id }`;
   - `comment_issue`: `{ rid, issue_id, body, reply_to }`, with `reply_to` optional or null, giving `{ id }`;
@@ -1080,7 +1086,7 @@ The source research for this design found four ways the node gives away more tha
 | Part | What | Where it stands |
 |---|---|---|
 | 1 | An onion `Forward` without a proxy leaks onion names to DNS | **Covered.** The service sets `onion` in memory, never `Forward` ([Network policy](#network-policy)), and the dial gate refuses an onion name before any socket in `direct` mode (heartwood change 11). It stays open in the shipped add-on until libradicle `main` moves to these changes |
-| 2 | Each connection gets the node's signed inventory, tied to its node ID | **Decided** ([Open questions](#open-questions), 12, 2026-11-25): a setting that announces none, off by default, so announcing stays on, as Radicle works. With it on, the node sends no signed inventory and still serves repositories to peers that ask for them by name ([Seeding and serving](#seeding-and-serving)). The setting is a later implementation step |
+| 2 | Each connection gets the node's signed inventory, tied to its node ID | **Decided** ([Open questions](#open-questions), 12, 2026-11-25): a setting that announces none, off by default, so announcing stays on, as Radicle works. With it on, the node sends no signed inventory and still serves repositories to peers that ask for them by name ([Seeding and serving](#seeding-and-serving)). **Built in the service:** `rad.start`'s [`inventory`](#inventory), on libradicle item 9c and heartwood item 17, with an inventory that is signed and empty, so that peers drop the routes an earlier one gave them. Main's setting is a later implementation step |
 | 3 | A node meant to reach no one still takes Iris and Rosa, and dials gossip peers | **Built upstream:** the `isolated` mode ([Modes](#modes)). Heartwood change 15 (solardev-xyz/heartwood#17) and libradicle's `Options::isolated` (solardev-xyz/libradicle#18) are both merged. The service's use of it is still to come |
 | 4 | SOCKS has no stream isolation, so every peer shares Arti's circuits | **Decided, and partly built:** isolation per remote node ([Modes](#modes)). Heartwood change 16 is built upstream (solardev-xyz/heartwood#19, merged). The Arti isolation check (solardev-xyz/freedom-browser#964, merged into the browser's integration branch) qualified the pinned Arti live. libradicle's routing gate under `socks5` is built (solardev-xyz/libradicle#20, merged), and the service's node runs with it from `rad.start` |
 
@@ -1094,7 +1100,7 @@ The source research for this design found four ways the node gives away more tha
   - So the service forces `block` in memory, as it does the routing fields, through a new libradicle `Options` field ([Upstream changes](#upstream-changes), libradicle item 9b). That field is solardev-xyz/libradicle#28, merged, and `rad.start` passes it, the first step to start the node.
   - With it, no repository is seeded but by an explicit seed, clone or sync, and a repository that is unseeded, or removed from quarantine, stays unseeded until one.
 - **Browsing through `rad:`** reads local storage and announces nothing.
-- **What peers learn:** each connection receives the node's signed inventory of the repositories it seeds, tied to its node ID, which is derived from the vault. **A setting announces none** ([question 12](#open-questions), decided 2026-11-25), off by default, so announcing stays on, as Radicle works. With it on, the node sends no signed inventory, so peers no longer find its repositories through it, and it still serves a repository to a peer that asks for it by name. The setting is main's (the browser's settings); it, and how the service has the node announce none, are a later implementation step.
+- **What peers learn:** each connection receives the node's signed inventory of the repositories it seeds, tied to its node ID, which is derived from the vault. **A setting announces none** ([question 12](#open-questions), decided 2026-11-25), off by default, so announcing stays on, as Radicle works. With it on, the node's signed inventory lists no repository, so peers no longer find its repositories through it, and it still serves a repository to a peer that asks for it by name. The setting is main's (the browser's settings), which sends it as `rad.start`'s [`inventory`](#inventory); the service has the node announce none through libradicle item 9c and heartwood item 17, which also say what else stops naming the repositories it seeds. Main's setting is a later implementation step.
 - **No listening socket:**
   - no inbound port;
   - after the upstream change, no control socket.
@@ -1143,6 +1149,13 @@ The source research for this design found four ways the node gives away more tha
 - With `None`, `config.json`'s policy applies, as today. The add-on and UniFFI pass `None`.
 - The service passes `Some(Block)`.
 
+9c. **The inventory mode in `Options`** (solardev-xyz/libradicle#43, merged into `integration/rust-core`). Built for the inventory setting ([Seeding and serving](#seeding-and-serving)): heartwood reads its mode (item 17) from `config.json`, so nothing else holds the node to it.
+- `Options` takes `inventory: Option<InventoryMode>`.
+- With `Some`, `run` sets it on the node's configuration and on the profile, in memory, as item 9b's policy is. Nothing is written to `config.json`.
+- Under `None`, whether forced or `config.json`'s, `relay` is forced to `never` too, in memory: a second safeguard, since heartwood's mode relays nothing already.
+- With `None` for the option, `config.json`'s mode applies, heartwood's default `Announce` unless it says otherwise. The add-on and UniFFI pass `None`.
+- The service passes `Some` at every start, with `rad.start`'s [`inventory`](#inventory).
+
 **heartwood** (the `freedom/embed` fork):
 
 10. **An optional control socket:**
@@ -1190,6 +1203,16 @@ The source research for this design found four ways the node gives away more tha
     - with a password derived per remote node ID from a per-process secret ([Modes](#modes), stream isolation): HMAC-SHA-256 of the node ID under a 128-bit secret;
     - asked for by the dial gate's `isolates_streams`, `false` by default, which libradicle's routing gate sets under `socks5`;
     - it replaces cyphernet's `proxy::socks5::Socks5` (`socks5-client` 0.4), which offers no authentication.
+17. **The inventory mode** (built: solardev-xyz/heartwood#33, merged into `integration/rust-core`): `InventoryMode`, `announce` (the default, as Radicle works) or `none`, in the node's configuration (`node.inventory`). Under `none` the node:
+    - sends an empty signed inventory, at each connection and at each change, with the timestamp the full one would have, so that peers drop the routes an earlier inventory of this node gave them (the user's decision, 2026-11-28);
+    - sends a subscription filter that matches every repository, where the filter would otherwise name the ones it seeds;
+    - makes no refs announcement after a fetch;
+    - relays and replays no other node's announcement, whatever `relay` says, and of its own stored ones replays only those that name no repository it seeds: its own namespace's refs, and an empty inventory;
+    - announces the refs of no namespace but its own;
+    - still announces the refs of its own writes (an issue, a comment, an import), which name the repository written to, so that what the user writes reaches other nodes;
+    - still serves a repository it seeds to a peer that asks for it by its RID.
+
+    When announcements happen, as opposed to what they name, still shows: the coordinator accepted that.
 
 ## Where the code lives
 
@@ -1350,7 +1373,8 @@ The source research for this design found four ways the node gives away more tha
   - a test peer announcing loopback and private addresses, and the IPv6 forms that embed them (0007's embedded-IPv4 cases), none of which is dialled;
   - I2P addresses, which decode, and are never dialled;
   - a `config.json` with a conflicting proxy, an onion `Forward` and an I2P route, which change nothing;
-  - in `direct` mode, one lookup per connection, connected to the checked address.
+  - in `direct` mode, one lookup per connection, connected to the checked address;
+  - the inventory setting, with a test peer (`tests/network.rs`): under `"none"`, no repository the node seeds reaches the peer, in its inventory, its routes or the refs it fetched; the peer's fetch by RID is served; the refs of the node's own write still arrive. With `inventory` absent or `"announce"`, all three are named, as before. Turned on after a start that announced, the peer drops the node's route. An unknown value is refused (`tests/start.rs`).
 - **Live:** the packaged `nodes.spec.js` Radicle leg, re-pointed at the service.
 
 ### Parity
@@ -1440,7 +1464,7 @@ Measured against the add-on on linux-x64, macOS arm64 and win-x64:
 | `stop-budget` | no Radicle budget | 10 s, then kill | quit can't wait on Radicle |
 | `env` | the add-on inherits main's environment | cleared; `HOME` an empty directory; no git configuration | `RAD_*`, `SSH_AUTH_SOCK` and git configuration no longer apply |
 | `proxy` | none | an optional SOCKS5 policy, names resolved through the proxy and checked, failing closed | new: Route Radicle through Tor |
-| `inventory-setting` | the node's signed inventory goes to every connection | the same by default; a setting, off by default, announces none (question 12) | new: with it on, peers no longer find the node's repositories through it, and it still serves them by name |
+| `inventory-setting` | the node's signed inventory goes to every connection | the same by default; a setting, off by default, announces none (question 12) | new: with it on, peers no longer find the node's repositories through it, and it still serves them by name; the refs of the user's own writes still name the repository written to |
 | `address-policy` | none | untrusted targets refused unless globally reachable unicast, with IPv6 forms that embed IPv4 judged by their IPv4 address (0007) | configured local seeds still work |
 | `address-families` | as `config.json` and the default features allow | IPv4, IPv6, DNS and onion dialled; I2P decoded, never dialled; every routing field set in memory | a conflicting `config.json` can't change routing |
 | `health` | none | `rad.stats` every 5 s | a dead node is noticed and restarted |
@@ -1463,7 +1487,8 @@ What the service doesn't close, by name:
 1. **Tests first,** in freedom-browser: the contract suite, the fixture repository and golden vectors from the v0.8.0 add-on.
 2. **Upstream:**
    - libradicle items 1, 2 and 4–9 (item 3 needs nothing now), and 9a and 9b, which step 4 found it needs;
-   - heartwood items 10–14, on the `freedom/embed` fork.
+   - heartwood items 10–14, on the `freedom/embed` fork;
+   - later, for the inventory setting, libradicle item 9c and heartwood item 17.
 
    The service can start on items 1, 2, 4, 9, 10 and 13.
 3. **The shared service skeleton,** from 0007: the lock, `hold-lock`, the handshake, parent death, the panic hook, hardening and the frame I/O.
@@ -1513,6 +1538,12 @@ What the service doesn't close, by name:
 - freedom-browser #1414 first moved the last three features only the add-on served onto the service: the alias rewrite (under `hold-lock`, with the service stopped, as *Identity changes* says, outside the gate's development exception above), `window.radicle.listSeededRepos()` and the GitHub bridge's lookup by description.
 - freedom-browser #1415 then removes the add-on, its switch, its packaging, its CI legs and the add-on-versus-service cost comparison. A guard test fails if any comes back.
 - [Rollback](#rollback) and the steps follow. The [switch](#the-switch) still runs on homes the add-on left. The contract fixture and the vectors stay as recorded: recording went through the add-on, so a re-recording needs another reference.
+
+**2026-11-29, the inventory setting in the service** (question 12): `rad.start` takes [`inventory`](#inventory), `"announce"` (the default) or `"none"`, and its reply echoes it. The service passes it to libradicle at every start (item 9c), on heartwood's inventory mode (item 17). The user decided how much "announces none" covers:
+- **an empty signed inventory, not none at all** (2026-11-28): heartwood drops a node's routes that its newer inventory leaves out, so peers forget what the node announced before the setting went on. With none sent, those routes would stay for a week (`routing_max_age`);
+- **what else names the repositories it seeds** (2026-11-29): the subscription filter matches every repository, and costs more gossip; no refs announcement follows a fetch; the node relays nothing. The refs announcements of the user's own writes stay, or a new issue would reach no one.
+
+*Seeding and serving*, R-12's part 2, the upstream items, the network tests and step 2 follow. Main's setting, freedom-browser's, is a later step, and needs a radicled release, since 0.2.0 refuses the new param.
 
 ## Open questions
 

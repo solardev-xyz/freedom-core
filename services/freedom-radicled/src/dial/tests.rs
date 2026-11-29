@@ -363,6 +363,7 @@ fn socks5_routing_on_an_isolated_node_reaches_no_proxy() {
             control_socket: true,
             routing: Some(routing),
             seeding_policy: None,
+            inventory: None,
             isolated: true,
             repositories: None,
         },
