@@ -28,7 +28,7 @@
 //!   compared in constant time, wiped when dropped and never logged. A
 //!   presented one is decoded from the request's own bytes straight into a
 //!   buffer wiped when dropped, never parsed into a value ([`presented`]).
-//! - **`safe.message_sign { safe, session, owner? }`** → the state
+//! - **`safe.message_sign { safe, session, owner?, target? }`** → the state
 //!   (`signSafeMessage`): without `owner`, the vault owners that haven't
 //!   signed, until the threshold; with one, that owner, once (one that
 //!   signed already is answered the state, idempotent). The setup is read
@@ -41,15 +41,24 @@
 //!   row), its operation built before any read; its signature, checked by
 //!   fc-ledger, is kept only while the session is still the one the step
 //!   began on, not ended, and below its threshold ([`super::owners`]). A
-//!   phone owner is `unsupported` (0012's phone jobs).
+//!   phone owner (C2, with `target`) is checked as `safe.sign_owner`'s,
+//!   room for its job before any read, and after the reads, while the
+//!   session is still the step's, not ended and below its threshold, its
+//!   job opens over the session's SafeMessage: the answer is `{ phone: {
+//!   job, expires_in_ms, request } }`, the Safe held until the job settles,
+//!   and `phone.result` adds the signature to the session while it is
+//!   still so (`SAFE_DISCARDED`, `SAFE_APPROVAL_NEEDED`), answering `{ state
+//!   }`.
 //! - **`safe.message_state { safe, session }`** → the state, or `null`
 //!   when no session is open, the ID isn't its, or it has ended
 //!   (`getSafeMessageState`).
 //! - **`safe.message_cancel { safe, session }`** → `{}` (`cancelSafeMessage`):
-//!   the session dropped; none open is `{}`. While a step holds the Safe,
-//!   the session is ended at once (nothing more signs or completes it) and
-//!   the answer is `SAFE_BUSY`; the next cancel, or the next start, drops
-//!   it.
+//!   the session dropped; none open is `{}`. A phone owner's job for the
+//!   session is settled first (C2): it holds the Safe no more, and its
+//!   request is discarded, so a later `phone.sent` is refused and its
+//!   `phone.result` is `SAFE_DISCARDED`. While a step holds the Safe, the
+//!   session is ended at once (nothing more signs or completes it) and the
+//!   answer is `SAFE_BUSY`; the next cancel, or the next start, drops it.
 //! - **`safe.message_complete { safe, session }`** → `{ signature }`
 //!   (`completeSafeMessage`): once the threshold is met, the owners'
 //!   signatures sorted by owner and joined (`buildSignatureBytes`), and the
@@ -72,7 +81,7 @@ use fc_approval::safe::Approved;
 use fc_safe::{SafeMessage, Signatures};
 use serde_json::value::RawValue;
 
-use super::owners::{self, Named};
+use super::owners::{self, Named, no_target, target_of};
 use super::*;
 
 /// `SAFE_MESSAGE_EXISTS`'s text (`openWatched`).
@@ -656,7 +665,7 @@ impl Safes {
         records: &Records,
         ctx: &mut Ctx,
     ) -> Result<Vec<Out>, ErrorBody> {
-        let board = board_members(raw, &["safe", "session", "owner"])?;
+        let board = board_members(raw, &["safe", "session", "owner", "target"])?;
         let p = &board.params;
         let index = index_of(p, "safe")?;
         let presented = presented(board.session)?;
@@ -664,11 +673,15 @@ impl Safes {
             None | Some(Value::Null) => None,
             Some(_) => Some(index_of(p, "owner")?),
         };
+        let target = target_of(p)?;
         let safe = resolve(records, index)?;
         let session = self.session(index, presented.as_deref())?;
         let (serial, complete) = (session.serial, session.complete());
         let named = match owner {
-            None => None,
+            None => {
+                no_target(target)?;
+                None
+            }
             Some(owner) => {
                 let Some((_, address)) = safe.owners.iter().find(|(at, _)| *at == owner as f64)
                 else {
@@ -682,12 +695,22 @@ impl Safes {
                     return Err(refused("SAFE_APPROVAL_NEEDED", APPROVAL_NEEDED_TEXT));
                 }
                 let (digest, hash) = (session.digest, session.hash);
-                // A vault owner, a Ledger owner (S6), or `unsupported`.
-                Some(owners::named(ctx, &safe, owner, address, |account| {
-                    owners::message_operation(account, &safe.address, &digest, &hash)
-                })?)
+                // A vault owner, a Ledger owner (S6), a phone owner (C2), or
+                // `unsupported`.
+                Some(owners::named(
+                    ctx,
+                    &safe,
+                    owner,
+                    address,
+                    target,
+                    |account| owners::message_operation(account, &safe.address, &digest, &hash),
+                )?)
             }
         };
+        // A phone owner's job needs a place, before any read.
+        if matches!(named, Some(Named::Phone(_))) {
+            ctx.phone.safe_room(ctx.clocks.vault_ms)?;
+        }
         if self.busy(index) {
             return Err(refused("SAFE_BUSY", STEP_BUSY_TEXT));
         }
@@ -712,24 +735,24 @@ impl Safes {
 
     /// `safe.message_sign`'s reads are in, the setup the record's: a vault
     /// owner's signing, or the sweep's, is due; a Ledger owner's operation
-    /// goes to the lane while the record is still the Safe the reads
-    /// checked and the session the one the step began on, not ended and
-    /// below its threshold.
+    /// goes to the lane, or a phone owner's job opens (C2), while the
+    /// record is still the Safe the reads checked and the session the one
+    /// the step began on, not ended and below its threshold.
     pub(super) fn message_checked(
         &mut self,
         id: u64,
         mut op: Op,
         serial: u64,
         owner: Option<Named>,
-        ctx: &Ctx,
+        ctx: &mut Ctx,
     ) -> Vec<Out> {
-        let Some(Named::Ledger(mut device)) = owner else {
+        if !matches!(owner, Some(Named::Ledger(_) | Named::Phone(_))) {
             op.work = Work::MessageSign { serial, owner };
             op.step = Step::Write;
             self.ops.insert(id, op);
             self.writes.push(id);
             return Vec::new();
-        };
+        }
         let still = ctx
             .approvals
             .account_records()
@@ -765,6 +788,22 @@ impl Safes {
                 &refused("SAFE_APPROVAL_NEEDED", APPROVAL_NEEDED_TEXT),
             )];
         }
+        let (digest, hash) = (session.digest, session.hash);
+        let mut device = match owner {
+            Some(Named::Ledger(device)) => device,
+            Some(Named::Phone(phone)) => {
+                let (domain, types, message) = owners::message_typed(&op.safe.address, &digest);
+                let typed = Typed {
+                    domain: &domain,
+                    types: &types,
+                    message: &message,
+                    hash: &hash,
+                };
+                let step = Waiting::Message { serial };
+                return vec![self.open_job(id, op.safe, step, *phone, &typed, ctx)];
+            }
+            _ => return vec![failed(id, &crate::vault::internal())],
+        };
         let Some(operation) = device.take_operation() else {
             return vec![failed(id, &crate::vault::internal())];
         };
@@ -777,7 +816,8 @@ impl Safes {
 
     /// `safe.message_sign`'s signing, where no vault job is running, with
     /// the vault's `state`: the session still the one the step started on,
-    /// and the record still the Safe the reads checked.
+    /// and the record still the Safe the reads checked. A phone owner's is
+    /// `phone.result`'s answer, `{ state }` (C2).
     pub(super) fn message_signed(
         &mut self,
         id: u64,
@@ -787,7 +827,9 @@ impl Safes {
         state: &VaultState,
         ctx: &mut Ctx,
     ) -> Out {
+        let phone = matches!(owner, Some(Named::Phone(_)));
         match self.sign_session(checked, serial, owner, state, ctx) {
+            Ok(state) if phone => owners::phone_reply(id, state),
             Ok(state) => js_reply(id, &state),
             Err(error) => failed(id, &error),
         }
@@ -851,6 +893,21 @@ impl Safes {
                 .map_err(|_| crate::vault::internal())?;
                 usize::from(session.signatures.add(signature))
             }
+            // The phone's, checked by `phone.result` against the job (C2):
+            // kept only below the threshold, as a Ledger owner's.
+            Some(Named::Phone(phone)) if !session.signed(&phone.address) => {
+                if session.complete() {
+                    return Err(refused("SAFE_APPROVAL_NEEDED", APPROVAL_NEEDED_TEXT));
+                }
+                let signature = fc_safe::OwnerSignature::check(
+                    &hash,
+                    &phone.signature.ok_or_else(crate::vault::internal)?,
+                    &phone.address,
+                    safe.setup.owners(),
+                )
+                .map_err(|_| crate::vault::internal())?;
+                usize::from(session.signatures.add(signature))
+            }
             Some(_) => 0,
             None => sweep(state, &records, &safe, &hash, &mut session.signatures).len(),
         };
@@ -881,22 +938,38 @@ impl Safes {
     }
 
     /// `safe.message_cancel`: the session dropped, `{}`; none open is `{}`
-    /// too. While a step holds the Safe, it is ended, `SAFE_BUSY`.
+    /// too. A phone owner's job for the session is settled first: its hold
+    /// ends, and its request is discarded (C2). While a step holds the
+    /// Safe, it is ended, `SAFE_BUSY`.
     pub(super) fn message_cancel(
         &mut self,
         id: u64,
         raw: Option<&str>,
+        ctx: &mut Ctx,
     ) -> Result<Vec<Out>, ErrorBody> {
         let board = board_members(raw, &["safe", "session"])?;
         let index = index_of(&board.params, "safe")?;
         let presented = presented(board.session)?;
-        let busy = self.busy(index);
-        let Some(session) = self.sessions.open.get_mut(&index) else {
+        let Some(session) = self.sessions.open.get(&index) else {
             return Ok(vec![reply(id, &json!({}))]);
         };
         if !session.is(presented.as_deref()) {
             return Err(plain(OTHER_PAGE_TEXT));
         }
+        let serial = session.serial;
+        if self
+            .waits
+            .get(&index)
+            .is_some_and(|wait| wait.step == (Waiting::Message { serial }))
+            && let Some(wait) = self.waits.remove(&index)
+        {
+            ctx.phone.discard(&wait.job);
+            crate::log::info("a Safe owner's phone job discarded", json!({}));
+        }
+        let busy = self.busy(index);
+        let Some(session) = self.sessions.open.get_mut(&index) else {
+            return Ok(vec![reply(id, &json!({}))]);
+        };
         if busy && !session.ended {
             // Nothing signs or completes it from here.
             session.ended = true;

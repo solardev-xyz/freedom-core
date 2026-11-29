@@ -134,13 +134,16 @@
 //!   `personal_sign` or `eth_signTypedData_v4` for a Safe, as a session of
 //!   owner signatures over its SafeMessage ([`messages`]); a Ledger owner's
 //!   on the device lane (S6).
-//! - **`safe.sign_owner { safe, owner?, safe_tx_hash? }`** → the board's
-//!   state (S6): the pending SafeTx signed by the vault owners that haven't
-//!   signed (the board's sweep after a proposal made while the vault was
-//!   locked), or by the owner named, a vault owner or a Ledger owner on the
-//!   device lane, after the eight reads ([`owners`]); only an entry that
+//! - **`safe.sign_owner { safe, owner?, safe_tx_hash?, target? }`** → the
+//!   board's state (S6): the pending SafeTx signed by the vault owners that
+//!   haven't signed (the board's sweep after a proposal made while the vault
+//!   was locked), or by the owner named, a vault owner or a Ledger owner on
+//!   the device lane, after the eight reads ([`owners`]); only an entry that
 //!   carries the core's proposal mark, which `safe.propose` writes and
-//!   main's `safe_pending.set` can't (`not_proposed` otherwise).
+//!   main's `safe_pending.set` can't (`not_proposed` otherwise). A phone
+//!   owner, with `target` (C2), is answered `{ phone: { job, expires_in_ms,
+//!   request } }` once its job is open, and `phone.result` answers `{ state
+//!   }` ([`Safes::phone_answered`]).
 //! - **The Safe's hold:** from a `safe.propose`'s spend to its answer, and
 //!   from a `safe.execute`'s start to its answer, the Safe is held: another
 //!   `safe.propose` for it is `SAFE_PENDING_EXISTS`, as the reference's
@@ -153,7 +156,11 @@
 //!   message sessions alike (`signature-collection.js`'s `acquire`): every
 //!   other step of the Safe is `SAFE_BUSY` meanwhile, a `safe.propose` too.
 //!   So does a `safe.sign_owner`, from its start to its answer, a Ledger
-//!   owner's wait on the device included (S6).
+//!   owner's wait on the device included (S6). A phone owner's
+//!   `safe.sign_owner` or `safe.message_sign` holds it from its start until
+//!   its job settles (C2): an answer `phone.result` took, or the job's 5
+//!   minutes on the vault's clock, read whenever a step of the Safes asks;
+//!   and `safe.message_cancel` settles a session's job.
 //! - **Refusals** are `invalid_argument` with `data.safe`: `unsupported`,
 //!   `unverified` (a deployment or activation no read answered, or a read
 //!   a step that signs rests on), `changed`, `not_deployed`, `self_call`,
@@ -194,11 +201,12 @@ use super::evidence::{Evidence, Outcome, Progress, Tags, Why};
 use super::tx::{Call, Prepared, PreparedTxs};
 use crate::accounts::Records;
 use crate::approvals::{Approvals, Clocks};
-use crate::phone::ChainRead;
+use crate::phone::{ChainRead, SafeAnswer};
 use crate::safe_pending::{Failure, SafePending};
 use crate::vault::{Out, error_payload};
+use fc_approval::phone::JobId;
 use messages::{Opening, Sessions};
-use owners::Named;
+use owners::{Named, PhoneOwner};
 
 /// The methods, in `core.hello`'s capability order.
 pub const METHODS: [&str; 16] = [
@@ -904,6 +912,38 @@ pub struct Safes {
     offers: BTreeMap<u64, Offer>,
     /// The Safes' message sessions, one per Safe, in memory only (S5).
     sessions: Sessions,
+    /// The phone owners' jobs that hold their Safes (C2), by the Safe's
+    /// wallet index: one each, since the hold refuses every other step.
+    waits: BTreeMap<u64, Wait>,
+}
+
+/// A phone owner's job that holds its Safe until it settles (design 0016,
+/// "Phone owners"): the job, its end on the vault's clock, the record the
+/// reads checked, the owner, and what the job's signature is for.
+struct Wait {
+    job: JobId,
+    expires_at_ms: u64,
+    safe: Safe,
+    account: u32,
+    address: [u8; 20],
+    step: Waiting,
+}
+
+/// What a phone owner's job signs for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    /// The pending SafeTx, by its hash.
+    Tx { hash: [u8; 32] },
+    /// The message session, by its serial.
+    Message { serial: u64 },
+}
+
+/// The typed data a phone owner's job binds, and its hash.
+struct Typed<'a> {
+    domain: &'a Value,
+    types: &'a Value,
+    message: &'a Value,
+    hash: &'a [u8; 32],
 }
 
 /// What the methods read and change beyond their own state.
@@ -918,6 +958,8 @@ pub struct Ctx<'a> {
     /// nothing with it locked reads nothing (S5). The vault owners sign
     /// with the vault's state as it stands at the write.
     pub unlocked: bool,
+    /// The phone jobs: a phone owner's step opens one (C2).
+    pub phone: &'a mut crate::phone::Phone,
 }
 
 /// The answer `getSafeStatus` gives, balances and costs in wei, decimal,
@@ -984,6 +1026,8 @@ impl Safes {
             .retain(|index, offer| holds_safe_at(records, *index, &offer.safe));
         self.sessions
             .retain(|index, safe| holds_safe_at(records, index, safe));
+        self.waits
+            .retain(|index, wait| holds_safe_at(records, *index, &wait.safe.address));
         let (kept, dropped): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.sends)
             .into_iter()
             .partition(|(index, (safe, _))| holds_safe_at(records, *index, safe));
@@ -1050,6 +1094,7 @@ impl Safes {
             .then(|| serde_json::from_str::<Value>(raw.unwrap_or("{}")).ok())
             .flatten()
             .and_then(|params| crate::approvals::presented_token(&params, true));
+        self.settle_expired(ctx.clocks.vault_ms);
         let out = match self.start(id, method, raw, context, ctx) {
             Ok(out) => out,
             Err(error) => vec![failed(id, &error)],
@@ -1080,7 +1125,7 @@ impl Safes {
             }
             "safe.message_sign" => return self.message_sign(id, raw, &records, ctx),
             "safe.message_state" => return self.message_state(id, raw, &records),
-            "safe.message_cancel" => return self.message_cancel(id, raw),
+            "safe.message_cancel" => return self.message_cancel(id, raw, ctx),
             "safe.message_complete" => return self.message_complete(id, raw),
             "safe.sign_owner" => return self.sign_owner(id, raw, &records, ctx),
             "safe.pending" => {
@@ -1655,20 +1700,152 @@ impl Safes {
     }
 
     /// Whether any step holds the Safe at wallet index `index`: a send's
-    /// ([`Safes::holds`]), a message's (S5) or an owner's signature (S6),
-    /// the reference's one step per Safe (`signature-collection.js`'s
-    /// `acquire`).
+    /// ([`Safes::holds`]), a message's (S5), an owner's signature (S6), or
+    /// a phone owner's job until it settles (C2), the reference's one step
+    /// per Safe (`signature-collection.js`'s `acquire`). A job past its 5
+    /// minutes holds nothing: [`Safes::settle_expired`] runs first.
     fn busy(&self, index: u64) -> bool {
-        self.ops.values().any(|op| {
-            matches!(
-                op.kind,
-                Kind::Propose
-                    | Kind::Execute { .. }
-                    | Kind::MessageStart
-                    | Kind::MessageSign
-                    | Kind::SignOwner
-            ) && op.safe.index == index
-        })
+        self.waits.contains_key(&index)
+            || self.ops.values().any(|op| {
+                matches!(
+                    op.kind,
+                    Kind::Propose
+                        | Kind::Execute { .. }
+                        | Kind::MessageStart
+                        | Kind::MessageSign
+                        | Kind::SignOwner
+                ) && op.safe.index == index
+            })
+    }
+
+    /// The phone owners' jobs whose 5 minutes are over at `vault_ms`, on
+    /// the vault's clock as the phone jobs read it, hold their Safes no
+    /// more: expired at exactly their end, as the job is.
+    fn settle_expired(&mut self, vault_ms: u64) {
+        self.waits.retain(|_, wait| wait.expires_at_ms > vault_ms);
+    }
+
+    /// A phone owner's job (design 0016, "Phone owners"; C2) for request
+    /// `id`, its reads in and its checks passed: opened over `typed`, fc-safe's
+    /// typed data, whose hash must be the SafeTx's or SafeMessage's, for
+    /// `phone`'s account and window. The answer is `{ phone: { job,
+    /// expires_in_ms, request } }`, `request` as `phone.job`'s for typed
+    /// data; and the Safe `safe` stays held until the job settles. A view
+    /// past its bound, no place left, or a reply too large to frame opens
+    /// nothing.
+    fn open_job(
+        &mut self,
+        id: u64,
+        safe: Safe,
+        step: Waiting,
+        phone: PhoneOwner,
+        typed: &Typed,
+        ctx: &mut Ctx,
+    ) -> Out {
+        let request = fc_evm::ViewRequest {
+            primary_type: None,
+            chain_id: None,
+            max_len: crate::signing::max_view_len(),
+        };
+        let view = match fc_evm::typed_data_view(typed.domain, typed.types, typed.message, &request)
+        {
+            Ok(view) if view.hash == *typed.hash => view,
+            Ok(_) => return failed(id, &crate::vault::internal()),
+            Err(fc_evm::Error::Signing) => return failed(id, &crate::vault::internal()),
+            Err(error) => return failed(id, &plain(error.to_string())),
+        };
+        let opened = crate::phone::typed_payload(&view.view).and_then(|payload| {
+            ctx.phone.open_safe(
+                phone.account,
+                phone.address,
+                phone.target,
+                *typed.hash,
+                payload,
+                ctx.clocks.vault_ms,
+            )
+        });
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(error) => return failed(id, &error),
+        };
+        let answer = json!({ "phone": {
+            "job": opened.job.text(),
+            "expires_in_ms": opened.expires_in_ms,
+            "request": opened.request,
+        } });
+        let mut payload = Zeroizing::new(Vec::with_capacity(256));
+        let written = fc_protocol::message::write_result(&mut *payload, id, &answer);
+        if written.is_err() || payload.len() > fc_protocol::frame::MAX_PAYLOAD {
+            ctx.phone.cancel_safe(&opened.job);
+            return failed(id, &plain("the request is too large to relay"));
+        }
+        crate::log::info("a Safe owner's phone job opened", json!({}));
+        self.waits.insert(
+            safe.index,
+            Wait {
+                job: opened.job,
+                expires_at_ms: ctx.clocks.vault_ms.saturating_add(opened.expires_in_ms),
+                account: phone.account,
+                address: phone.address,
+                safe,
+                step,
+            },
+        );
+        Out::Send(payload)
+    }
+
+    /// A phone owner's job was taken by `phone.result` (design 0016, "Phone
+    /// owners"; C2): its Safe is held by it no more. Without a signature
+    /// (an error, a refused one) the reply was the phone module's. With
+    /// one, checked against the job, it is appended to the entry or the
+    /// session the step read, as a Ledger owner's is, where no vault job is
+    /// running ([`Safes::write`]), with 120 s from `now`, the Safe held
+    /// meanwhile; `phone.result` then answers `{ state }`. A job whose hold
+    /// is gone (its session cancelled, its Safe removed) is `SAFE_DISCARDED`,
+    /// nothing kept.
+    pub fn phone_answered(&mut self, answer: SafeAnswer, now: Instant) -> Vec<Out> {
+        let held = self
+            .waits
+            .iter()
+            .find(|(_, wait)| wait.job == answer.job)
+            .map(|(index, _)| *index);
+        let wait = held.and_then(|index| self.waits.remove(&index));
+        let Some(signature) = answer.signature else {
+            return Vec::new();
+        };
+        let Some(wait) = wait else {
+            return vec![failed(
+                answer.request,
+                &refused("SAFE_DISCARDED", owners::DISCARDED_WHILE_TEXT),
+            )];
+        };
+        // A request ID in flight names one request: never another's step.
+        if self.ops.contains_key(&answer.request) {
+            return vec![failed(answer.request, &crate::vault::internal())];
+        }
+        // The relay is over: the job's window has no part in the write.
+        let owner = Some(Named::Phone(Box::new(PhoneOwner {
+            account: wait.account,
+            address: wait.address,
+            target: 0,
+            signature: Some(signature),
+        })));
+        let (kind, work) = match wait.step {
+            Waiting::Tx { hash } => (Kind::SignOwner, Work::SignOwner { hash, owner }),
+            Waiting::Message { serial } => (Kind::MessageSign, Work::MessageSign { serial, owner }),
+        };
+        self.ops.insert(
+            answer.request,
+            Op {
+                kind,
+                safe: wait.safe,
+                deadline: now + Duration::from_millis(DEADLINE_MS),
+                step: Step::Write,
+                work,
+            },
+        );
+        self.writes.push(answer.request);
+        Vec::new()
     }
 
     /// A step that signs: the setup and the nonce, every read verified

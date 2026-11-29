@@ -27,6 +27,19 @@
 //!   different, refused with the transaction's fields; otherwise
 //!   `unverified` once its record is saved, or `unknown` with `durable:
 //!   false` if any stage of the save failed.
+//! - **A Safe owner's job** (design 0016, "Phone owners"; C2): opened by
+//!   `safe.sign_owner` or `safe.message_sign` for a Safe's phone owner,
+//!   after the Safe's reads ([`Phone::open_safe`]), rather than by
+//!   `phone.job`: its authority is the pending SafeTx's proposal mark or
+//!   the message session, recorded as the kind [`SAFE_OWNER`] with no site
+//!   and no token, and it binds the SafeTx's or SafeMessage's hash and
+//!   fc-safe's typed data. Its `phone.result` checks a signature as every
+//!   phone signature is checked, then hands it, `v` read as 27 or 28, to
+//!   the Safe methods ([`Phone::take_safe_answers`]), which append it to
+//!   the entry or the session the step read and answer `{ state }`. An
+//!   error, a refused signature or the job taken in any other way ends the
+//!   Safe's hold all the same. A message session cancelled meanwhile
+//!   discards the job ([`Phone::discard`]): `phone.sent` is refused.
 //! - **The records** live in `phone-payments.json`, beside the four
 //!   permission files, written by 0001's single-file write. A start reads
 //!   them (an unreadable file is renamed aside and `phone.lost` sent), ends
@@ -70,6 +83,31 @@ pub const FILE_NAME: &str = "phone-payments.json";
 
 /// The test hooks' name for the file's writes.
 const STORE: &str = "phone";
+
+/// The kind a Safe owner's job records (design 0016, "Phone owners"): its
+/// authority is the Safe's step, the proposal mark or the message session,
+/// with no token.
+pub const SAFE_OWNER: &str = "safe-owner";
+
+/// A Safe owner's job answered (design 0016, "Phone owners"), for the Safe
+/// methods: the job, and the `phone.result` request that took it, with the
+/// phone's signature checked against the job (65 bytes, `v` 27 or 28, a low
+/// `s`, recovering to the owner over the bound hash), or none when the job
+/// ended without one (an error, a refused signature), whose reply this
+/// module sent. Either way the Safe's hold on the job ends.
+pub struct SafeAnswer {
+    pub job: JobId,
+    pub request: u64,
+    pub signature: Option<[u8; 65]>,
+}
+
+/// A Safe owner's job opened: its reply's members.
+pub struct SafeJob {
+    pub job: JobId,
+    pub expires_in_ms: u64,
+    /// The JSON-RPC request to relay, `{ method, params }`.
+    pub request: Value,
+}
 
 /// A payment's read, answer or recheck, has this long (*inferred*).
 const READ_DEADLINE_MS: u64 = 20_000;
@@ -133,6 +171,9 @@ pub struct Phone {
     next_tag: u64,
     events: Vec<Zeroizing<Vec<u8>>>,
     first_recheck_ms: u64,
+    /// The Safe owners' jobs answered since the last
+    /// [`Phone::take_safe_answers`].
+    safe_answers: Vec<SafeAnswer>,
 }
 
 impl Default for Phone {
@@ -170,6 +211,11 @@ fn refusal(refusal: Refusal) -> ErrorBody {
         Refusal::WrongSender => not_authorized(
             refusal.reason(),
             "this phone job was sent to another window",
+            None,
+        ),
+        Refusal::Discarded => not_authorized(
+            refusal.reason(),
+            "this phone job's request was discarded",
             None,
         ),
     }
@@ -250,7 +296,7 @@ fn reply<R: serde::Serialize>(id: u64, result: &R) -> Result<Zeroizing<Vec<u8>>,
 /// The typed data a phone signs: the core's view's `types`, `domain`,
 /// `primary_type` and `message`, as ethers' `getPayload` gives them, under
 /// `eth_signTypedData_v4`'s names, byte for byte as the view wrote them.
-fn typed_payload(view: &str) -> Result<String, ErrorBody> {
+pub(crate) fn typed_payload(view: &str) -> Result<String, ErrorBody> {
     #[derive(Deserialize)]
     struct View<'a> {
         #[serde(borrow)]
@@ -298,6 +344,7 @@ impl Phone {
             next_tag: 1,
             events: Vec::new(),
             first_recheck_ms: crate::testhooks::phone_recheck_ms(phone::FIRST_RECHECK_MS),
+            safe_answers: Vec::new(),
         }
     }
 
@@ -308,6 +355,80 @@ impl Phone {
     /// The events to send, after the reply that made them.
     pub fn take_events(&mut self) -> Vec<Zeroizing<Vec<u8>>> {
         std::mem::take(&mut self.events)
+    }
+
+    /// Whether a Safe owner's job would open at `vault_ms`: one of the
+    /// signature jobs' places is free (`busy` otherwise). The Safe's step
+    /// asks before any read, and the job asks again as it opens.
+    pub fn safe_room(&mut self, vault_ms: u64) -> Result<(), ErrorBody> {
+        self.jobs
+            .check_room(false, None, vault_ms)
+            .map_err(open_refusal)
+    }
+
+    /// Opens a Safe owner's job (design 0016, "Phone owners") at `vault_ms`
+    /// for the phone account `account` at `address`, relayed to `target`:
+    /// it binds `hash`, the SafeTx's or SafeMessage's, and `payload`, the
+    /// typed data the phone signs as [`typed_payload`] writes fc-safe's
+    /// view. Its authority is the Safe's step ([`SAFE_OWNER`], no site, no
+    /// token); it takes one of the signature jobs' places.
+    pub fn open_safe(
+        &mut self,
+        account: u32,
+        address: [u8; 20],
+        target: u64,
+        hash: [u8; 32],
+        payload: String,
+        vault_ms: u64,
+    ) -> Result<SafeJob, ErrorBody> {
+        let opened = self
+            .jobs
+            .open(
+                phone::NewJob {
+                    account,
+                    address,
+                    target,
+                    binds: Binds::TypedData { hash, payload },
+                    authorized: Authorized {
+                        kind: SAFE_OWNER,
+                        site: None,
+                    },
+                    extra: After::Nothing,
+                },
+                vault_ms,
+                &mut OsRng,
+            )
+            .map_err(open_refusal)?;
+        Ok(SafeJob {
+            job: opened.job,
+            expires_in_ms: opened.expires_in_ms,
+            request: json!({ "method": opened.method, "params": opened.params }),
+        })
+    }
+
+    /// A Safe owner's job given up before its request went (a message
+    /// session cancelled meanwhile): `phone.sent` is refused from now on,
+    /// and its answer, still taken once, is the Safe methods' to refuse.
+    pub fn discard(&mut self, job: &JobId) {
+        self.jobs.discard(job);
+    }
+
+    /// The open signature jobs, for the tests.
+    #[cfg(test)]
+    pub(crate) fn signature_jobs(&self) -> usize {
+        self.jobs.signature_jobs()
+    }
+
+    /// Takes back a Safe owner's job just opened whose reply can't go: as
+    /// if it never was.
+    pub fn cancel_safe(&mut self, job: &JobId) {
+        self.jobs.cancel(job);
+    }
+
+    /// The Safe owners' jobs answered since the last call, for the Safe
+    /// methods ([`SafeAnswer`]).
+    pub fn take_safe_answers(&mut self) -> Vec<SafeAnswer> {
+        std::mem::take(&mut self.safe_answers)
     }
 
     fn checked(&mut self, job: &JobId, outcome: &str, extra: Option<Value>) {
@@ -663,6 +784,9 @@ impl Phone {
             .jobs
             .answer(&job, sender, clocks.vault_ms, hash.is_some())
             .map_err(refusal)?;
+        if taken.authorized.kind == SAFE_OWNER {
+            return self.safe_result(id, taken, answer);
+        }
         let digest = match &taken.binds {
             Binds::Message(bytes) => Some(fc_evm::eip191_digest(bytes)),
             Binds::TypedData { hash, .. } => Some(*hash),
@@ -712,6 +836,58 @@ impl Phone {
         );
         out.push(read(tag, chain_id, &hash));
         Ok(None)
+    }
+
+    /// A Safe owner's job taken by `phone.result` `id` (design 0016, "Phone
+    /// owners"): an error is `{ outcome: "failed", code, message? }`, as
+    /// for any signature job, and a signature that isn't the owner's over
+    /// the bound hash is refused (`wrong_account`, `bad_response`), each
+    /// answered here, nothing kept. A signature the check takes goes to the
+    /// Safe methods with its `v` read as 27 or 28, and they answer. Every
+    /// way, the Safe methods hear the job ended.
+    fn safe_result(
+        &mut self,
+        id: u64,
+        taken: Taken<After>,
+        answer: Result<&Value, ErrorAnswer>,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, ErrorBody> {
+        let Binds::TypedData { hash, .. } = &taken.binds else {
+            return Err(crate::vault::internal());
+        };
+        let checked = match answer {
+            Err(error) => Err(failed(id, &phone::map_error(false, &error))),
+            Ok(result) => phone::check_signature(result, hash, &taken.address)
+                .map_err(|refused| {
+                    Err(not_authorized(
+                        refused.reason(),
+                        "the phone's signature is refused",
+                        None,
+                    ))
+                })
+                .and_then(|text| {
+                    let bytes = fc_evm::parse_bytes(text, "signature")
+                        .map_err(|_| Err(crate::vault::internal()))?;
+                    let mut signature: [u8; 65] = bytes
+                        .try_into()
+                        .map_err(|_| Err(crate::vault::internal()))?;
+                    // 0 or 1 written as 27 or 28: what Safe 1.4.1 reads as
+                    // an owner's signature (deviation `owner-signatures`).
+                    if signature[64] < 27 {
+                        signature[64] += 27;
+                    }
+                    Ok(signature)
+                }),
+        };
+        let (signature, reply) = match checked {
+            Ok(signature) => (Some(signature), Ok(None)),
+            Err(reply) => (None, reply.map(Some)),
+        };
+        self.safe_answers.push(SafeAnswer {
+            job: taken.id,
+            request: id,
+            signature,
+        });
+        reply
     }
 
     fn tag(&mut self) -> u64 {

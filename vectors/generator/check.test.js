@@ -19,6 +19,8 @@ const STORES_REFERENCE = process.env.FREEDOM_BROWSER_STORES_CHECKOUT || '/root/h
 const COLIBRI_REFERENCE = process.env.FREEDOM_BROWSER_COLIBRI_CHECKOUT || '/root/herdr/freedom-browser-wt/colibri-reference';
 // The window.swarm vectors' reference (generate.js, SWARM_REFERENCE_COMMIT).
 const SWARM_REFERENCE = process.env.FREEDOM_BROWSER_SWARM_CHECKOUT || '/root/herdr/freedom-browser-wt/swarm-reference';
+// The Safe phone owners' reference (generate.js, SAFE_PHONE_REFERENCE_COMMIT).
+const SAFE_PHONE_REFERENCE = process.env.FREEDOM_BROWSER_SAFE_PHONE_CHECKOUT || '/root/herdr/freedom-browser-wt/safe-phone-reference';
 // A whole check, colibri.json's 160-odd runs of the WASM verifier included.
 const CHECK_TIMEOUT = 180000;
 const FILES = ['keys.json', 'mnemonic-validation.json', 'identity-formats.json', 'signing.json', 'naming.json', 'naming-replay.json',
@@ -58,10 +60,10 @@ FILES.push('ledger.json', 'ledger-grammar.json', 'generator/ledger.js', 'generat
 
 function checkArgs(generator, overrides = {}) {
   const refs = { freedom: REFERENCE, radicle: RADICLE_REFERENCE, approvals: APPROVALS_REFERENCE, stores: STORES_REFERENCE,
-    colibri: COLIBRI_REFERENCE, swarm: SWARM_REFERENCE, ...overrides };
+    colibri: COLIBRI_REFERENCE, swarm: SWARM_REFERENCE, safePhone: SAFE_PHONE_REFERENCE, ...overrides };
   return [generator, 'check', '--freedom-browser', refs.freedom, '--radicle-browser', refs.radicle,
     '--approvals-browser', refs.approvals, '--stores-browser', refs.stores, '--colibri-browser', refs.colibri,
-    '--swarm-browser', refs.swarm];
+    '--swarm-browser', refs.swarm, '--safe-phone-browser', refs.safePhone];
 }
 
 /** A check over a copy of every file, `damage` applied to the copy's directory first. */
@@ -1193,6 +1195,20 @@ test('check refuses a recorded request outside its grammar row', () => {
     fs.writeFileSync(file, narrowed);
   });
   assert.match(stderr, /GrammarError: read-chunk-found step 0 \(readChunk\): GET \/chunks\/[0-9a-f]{64}: another address than the row binds/);
+});
+
+test('check takes the Safe phone owners from their own reference, at its pinned commit', () => {
+  // The shared reference is at another commit: refused before anything is built.
+  const result = spawnSync(process.execPath, checkArgs(path.join(SOURCE, 'generator/generate.js'), { safePhone: REFERENCE }),
+    { encoding: 'utf8', timeout: CHECK_TIMEOUT });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /Use the pinned safe phone reference commit/);
+  // And safe.json records it beside the Safe reference's, with the packages.
+  const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: SAFE_PHONE_REFERENCE, encoding: 'utf8' }).stdout.trim();
+  const safe = JSON.parse(fs.readFileSync(path.join(SOURCE, 'safe.json'), 'utf8'));
+  assert.equal(safe.phoneOwners.meta.freedomBrowserCommit, commit);
+  assert.notEqual(safe.meta.freedomBrowserCommit, commit);
+  assert.deepEqual(safe.phoneOwners.meta.packages, safe.meta.packages);
 });
 
 test('check takes the window.swarm vectors from their own reference, at its pinned commit', () => {

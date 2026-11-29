@@ -16,6 +16,11 @@
 //! - **Once:** an answer settles its job, whatever it says. A second, or one
 //!   after the job's life, is refused; the last [`MAX_SETTLED`] settled ids
 //!   are remembered to say which.
+//! - **Discarded** ([`PhoneJobs::discard`]): a job whose request was given
+//!   up before it went (a Safe owner's job whose message session was
+//!   cancelled, design 0016, "Phone owners"): `phone.sent` is refused, so
+//!   nothing reaches the phone after it, and an answer is still taken once,
+//!   for its caller to refuse.
 //! - **Slots:** a payment's job takes one of [`MAX_SLOTS`] slots before its
 //!   reply leaves the core; open payment jobs, payments waiting for their
 //!   answer's read and records share them. A slot comes back when its job
@@ -200,6 +205,9 @@ pub enum Refusal {
     Expired { outcome_unknown: bool },
     /// Another webContents than the job's `target`: the job stays open.
     WrongSender,
+    /// `phone.sent` for a job whose request was discarded
+    /// ([`PhoneJobs::discard`]): it is not to go.
+    Discarded,
 }
 
 impl Refusal {
@@ -210,6 +218,7 @@ impl Refusal {
             Refusal::Settled => "settled",
             Refusal::Expired { .. } => "expired",
             Refusal::WrongSender => "wrong_sender",
+            Refusal::Discarded => "discarded",
         }
     }
 }
@@ -231,6 +240,8 @@ struct Job<T> {
     authorized: Authorized,
     expires_at_ms: u64,
     sent: bool,
+    /// Its request is not to go ([`PhoneJobs::discard`]).
+    discarded: bool,
     extra: T,
 }
 
@@ -653,6 +664,16 @@ impl<T> PhoneJobs<T> {
             + self.records.len()
     }
 
+    /// The open signature jobs (a message's, typed data's), each in one of
+    /// [`MAX_SIGNATURE_JOBS`] places, those past their life included until
+    /// the next call that expires them.
+    pub fn signature_jobs(&self) -> usize {
+        self.open
+            .iter()
+            .filter(|job| !matches!(job.binds, Binds::Payment(_)))
+            .count()
+    }
+
     /// Opens a job at `now_ms` on the vault's clock, taking a payment's
     /// slot before anything is relayed.
     pub fn open<R: TryCryptoRng + ?Sized>(
@@ -682,6 +703,7 @@ impl<T> PhoneJobs<T> {
             authorized: job.authorized,
             expires_at_ms: now_ms.saturating_add(JOB_TTL_MS),
             sent: false,
+            discarded: false,
             extra: job.extra,
         });
         Ok(Opened {
@@ -711,12 +733,7 @@ impl<T> PhoneJobs<T> {
                 return Err(OpenRefusal::Busy);
             }
         } else {
-            let signatures = self
-                .open
-                .iter()
-                .filter(|job| !matches!(job.binds, Binds::Payment(_)))
-                .count();
-            if signatures >= MAX_SIGNATURE_JOBS {
+            if self.signature_jobs() >= MAX_SIGNATURE_JOBS {
                 return Err(OpenRefusal::Busy);
             }
         }
@@ -789,11 +806,25 @@ impl<T> PhoneJobs<T> {
         }
     }
 
-    /// `phone.sent`: marks the job possibly sent, in one turn.
+    /// `phone.sent`: marks the job possibly sent, in one turn. A discarded
+    /// one is refused, and stays as it was.
     pub fn sent(&mut self, id: &JobId, sender: u64, now_ms: u64) -> Result<(), Refusal> {
         let index = self.find(id, sender, now_ms)?;
+        if self.open[index].discarded {
+            return Err(Refusal::Discarded);
+        }
         self.open[index].sent = true;
         Ok(())
+    }
+
+    /// The open job `id`'s request is given up before it goes: a later
+    /// `phone.sent` is refused ([`Refusal::Discarded`]), and an answer is
+    /// still taken once ([`PhoneJobs::answer`]), within the job's life, for
+    /// its caller to refuse. A job not open is left as it is.
+    pub fn discard(&mut self, id: &JobId) {
+        if let Some(job) = self.open.iter_mut().find(|job| job.id == *id) {
+            job.discarded = true;
+        }
     }
 
     /// `phone.result`: takes the job off the open ones, settled whatever
@@ -1635,6 +1666,51 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// A discarded job's request is not to go: `phone.sent` is refused,
+    /// from its target too, and it stays as it was; its answer is still
+    /// taken once, within its life, and another sender is still refused.
+    /// A job not open is left as it is.
+    #[test]
+    fn a_discarded_job_is_never_sent_but_answered_once() {
+        let mut jobs = PhoneJobs::new();
+        let mut rng = rng();
+        let binds = Binds::TypedData {
+            hash: [0x33; 32],
+            payload: "{}".to_owned(),
+        };
+        let id = jobs
+            .open(new_job(binds.clone(), None, 9), 1_000, &mut rng)
+            .unwrap()
+            .job;
+        jobs.discard(&id);
+        assert_eq!(jobs.sent(&id, 9, 1_000), Err(Refusal::Discarded));
+        assert_eq!(jobs.sent(&id, 8, 1_000), Err(Refusal::WrongSender));
+        assert_eq!(Refusal::Discarded.reason(), "discarded");
+        assert_eq!(
+            jobs.answer(&id, 8, 1_000, false).err(),
+            Some(Refusal::WrongSender)
+        );
+        let taken = jobs.answer(&id, 9, 1_000 + JOB_TTL_MS - 1, false).unwrap();
+        assert!(!taken.sent);
+        assert_eq!(
+            jobs.answer(&id, 9, 1_001, false).err(),
+            Some(Refusal::Settled)
+        );
+        // Discarding one settled, or one never opened, changes nothing.
+        jobs.discard(&id);
+        jobs.discard(&JobId([0xee; 16]));
+        assert_eq!(jobs.sent(&id, 9, 1_001), Err(Refusal::Settled));
+        // Expired at exactly its end, discarded or not.
+        let late = jobs.open(new_job(binds, None, 9), 0, &mut rng).unwrap().job;
+        jobs.discard(&late);
+        assert_eq!(
+            jobs.answer(&late, 9, JOB_TTL_MS, false).err(),
+            Some(Refusal::Expired {
+                outcome_unknown: false
+            })
+        );
     }
 
     /// A job lives five minutes of the vault's clock, answers only its

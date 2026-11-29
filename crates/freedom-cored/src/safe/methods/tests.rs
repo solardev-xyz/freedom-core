@@ -277,6 +277,10 @@ struct Harness {
     device: Option<Box<DeviceFn>>,
     /// Ledger owners' operations handed to the lane and held there.
     on_lane: Vec<(u64, fc_ledger::Operation)>,
+    /// The phone jobs a phone owner's step opens (C2).
+    phone: crate::phone::Phone,
+    /// The clocks: the vault's moves in a phone owner's tests.
+    clocks: Clocks,
 }
 
 /// A scripted device and main: an operation driven to its end.
@@ -287,9 +291,10 @@ macro_rules! ctx {
         &mut Ctx {
             approvals: &mut $h.approvals,
             pending: &$h.pending,
-            clocks: CLOCKS,
+            clocks: $h.clocks,
             now: $h.now,
             unlocked: $h.state.is_unlocked(),
+            phone: &mut $h.phone,
         }
     };
 }
@@ -318,6 +323,8 @@ impl Harness {
             },
             device: None,
             on_lane: Vec::new(),
+            phone: crate::phone::Phone::new(),
+            clocks: CLOCKS,
         };
         harness.records();
         harness
@@ -1429,3 +1436,7 @@ mod messages;
 // --- SAFE-2's S6: owners who sign after a proposal --------------------------
 
 mod owners;
+
+// --- SAFE-3's C2: a phone owner, through its job ----------------------------
+
+mod phones;
