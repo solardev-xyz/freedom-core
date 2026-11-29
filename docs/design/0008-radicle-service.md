@@ -1512,6 +1512,7 @@ What the service doesn't close, by name:
 **2026-11-29, the add-on removed before a stable release:** the user decided on 2026-11-28 that the new build ships only when everything in it works, so it carries no backend switch, dev-only gate or rollback path: the service is the only path, and problems found in testing are fixed forward. As [0007](0007-ipfs-service.md#amendments) did for IPFS, step 10 therefore didn't wait for a stable release.
 - freedom-browser #1414 first moved the last three features only the add-on served onto the service: the alias rewrite (under `hold-lock`, with the service stopped, as *Identity changes* says, outside the gate's development exception above), `window.radicle.listSeededRepos()` and the GitHub bridge's lookup by description.
 - freedom-browser #1415 then removes the add-on, its switch, its packaging, its CI legs and the add-on-versus-service cost comparison. A guard test fails if any comes back.
+- freedom-core #558 then removes `nodes.write_identity`'s key-writing Radicle form, which nothing sends after #1415: a call without `custody` is refused, and recovery still finishes that form's journal an older core left.
 - [Rollback](#rollback) and the steps follow. The [switch](#the-switch) still runs on homes the add-on left. The contract fixture and the vectors stay as recorded: recording went through the add-on, so a re-recording needs another reference.
 
 ## Open questions
