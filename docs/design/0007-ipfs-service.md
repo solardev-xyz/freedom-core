@@ -183,7 +183,7 @@ Electron main (profile P)
   - so does a data or lock directory on a network filesystem, under 0001's qualification rules. SQLite's WAL mode isn't safe there in any case.
 - **`hold-lock`:** `freedom-ipfsd hold-lock --data-dir … --lock-dir …` holds the gate until its stdin closes, as the core's does. Profile delete holds it while it removes the directory. freedom-browser has no profile reset and no IPFS reset; one added later holds it too.
 - **What the lock guarantees, and what it doesn't:**
-  - **It excludes only writers that take it:** the service, `hold-lock`, and the dev add-on fallback, which holds `hold-lock` for its whole lifetime ([Rollback](#rollback)).
+  - **It excludes only writers that take it:** the service and `hold-lock`. The dev add-on fallback took it too, for its whole lifetime, until it was removed ([Rollback](#rollback)).
   - **An older build** runs the add-on with no gate. Old and new builds sharing one data directory, for example through `FREEDOM_IPFS_DATA` or two profiles pointed at one directory, are unsupported.
   - **The profile lock** only excludes two owners of the same profile, as today.
   - **Until the default switches, only development builds take it.** Only they can run the service, so only there can the service and the add-on share a directory. A packaged build keeps today's behaviour, with today's limits. The profile lock's lease is its only exclusion, and a profile delete trusts a lease that looks stale (no heartbeat for 30 s): a stalled but live profile's data, its cache included, can be removed under it, as it can today. Gating packaged builds now would refuse such a delete while the profile's IPFS node runs, but would bring [`network-fs` and `data-dir-lock`](#deviations) to add-on users before the service ships; the lease's limit is the profile lock's to fix. The switch makes the gate unconditional, for the service, profile delete and the add-on fallback alike.
@@ -1442,12 +1442,9 @@ Every body already passes through main today, so the pipe adds one copy into the
 
 ### Rollback
 
-- The add-on path stays in the tree, selectable in dev builds with `FREEDOM_IPFS_BACKEND=addon`, until the service has shipped in one stable release.
-  - While selected, it runs under `freedom-ipfsd hold-lock` on the data directory for its whole lifetime, so it is a writer that takes the gate.
-- Then:
-  - the add-on and the event worker go;
-  - so do `fetch-freedom-ipfs-native.js`, the `freedom-ipfs-node` resources and its `check-binaries.js` rule.
-- The cache file is the same, so going back needs no migration.
+- **There is none in the build.** The add-on was removed before a stable release (freedom-browser #1412, [Amendments](#amendments)): `freedom-ipfsd` is the only IPFS path in every build, with no `FREEDOM_IPFS_BACKEND` and no dev fallback.
+  - Gone with it: the add-on and the event worker, `fetch-freedom-ipfs-native.js`, the `freedom-ipfs-node` resources and its `check-binaries.js` rule.
+- The cache file is the add-on's, so an older build that still runs the add-on reads it with no migration (with no gate, as *What the lock guarantees* says).
 
 ## Bounds
 
@@ -1530,7 +1527,7 @@ Every body already passes through main today, so the pipe adds one copy into the
    - instance IDs and retirement in `ipfs-manager.js`;
    - the lease and `BackendBusy` in `dweb-handler.js` and the executor;
    - the fetch script and packaging (`mac.binaries` signing);
-   - `ipfs-manager.js` on the service, behind `FREEDOM_IPFS_BACKEND` in dev;
+   - `ipfs-manager.js` on the service, behind `FREEDOM_IPFS_BACKEND` in dev (since removed, step 9);
    - the contract suite against the real binary;
    - the re-pointed smoke and the [cost](#cost) measurement.
 
@@ -1539,7 +1536,7 @@ Every body already passes through main today, so the pipe adds one copy into the
 8. **Network policy:** the setting, Arti's endpoint and its `RESOLVE` qualification, `--network` and policy changes as new generations, and the gate, redirect, SOCKS and canary tests. This needs upstream item 3.
    - `socks5` first, with the classification and the capability in `direct` too: none of them needs NAT64 discovery.
    - Then NAT64 discovery in the service, which brings the address table to `direct` ([Modes](#modes)).
-9. **Removal,** one stable release later: the add-on, the event worker and their scripts.
+9. **Removal:** the add-on, the event worker and their scripts. Done ahead of a stable release, in freedom-browser #1412 ([Amendments](#amendments)).
 
 ## Amendments
 
@@ -1547,6 +1544,8 @@ Every body already passes through main today, so the pipe adds one copy into the
 - **0010,** amended in this PR: [The memory cap](0010-service-confinement.md#the-memory-cap) specifies the cap for every service process, with its read-back, its report, its fail-stop and its tests, and *Windows*' job object takes the limit.
 
 **2026-11-26, the fail-stop as built:** `main` installs freedom-ipfs-store's out-of-memory hook first (freedom-ipfs #91), a refused hook exits 77, and an out-of-memory error that reaches the service at the store's open or in `ipfs.stats` exits 71 through `fc-service`'s allocation-free `fail_stop` ([Errors](#errors), [Stats](#stats)); the Rust tests are listed in [Tests first](#tests-first). The hook is `unsafe`, so `freedom-ipfsd`'s `unsafe_code` lint is `deny`, with one `#[allow]` on that call, and AGENTS.md rule 6 names it beside `freedom-radicled`'s.
+
+**2026-11-29, the add-on removed before a stable release:** the user decided on 2026-11-28 that the new build ships only when everything in it works, so it carries no backend switch, dev-only gate or rollback path: the service is the only path, and problems found in testing are fixed forward. Step 9 therefore didn't wait for a stable release: freedom-browser #1412 removes the add-on, its switch (`FREEDOM_IPFS_BACKEND`), its packaging, its CI legs and the add-on-versus-service [cost](#cost) comparison, and a guard test fails if any comes back. [Rollback](#rollback) and the steps follow. The [cost](#cost) gate's measurements stand as recorded; there is no add-on left to measure against.
 
 ## Open questions
 
