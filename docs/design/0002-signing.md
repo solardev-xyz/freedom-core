@@ -472,17 +472,18 @@ The write-up set these out before the decision. They stay as its rationale.
 
 **What the core does:**
 - `swarm.sign_soc` has no row in `fc-protocol`'s method table. `protocol/schema.json` and `core.hello`'s capabilities no longer list it, and every caller, `page` and `shell` as well as `chrome`, gets `unknown_method` before its params are read. A token presented with it is never read, so it isn't burnt, where the method burnt any token presented to it.
-- Gone with it: its handler and its key check in `signing.rs` (`account keys don't sign single-owner chunks`), and 0012's `{ swarm, soc }` authorization (`authorize_soc`, `soc_without_authorization`), which only it read.
+- Gone with it: its handler and its key check in `signing.rs` (`account keys don't sign single-owner chunks`), and 0012's `{ swarm, soc }` authorization (`authorize_soc`, `soc_without_authorization`), which only it read. So is `page_soc`'s `auto` form in `fc-approval` (`SocApproval`, `SocRequest`, and `SocAsk`'s `agent`, `approval` and `request`), which only `{ swarm, soc }` reached: the vault always asked it as `user` (Codex's review of this PR).
 
 **What stays:**
 - The SOC itself: `fc-swarm`'s `prepare_soc` and `sign_soc`, the [computation above](#swarmsign_soc), and the derivations of the Bee wallet and publisher keys. The core's Swarm machine signs with them (`signing::chunk_signature`), and those keys sign nothing else.
 - #89's key separation. The machine names only the Bee wallet and publisher keys (`fc-swarm-provider`'s `SignKey`), never an account, so no account signs a SOC. The EVM methods still refuse those two keys with `invalid_argument` (`this key can only sign single-owner chunks`).
-- 0012's page-SOC decision (`fc-approval`'s `page_soc`), which the vault applies to every page SOC the machine hands it (0015's D15).
+- The floor of 0012's page-SOC decision (`fc-approval`'s `page_soc`): the site connected, with its feed grant. The vault checks it again for every page SOC the machine hands it (0015's D15). The `auto` rule and custody stay the machine's and the upload guard's (0015's *SW-1 in the core*).
 - The vectors, as generated. `vectors/signing.json`'s `socs` stay `fc-swarm`'s and `fc-evm`'s contract; over the wire they're now sent only to show `unknown_method`. The `sign_soc` events in `vectors/swarm.json` record the reference's calls to its identity core, which the machine's signatures are checked against; they don't call the core's method.
 
 **Tests:**
 - `swarm_sign_soc_is_unknown` (`tests/signing.rs`), over the wire: `core.hello` doesn't offer the method. Every `socs` case for the `abandon` keys (accounts, the Bee wallet and a publisher) gets `unknown_method` and no result, under `shell`, `chrome` and `page`, bare, with `{ swarm, soc }` and with a token, the vault unlocked and locked. The page's token still signs `sign.message` afterwards.
 - `fc-protocol`'s `swarm_sign_soc_is_unknown`: no row, `Admission::Unknown` for every caller at protocols 1 and 2, nothing in the schema.
+- `fc-approval`'s `a_page_s_soc_needs_its_grant` keeps the floor's cases: not connected, another site's grant, the feed grant missing, every flag changing nothing, no rate, and a disconnect. Its `auto` cases went with the form.
 - Removed, as tests of the method: `tests/enforced_soc.rs`, the SOC tests in `tests/grants.rs`, and the SOC cases in `tests/enforced.rs`, `tests/signing.rs` (the `socs` replay, `account_keys_never_sign_chunks`, the malformed and locked cases) and `tests/ledger_sign.rs`. The machine's SOCs keep their own tests (`tests/swarm_writes.rs`, `tests/swarm_shell.rs`, `fc-swarm-provider`'s).
 
 **Main:** nothing calls the method. Its `core-deadlines` row goes when the browser pins the release (step 9.4), whose gate is the same `unknown_method`.
