@@ -2,14 +2,15 @@
 //! binary (design 0008, "The switch" and "Identity changes"): no key file is
 //! written, any is removed after the identity it names is added to the
 //! dirty marker, `wipe` wipes the home's state, and every write and
-//! recovery holds the home's gate, the Radicle service's own.
+//! recovery holds the home's gate, the Radicle service's own. The
+//! key-writing form, without `custody`, is refused (0008, implementation
+//! step 10); recovery still finishes its journal an older core left.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -63,15 +64,6 @@ fn unlocked(data: &Path, locks: &Path, home: &Path) -> Core {
     core
 }
 
-/// Today's key files for the abandon wallet in `home`, written by a core
-/// of its own, which then exits: a confined core writes only its own home.
-fn legacy_home(data: &Path, locks: &Path, home: &Path) {
-    let mut core = unlocked(data, locks, home);
-    legacy_write(&mut core, 3, home);
-    core.close_stdin();
-    assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
-}
-
 fn sealed(op_id: &str, home: &Path, wipe: Option<bool>) -> Value {
     let mut params = json!({
         "op_id": op_id, "node": "radicle", "home": home,
@@ -104,19 +96,10 @@ fn keys_gone(home: &Path) {
     }
 }
 
-/// Each legacy write's op ID is its own, across a test's cores: one
-/// identity directory's done list holds them all.
-static LEGACY: AtomicU64 = AtomicU64::new(0);
-
-/// Writes today's key files for the abandon wallet into `home`, through the
-/// core's own today's form.
-fn legacy_write(core: &mut Core, id: u64, home: &Path) {
-    let reply = core.call(
-        id,
-        "nodes.write_identity",
-        json!({ "op_id": format!("legacy-{id}-{}", LEGACY.fetch_add(1, Ordering::Relaxed)), "node": "radicle", "home": home, "alias": "old" }),
-    );
-    assert_eq!(reply["result"]["status"], "installed", "{reply}");
+/// The key files an older core's key-writing form left in `home`, for the
+/// abandon wallet ([`radicle_key_files`]).
+fn legacy_home(home: &Path) {
+    radicle_key_files(home);
     assert!(home.join("keys/radicle").exists());
 }
 
@@ -150,7 +133,7 @@ fn the_switch_removes_the_key_file_and_names_its_identity() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 3, &home);
+    legacy_home(&home);
     assert_eq!(core.call(4, "vault.lock", json!({}))["result"], json!({}));
     let reply = core.call(5, "nodes.write_identity", sealed("switch", &home, None));
     assert_eq!(reply["result"]["status"], "installed", "{reply}");
@@ -173,7 +156,7 @@ fn the_switch_reads_either_file_and_keeps_the_markers_names() {
     // A private key file that names no key; the .pub file names it.
     let home = root.path().join("pub-only");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 3, &home);
+    legacy_home(&home);
     std::fs::write(home.join("keys/radicle"), b"not a key file").unwrap();
     std::fs::create_dir_all(home.join("node")).unwrap();
     std::fs::write(home.join("node/dirty"), br#"{"node_ids":["z6MkEarlier"]}"#).unwrap();
@@ -191,7 +174,7 @@ fn the_switch_reads_either_file_and_keeps_the_markers_names() {
     // Neither file names a key: refused, nothing touched.
     let home = root.path().join("unreadable");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 5, &home);
+    legacy_home(&home);
     std::fs::write(home.join("keys/radicle"), b"not a key file").unwrap();
     std::fs::write(home.join("keys/radicle.pub"), b"not a key line").unwrap();
     let before = walk_contents(&home);
@@ -206,7 +189,7 @@ fn the_switch_reads_either_file_and_keeps_the_markers_names() {
     // A marker the core can't read: refused, nothing touched.
     let home = root.path().join("bad-marker");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 8, &home);
+    legacy_home(&home);
     std::fs::create_dir_all(home.join("node")).unwrap();
     std::fs::write(home.join("node/dirty"), b"{not json").unwrap();
     let before = walk_contents(&home);
@@ -222,7 +205,7 @@ fn wipe_removes_the_state_and_follows_no_symlink() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 3, &home);
+    legacy_home(&home);
     let outside = root.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::write(outside.join("precious"), b"keep me").unwrap();
@@ -243,6 +226,69 @@ fn wipe_removes_the_state_and_follows_no_symlink() {
     assert_eq!(marker(&home), None);
     assert_eq!(alias(&home), "FreedomBrowser");
     assert_eq!(std::fs::read(outside.join("precious")).unwrap(), b"keep me");
+}
+
+/// The key-writing form, without `custody` (design 0008, implementation
+/// step 10): refused at admission as `invalid_argument`, `custody_required`,
+/// unlocked or locked, `wipe` or not, on an empty home or one with an older
+/// core's key files. Nothing is written or removed, no gate file is made,
+/// and the operation was never committed.
+#[test]
+fn the_key_writing_form_is_refused() {
+    let (root, data, locks) = dirs();
+    let home = root.path().join("radicle");
+    legacy_home(&home);
+    let empty = root.path().join("empty");
+    let mut core = unlocked(&data, &locks, &home);
+    let before = walk_contents(&home);
+    let gates = radicle_gate_files(&locks);
+    let refused = |core: &mut Core, id: u64, params: Value| {
+        let reply = core.call(id, "nodes.write_identity", params.clone());
+        assert_eq!(
+            reply["error"]["code"], "invalid_argument",
+            "{params}: {reply}"
+        );
+        assert_eq!(
+            reply["error"]["data"],
+            json!({ "reason": "custody_required" }),
+            "{params}: {reply}"
+        );
+        let op_id = params["op_id"].clone();
+        let status = core.call_shell(id + 1, "nodes.op_status", json!({ "op_id": op_id }));
+        assert_eq!(status["result"]["status"], "not_committed", "{params}");
+    };
+    refused(
+        &mut core,
+        10,
+        json!({ "op_id": "key-file", "node": "radicle", "home": home, "alias": "FreedomBrowser" }),
+    );
+    refused(
+        &mut core,
+        12,
+        json!({ "op_id": "key-file-wipe", "node": "radicle", "home": home,
+            "alias": "FreedomBrowser", "wipe": true }),
+    );
+    refused(
+        &mut core,
+        14,
+        json!({ "op_id": "key-file-empty", "node": "radicle", "home": empty, "alias": "FreedomBrowser" }),
+    );
+    // Locked: still the refusal, not `vault_locked`.
+    assert_eq!(core.call(16, "vault.lock", json!({}))["result"], json!({}));
+    refused(
+        &mut core,
+        17,
+        json!({ "op_id": "key-file-locked", "node": "radicle", "home": home, "alias": "FreedomBrowser" }),
+    );
+    assert_eq!(walk_contents(&home), before);
+    assert!(!empty.exists());
+    assert_eq!(radicle_gate_files(&locks), gates);
+    assert!(!data.join("node-identity-journal.json").exists());
+    assert!(!data.join("node-identity-staging.json").exists());
+    // The sealed form still switches the same home.
+    let reply = core.call(19, "nodes.write_identity", sealed("sealed", &home, None));
+    assert_eq!(reply["result"], json!({ "status": "installed" }), "{reply}");
+    keys_gone(&home);
 }
 
 #[test]
@@ -271,22 +317,14 @@ fn a_held_gate_refuses_the_write_and_touches_nothing() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 3, &home);
+    legacy_home(&home);
     let before = walk_contents(&home);
     let gate =
         fc_service::gate::acquire(&home, &locks, "radicle", fc_service::gate::CONTENTION_RETRY)
             .unwrap();
     let started = Instant::now();
-    for (id, params) in [
-        (4, sealed("held", &home, None)),
-        (
-            5,
-            json!({ "op_id": "held-legacy", "node": "radicle", "home": home, "alias": "x" }),
-        ),
-    ] {
-        let reply = core.call(id, "nodes.write_identity", params);
-        assert_eq!(reply["error"]["code"], "lock_held", "{reply}");
-    }
+    let reply = core.call(4, "nodes.write_identity", sealed("held", &home, None));
+    assert_eq!(reply["error"]["code"], "lock_held", "{reply}");
     assert!(started.elapsed() >= Duration::from_secs(5));
     assert_eq!(walk_contents(&home), before);
     drop(gate);
@@ -343,7 +381,7 @@ fn recovery_finishes_an_interrupted_switch_at_every_step() {
         .map(|stage| root.path().join(format!("radicle-{stage}")))
         .collect();
     for home in &homes {
-        legacy_home(&data, &locks, home);
+        legacy_home(home);
     }
     for (stage, home) in homes.iter().enumerate() {
         let op_id = format!("cut-{stage}");
@@ -369,6 +407,113 @@ fn recovery_finishes_an_interrupted_switch_at_every_step() {
     }
 }
 
+/// The journal of an older core's key-writing form (design 0008,
+/// implementation step 10), committed: the key pair and the config staged
+/// beside their targets, as that core's writer left them.
+fn interrupted_key_pair_write(identity: &Path, home: &Path, op_id: &str) -> [String; 3] {
+    std::fs::create_dir_all(identity).unwrap();
+    std::fs::create_dir_all(home.join("keys")).unwrap();
+    let home = &std::fs::canonicalize(home).unwrap();
+    let (private, public) = abandon_radicle_key_pair("older");
+    let contents = [
+        private,
+        public,
+        "{\n  \"node\": {\n    \"alias\": \"older\"\n  }\n}".to_owned(),
+    ];
+    let files: Vec<Value> = ["keys/radicle", "keys/radicle.pub", "config.json"]
+        .iter()
+        .zip(&contents)
+        .map(|(name, contents)| {
+            let target = home.join(name);
+            let staged = PathBuf::from(format!("{}.freedom-new", target.display()));
+            std::fs::write(&staged, contents).unwrap();
+            let sha: String = sha2::Sha256::digest(contents)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            json!({ "target": target, "staged": staged, "sha256": sha })
+        })
+        .collect();
+    let journal = json!({ "op_id": op_id, "node": "radicle", "root": home, "files": files });
+    std::fs::write(
+        identity.join("node-identity-journal.json"),
+        journal.to_string(),
+    )
+    .unwrap();
+    contents
+}
+
+/// An upgrade strands no home (design 0008, implementation step 10): the
+/// key-writing form's journal, committed by an older core that stopped
+/// before it finished, is still finished at startup and by `recover`, and
+/// the files it staged before a commit are still removed. Only a write of
+/// that form is refused ([`the_key_writing_form_is_refused`]); the sealed
+/// form then switches the home as any other.
+#[test]
+fn recovery_finishes_an_older_cores_key_pair_journal() {
+    let (root, data, locks) = dirs();
+    let names = ["keys/radicle", "keys/radicle.pub", "config.json"];
+
+    // Committed, then finished at startup.
+    let home = root.path().join("radicle");
+    legacy_home(&home);
+    let contents = interrupted_key_pair_write(&data, &home, "older-core");
+    let mut core = spawn_for(&data, &locks, &home, &[]);
+    assert_eq!(core.hello()["result"]["node_recovery"], Value::Null);
+    let status = core.call_shell(2, "nodes.op_status", json!({ "op_id": "older-core" }));
+    assert_eq!(status["result"]["status"], "installed");
+    for (name, contents) in names.iter().zip(&contents) {
+        assert_eq!(
+            std::fs::read_to_string(home.join(name)).unwrap(),
+            *contents,
+            "{name}"
+        );
+        assert!(!home.join(format!("{name}.freedom-new")).exists(), "{name}");
+    }
+    assert!(!data.join("node-identity-journal.json").exists());
+    // The sealed form switches what it installed.
+    let reply = core.call(3, "nodes.write_identity", sealed("after", &home, None));
+    assert_eq!(reply["result"]["status"], "installed", "{reply}");
+    keys_gone(&home);
+    assert_eq!(marker(&home), Some(json!({ "node_ids": [RADICLE_NID] })));
+    assert_eq!(alias(&home), "FreedomBrowser");
+    core.close_stdin();
+    assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
+
+    // Committed, then finished by `recover`.
+    let other = root.path().join("other");
+    let contents = interrupted_key_pair_write(&data, &other, "older-recover");
+    let mut recover = spawn("recover", &data, &locks, &[]);
+    assert_eq!(recover.line(), "recovered");
+    assert_eq!(recover.exit_code(Duration::from_secs(15)), 0);
+    assert_eq!(
+        std::fs::read_to_string(other.join("keys/radicle")).unwrap(),
+        contents[0]
+    );
+
+    // Staged before its commit: the intent's staged key files are removed.
+    let staged_home = root.path().join("staged");
+    std::fs::create_dir_all(staged_home.join("keys")).unwrap();
+    let canonical = std::fs::canonicalize(&staged_home).unwrap();
+    for name in names {
+        std::fs::write(canonical.join(format!("{name}.freedom-new")), b"staged").unwrap();
+    }
+    std::fs::write(
+        data.join("node-identity-staging.json"),
+        json!({ "op_id": "older-staged", "node": "radicle", "root": canonical }).to_string(),
+    )
+    .unwrap();
+    let mut recover = spawn("recover", &data, &locks, &[]);
+    assert_eq!(recover.exit_code(Duration::from_secs(15)), 0);
+    for name in names {
+        assert!(
+            !canonical.join(format!("{name}.freedom-new")).exists(),
+            "{name}.freedom-new left"
+        );
+    }
+    assert!(!data.join("node-identity-staging.json").exists());
+}
+
 /// Recovery holds the home's gate too: held, the journal stays, the core
 /// reports Radicle pending without holding up core.hello, and `recover`
 /// exits 75. Released, the next start finishes it.
@@ -376,7 +521,7 @@ fn recovery_finishes_an_interrupted_switch_at_every_step() {
 fn recovery_waits_for_the_homes_gate() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
-    legacy_home(&data, &locks, &home);
+    legacy_home(&home);
     interrupted_switch(&data, &home, "waiting", 0);
     let gate =
         fc_service::gate::acquire(&home, &locks, "radicle", fc_service::gate::CONTENTION_RETRY)
@@ -474,7 +619,7 @@ fn removals_and_wipes_a_writer_never_produces_are_set_aside() {
 fn a_symlinked_keys_directory_cannot_reach_outside_the_home() {
     let (root, data, locks) = dirs();
     let other = root.path().join("other-home");
-    legacy_home(&data, &locks, &other);
+    legacy_home(&other);
     let home = root.path().join("radicle");
     std::fs::create_dir_all(&home).unwrap();
     std::os::unix::fs::symlink(other.join("keys"), home.join("keys")).unwrap();
@@ -495,7 +640,7 @@ fn a_symlinked_node_directory_cannot_write_outside_the_home() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 3, &home);
+    legacy_home(&home);
     let outside = root.path().join("outside");
     std::fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, home.join("node")).unwrap();
@@ -521,7 +666,7 @@ fn a_symlinked_node_directory_cannot_write_outside_the_home() {
 fn the_home_is_its_canonical_path_and_a_retargeted_root_is_refused() {
     let (root, data, locks) = dirs();
     let real = root.path().join("real-home");
-    legacy_home(&data, &locks, &real);
+    legacy_home(&real);
     let alias = root.path().join("alias");
     std::os::unix::fs::symlink(&real, &alias).unwrap();
     let mut core = unlocked(&data, &locks, &alias);
@@ -536,8 +681,8 @@ fn the_home_is_its_canonical_path_and_a_retargeted_root_is_refused() {
     let victim = root.path().join("victim");
     core.close_stdin();
     assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
-    legacy_home(&data, &locks, &home);
-    legacy_home(&data, &locks, &victim);
+    legacy_home(&home);
+    legacy_home(&victim);
     interrupted_switch(&data, &home, "retargeted", 0);
     std::fs::rename(&home, root.path().join("moved-away")).unwrap();
     std::os::unix::fs::symlink(&victim, &home).unwrap();
@@ -565,8 +710,8 @@ fn a_home_replaced_during_its_write_is_written_where_it_was_staged() {
     let home = root.path().join("home");
     let moved = root.path().join("moved");
     let other = root.path().join("other");
-    legacy_home(&data, &locks, &home);
-    legacy_home(&data, &locks, &other);
+    legacy_home(&home);
+    legacy_home(&other);
     let _other_gate = fc_service::gate::acquire(
         &other,
         &locks,
@@ -677,7 +822,7 @@ fn the_switch_needs_only_the_private_files_public_prefix() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
     let mut core = unlocked(&data, &locks, &home);
-    legacy_write(&mut core, 3, &home);
+    legacy_home(&home);
     std::fs::remove_file(home.join("keys/radicle.pub")).unwrap();
     let key = std::fs::read_to_string(home.join("keys/radicle")).unwrap();
     let lines: Vec<&str> = key.lines().collect();
@@ -699,7 +844,7 @@ fn a_journal_with_unknown_members_is_not_a_writer_shape() {
         .map(|i| root.path().join(format!("radicle-{i}")))
         .collect();
     for home in &homes {
-        legacy_home(&data, &locks, home);
+        legacy_home(home);
     }
     for (i, home) in homes.iter().enumerate() {
         interrupted_switch(&data, home, &format!("extra-{i}"), 0);
@@ -836,9 +981,9 @@ fn a_node_roots_writes_lock_its_gate_file_opened_at_start() {
 fn startup_recovery_takes_the_homes_gate_through_its_file() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
-    // The earlier run, with a lock directory of its own: this start's
-    // gate files are all made by `serve` itself.
-    legacy_home(&data, &root.path().join("earlier-locks"), &home);
+    // The earlier run's home, written with no core: this start's gate
+    // files are all made by `serve` itself.
+    legacy_home(&home);
     interrupted_switch(&data, &home, "planned", 0);
 
     let mut core = spawn_env(

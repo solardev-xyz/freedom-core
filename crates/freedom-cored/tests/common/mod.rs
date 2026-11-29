@@ -719,6 +719,43 @@ pub fn dirs() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (root, data, locks)
 }
 
+/// The abandon...about mnemonic, whose Radicle node ID is
+/// [`ABANDON_RADICLE_NID`].
+pub const ABANDON_MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+/// From vectors/fixtures/radicle-openssh.json (abandon-12).
+pub const ABANDON_RADICLE_NID: &str = "z6Mkgb93MjdiDEUrHVCY2X4EfaSwzoFCorViqqPnjoQX8gAn";
+
+/// The abandon wallet's Radicle key pair as files, with `comment`: the
+/// OpenSSH private key file, as fc-keys encodes it for the JS reference
+/// (check integer fixed), and the `.pub` line.
+pub fn abandon_radicle_key_pair(comment: &str) -> (String, String) {
+    let mnemonic = fc_keys::Mnemonic::parse(ABANDON_MNEMONIC).unwrap();
+    let keys = fc_keys::freedom::derive_all(&mnemonic.to_seed()).unwrap();
+    let private =
+        fc_keys::openssh::private_key_file_with_check(&keys.radicle, comment, 0x5eed_0008);
+    let public = fc_keys::openssh::public_key_line(&keys.radicle.public_key(), comment);
+    (private.as_str().to_owned(), public)
+}
+
+/// The files a Radicle home holds from before design 0008's switch, for the
+/// abandon wallet: `keys/radicle` and `keys/radicle.pub`
+/// ([`abandon_radicle_key_pair`]), and a `config.json` with the alias
+/// `old`. An older core's key-writing form, or the add-on, left them. That
+/// form is gone (0008, implementation step 10), so the test writes them.
+pub fn radicle_key_files(home: &Path) {
+    let (private, public) = abandon_radicle_key_pair("old");
+    let dir = home.join("keys");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("radicle"), private).unwrap();
+    std::fs::write(dir.join("radicle.pub"), public).unwrap();
+    std::fs::write(
+        home.join("config.json"),
+        "{\n  \"node\": {\n    \"alias\": \"old\"\n  }\n}",
+    )
+    .unwrap();
+}
+
 /// The answer body naming's `quorum-agree` replay scenario recorded for
 /// each JSON-RPC method.
 pub fn naming_recorded() -> BTreeMap<String, String> {

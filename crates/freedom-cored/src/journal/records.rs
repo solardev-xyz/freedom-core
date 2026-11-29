@@ -369,9 +369,10 @@ mod tests {
         }
     }
 
-    /// A committed journal for `node` under `root`, today's form, as a
-    /// writer leaves it after its commit: each file staged beside its target
-    /// when `staged`.
+    /// A committed journal for `node` under `root` that installs its whole
+    /// layout, as a writer leaves it after its commit: each file staged
+    /// beside its target when `staged`. For Radicle, the key-pair form only
+    /// an older core wrote, which recovery still finishes.
     fn committed(w: &World, op_id: &str, node: &str, root: &Path, staged: bool) {
         let files = layout(node, root)
             .unwrap()

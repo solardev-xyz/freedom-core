@@ -834,9 +834,9 @@ Main sees the recipient, `enc` and the ciphertext, and never the key.
 - **The core deletes any plaintext `keys/radicle`** under the home gate, as a journaled step of `nodes.write_identity`'s Radicle form ([Identity changes](#identity-changes)). It removes `keys/radicle.pub` with it, which names an identity the node may no longer run as, and which nothing reads now ([Main's side](#mains-side)). The step writes no key, so it needs no vault.
 - **The transition: the form is selected explicitly.**
   - That form is `nodes.write_identity` with `custody: "sealed"`.
-  - Without `custody`, the call keeps today's form, which writes the key pair: the add-on loaded `keys/radicle`, and without it would generate a random key of its own ([Rollback](#rollback)).
+  - Without `custody`, the call kept today's form, which wrote the key pair: the add-on loaded `keys/radicle`, and without it would generate a random key of its own ([Rollback](#rollback)).
   - So main sent `custody: "sealed"` only for a home the service runs on. With the add-on removed (freedom-browser #1415), main sends only the sealed form.
-  - Today's form goes from the core too (implementation step 10).
+  - Today's form is gone from the core too (implementation step 10): a call without `custody` is refused, `invalid_argument` with `data.reason` `custody_required`, so nothing writes a Radicle key file. Recovery still finishes a journal of it that an older core left, so an upgrade strands no home.
 - **Why:** `start_with_key` leaves an old key file in place (`lr:744` documents that), and a later `start` would bring that identity back. Every home from before this design has one: the derived key the core wrote, or the random key libradicle generated.
 - **When:** main runs it when the service refuses with `key_file_present`, then starts again, once.
 - **The old identity stays checked.** The add-on leaves no dirty marker, so nothing records whether it stopped in the middle of a write. The switch therefore adds the old identity's node ID to `node/dirty` ([the dirty marker](#reconciliation)):
@@ -1496,7 +1496,7 @@ What the service doesn't close, by name:
 9. **Network policy:** the setting, Arti's endpoint and its `RESOLVE` qualification, and the SOCKS, canary, address-policy and family tests.
 10. **Removal:**
     - the add-on, its scripts, packaging and CI legs: done ahead of a stable release, in freedom-browser #1415 ([Amendments](#amendments));
-    - `nodes.write_identity`'s key-writing form for Radicle (no `custody`), which nothing sends any more: a core change.
+    - `nodes.write_identity`'s key-writing form for Radicle (no `custody`), which nothing sends any more: done in freedom-core #558. A call without `custody` is refused (`custody_required`); recovery still finishes that form's journal an older core left ([0001, *Multi-file writes*](0001-freedom-cored.md#multi-file-writes)).
 
 ## Amendments
 
