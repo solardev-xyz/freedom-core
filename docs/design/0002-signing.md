@@ -466,7 +466,7 @@ The write-up set these out before the decision. They stay as its rationale.
 
 ## Amendment: `swarm.sign_soc` removed (SWM-9)
 
-**Status:** built in core PR K3 (2026-11-29), SWM-9's core step in [0015's plan](0015-window-swarm.md#migration); it ships in the next `freedom-cored` release, which freedom-browser's `integration/rust-core` pins at its step 9.4.
+**Status:** built in core PR K3 (2026-11-29), SWM-9's core step in [0015's plan](0015-window-swarm.md#migration); it is released in `freedom-cored` 0.36.0, which freedom-browser's `integration/rust-core` pins at its step 9.4.
 
 **Why.** The method existed for main's JS Swarm backend: bee-js built each SOC, and main asked the core to sign it, naming the key and the identifier ([Migration](#migration-in-freedom-browser), step 2; 0015's *Signing*). From 0015's SWM-4 the core builds and signs SOCs itself: a page's feed writes and raw SOCs inside `swarm.request`, main's own feed updates inside `swarm.feed`. It picks the key from its own stores and decides a page's SOC again at the vault ([0015](0015-window-swarm.md), D15). The browser's `integration/rust-core` now runs Swarm only through the core (freedom-browser#1400): the JS backend and `swarm-signer.js` are deleted, so nothing calls `swarm.sign_soc`. Kept unused, it would still let main get a Bee wallet or publisher signature over any identifier it names, which 0015's threat model closes ("A main bug signs a page's SOC under another site's key or identifier"). So it goes.
 
