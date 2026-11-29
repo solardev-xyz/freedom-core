@@ -172,6 +172,8 @@ Electron main (profile P) ──spawn──▶ freedom-radicled serve --home <ra
   - the core, in every path of 0001's node identity protocol that touches Radicle files: `nodes.write_identity` (the [switch](#the-switch) included), its startup recovery before `core.hello`, the `recover` subcommand, and the retries after `pending_recovery` ([Identity changes](#identity-changes)).
 
   The `rad` CLI pointed at Freedom's home doesn't take it, and is unsupported, as is any older build sharing the home.
+
+  **The one exception** is a development checkout without the binary (no `npm run radicled:download`): it can't run the service, so what needs the gate, the alias rewrite and profile delete among them, goes on ungated, with a warning (freedom-browser `radicled-gate.js`). Only a service run from the same checkout could share the home, and that needs the binary. A packaged build ships the binary, and its absence there fails what needs the gate. [0007](0007-ipfs-service.md#lifetime-lock) has the same exception for IPFS.
 - **`freedom-radicled hold-lock --home … --lock-dir …`** holds the gate until stdin closes, as 0001's does. It is used by:
   - the alias rewrite;
   - profile delete and reset;
@@ -1508,7 +1510,7 @@ What the service doesn't close, by name:
 **2026-11-26, the fail-stop as built** (freedom-core M3, on libradicle #41): *Pools and budgets* describes `process_init`'s hooks and the backstop, with the limits the coordinator accepted: zlib's `deflateInit` for a loose-object write stays a request's error (`GIT_ERROR_ZLIB`), and errors already made text, or wrapped where libradicle can't see, can't be classified. *Errors* gives a failed `process_init` exit 77, where the search paths' failure alone was 70. [Upstream item 9](#upstream-changes) and AGENTS.md rule 6 name `process_init` as the service's one unsafe call. After Codex's review of #521, the backstop asks before it allocates, and ends the process allocating nothing: a fixed line, then `_exit(71)`.
 
 **2026-11-29, the add-on removed before a stable release:** the user decided on 2026-11-28 that the new build ships only when everything in it works, so it carries no backend switch, dev-only gate or rollback path: the service is the only path, and problems found in testing are fixed forward. As [0007](0007-ipfs-service.md#amendments) did for IPFS, step 10 therefore didn't wait for a stable release.
-- freedom-browser #1414 first moved the last three features only the add-on served onto the service: the alias rewrite (under `hold-lock`, with the service stopped, as *Identity changes* says), `window.radicle.listSeededRepos()` and the GitHub bridge's lookup by description.
+- freedom-browser #1414 first moved the last three features only the add-on served onto the service: the alias rewrite (under `hold-lock`, with the service stopped, as *Identity changes* says, outside the gate's development exception above), `window.radicle.listSeededRepos()` and the GitHub bridge's lookup by description.
 - freedom-browser #1415 then removes the add-on, its switch, its packaging, its CI legs and the add-on-versus-service cost comparison. A guard test fails if any comes back.
 - [Rollback](#rollback) and the steps follow. The [switch](#the-switch) still runs on homes the add-on left. The contract fixture and the vectors stay as recorded: recording went through the add-on, so a re-recording needs another reference.
 
