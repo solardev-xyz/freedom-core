@@ -1,7 +1,8 @@
-//! Swarm single-owner chunks (design 0002, `swarm.sign_soc`), byte-for-byte
-//! as bee-js 13 builds them with `makeContentAddressedChunk(payload, span)
-//! .toSingleOwnerChunk(identifier, key)`. `vectors/signing.json` is the
-//! contract. The crate does no I/O.
+//! Swarm single-owner chunks (design 0002, "`swarm.sign_soc`": the SOC the
+//! core's Swarm machine signs, though that method went at SWM-9),
+//! byte-for-byte as bee-js 13 builds them with
+//! `makeContentAddressedChunk(payload, span).toSingleOwnerChunk(identifier,
+//! key)`. `vectors/signing.json` is the contract. The crate does no I/O.
 //!
 //! The chunk address is computed here from the payload, so a caller can only
 //! get genuine SOC digests signed, never an arbitrary 32-byte value.

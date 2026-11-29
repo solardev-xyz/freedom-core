@@ -128,10 +128,6 @@ name = "enforced_safe"
 required-features = ["testhooks"]
 
 [[test]]
-name = "enforced_soc"
-required-features = ["testhooks"]
-
-[[test]]
 name = "grants"
 required-features = ["testhooks"]
 

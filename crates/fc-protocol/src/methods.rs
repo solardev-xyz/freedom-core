@@ -279,10 +279,10 @@ pub const METHODS: &[Method] = &[
     row("keys.addresses", CS, false, NOW),
     row("keys.radicle_did", CS, false, NOW),
     // Design 0012: a page signs as `page`, with its `PageContext`, and an
-    // authorization is checked when one is present (APR-3). A SOC is a
-    // page's or main's own: the chrome lost it at SWM-4 (design 0015's
-    // amendment to 0002), and the row goes at SWM-9. A `sign.*` request
-    // may drive a Ledger (design 0016, LDG-2): the `device` class.
+    // authorization is checked when one is present (APR-3). A `sign.*`
+    // request may drive a Ledger (design 0016, LDG-2): the `device` class.
+    // `swarm.sign_soc` has no row from SWM-9 (design 0002's amendment): the
+    // core signs SOCs only inside its own Swarm machine (design 0015).
     row("sign.transaction", PCS, false, DEVICE),
     row("sign.message", PCS, false, DEVICE),
     row("sign.typed_data", PCS, false, DEVICE),
@@ -292,7 +292,6 @@ pub const METHODS: &[Method] = &[
     // each may write `vault-meta.json` once `vault_meta` is moved.
     row("ledger.accounts", CS, true, DEVICE),
     row("ledger.add", CS, true, DEVICE),
-    row("swarm.sign_soc", PS, false, NOW),
     row("typed_data.hash", CS, false, NOW),
     row("naming.configure", CS, false, NOW),
     row("naming.availability", CS, false, NOW),
@@ -602,7 +601,6 @@ mod tests {
                 "sign.transaction",
                 "sign.message",
                 "sign.typed_data",
-                "swarm.sign_soc",
                 "approval.discard",
                 "approval.spend",
                 "approval.end",
@@ -623,8 +621,7 @@ mod tests {
             ]
         );
         // Design 0012, API: who reaches each grant method, and
-        // `approval.issue`, which no page reaches from APR-7; and design
-        // 0015's `swarm.sign_soc`.
+        // `approval.issue`, which no page reaches from APR-7.
         for (name, page, chrome, shell) in [
             ("approval.issue", false, true, true),
             ("approval.check", true, false, false),
@@ -636,9 +633,8 @@ mod tests {
             ("approval.forget_account", false, false, true),
             ("approval.remember", true, false, false),
             ("eip1193.request", true, false, false),
-            // Design 0015 (SWM-4): the chrome signs no SOC; a page's
-            // `window.swarm` request is the page's alone (D5).
-            ("swarm.sign_soc", true, false, true),
+            // Design 0015 (D5): a page's `window.swarm` request is the
+            // page's alone.
             ("swarm.request", true, false, false),
             // Main's own Swarm methods (D5): no page reaches any.
             ("swarm.publish", false, false, true),
@@ -1035,6 +1031,25 @@ mod tests {
             let name = row["name"].as_str().unwrap();
             assert_eq!(row["deadline_ms"] == "device", drives(name), "{name}");
         }
+    }
+
+    /// Design 0002's amendment (SWM-9): `swarm.sign_soc` has no row, so
+    /// every caller gets `unknown_method` at either version, and
+    /// `schema.json` doesn't list it. The core's Swarm machine still signs
+    /// its own SOCs, through no method of its own.
+    #[test]
+    fn swarm_sign_soc_is_unknown() {
+        assert!(method("swarm.sign_soc").is_none());
+        for caller in [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell] {
+            for protocol in [1, V2] {
+                assert_eq!(
+                    admit("swarm.sign_soc", caller, protocol),
+                    Admission::Unknown,
+                    "{caller:?} {protocol}"
+                );
+            }
+        }
+        assert!(!schema_json().contains("sign_soc"));
     }
 
     #[test]

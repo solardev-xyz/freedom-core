@@ -91,7 +91,7 @@ const MSG_NO_VAULT_SHORT: &str = "No vault found";
 const MSG_INCORRECT: &str = "Incorrect password";
 const MSG_LOCKED: &str = "Vault is locked";
 /// What a page's SOC reads when D15's check refuses it at the vault (design
-/// 0015): the text `swarm.sign_soc` gives the same refusal.
+/// 0015): the text 0012's page-SOC refusal gave.
 const SOC_NOT_COVERED: &str = "the page's Swarm grant doesn't cover this SOC";
 const MSG_WEAK: &str = "Password must be at least 8 characters";
 const MSG_INVALID_MNEMONIC: &str = "Invalid mnemonic";

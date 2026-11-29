@@ -884,7 +884,6 @@ fn only_protocol_2_is_spoken() {
         "sign.typed_data",
         "ledger.accounts",
         "ledger.add",
-        "swarm.sign_soc",
         "typed_data.hash",
         "naming.configure",
         "naming.availability",

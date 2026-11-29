@@ -1,6 +1,6 @@
 # 0002: Signing in the core (Phase 2)
 
-**Status:** proposed. Builds on [0001](0001-freedom-cored.md). [0012](0012-approvals.md#amendments) (decided) amends its non-goal on approval and policy and its callers: policy moves into the core in Stage 1. After this phase, no raw signing key leaves the core except through the permanent, user-requested backup exports. The node identities are separate exceptions: Bee's keystore file, and the sealed release of the Radicle node key to its service ([0001](0001-freedom-cored.md), *Deliberate exceptions*).
+**Status:** proposed. Builds on [0001](0001-freedom-cored.md). [0012](0012-approvals.md#amendments) (decided) amends its non-goal on approval and policy and its callers: policy moves into the core in Stage 1. After this phase, no raw signing key leaves the core except through the permanent, user-requested backup exports. The node identities are separate exceptions: Bee's keystore file, and the sealed release of the Radicle node key to its service ([0001](0001-freedom-cored.md), *Deliberate exceptions*). SWM-9 removed `swarm.sign_soc` (2026-11-29, core PR K3; [the amendment](#amendment-swarmsign_soc-removed-swm-9)): the core makes and signs every SOC inside its own Swarm machine ([0015](0015-window-swarm.md)), so no method signs a chunk main names.
 
 ## Summary
 
@@ -58,8 +58,8 @@ The signing methods take `key`:
 | `key` | Key | Derivation (unchanged from 0001) | Allowed in |
 |---|---|---|---|
 | `{ "kind": "account", "index": n }` | user wallet *n* | `m/44'/60'/n'/0/0` | `sign.transaction`, `sign.message`, `sign.typed_data`; never `swarm.sign_soc` ([#89](#amendment-accounts-as-feed-owners-89)) |
-| `{ "kind": "bee_wallet" }` | Bee wallet | `m/44'/60'/0'/0/1`, distinct from every account | `swarm.sign_soc` only |
-| `{ "kind": "publisher", "origin_index": n }` | Swarm publisher key for an origin | `m/44'/73406'/n'/0/0` | `swarm.sign_soc` only |
+| `{ "kind": "bee_wallet" }` | Bee wallet | `m/44'/60'/0'/0/1`, distinct from every account | `swarm.sign_soc` only; from SWM-9 no method: the SOCs the core's Swarm machine signs ([amendment](#amendment-swarmsign_soc-removed-swm-9)) |
+| `{ "kind": "publisher", "origin_index": n }` | Swarm publisher key for an origin | `m/44'/73406'/n'/0/0` | `swarm.sign_soc` only; from SWM-9 no method, as the Bee wallet |
 
 - **Index range:** the same as `compat.private_key` and `compat.publisher_key` (`0..=2147483647`).
 - **Wrong method:** a key kind used outside its row returns `invalid_argument`.
@@ -140,6 +140,8 @@ This is EIP-712 with ethers v6 `TypedDataEncoder` semantics, which is what `Wall
 
 ### `swarm.sign_soc`
 
+**Removed at SWM-9** ([the amendment](#amendment-swarmsign_soc-removed-swm-9)): the core answers `unknown_method`. The computation below is still the SOC the core's Swarm machine signs (`fc-swarm`'s `prepare_soc`, from `swarm.request` and `swarm.feed`), byte for byte, with the same keys.
+
 `{ key, identifier, span?, payload }` → `{ signature, owner, chunk_address, soc_address, span }`
 
 - **Inputs:**
@@ -217,7 +219,7 @@ That 50 ms is the longest a signing request can hold the core's event loop. Test
 | Transactions | <ul><li>Type 0 and type 2.</li><li>Chain ids 1, 100, 11155111, 2^32, above 2^53 and above 2^64.</li><li>The legacy `chain_id` limit, values above it (deviations), and the type-2 bounds (2^256 − 1 signs; 2^256 is an error).</li><li>Nonce 0, small, and 2^53 − 1; 2^53 is an error.</li><li>Value 0 and 2^256 − 1.</li><li>Empty and long data; contract creation.</li><li>Priority = max; priority > max is an error.</li></ul> |
 | EIP-191 | Empty, ASCII, multi-byte UTF-8, binary, SIWE, and 1000 bytes (multi-digit length prefix). |
 | EIP-712 | <ul><li>The EIP-712 Mail example; nested structs and arrays of structs, fixed and dynamic.</li><li>The bounds of every `uintN`/`intN` width (8 to 256), and the first value past each; the `uint`/`int` aliases; quantity forms (hex, signed hex, leading zeros, `-0`).</li><li>The limits that ethers accepts and the core refuses: name length, type count, fields per type, array dimensions, depth. The value and byte caps are too large for a vector and are covered by Rust tests.</li><li>`bytesN` and `bytes`; lowercase, uppercase and checksummed addresses; Unicode strings.</li><li>Domain subsets, including a hex-string `chainId`, `salt`, null fields (known and unknown), chain id 0 and an empty domain.</li><li>Empty structs; an unreachable cycle (accepted); extra message fields (ignored).</li><li>The real payloads: Safe 1.4.1 SafeTx and SafeMessage, EIP-3009 TransferWithAuthorization, and Permit2 PermitWitnessTransferFrom with string quantities.</li><li>Every ethers error kind, and every [deviation](#deviations-from-ethers).</li><li>Typed data given as JSON text: ties, padded ties and halfway subnormals, as `JSON.parse` reads them.</li><li>The view ([#88](#amendment-what-the-user-is-shown-88)): `getPayload`'s output for every case that hashes, with `chainId` at 0, 1, 2^53 − 1 and 2^53; the `primary_type` and `chain_id` reports, expected from this text.</li></ul> |
-| SOC | <ul><li>Payloads of 1, 32, 33 and 4096 bytes.</li><li>Spans above and below the payload length, and span 0.</li><li>All three key kinds, as bee-js signs with each. `fc-swarm` replays them all; over the wire, an account key's cases must be refused ([#89](#amendment-accounts-as-feed-owners-89)).</li></ul> |
+| SOC | <ul><li>Payloads of 1, 32, 33 and 4096 bytes.</li><li>Spans above and below the payload length, and span 0.</li><li>All three key kinds, as bee-js signs with each. `fc-swarm` replays them all; over the wire, an account key's cases must be refused ([#89](#amendment-accounts-as-feed-owners-89)), and from SWM-9 every case answers `unknown_method` ([amendment](#amendment-swarmsign_soc-removed-swm-9)).</li></ul> |
 
 Rust tests replay every case, in the crates (#18) and over the wire through the binary (#19). A CI job checks out freedom-browser at the pinned commit, installs its lockfile, and runs the generator's `check` mode, which re-derives every vector from the reference. A drift on either side fails CI.
 
@@ -461,6 +463,29 @@ The write-up set these out before the decision. They stay as its rationale.
 - **B and B′** need a durable record of owners. With no account-owned feeds in Freedom, B's record would be empty. B′ would refuse every restored account's 32-byte `personal_sign`, to protect the rare feed made outside Freedom. The write-up recommended B′ alongside A on the assumption that some accounts already owned feeds; the user's statement removes that case, and with it the question of where the record lives.
 - **C** breaks every dApp that signs a hash, from every account.
 - **D** breaks nothing, and tells the user what a 32-byte signature can do. Its one cost is a prompt at 32 bytes for a site with signing auto-approve. The rare account that owns a feed made outside Freedom keeps the risk the user accepts by approving.
+
+## Amendment: `swarm.sign_soc` removed (SWM-9)
+
+**Status:** built in core PR K3 (2026-11-29), SWM-9's core step in [0015's plan](0015-window-swarm.md#migration); it ships in the next `freedom-cored` release, which freedom-browser's `integration/rust-core` pins at its step 9.4.
+
+**Why.** The method existed for main's JS Swarm backend: bee-js built each SOC, and main asked the core to sign it, naming the key and the identifier ([Migration](#migration-in-freedom-browser), step 2; 0015's *Signing*). From 0015's SWM-4 the core builds and signs SOCs itself: a page's feed writes and raw SOCs inside `swarm.request`, main's own feed updates inside `swarm.feed`. It picks the key from its own stores and decides a page's SOC again at the vault ([0015](0015-window-swarm.md), D15). The browser's `integration/rust-core` now runs Swarm only through the core (freedom-browser#1400): the JS backend and `swarm-signer.js` are deleted, so nothing calls `swarm.sign_soc`. Kept unused, it would still let main get a Bee wallet or publisher signature over any identifier it names, which 0015's threat model closes ("A main bug signs a page's SOC under another site's key or identifier"). So it goes.
+
+**What the core does:**
+- `swarm.sign_soc` has no row in `fc-protocol`'s method table. `protocol/schema.json` and `core.hello`'s capabilities no longer list it, and every caller, `page` and `shell` as well as `chrome`, gets `unknown_method` before its params are read. A token presented with it is never read, so it isn't burnt, where the method burnt any token presented to it.
+- Gone with it: its handler and its key check in `signing.rs` (`account keys don't sign single-owner chunks`), and 0012's `{ swarm, soc }` authorization (`authorize_soc`, `soc_without_authorization`), which only it read.
+
+**What stays:**
+- The SOC itself: `fc-swarm`'s `prepare_soc` and `sign_soc`, the [computation above](#swarmsign_soc), and the derivations of the Bee wallet and publisher keys. The core's Swarm machine signs with them (`signing::chunk_signature`), and those keys sign nothing else.
+- #89's key separation. The machine names only the Bee wallet and publisher keys (`fc-swarm-provider`'s `SignKey`), never an account, so no account signs a SOC. The EVM methods still refuse those two keys with `invalid_argument` (`this key can only sign single-owner chunks`).
+- 0012's page-SOC decision (`fc-approval`'s `page_soc`), which the vault applies to every page SOC the machine hands it (0015's D15).
+- The vectors, as generated. `vectors/signing.json`'s `socs` stay `fc-swarm`'s and `fc-evm`'s contract; over the wire they're now sent only to show `unknown_method`. The `sign_soc` events in `vectors/swarm.json` record the reference's calls to its identity core, which the machine's signatures are checked against; they don't call the core's method.
+
+**Tests:**
+- `swarm_sign_soc_is_unknown` (`tests/signing.rs`), over the wire: `core.hello` doesn't offer the method. Every `socs` case for the `abandon` keys (accounts, the Bee wallet and a publisher) gets `unknown_method` and no result, under `shell`, `chrome` and `page`, bare, with `{ swarm, soc }` and with a token, the vault unlocked and locked. The page's token still signs `sign.message` afterwards.
+- `fc-protocol`'s `swarm_sign_soc_is_unknown`: no row, `Admission::Unknown` for every caller at protocols 1 and 2, nothing in the schema.
+- Removed, as tests of the method: `tests/enforced_soc.rs`, the SOC tests in `tests/grants.rs`, and the SOC cases in `tests/enforced.rs`, `tests/signing.rs` (the `socs` replay, `account_keys_never_sign_chunks`, the malformed and locked cases) and `tests/ledger_sign.rs`. The machine's SOCs keep their own tests (`tests/swarm_writes.rs`, `tests/swarm_shell.rs`, `fc-swarm-provider`'s).
+
+**Main:** nothing calls the method. Its `core-deadlines` row goes when the browser pins the release (step 9.4), whose gate is the same `unknown_method`.
 
 ## Open questions
 

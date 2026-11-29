@@ -1,6 +1,8 @@
 //! The Phase 2 signing methods (design 0002): `sign.transaction`,
-//! `sign.message`, `sign.typed_data`, `swarm.sign_soc`, and the public
-//! `typed_data.hash`.
+//! `sign.message`, `sign.typed_data`, and the public `typed_data.hash`; and
+//! the chunk signatures the core's Swarm machine asks the vault for (design
+//! 0015), which no method of their own reaches: `swarm.sign_soc` went at
+//! SWM-9 (design 0002's amendment).
 //!
 //! Each does all its public work first (parsing, validation, RLP, BMT,
 //! hashing, within fc-evm's limits), then derives the key only to sign one
@@ -18,13 +20,8 @@
 //! under `shell`, signs as before, but for a Safe's: typed data declaring a
 //! `SafeTx` or a `SafeMessage`, or a transaction calling `execTransaction`,
 //! signs under any caller only with a token that binds it or a Safe
-//! approval of the caller's own kind (APR-4b). `swarm.sign_soc` under
-//! `page` needs `{ swarm, soc }`, checked at the same point against the
-//! page's Swarm grant (APR-4c); main's own SOC, under `shell`, signs as
-//! before. The chrome reaches no SOC: from SWM-4 the method table admits
-//! only `page` and `shell` to `swarm.sign_soc` (design 0015's amendment to
-//! 0002), so its call is `forbidden` before any of this, and the row goes
-//! at SWM-9. A `page` caller sends its `PageContext`.
+//! approval of the caller's own kind (APR-4b). A `page` caller sends its
+//! `PageContext`.
 //!
 //! Once `core.hello` names `vault_meta` in `store_moved` (G20b), an account
 //! key signs only for an index the core's own records give the vault: below
@@ -72,7 +69,7 @@
 
 use std::sync::OnceLock;
 
-use fc_evm::{SignedTransaction, Transaction, ViewRequest, checksum_address, parse_bytes, to_hex};
+use fc_evm::{SignedTransaction, Transaction, ViewRequest, parse_bytes, to_hex};
 use fc_keys::Secp256k1Key;
 use fc_ledger::{LedgerPath, Operation};
 use fc_protocol::error::{ErrorBody, ErrorCode};
@@ -84,11 +81,10 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
-pub const METHODS: [&str; 5] = [
+pub const METHODS: [&str; 4] = [
     "sign.transaction",
     "sign.message",
     "sign.typed_data",
-    "swarm.sign_soc",
     "typed_data.hash",
 ];
 
@@ -101,17 +97,6 @@ fn evm_error(error: fc_evm::Error) -> ErrorBody {
         fc_evm::Error::Signing => crate::vault::internal(),
         other => invalid(other.to_string()),
     }
-}
-
-/// Which keys a method may use (design 0002, "Key references"): accounts
-/// sign transactions, messages and typed data; the Bee wallet and publisher
-/// keys sign single-owner chunks, and nothing else does. An account's
-/// 32-byte `sign.message` is exactly a chunk signature, so a chunk signature
-/// is bound to a real chunk only from a key that signs nothing else (#89).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Allowed {
-    AccountsOnly,
-    ChunkKeysOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,8 +138,8 @@ enum Signing {
 
 /// A signing request, its public work done and its authorization checked.
 pub enum Prepared {
-    /// Its reply now: a vault key's signature, `typed_data.hash`'s or
-    /// `swarm.sign_soc`'s result, or a refusal.
+    /// Its reply now: a vault key's signature, `typed_data.hash`'s result,
+    /// or a refusal.
     Now(Result<Box<RawValue>, ErrorBody>),
     /// A Ledger key's operation, for the device lane: [`finish`] answers
     /// once the device signed.
@@ -246,7 +231,14 @@ fn index(value: Option<&Value>) -> Result<u32, ErrorBody> {
         .ok_or_else(|| invalid("Index out of range"))
 }
 
-fn key_ref(value: &Value, allowed: Allowed) -> Result<KeyRef, ErrorBody> {
+/// A signing method's `key` (design 0002, "Key references"): only an
+/// account's signs a transaction, a message or typed data. The Bee wallet
+/// and publisher keys sign single-owner chunks, and nothing else: only
+/// inside the core's Swarm machine ([`chunk_signature`]), since no method
+/// takes a chunk from SWM-9. An account's 32-byte `sign.message` is exactly
+/// a chunk signature, so a chunk signature is bound to a real chunk only
+/// from a key that signs nothing else (#89).
+fn key_ref(value: &Value) -> Result<KeyRef, ErrorBody> {
     let kind = value
         .get("kind")
         .and_then(Value::as_str)
@@ -266,11 +258,11 @@ fn key_ref(value: &Value, allowed: Allowed) -> Result<KeyRef, ErrorBody> {
         }
         _ => return Err(invalid("unknown key kind")),
     };
-    match (allowed, key) {
-        (Allowed::AccountsOnly, KeyRef::Account(_))
-        | (Allowed::ChunkKeysOnly, KeyRef::BeeWallet | KeyRef::Publisher(_)) => Ok(key),
-        (Allowed::AccountsOnly, _) => Err(invalid("this key can only sign single-owner chunks")),
-        (Allowed::ChunkKeysOnly, _) => Err(invalid("account keys don't sign single-owner chunks")),
+    match key {
+        KeyRef::Account(_) => Ok(key),
+        KeyRef::BeeWallet | KeyRef::Publisher(_) => {
+            Err(invalid("this key can only sign single-owner chunks"))
+        }
     }
 }
 
@@ -281,7 +273,7 @@ fn account_key(value: &Value, signers: Signers) -> Result<Signer, ErrorBody> {
     {
         return ledger_key(value).map(Signer::Ledger);
     }
-    key_ref(value, Allowed::AccountsOnly).map(Signer::Vault)
+    key_ref(value).map(Signer::Vault)
 }
 
 /// `{ kind: "ledger", index, path?, address? }`, exactly (design 0016,
@@ -534,15 +526,8 @@ pub struct Checks<'a> {
 }
 
 /// The methods that take an `authorization`, and a page's `PageContext`.
-/// A token presented to any of them is burnt, `swarm.sign_soc`'s included,
-/// though no token kind binds a SOC; the chrome's call to
-/// `swarm.sign_soc`, refused by the method table, presents none.
-const AUTHORIZED: [&str; 4] = [
-    "sign.transaction",
-    "sign.message",
-    "sign.typed_data",
-    "swarm.sign_soc",
-];
+/// A token presented to any of them is burnt.
+const AUTHORIZED: [&str; 3] = ["sign.transaction", "sign.message", "sign.typed_data"];
 
 /// An account key's index, once the core's own records say the vault signs
 /// for it (G20b): with `vault_meta` moved, a Ledger's, a phone's, a Safe's,
@@ -821,56 +806,6 @@ fn other(
             let signature = sign_with(state, key, &fc_evm::eip191_digest(&message))?;
             let _ = checks.approvals.signed(after, checks.clocks);
             raw(&json!({ "signature": to_hex(&signature) })).map(Done::Reply)
-        }
-        "swarm.sign_soc" => {
-            let fields = object(
-                params,
-                &["key", "identifier", "payload"],
-                &["span", "authorization"],
-            )?;
-            let key = key_ref(&fields["key"], Allowed::ChunkKeysOnly)?;
-            let identifier: [u8; 32] = parse_bytes(string(fields, "identifier")?, "identifier")
-                .map_err(evm_error)?
-                .try_into()
-                .map_err(|_| invalid("identifier: expected 32 bytes"))?;
-            let payload = parse_bytes(string(fields, "payload")?, "payload").map_err(evm_error)?;
-            let span = match fields.get("span") {
-                None => None,
-                Some(Value::String(text)) => Some(
-                    fc_evm::parse_unsigned(text)
-                        .and_then(|span| span.to_u64())
-                        .ok_or_else(|| invalid("span: expected a u64 quantity"))?,
-                ),
-                Some(_) => return Err(invalid("span: expected a quantity string")),
-            };
-            let prepared = fc_swarm::prepare_soc(&identifier, span, &payload)
-                .map_err(|e| invalid(e.to_string()))?;
-            // A page's SOC needs its Swarm grant (design 0012, APR-4c),
-            // checked after the public work and before the key.
-            match fields.get("authorization") {
-                Some(authorization) => {
-                    checks
-                        .approvals
-                        .authorize_soc(checks.context, authorization, checks.clocks)?;
-                }
-                None => crate::approvals::soc_without_authorization(checks.context)?,
-            }
-            let (signature, owner) = {
-                // The key lives only for the signature and its address.
-                let derived = derive(state, key)?;
-                let signature = fc_evm::sign_digest(derived.signing_key(), &prepared.digest())
-                    .map_err(evm_error)?;
-                (signature, fc_evm::address_of(derived.signing_key()))
-            };
-            let signed = prepared.finish(signature, owner);
-            raw(&json!({
-                "signature": to_hex(&signed.signature),
-                "owner": checksum_address(&signed.owner),
-                "chunk_address": to_hex(&signed.chunk_address),
-                "soc_address": to_hex(&signed.soc_address),
-                "span": signed.span.to_string(),
-            }))
-            .map(Done::Reply)
         }
         _ => Err(invalid("unknown method")),
     }

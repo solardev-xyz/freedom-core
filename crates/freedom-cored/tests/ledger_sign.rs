@@ -770,7 +770,7 @@ fn every_sign_vector() {
 /// or `address` given must be the record's. Each refusal comes before any
 /// APDU. The record's own path and address, in any form a record's may
 /// take, sign, with no vault at all. A vault key at a Ledger's index stays
-/// refused, and a Ledger key signs no chunk.
+/// refused.
 #[test]
 fn a_ledger_key_signs_only_with_its_record() {
     let root = tempfile::tempdir().unwrap();
@@ -904,7 +904,7 @@ fn a_ledger_key_signs_only_with_its_record() {
     )
     .unwrap();
     assert_eq!(fc_evm::checksum_address(&signer), legacy);
-    // A vault key at a Ledger's index, as before; a Ledger key's chunk.
+    // A vault key at a Ledger's index, as before.
     let reply = unasked(
         &mut core,
         &mut id,
@@ -916,10 +916,6 @@ fn a_ledger_key_signs_only_with_its_record() {
         &reply,
         "This account keeps its key on another device; sign via its device signer",
     );
-    let soc = json!({ "key": ledger_key(LIVE),
-        "identifier": format!("0x{}", "ab".repeat(32)), "payload": "0x01" });
-    let reply = unasked(&mut core, &mut id, &shell(), "swarm.sign_soc", soc);
-    invalid(&reply, "unknown key kind");
 }
 
 // APR-3 and APR-4 with a Ledger key.

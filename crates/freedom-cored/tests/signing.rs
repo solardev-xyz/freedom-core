@@ -7,6 +7,8 @@
 //! a page's own `eth_signTypedData_v4`, under its `sign-typed-data` token;
 //! a 32-byte message, which main's word no longer signs either (APR-4d),
 //! as a page's own `personal_sign`, under its `sign-message` token.
+//! `swarm.sign_soc` went at SWM-9 (design 0002's amendment): every caller
+//! gets `unknown_method`, and the `socs` cases are sent only to show it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -67,15 +69,12 @@ fn every_vector_case_over_the_wire() {
     let mut id = 100;
     let mut checked = 0;
     let mut views = 0;
-    let mut refused_account_socs = 0;
-    let mut chunk_key_socs = 0;
     let mut binary_32 = 0;
     let mut safe_cases = 0;
     for (section, method) in [
         ("transactions", "sign.transaction"),
         ("messages", "sign.message"),
         ("typedData", "sign.typed_data"),
-        ("socs", "swarm.sign_soc"),
     ] {
         for case in vectors[section].as_array().unwrap() {
             let Some((_, key)) = keys.iter().find(|(k, _)| *k == case["keyId"]) else {
@@ -86,18 +85,11 @@ fn every_vector_case_over_the_wire() {
                 "messages" => json!({ "key": key, "message": case["message"] }),
                 // The confirmed hash (#88): ethers' own where it hashed, so
                 // a deviation is refused for its input, not for the hash.
-                "typedData" => json!({
+                _ => json!({
                     "key": key,
                     "typed_data": case["typed_data"],
                     "expected_hash": case["result"].get("hash").unwrap_or(&json!(ZERO_HASH)),
                 }),
-                _ => {
-                    let mut params = json!({ "key": key, "identifier": case["identifier"], "payload": case["payload"] });
-                    if let Some(span) = case.get("span") {
-                        params["span"] = span.clone();
-                    }
-                    params
-                }
             };
             id += 1;
             let label = case["id"].as_str().unwrap();
@@ -112,17 +104,6 @@ fn every_vector_case_over_the_wire() {
                 core.call_shell(id, method, params)
             };
             checked += 1;
-            // bee-js signs a chunk with an account key, and the vector
-            // records that; the core refuses it (#89), and signs nothing.
-            if section == "socs" && key["kind"] == "account" {
-                assert_eq!(
-                    reply["error"]["code"], "invalid_argument",
-                    "{label}: {reply}"
-                );
-                assert!(reply.get("result").is_none(), "{label}: {reply}");
-                refused_account_socs += 1;
-                continue;
-            }
             if must_fail(case) {
                 assert_eq!(
                     reply["error"]["code"], "invalid_argument",
@@ -157,7 +138,7 @@ fn every_vector_case_over_the_wire() {
                         binary_32 += 1;
                     }
                 }
-                "typedData" => {
+                _ => {
                     assert_eq!(result["signature"], expected["signature"], "{label}");
                     if fc_approval::safe::is_safe_typed_data(&case["typed_data"]) {
                         safe_cases += 1;
@@ -173,27 +154,11 @@ fn every_vector_case_over_the_wire() {
                     assert_eq!(hash["result"]["view"], result["view"], "{label}");
                     views += 1;
                 }
-                _ => {
-                    for (wire, vector) in [
-                        ("signature", "signature"),
-                        ("owner", "owner"),
-                        ("chunk_address", "chunkAddress"),
-                        ("soc_address", "socAddress"),
-                        ("span", "span"),
-                    ] {
-                        assert_eq!(result[wire], expected[vector], "{label} {wire}");
-                    }
-                    chunk_key_socs += 1;
-                }
             }
         }
     }
     assert!(checked > 150, "only {checked} cases");
     assert!(views > 100, "only {views} views");
-    // Two account keys of the abandon mnemonic, and the Bee wallet and one
-    // publisher, over eight chunk cases each.
-    assert_eq!(refused_account_socs, 16);
-    assert_eq!(chunk_key_socs, 16);
     assert_eq!(binary_32, 2);
     assert_eq!(safe_cases, 4);
     // Typed data as JSON text, sent in the frame as written (#87): the core
@@ -598,6 +563,9 @@ fn typed_data_too_large_to_show_is_refused_at_one_bound() {
     assert_eq!(signed["result"]["signature"], short["result"]["signature"]);
 }
 
+/// The Bee wallet and publisher keys sign no transaction, message or typed
+/// data (design 0002, "Key references"): only the chunks the core's Swarm
+/// machine signs, which no method reaches from SWM-9.
 #[test]
 fn bee_and_publisher_keys_sign_only_chunks() {
     let (_root, mut core) = unlocked();
@@ -625,57 +593,10 @@ fn bee_and_publisher_keys_sign_only_chunks() {
                 reply["error"]["code"], "invalid_argument",
                 "{method} {key}: {reply}"
             );
-        }
-        id += 1;
-        let soc = core.call_shell(id, "swarm.sign_soc", json!({ "key": key, "identifier": format!("0x{}", "00".repeat(32)), "payload": "0x01" }));
-        assert!(soc["result"]["signature"].is_string(), "{soc}");
-    }
-}
-
-/// #89: an account key never signs a chunk, at either end of the index
-/// range and whether the vault is locked or not: the refusal comes before
-/// any key is derived. The Bee wallet and publisher keys still sign.
-#[test]
-fn account_keys_never_sign_chunks() {
-    let (_root, mut core) = unlocked();
-    let identifier = format!("0x{}", "00".repeat(32));
-    let mut id = 10;
-    for locked in [false, true] {
-        if locked {
-            id += 1;
-            assert!(core.call(id, "vault.lock", json!({}))["result"].is_object());
-        }
-        for index in [0u64, 2_147_483_647] {
-            let key = json!({ "kind": "account", "index": index });
-            for params in [
-                json!({ "key": key, "identifier": identifier, "payload": "0x01" }),
-                json!({ "key": key, "identifier": identifier, "payload": "0x01", "span": "0" }),
-            ] {
-                id += 1;
-                let reply = core.call_shell(id, "swarm.sign_soc", params);
-                assert_eq!(
-                    reply["error"]["code"], "invalid_argument",
-                    "locked {locked}, index {index}: {reply}"
-                );
-                assert!(reply.get("result").is_none(), "{reply}");
-            }
-        }
-        for key in [
-            json!({ "kind": "bee_wallet" }),
-            json!({ "kind": "publisher", "origin_index": 0 }),
-            json!({ "kind": "publisher", "origin_index": 2_147_483_647u64 }),
-        ] {
-            id += 1;
-            let reply = core.call_shell(
-                id,
-                "swarm.sign_soc",
-                json!({ "key": key, "identifier": identifier, "payload": "0x01" }),
+            assert_eq!(
+                reply["error"]["message"], "this key can only sign single-owner chunks",
+                "{method} {key}: {reply}"
             );
-            if locked {
-                assert_eq!(reply["error"]["code"], "vault_locked", "{key}: {reply}");
-            } else {
-                assert!(reply["result"]["signature"].is_string(), "{key}: {reply}");
-            }
         }
     }
 }
@@ -685,19 +606,10 @@ fn locked_vault_and_malformed_requests() {
     let (_root, mut core) = unlocked();
     assert!(core.call(3, "vault.lock", json!({}))["result"].is_object());
     let account = json!({ "kind": "account", "index": 0 });
-    // Chunks are signed by publisher and Bee wallet keys only (#89), so a
-    // malformed chunk request names one, and fails for its malformation.
-    let publisher = json!({ "kind": "publisher", "origin_index": 0 });
     let reply = core.call_shell(
         4,
         "sign.message",
         json!({ "key": account, "message": "0x01" }),
-    );
-    assert_eq!(reply["error"]["code"], "vault_locked", "{reply}");
-    let reply = core.call_shell(
-        5,
-        "swarm.sign_soc",
-        json!({ "key": publisher, "identifier": format!("0x{}", "00".repeat(32)), "payload": "0x01" }),
     );
     assert_eq!(reply["error"]["code"], "vault_locked", "{reply}");
     // The public hash works while locked.
@@ -727,18 +639,6 @@ fn locked_vault_and_malformed_requests() {
             "sign.typed_data",
             json!({ "key": account, "typed_data": { "domain": {}, "types": {}, "message": {}, "primaryType": "M" }, "expected_hash": ZERO_HASH }),
         ),
-        (
-            "swarm.sign_soc",
-            json!({ "key": publisher, "identifier": "0x01", "payload": "0x01" }),
-        ),
-        (
-            "swarm.sign_soc",
-            json!({ "key": publisher, "identifier": format!("0x{}", "00".repeat(32)), "payload": "0x" }),
-        ),
-        (
-            "swarm.sign_soc",
-            json!({ "key": publisher, "identifier": format!("0x{}", "00".repeat(32)), "payload": "0x01", "span": 1 }),
-        ),
     ] {
         id += 1;
         let reply = core.call_shell(id, method, params.clone());
@@ -747,6 +647,114 @@ fn locked_vault_and_malformed_requests() {
             "{method} {params}: {reply}"
         );
     }
+}
+
+/// Design 0002's amendment (SWM-9): `swarm.sign_soc` is gone. `core.hello`
+/// doesn't offer it, and every caller gets `unknown_method` for each
+/// `socs` case of `vectors/signing.json` for the `abandon` keys (accounts,
+/// the Bee wallet and a publisher, as bee-js signs with each), the vault
+/// unlocked or locked, bare and with the authorizations a page sent: 0012's
+/// `{ swarm, soc }` and a token. Nothing is signed. The method table refuses
+/// it before its params are read, so a page's token presented with it isn't
+/// burnt (as a signing method burns one), and still signs once unlocked.
+#[test]
+fn swarm_sign_soc_is_unknown() {
+    const HANDLE: &str = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+    let vectors = signing_vectors();
+    let keys = abandon_keys(&vectors);
+    let (_root, data, locks) = dirs();
+    let mut core = spawn_env("serve", &data, &locks, &[], &[MAINS_WORD]);
+    let hello = core.hello();
+    let capabilities = hello["result"]["capabilities"].as_array().unwrap();
+    assert!(capabilities.iter().any(|c| c == "sign.message"), "{hello}");
+    assert!(
+        capabilities.iter().all(|c| c != "swarm.sign_soc"),
+        "{hello}"
+    );
+    let imported = core.call(
+        2,
+        "vault.import",
+        json!({ "password_b64": STANDARD.encode("testpass1"), "mnemonic_b64": STANDARD.encode(ABANDON) }),
+    );
+    assert!(imported["result"].is_object(), "{imported}");
+    assert_eq!(core.event()["event"], "vault.unlocked");
+    let page = json!({ "caller": "page", "page": {
+        "origin": "https://app.example", "top_origin": "https://app.example",
+        "frame": 1, "navigation": 1, "agent": false,
+    } });
+    let mut id = 10;
+    let mut call_as = |core: &mut Core, context: &Value, method: &str, params: Value| {
+        id += 1;
+        core.send(&json!({
+            "type": "request", "id": id, "method": method, "params": params, "context": context,
+        }));
+        core.response(id)
+    };
+    // A page's `sign-message` token, minted on main's word (the test
+    // build's hook).
+    let message = json!({ "key": { "kind": "account", "index": 0 }, "message": "0x68656c6c6f" });
+    let minted = call_as(
+        &mut core,
+        &page,
+        "approval.issue",
+        json!({ "kind": "sign-message", "account": 0, "handle": HANDLE,
+            "payload": { "message": message["message"] } }),
+    );
+    let token = minted["result"]["token"].as_str().unwrap().to_owned();
+    let shell = json!({ "caller": "shell" });
+    let chrome = json!({ "caller": "chrome" });
+    let mut refused = 0;
+    for locked in [false, true] {
+        if locked {
+            let reply = call_as(&mut core, &shell, "vault.lock", json!({}));
+            assert!(reply["result"].is_object(), "{reply}");
+        }
+        for case in vectors["socs"].as_array().unwrap() {
+            let Some((_, key)) = keys.iter().find(|(k, _)| *k == case["keyId"]) else {
+                continue;
+            };
+            let mut params =
+                json!({ "key": key, "identifier": case["identifier"], "payload": case["payload"] });
+            if let Some(span) = case.get("span") {
+                params["span"] = span.clone();
+            }
+            for (context, authorization) in [
+                (&shell, None),
+                (&chrome, None),
+                (&page, None),
+                (&page, Some(json!({ "swarm": "user", "soc": "feed" }))),
+                (&page, Some(json!({ "token": token, "handle": HANDLE }))),
+            ] {
+                let mut params = params.clone();
+                if let Some(authorization) = authorization {
+                    params["authorization"] = authorization;
+                }
+                let reply = call_as(&mut core, context, "swarm.sign_soc", params);
+                let label = format!("{} {context} locked {locked}", case["id"]);
+                assert_eq!(reply["error"]["code"], "unknown_method", "{label}: {reply}");
+                assert!(reply.get("result").is_none(), "{label}: {reply}");
+                refused += 1;
+            }
+        }
+    }
+    // Two account keys of the abandon mnemonic, and the Bee wallet and one
+    // publisher, over eight chunk cases each; five forms, locked and not.
+    assert_eq!(refused, 32 * 5 * 2);
+    let reply = call_as(
+        &mut core,
+        &shell,
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode("testpass1") }),
+    );
+    assert!(reply["result"].is_object(), "{reply}");
+    let mut spend = message;
+    spend["authorization"] = json!({ "token": token, "handle": HANDLE });
+    let signed = call_as(&mut core, &page, "sign.message", spend);
+    assert_eq!(
+        signed["result"]["signature"].as_str().map(str::len),
+        Some(132),
+        "{signed}"
+    );
 }
 
 /// #86: errors that quoted malformed input whole could outgrow one frame:
