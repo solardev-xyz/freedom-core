@@ -1,6 +1,6 @@
 # 0002: Signing in the core (Phase 2)
 
-**Status:** proposed. Builds on [0001](0001-freedom-cored.md). [0012](0012-approvals.md#amendments) (decided) amends its non-goal on approval and policy and its callers: policy moves into the core in Stage 1. After this phase, no raw signing key leaves the core except through the permanent, user-requested backup exports. The node identities are separate exceptions: Bee's keystore file, and the sealed release of the Radicle node key to its service ([0001](0001-freedom-cored.md), *Deliberate exceptions*). SWM-9 removed `swarm.sign_soc` (2026-11-29, core PR K3; [the amendment](#amendment-swarmsign_soc-removed-swm-9)): the core makes and signs every SOC inside its own Swarm machine ([0015](0015-window-swarm.md)), so no method signs a chunk main names.
+**Status:** proposed. Builds on [0001](0001-freedom-cored.md). [0012](0012-approvals.md#amendments) (decided) amends its non-goal on approval and policy and its callers: policy moves into the core in Stage 1. After this phase, no raw signing key leaves the core except through the permanent, user-requested backup exports. The node identities are separate exceptions: Bee's keystore file, and the sealed release of the Radicle node key to its service ([0001](0001-freedom-cored.md), *Deliberate exceptions*). SWM-9 removed `swarm.sign_soc`, and with it `fc-approval`'s callerless automatic SOC path, leaving `page_soc` D15's floor (2026-11-29, core PR K3, released in `freedom-cored` 0.36.0; [the amendment](#amendment-swarmsign_soc-removed-swm-9)): the core makes and signs every SOC inside its own Swarm machine ([0015](0015-window-swarm.md)), so no method signs a chunk main names.
 
 ## Summary
 
@@ -466,7 +466,7 @@ The write-up set these out before the decision. They stay as its rationale.
 
 ## Amendment: `swarm.sign_soc` removed (SWM-9)
 
-**Status:** built in core PR K3 (2026-11-29), SWM-9's core step in [0015's plan](0015-window-swarm.md#migration); it is released in `freedom-cored` 0.36.0, which freedom-browser's `integration/rust-core` pins at its step 9.4.
+**Status:** built in core PR K3 (2026-11-29), SWM-9's core step in [0015's plan](0015-window-swarm.md#migration): `swarm.sign_soc` and `fc-approval`'s callerless `SocApproval::Auto` (with `SocRequest` and the unused `SocAsk` fields) removed; it is released in `freedom-cored` 0.36.0, which freedom-browser's `integration/rust-core` pins at its step 9.4.
 
 **Why.** The method existed for main's JS Swarm backend: bee-js built each SOC, and main asked the core to sign it, naming the key and the identifier ([Migration](#migration-in-freedom-browser), step 2; 0015's *Signing*). From 0015's SWM-4 the core builds and signs SOCs itself: a page's feed writes and raw SOCs inside `swarm.request`, main's own feed updates inside `swarm.feed`. It picks the key from its own stores and decides a page's SOC again at the vault ([0015](0015-window-swarm.md), D15). The browser's `integration/rust-core` now runs Swarm only through the core (freedom-browser#1400): the JS backend and `swarm-signer.js` are deleted, so nothing calls `swarm.sign_soc`. Kept unused, it would still let main get a Bee wallet or publisher signature over any identifier it names, which 0015's threat model closes ("A main bug signs a page's SOC under another site's key or identifier"). So it goes.
 
