@@ -849,7 +849,7 @@ The password never enters main's heap or argv on this path. Only an adoption fro
 1. **From a seal:** main reads `keys/keystore-password.sealed`, opens its ciphertext with `safeStorage`'s asynchronous API, as #946 does, and sends `nodes.adopt_bee_password { data_dir, record, password_b64 }`. `record` is the seal file's text as main read it, and `password_b64` the password, in 0001's convention for secret fields. Main asks only after `bee_handoff` answered `not_found`, so a profile already adopted never sends its password through main again.
 2. **From a line:** `nodes.adopt_bee_password { data_dir, from_config: true }`. The core reads `config.yaml`'s `password:` line itself, and decodes it as #946's serde_yaml rules decode it (its fixture becomes a vector), so the line's password never enters main. Main asks whenever `config.yaml` has a line: from integration before SEC-3f, a host with no keyring, or a re-injection made while no key store answered.
 3. **The core checks:**
-   - a record is parsed exactly as `readSeal` does: version 2, a string ciphertext, a digest of 64 lowercase hex or null; anything else is not a seal;
+   - a record is parsed exactly as `readSeal` does: version 2, a string ciphertext, a digest of 64 lowercase hex or null; anything else is not a seal. The one difference: fc-json refuses JSON nested deeper than 512 levels, which `JSON.parse` reads, so such a record is not a seal for the core (`bee-seal.json`'s `deviation: json-depth` case);
    - a record's digest must equal the SHA-256 of `swarm.key` as the core reads it now, or be null where there is no keystore;
    - where there is a keystore, one scrypt run with the password must open it to its own `address`. Where there is none, no scrypt runs, and the entry is bound to `null` ([Keystore-less starts](#keystore-less-starts)), for a line as for a record;
    - `swarm.key` must still be the file checked when the entry is written.
@@ -971,7 +971,7 @@ Rule 4 gains: "OS key-store items hold wrapping keys only, one per profile and p
 | `nodes.bee_handoff_done` | shell | `{ handoff }` → `{}`; a file already gone is success; ends the hand-off's lease; main sends one that failed again to the next core; the key-store deadline class |
 | `nodes.adopt_bee_password` | shell | `{ data_dir, record, password_b64 }` for a seal, `record` the seal file's text; or `{ data_dir, from_config: true }` for a `password:` line the core reads itself → `{}`. `password_b64` is 0001's convention for secret fields; the key-store deadline class; holds the Bee lock for the whole call ([#946's seal](#946s-seal-read-by-the-core)) |
 
-New request errors: `not_moved` (with `data.store`: `vault_meta`, `intents`, `payments`, `safe_pending` or `rpc_api_keys`), as 0012's, `key_store_unavailable` (with `data.reason`: `timeout`, `forget_backlog`, from PRF-7b `no_service` and the reasons of PRF-7d's DPAPI map, …), `key_store_cancelled`.
+New request errors: `not_moved` (with `data.store`: `vault_meta`, `intents`, `payments`, `safe_pending` or `rpc_api_keys`), as 0012's, `key_store_unavailable` (with `data.reason`: `timeout`, `forget_backlog`, from PRF-7b `no_service`, and from PRF-7d's DPAPI map `no_authority`, …), `key_store_cancelled`. A helper whose blob doesn't fit the form answers `backend` with `blob_form`.
 
 **RPC API keys stay out of the renderers.** `secrets.rpc_api_keys` answers only `shell`, and a `chrome` caller gets `forbidden`. The settings page sees which providers have a key, as it does today (`hasKey`), and can set, replace or remove one and test a key the user types, but can't read a stored one back. No product need asks for more: today's page shows nothing but presence ([Facts found](#facts-found-while-checking-the-code), 5). Main substitutes a key only into a request it runs itself.
 
@@ -1199,9 +1199,14 @@ Details this text adds within those calls:
 
 Main's `withKeystoreLock` stays. For the core's own hand-offs the core's guarantee doesn't depend on it: it covers the interval between a hand-off's answer and its `done`, and holds across a core restart. For main's own hand-off on the no-key-store branch, the guarantee is that lock.
 
-PRF-7 is split into PRF-7a to PRF-7k ([Migration](#migration)), each with the tests the PRF-7 row gave it. 0017's inventory gains the hand-off directory and the seal's removal. [Q16](#open-questions) stays open: PRF-7i and PRF-7k wait on it.
+PRF-7 is split into PRF-7a to PRF-7k ([Migration](#migration)), each with the tests the PRF-7 row gave it. 0017's inventory gains the hand-off directory and the seal's removal. [Q16](#open-questions) was open when this entry was written; it was decided on the same day (the next entry).
 
 Once decided: AGENTS.md rules 3 and 4 as in [5.4c](#agentsmd-rules-3-and-4), and 0001's `nodes.write_identity` row and K-3 lines point to 5.4c (PRF-7i).
+
+**2026-12-02, Q16 decided; reasons from PRF-7b and PRF-7d; PRF-7f's one deviation:**
+- The user decided [Q16](#open-questions): yes, as proposed. Bee's keystore password leaves `config.yaml` for the OS key store, kept by the core, on every OS that has one. PRF-7i and PRF-7k proceed.
+- `key_store_unavailable`'s reasons gain `no_authority` (PRF-7d: DPAPI can't reach the security authority). `backend` gains `blob_form` (PRF-7b: a helper's blob that isn't 1 to 1,024 bytes, or a success with no buffer). The definitive reasons, which send a secret down its no-key-store path for the rest of the start, are `no_service`, `no_executor` and `unsupported`.
+- PRF-7f: a seal record nested deeper than fc-json's 512 levels is not a seal for the core, though `JSON.parse` reads it ([#946's seal, read by the core](#946s-seal-read-by-the-core)).
 
 ## Options weighed
 
@@ -1243,5 +1248,5 @@ Once decided: AGENTS.md rules 3 and 4 as in [5.4c](#agentsmd-rules-3-and-4), and
 3. **Q13b, Touch ID in the OS, later:** Later, make macOS itself require Touch ID (user presence) to open that key, once a signing spike shows the core can carry the entitlement it needs? And Windows Hello, as its own later step? *Proposed: on macOS yes, if the spike passes; until then Q13a's key stays. Windows Hello only if you want it. Not on Linux, which has no OS biometric binding.*
 4. **Q14, stores:** Core owns only wallet/permission/feed/intent stores, or every Freedom store? *Proposed: those, plus payments, profiles and secrets (set A), in Stage 1. Settings and caches (set B) stay in main with crash-safe writes.* **Decided 2026-11-21: as proposed.**
 5. **Q15, one core:** One core per Electron profile, each in its own process, or one **shared** core for all open profiles? *Proposed (amended 2026-11-20, after your scope of 2026-11-06): one core per profile. A shared core in Electron would need a socket or named pipe that any process of yours could reach. The profile dimension (several profiles in one core, at a protocol 3) waits until a shared core comes into scope, if ever. The core gains only the hello's `user_data_dir`, which the data move needs.*
-6. **Q16, Swarm keystore password:** Swarm keystore password out of `config.yaml` into the OS key store via the core? *Proposed: yes. Where the OS has no key store it stays in the owner-only `config.yaml`, and a profile copied to another computer needs one re-injection.* **Still open (2026-12-02):** PRF-7i and PRF-7k wait on it. The core steps before them build the core's side, which no browser uses for Bee's password until PRF-7k pins it.
+6. **Q16, Swarm keystore password:** Swarm keystore password out of `config.yaml` into the OS key store via the core? *Proposed: yes. Where the OS has no key store it stays in the owner-only `config.yaml`, and a profile copied to another computer needs one re-injection.* **Decided 2026-12-02: yes, as proposed.** PRF-7i and PRF-7k, which waited on it, can proceed.
 7. **The Mac's password as a fallback:** once macOS itself guards the Quick Setup password (Q13b), may your Mac's login password open it when Touch ID can't (the lid closed, the sensor failing)? *Proposed: yes. Today such a user has only the recovery phrase.*
