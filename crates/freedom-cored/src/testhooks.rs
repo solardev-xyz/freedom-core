@@ -159,10 +159,11 @@
 //!   answers, as one killed there would (design 0013, "The failure
 //!   contract").
 //! - `FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE` set: the key-store helper,
-//!   once it has refused child processes and checked the request, tries to
-//!   start `/usr/bin/true` (on Windows its own binary, as a helper with no
-//!   request) instead of calling the OS, and answers `backend` with
-//!   `reason` `spawned` or `no_spawn`.
+//!   once it has refused child processes and checked the request, starts a
+//!   thread, then tries to start `/usr/bin/true` (on Windows its own
+//!   binary, as a helper with no request), instead of calling the OS, and
+//!   answers `backend` with `reason` `no_thread` (the thread failed),
+//!   `no_exe` (Windows named no binary), `spawned` or `no_spawn`.
 //! - `FREEDOM_CORED_TEST_KEYSTORE_CONFINE_FAILS` set: the key-store helper
 //!   takes its refusal of child processes as failed, without trying it,
 //!   and answers `backend`/`confine` with no OS call, as when the OS
@@ -492,26 +493,33 @@ pub fn keystore_exit_after_store() -> bool {
 }
 
 #[cfg(feature = "testhooks")]
-pub fn keystore_spawn_probe() -> Option<bool> {
+pub fn keystore_spawn_probe() -> Option<&'static str> {
     std::env::var_os("FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE")?;
+    // A thread first: the backends need theirs (zbus's, on Linux).
+    let thread = std::thread::Builder::new().spawn(|| 7u8).map(|t| t.join());
+    if !matches!(thread, Ok(Ok(7))) {
+        return Some("no_thread");
+    }
     // A program that is there: Unix's `true`, and on Windows this binary,
     // as a helper with no request (it answers `bad_request` at once).
     let mut probe = if cfg!(windows) {
-        let mut own = std::process::Command::new(std::env::current_exe().ok()?);
+        let Ok(own) = std::env::current_exe() else {
+            return Some("no_exe");
+        };
+        let mut own = std::process::Command::new(own);
         own.arg("keystore")
             .env_remove("FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE");
         own
     } else {
         std::process::Command::new("/usr/bin/true")
     };
-    Some(
-        probe
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok(),
-    )
+    let spawned = probe
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok();
+    Some(if spawned { "spawned" } else { "no_spawn" })
 }
 
 #[cfg(feature = "testhooks")]
@@ -1387,7 +1395,7 @@ pub fn keystore_exit_after_store() -> bool {
 }
 
 #[cfg(not(feature = "testhooks"))]
-pub fn keystore_spawn_probe() -> Option<bool> {
+pub fn keystore_spawn_probe() -> Option<&'static str> {
     None
 }
 

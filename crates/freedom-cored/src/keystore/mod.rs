@@ -7,10 +7,10 @@
 //!   exits.
 //! - [`client`]: the core's [`fc_keystore::KeyStore`], which sends each call
 //!   to main as `shell.keystore`, so `serve` never calls a key store itself.
-//! - `macos`: the macOS Keychain's `Unattended` backend; `dpapi`: Windows'
-//!   (PRF-7e), whose blob the secrets file keeps. Linux answers
-//!   `unavailable` (`reason: "unsupported"`) until its backend lands
-//!   (PRF-7c): no backend is ever faked.
+//! - `macos`: the macOS Keychain's `Unattended` backend; `secret_service`:
+//!   the Linux Secret Service's (PRF-7c); `dpapi`: Windows' (PRF-7e), whose
+//!   blob the secrets file keeps. Any other OS answers `unavailable`
+//!   (`reason: "unsupported"`): no backend is ever faked.
 //!
 //! What both sides share is here: the ops, the answer's form, and what its
 //! seal binds.
@@ -21,6 +21,8 @@ mod dpapi;
 pub mod helper;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod secret_service;
 #[cfg(test)]
 mod vectors;
 
@@ -132,6 +134,8 @@ impl Op {
 pub fn native() -> Option<Backend> {
     if cfg!(target_os = "macos") {
         Some(Backend::MacosKeychain)
+    } else if cfg!(target_os = "linux") {
+        Some(Backend::SecretService)
     } else if cfg!(windows) {
         Some(Backend::Dpapi)
     } else {
@@ -140,9 +144,11 @@ pub fn native() -> Option<Backend> {
 }
 
 /// What this OS offers: `Unattended` only, on macOS until the entitlement
-/// spike (PRF-1c) shows the core can carry `UserPresence`, and on Windows
-/// (DPAPI, PRF-7e) unless Q13b adds Windows Hello; nothing on Linux yet
-/// (PRF-7c).
+/// spike (PRF-1c) shows the core can carry `UserPresence`; on Linux
+/// always, which has no OS binding to the user's presence; and on Windows
+/// (DPAPI, PRF-7e) unless Q13b adds Windows Hello. Static, as [`native`]:
+/// a Linux host with no Secret Service offers it all the same, and learns
+/// otherwise from the first call's answer.
 pub fn capabilities() -> Capabilities {
     match native() {
         Some(backend) => Capabilities {
@@ -334,6 +340,8 @@ pub fn unavailable(reason: &'static str) -> KeyStoreError {
 /// - `no_service`: no Secret Service answers (no session bus, or none on
 ///   it). A backend answers it only when it made no call that could have
 ///   stored an item (PRF-7c).
+/// - `no_collection`, `disconnected`: the Secret Service has no default
+///   collection, or went away during the call (PRF-7c).
 /// - `no_authority`: DPAPI couldn't reach the security authority (0013,
 ///   "DPAPI's blob"; PRF-7d's map).
 /// - `timeout`: main killed the helper past its deadline.
@@ -343,6 +351,8 @@ fn known_unavailable(reason: Option<&str>) -> UnavailableReason {
         Some("no_keychain") => "no_keychain",
         Some("read_only") => "read_only",
         Some("no_service") => "no_service",
+        Some("no_collection") => "no_collection",
+        Some("disconnected") => "disconnected",
         Some("no_authority") => "no_authority",
         Some("timeout") => "timeout",
         _ => "helper",
@@ -369,7 +379,9 @@ fn known_reason(reason: Option<&str>) -> &'static str {
 /// The reason of a definitive `unavailable` (design 0013, T2): one that
 /// says no key store answers this start and that nothing can be in the OS,
 /// so the `pending` item of a `create` answered so is dropped with no
-/// `forget` record, and the start remembers it. `no_service` (no Secret
+/// `forget` record, and the start remembers it, whichever call it answered
+/// (an `open` of a key an earlier start committed too, PRF-7c, which
+/// deletes nothing). `no_service` (no Secret
 /// Service), `no_executor` (main has no `shell.keystore`) and
 /// `unsupported` (no backend for the policy). `timeout` isn't: a helper
 /// killed late may have stored the item, so its `pending` takes the forget
@@ -551,6 +563,8 @@ mod tests {
             ("no_service", "no_service", true),
             ("unsupported", "unsupported", true),
             ("no_authority", "no_authority", false),
+            ("no_collection", "no_collection", false),
+            ("disconnected", "disconnected", false),
             ("no_keychain", "no_keychain", false),
             ("read_only", "read_only", false),
             ("timeout", "timeout", false),
@@ -594,6 +608,9 @@ mod tests {
         assert!(!caps.offers(fc_keystore::Policy::UserPresence));
         if cfg!(target_os = "macos") {
             assert_eq!(caps.backend, Some(Backend::MacosKeychain));
+            assert!(caps.offers(fc_keystore::Policy::Unattended));
+        } else if cfg!(target_os = "linux") {
+            assert_eq!(caps.backend, Some(Backend::SecretService));
             assert!(caps.offers(fc_keystore::Policy::Unattended));
         } else if cfg!(windows) {
             assert_eq!(caps.backend, Some(Backend::Dpapi));

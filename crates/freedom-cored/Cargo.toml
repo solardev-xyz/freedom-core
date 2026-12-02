@@ -260,6 +260,21 @@ security-framework = { version = "=3.7.0", default-features = false }
 core-foundation = "0.10"
 
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The key-store helper's Secret Service backend (design 0013, "Backends and
+# dependencies"; PRF-7c): an item per key in the default collection, through
+# the crate's blocking API. Pinned exactly, as 0013 says. Its runtime is
+# async-io's (zbus's own executor, no tokio) and its session crypto the
+# RustCrypto crates' (`rt-async-io-crypto-rust`), so it links no C library:
+# `dbus-secret-service`, the alternative, links the system's libdbus. Its
+# unsafe stays inside it and zbus, as D6 accepted for `landlock`. Linux
+# only: no other OS links zbus.
+secret-service = { version = "=5.2.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+# The D-Bus error names in secret-service's errors, which say whether a
+# session bus or a Secret Service answered at all (`no_service`): the zbus
+# secret-service links, already in the graph, with no feature of its own.
+zbus = { version = "5.19", default-features = false }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std"] }
 

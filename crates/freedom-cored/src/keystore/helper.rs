@@ -34,15 +34,19 @@
 //! - **One call to the OS's key store,** then the answer, then exit. It
 //!   runs no program and reads or writes no file. First, before it reads
 //!   anything, it refuses child processes, so it can't start one either
-//!   (design 0013, T6): on macOS a process limit of zero; on Windows a job
-//!   that allows one active process, the helper itself (fc-sys's `Job`, as
-//!   0010's services). If that fails, the answer is `backend`/`confine`,
-//!   with no OS call. How far it confines itself beyond that is the
-//!   qualification gate's (0013).
-//! - **The backends:** the macOS Keychain's (`macos`) and DPAPI's on
-//!   Windows (`dpapi`, PRF-7e: the blob in on stdin for `open`, out in
-//!   `create`'s answer, and no call for `forget`).
-//! - **No backend yet** (Linux until PRF-7c, and `UserPresence` until
+//!   (design 0013, T6): on macOS a process limit of zero; on Linux a seccomp
+//!   program that refuses only new processes (`execve`, `execveat`,
+//!   `fork`, `vfork`, a `clone` without `CLONE_THREAD`; `clone3` answers
+//!   `ENOSYS`), since the limit counts threads there and zbus starts some;
+//!   on Windows a job that allows one active process, the helper itself
+//!   (fc-sys's `Job`, as 0010's services). If that fails, the answer is
+//!   `backend`/`confine`, with no OS call. How far it confines itself
+//!   beyond that is the qualification gate's (0013).
+//! - **The backends:** the macOS Keychain's (`macos`), the Linux Secret
+//!   Service's (`secret_service`, PRF-7c), and DPAPI's on Windows (`dpapi`,
+//!   PRF-7e: the blob in on stdin for `open`, out in `create`'s answer, and
+//!   no call for `forget`).
+//! - **No backend yet** (any other OS, and `UserPresence` until
 //!   PRF-1c's spike): `{ ok: false, error: "unavailable", reason:
 //!   "unsupported" }`, after the form checks and with no OS call. No
 //!   backend is ever faked.
@@ -139,11 +143,18 @@ fn native_store() -> Option<(&'static dyn OsStore, Capabilities)> {
     {
         Some((&super::macos::Keychain, super::capabilities()))
     }
+    #[cfg(target_os = "linux")]
+    {
+        Some((
+            &super::secret_service::SecretServiceStore,
+            super::capabilities(),
+        ))
+    }
     #[cfg(windows)]
     {
         Some((&super::dpapi::NATIVE, super::capabilities()))
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         None
     }
@@ -151,8 +162,8 @@ fn native_store() -> Option<(&'static dyn OsStore, Capabilities)> {
 
 /// On macOS, a process limit of zero: no fork or spawn succeeds from here
 /// on (the limit binds every process of the user but root's). Linux counts
-/// threads against the same limit: its backend (PRF-7c) chooses its own
-/// means.
+/// threads against the same limit, and Windows needs a job object: each
+/// has its own means, below.
 #[cfg(target_os = "macos")]
 fn refuse_children() -> bool {
     use rustix::process::{Resource, Rlimit, setrlimit};
@@ -164,6 +175,16 @@ fn refuse_children() -> bool {
         },
     )
     .is_ok()
+}
+
+/// On Linux, a seccomp program that refuses new processes and nothing else
+/// (fc-service's `children_only`): `RLIMIT_NPROC` counts threads there,
+/// zbus and async-io start some, and the services' denylist would refuse
+/// the session bus's local socket. Installed on every thread, while this
+/// is the only one, before the request is read.
+#[cfg(target_os = "linux")]
+fn refuse_children() -> bool {
+    fc_service::confine::seccomp::refuse_children().is_ok()
 }
 
 /// On Windows, a job object that allows one active process, the helper
@@ -199,7 +220,7 @@ fn refuse_children() -> bool {
     )
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn refuse_children() -> bool {
     true
 }
@@ -241,11 +262,8 @@ pub(super) fn answer<R: TryCryptoRng + ?Sized>(
             "unsupported",
         ));
     };
-    if let Some(spawned) = crate::testhooks::keystore_spawn_probe() {
-        return Some(Answer::failed(
-            backend("helper"),
-            if spawned { "spawned" } else { "no_spawn" },
-        ));
+    if let Some(probed) = crate::testhooks::keystore_spawn_probe() {
+        return Some(Answer::failed(backend("helper"), probed));
     }
     Some(match serve(&request, kind, blob.as_ref(), store, rng) {
         Ok(answer) => answer?,
