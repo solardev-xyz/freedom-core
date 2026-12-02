@@ -14,6 +14,16 @@ ignore = [
     # operations, with no fixed release; the core makes none, and holds no
     # RSA private key.
     { id = "RUSTSEC-2023-0071", reason = "no RSA private-key operation is ever made: fc-ipfs only verifies IPNS record signatures with public keys" },
+    # zbus 5's companion crates, in the Linux build only, through
+    # secret-service 5.2.0, the key-store helper's Secret Service backend,
+    # which design 0013 pins exactly (PRF-7c). Each is an "unmaintained"
+    # notice, not a vulnerability: zbus 6 took them in as its own modules,
+    # so they get no release of their own. secret-service 6.0.0
+    # (2026-11-22) moves to zbus 6, with other feature names; these go when
+    # 0013's pin follows it.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant 5, zbus 5's wire format, merged into zbus 6: no vulnerability; secret-service 5.2.0 (0013's pin) needs zbus 5" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names 4, zbus 5's names, merged into zbus 6: no vulnerability; secret-service 5.2.0 (0013's pin) needs zbus 5" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive 5, zvariant 5's derive macros, merged into zbus 6: no vulnerability; secret-service 5.2.0 (0013's pin) needs zbus 5" },
 ]
 
 [licenses]

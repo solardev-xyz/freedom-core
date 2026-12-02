@@ -51,21 +51,29 @@
 //!   Nothing retries on a timer.
 //! - **No key store at runtime** (design 0013, T2): which backend this OS
 //!   has is static ([`crate::keystore::native`]), but whether one answers
-//!   is each call's answer. A `create` answered with a definitive
-//!   `unavailable` ([`crate::keystore::definitive`]: `no_service`,
-//!   `no_executor`, `unsupported`) left nothing in the OS, so its `pending`
-//!   item is dropped at once, with no `forget` record, in one more write;
-//!   the start remembers it, and from then on the key store offers nothing
-//!   ([`Secrets::capabilities`]) and is asked nothing: each secret takes its
+//!   is each call's answer. A call answered with a definitive `unavailable`
+//!   ([`crate::keystore::definitive`]: `no_service`, `no_executor`,
+//!   `unsupported`) for a policy the store offers is remembered for the
+//!   rest of the start: from then on the key store offers nothing
+//!   ([`Secrets::capabilities`]) and is asked nothing. Each secret takes its
 //!   no-key-store path, the caller's to follow in the same request (RPC
 //!   keys: `rpc-api-keys.json`; quick unlock: `key_store_unavailable`), and
-//!   the drain makes no call, not even a pass already under way. Every
-//!   key-store call goes through one lock, `calls`, which a `create` holds
-//!   until its answer is recorded: a call either ran before that, or sees
-//!   the start remember it ([`Secrets::call`]). A `create` past its deadline (`timeout`)
-//!   keeps the forget path above: its helper may have stored the item. The
-//!   start's dropping of foreign records reads the store's own, static
-//!   capabilities, never what the start remembers.
+//!   the drain makes no call, not even a pass already under way.
+//!   - **From a `create`,** nothing is in the OS, so its `pending` item is
+//!     dropped at once, with no `forget` record, in one more write.
+//!   - **From an `open`** of a key an earlier start committed (the
+//!     coordinator's call on PRF-7b's review, PRF-7c), nothing is deleted:
+//!     its entries stay in the file for a start that has the key store
+//!     again. RPC keys then answer what `rpc-api-keys.json` holds, and
+//!     name the providers held only here as unavailable.
+//!   - **From a `forget`,** the record stays, for the next start.
+//!
+//!   Every key-store call goes through one lock, `calls`, held until its
+//!   answer is recorded: a call either ran before that, or sees the start
+//!   remember it ([`Secrets::call`]). A `create` past its deadline
+//!   (`timeout`) keeps the forget path above: its helper may have stored
+//!   the item. The start's dropping of foreign records reads the store's
+//!   own, static capabilities, never what the start remembers.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender};
@@ -252,20 +260,45 @@ impl Secrets {
     /// `gone` alone, before the call, would leave a gap: a drain's `forget`
     /// queued behind a `create` (main runs one helper at a time) would go
     /// out right after that `create`'s answer.
+    ///
+    /// A definitive `unavailable` it is answered for `policy` is remembered
+    /// ([`Secrets::remember`]) before the lock is let go.
     fn call<T>(
         &self,
+        policy: Policy,
         call: impl FnOnce(&dyn KeyStore) -> Result<T, KeyStoreError>,
     ) -> Result<T, Error> {
         let _ordered = self.calls.lock().map_err(|_| Error::Internal)?;
         if let Some(gone) = self.gone_error() {
             return Err(gone);
         }
-        call(&*self.store).map_err(Error::KeyStore)
+        call(&*self.store).map_err(|error| {
+            self.remember(policy, &error);
+            Error::KeyStore(error)
+        })
     }
 
-    /// The key store's `open`, unless the start remembers it gone.
+    /// Remembers a definitive `unavailable` (design 0013, T2) answered to a
+    /// call under `policy`, for the rest of the start, when the store
+    /// offers that policy. A policy it doesn't offer is refused before any
+    /// request (`unsupported`), which says nothing of the key store; and
+    /// only the first reason is kept. With `calls` held.
+    fn remember(&self, policy: Policy, error: &KeyStoreError) {
+        if let Some(why) = crate::keystore::definitive(error)
+            && self.store.capabilities().offers(policy)
+            && self.gone.set(why).is_ok()
+        {
+            crate::log::warn(
+                "no key store answers; each secret stays where it is until the next start",
+                serde_json::json!({ "reason": why.reason() }),
+            );
+        }
+    }
+
+    /// The key store's `open`, unless the start remembers it gone. Nothing
+    /// is deleted when it fails, a definitive `unavailable` included.
     fn open_key(&self, sealed: &Sealed, reason: Option<Reason>) -> Result<WrapKey, Error> {
-        self.call(|store| store.open(sealed, reason))
+        self.call(sealed.policy(), |store| store.open(sealed, reason))
     }
 
     /// The key store's `create` of `item`, `pending`'s pending item under
@@ -300,14 +333,7 @@ impl Secrets {
                 }
                 Err(error) => error,
             };
-            if let Some(why) = crate::keystore::definitive(&error)
-                && self.gone.set(why).is_ok()
-            {
-                crate::log::warn(
-                    "no key store answers; each secret stays where it is until the next start",
-                    serde_json::json!({ "reason": why.reason() }),
-                );
-            }
+            self.remember(policy, &error);
             error
         };
         if crate::keystore::definitive(&error).is_some() {
@@ -647,7 +673,7 @@ impl Secrets {
             Err(_) => return,
         };
         for sealed in records {
-            match self.call(|store| store.forget(&sealed)) {
+            match self.call(sealed.policy(), |store| store.forget(&sealed)) {
                 Ok(()) => {
                     let dropped = self.lock().and_then(|_held| {
                         let file = self.load()?;
@@ -682,7 +708,10 @@ impl Secrets {
     /// file as it then stands.
     fn drain_held(&self, mut file: SecretsFile) -> Result<SecretsFile, Error> {
         for sealed in file.forget_list() {
-            if self.call(|store| store.forget(&sealed)).is_ok() {
+            if self
+                .call(sealed.policy(), |store| store.forget(&sealed))
+                .is_ok()
+            {
                 let next = file.forgotten(sealed.item());
                 self.write(&next, "forgotten", &|| true)?;
                 file = next;
@@ -1369,6 +1398,8 @@ mod tests {
         forget_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
         /// The same for the next `create`, held before it answers.
         create_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+        /// What `open` answers, when it is set.
+        open_fails: Mutex<Option<KeyStoreError>>,
     }
 
     impl Fake {
@@ -1389,6 +1420,7 @@ mod tests {
                 calls: Mutex::default(),
                 forget_gate: Mutex::default(),
                 create_gate: Mutex::default(),
+                open_fails: Mutex::default(),
             })
         }
 
@@ -1425,6 +1457,9 @@ mod tests {
 
         fn open(&self, sealed: &Sealed, _: Option<Reason>) -> Result<WrapKey, KeyStoreError> {
             self.calls.lock().unwrap().push("open");
+            if let Some(error) = *self.open_fails.lock().unwrap() {
+                return Err(error);
+            }
             let mut key = *self
                 .items
                 .lock()
@@ -1736,5 +1771,81 @@ mod tests {
             Some(Error::KeyStore(no_service))
         );
         assert_eq!(store.calls(), ["create"]);
+    }
+    /// The coordinator's call on PRF-7b's review (PRF-7c): a later start
+    /// whose `open` of the committed key is answered with a definitive
+    /// `unavailable` remembers it, as for a `create`: nothing more is
+    /// asked, the drain included, and nothing is deleted. A `timeout`
+    /// isn't remembered; nor is `unsupported` for a policy the store
+    /// doesn't offer, which is the core's own refusal before any request.
+    #[test]
+    fn a_definitive_unavailable_from_an_open_is_remembered_and_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let earlier = Secrets::new(dir.path().to_path_buf(), Fake::new(None));
+        set(&earlier, 1).unwrap();
+        // A record for the drain, beside the committed key.
+        let file = on_disk(dir.path());
+        let with_record = file
+            .begin_create(
+                Policy::UserPresence,
+                Backend::SecretService,
+                ItemId::from_bytes([9; 16]),
+            )
+            .unwrap()
+            .settle();
+        std::fs::write(dir.path().join(SECRETS_FILE), with_record.text()).unwrap();
+        let before = std::fs::read(dir.path().join(SECRETS_FILE)).unwrap();
+        let no_service = crate::keystore::unavailable("no_service");
+        let fake = Fake::new(None);
+        *fake.open_fails.lock().unwrap() = Some(no_service);
+        let later = Secrets::new(dir.path().to_path_buf(), fake.clone());
+        assert_eq!(
+            later.open_entries("rpc-api-key.").err(),
+            Some(Error::KeyStore(no_service))
+        );
+        assert_eq!(
+            later.unavailable().map(|why| why.reason()),
+            Some("no_service")
+        );
+        assert_eq!(later.capabilities(), Capabilities::NONE);
+        assert_eq!(
+            later.open_entries("rpc-api-key.").err(),
+            Some(Error::KeyStore(no_service))
+        );
+        later.drain();
+        assert_eq!(set(&later, 2), Err(Error::KeyStore(no_service)));
+        assert_eq!(fake.calls(), ["open"]);
+        assert_eq!(
+            std::fs::read(dir.path().join(SECRETS_FILE)).unwrap(),
+            before
+        );
+        // A timeout: asked again, nothing remembered.
+        let fake = Fake::new(None);
+        let timeout = crate::keystore::unavailable("timeout");
+        *fake.open_fails.lock().unwrap() = Some(timeout);
+        let later = Secrets::new(dir.path().to_path_buf(), fake.clone());
+        for _ in 0..2 {
+            assert_eq!(
+                later.open_entries("rpc-api-key.").err(),
+                Some(Error::KeyStore(timeout))
+            );
+        }
+        assert_eq!(later.unavailable(), None);
+        assert_eq!(fake.calls(), ["open", "open"]);
+        // `unsupported` for a policy the store doesn't offer: not
+        // remembered; for one it offers, remembered.
+        let later = Secrets::new(dir.path().to_path_buf(), Fake::new(None));
+        let unsupported = crate::keystore::unavailable("unsupported");
+        later.remember(Policy::UserPresence, &unsupported);
+        assert_eq!(later.unavailable(), None);
+        later.remember(Policy::Unattended, &unsupported);
+        assert_eq!(
+            later.unavailable().map(|why| why.reason()),
+            Some("unsupported")
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(SECRETS_FILE)).unwrap(),
+            before
+        );
     }
 }

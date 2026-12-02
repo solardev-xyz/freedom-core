@@ -75,6 +75,9 @@ struct Keychain {
     blobs: BTreeMap<String, Vec<u8>>,
     dpapi: bool,
     create_fault: Option<CreateFault>,
+    /// How main answers an `open`, instead of from the keychain: a later
+    /// start with no key store, for a key an earlier one committed.
+    open_fault: Option<CreateFault>,
     /// Every op asked, in order.
     calls: Vec<String>,
 }
@@ -91,10 +94,15 @@ impl Keychain {
             assert!(params.get("sealed").is_none(), "{params}");
         }
         self.calls.push(op.clone());
-        match (op.as_str(), &self.create_fault) {
-            ("create", Some(CreateFault::Line(line))) => return Some(Ok(line.clone())),
-            ("create", Some(CreateFault::MainError(code))) => return Some(Err(code)),
-            _ => {}
+        let fault = match op.as_str() {
+            "create" => &self.create_fault,
+            "open" => &self.open_fault,
+            _ => &None,
+        };
+        match fault {
+            Some(CreateFault::Line(line)) => return Some(Ok(line.clone())),
+            Some(CreateFault::MainError(code)) => return Some(Err(code)),
+            None => {}
         }
         Some(Ok(match op.as_str() {
             "create" => {
@@ -384,6 +392,7 @@ impl Main {
     /// `secrets.rpc_api_keys`: each provider's key.
     fn keys(&mut self) -> BTreeMap<String, String> {
         let reply = self.call("shell", "secrets.rpc_api_keys", json!({}));
+        assert!(reply["result"].get("unavailable").is_none(), "{reply}");
         reply["result"]["keys"]
             .as_array()
             .unwrap_or_else(|| panic!("{reply}"))
@@ -395,6 +404,34 @@ impl Main {
                 )
             })
             .collect()
+    }
+
+    /// `secrets.rpc_api_keys` while no key store answers: each provider's
+    /// key, and the providers held only in the secrets file.
+    fn keys_and_unavailable(&mut self) -> (BTreeMap<String, String>, Vec<String>) {
+        let reply = self.call("shell", "secrets.rpc_api_keys", json!({}));
+        let keys = reply["result"]["keys"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{reply}"))
+            .iter()
+            .map(|k| {
+                (
+                    k["id"].as_str().unwrap().into(),
+                    k["api_key"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        let unavailable = reply["result"]
+            .get("unavailable")
+            .map(|ids| {
+                ids.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| id.as_str().unwrap().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (keys, unavailable)
     }
 
     fn file_path(&self) -> PathBuf {
@@ -1172,4 +1209,177 @@ fn a_pending_drop_killed_at_each_step() {
             assert_eq!(file.as_object().unwrap().len(), expected.len(), "{step}");
         }
     }
+}
+
+/// Main's answer that no key store answers, by each way it can say so.
+fn no_key_store_answers() -> [(&'static str, CreateFault); 3] {
+    let unavailable = |reason: &str| {
+        CreateFault::Line(json!({ "ok": false, "error": "unavailable", "reason": reason }))
+    };
+    [
+        ("no Secret Service", unavailable("no_service")),
+        ("no backend in the helper", unavailable("unsupported")),
+        (
+            "no executor in main",
+            CreateFault::MainError("unknown_method"),
+        ),
+    ]
+}
+
+/// The coordinator's call on PRF-7b's review (PRF-7c): a later start with
+/// no key store, for a profile whose `Unattended` key an earlier start
+/// committed. Its `open` is answered with a definitive `unavailable`, which
+/// the start remembers, as for a `create`: nothing more is asked, and
+/// nothing is deleted. `rpc_api_keys` answers the keys the file holds and
+/// names the providers held only in the secrets file as unavailable,
+/// without failing the request; a set writes the file; and the next start
+/// with a key store answers the file's key (it wins) and moves it over the
+/// entry. On every OS, through the test's key store.
+#[test]
+fn a_later_start_with_no_key_store_keeps_every_entry() {
+    for (what, fault) in no_key_store_answers() {
+        let mut main = Main::with_backend("secret-service");
+        main.start(&[]);
+        assert!(main.set("alchemy", "k-a")["result"].is_object());
+        assert!(main.set("infura", "k-i")["result"].is_object());
+        assert_eq!(
+            main.entries(),
+            BTreeSet::from(["alchemy".to_owned(), "infura".to_owned()])
+        );
+        let secrets = std::fs::read(main.data.join("secrets.json")).unwrap();
+        main.keychain.open_fault = Some(fault.clone());
+        main.keychain.create_fault = Some(fault.clone());
+        main.start(&[]);
+        let asked = main.keychain.calls.len();
+        let unavailable = vec!["alchemy".to_owned(), "infura".to_owned()];
+        assert_eq!(
+            main.keys_and_unavailable(),
+            (BTreeMap::new(), unavailable.clone()),
+            "{what}"
+        );
+        assert_eq!(main.keychain.calls[asked..], ["open"], "{what}");
+        // Remembered: asked nothing more, and the entries stay as they were.
+        assert_eq!(main.keys_and_unavailable().1, unavailable, "{what}");
+        assert_eq!(
+            main.status(),
+            ["alchemy", "infura"],
+            "{what}: still present"
+        );
+        assert_eq!(
+            std::fs::read(main.data.join("secrets.json")).unwrap(),
+            secrets,
+            "{what}"
+        );
+        // A set writes the file, which wins.
+        assert!(main.set("alchemy", "k-a2")["result"].is_object());
+        assert_eq!(main.file().unwrap()["alchemy"]["apiKey"], "k-a2", "{what}");
+        let expected: BTreeMap<String, String> =
+            BTreeMap::from([("alchemy".to_owned(), "k-a2".to_owned())]);
+        assert_eq!(
+            main.keys_and_unavailable(),
+            (expected, vec!["infura".to_owned()]),
+            "{what}"
+        );
+        // Quick unlock is unavailable for the start.
+        let status = main.call("chrome", "quick_unlock.status", json!({}));
+        assert_eq!(status["result"]["available"], false, "{what}: {status}");
+        assert_eq!(main.keychain.calls[asked..], ["open"], "{what}");
+        assert_eq!(
+            std::fs::read(main.data.join("secrets.json")).unwrap(),
+            secrets,
+            "{what}"
+        );
+        // The next start has the key store: the file's key answered, then
+        // moved over the entry.
+        main.keychain.open_fault = None;
+        main.keychain.create_fault = None;
+        main.start(&[]);
+        let expected: BTreeMap<String, String> = [("alchemy", "k-a2"), ("infura", "k-i")]
+            .into_iter()
+            .map(|(id, key)| (id.into(), key.into()))
+            .collect();
+        assert_eq!(main.keys(), expected, "{what}");
+        assert!(main.file().is_none(), "{what}");
+        main.start(&[]);
+        assert_eq!(main.keys(), expected, "{what}: from the entries");
+    }
+}
+
+/// The coordinator's second call on PRF-7b's review (PRF-7c): a remove
+/// with no key store deletes the provider's entry from the secrets file
+/// too. That needs no key-store call; the key's item, once nothing is under
+/// it, gets its `forget` record, which a later start with the key store
+/// drains. So a provider held only in the secrets file can be removed. On
+/// every OS, through the test's key store; and where the OS has none (the
+/// hook's `none`), for an entry an earlier start made with one.
+#[test]
+fn a_remove_with_no_key_store_deletes_the_entry() {
+    for (what, fault) in no_key_store_answers() {
+        let mut main = Main::with_backend("secret-service");
+        main.start(&[]);
+        assert!(main.set("alchemy", "k-a")["result"].is_object());
+        assert!(main.set("infura", "k-i")["result"].is_object());
+        let item = main
+            .secrets()
+            .key(fc_keystore::Policy::Unattended)
+            .unwrap()
+            .item();
+        main.keychain.open_fault = Some(fault.clone());
+        main.keychain.create_fault = Some(fault);
+        main.start(&[]);
+        let asked = main.keychain.calls.len();
+        // The start learns there is no key store.
+        assert_eq!(
+            main.keys_and_unavailable().1,
+            ["alchemy", "infura"],
+            "{what}"
+        );
+        let removed = main.remove("infura");
+        assert_eq!(
+            removed["result"]["providers"],
+            json!([{ "id": "alchemy", "present": true }, { "id": "infura", "present": false }]),
+            "{what}: {removed}"
+        );
+        assert_eq!(main.entries(), BTreeSet::from(["alchemy".to_owned()]));
+        // The key still holds an entry: no record yet.
+        assert!(main.secrets().forget_list().is_empty(), "{what}");
+        let removed = main.remove("alchemy");
+        assert!(removed["result"].is_object(), "{what}: {removed}");
+        assert!(main.entries().is_empty(), "{what}");
+        assert!(main.status().is_empty(), "{what}");
+        assert_eq!(main.keys_and_unavailable(), (BTreeMap::new(), vec![]));
+        let records = main.secrets().forget_list();
+        assert_eq!(records.len(), 1, "{what}");
+        assert_eq!(records[0].item(), item);
+        assert_eq!(
+            main.keychain.calls[asked..],
+            ["open"],
+            "{what}: asked again"
+        );
+        // A later start with the key store forgets the item.
+        main.keychain.open_fault = None;
+        main.keychain.create_fault = None;
+        main.start(&[]);
+        let until = Instant::now() + Duration::from_secs(20);
+        while !main.secrets().forget_list().is_empty() {
+            assert!(Instant::now() < until, "{what}: records left");
+            main.serve_one(Duration::from_millis(100)).unwrap();
+        }
+        assert_eq!(
+            main.keychain.calls.last().map(String::as_str),
+            Some("forget")
+        );
+        assert!(main.keychain.items.is_empty(), "{what}");
+        assert!(main.secrets().items().is_empty(), "{what}");
+    }
+    // An OS with no key store at all.
+    let mut main = Main::with_backend("secret-service");
+    main.start(&[]);
+    assert!(main.set("alchemy", "k-a")["result"].is_object());
+    main.key_store = false;
+    main.start(&[]);
+    assert_eq!(main.keys_and_unavailable().1, ["alchemy"]);
+    assert!(main.remove("alchemy")["result"].is_object());
+    assert!(main.entries().is_empty());
+    assert!(main.status().is_empty());
 }
