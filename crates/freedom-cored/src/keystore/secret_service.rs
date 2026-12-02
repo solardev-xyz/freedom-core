@@ -23,8 +23,12 @@
 //! - **What else maps where:** no default collection is
 //!   `unavailable`/`no_collection`; the service gone mid-call (its
 //!   connection closed, no reply, a prompt left unanswered as it went) is
-//!   `unavailable`/`disconnected`; an object removed under the call is
-//!   `not_found`; still locked, or refused by the bus's policy, is
+//!   `unavailable`/`disconnected`; an object removed under the call
+//!   (`NoSuchObject`, `UnknownObject`) is `not_found`, but a method the
+//!   object doesn't have (`UnknownMethod`) is `backend`/`status`: it
+//!   doesn't show the item gone, and a `forget`'s `not_found` would drop
+//!   the record that retries it; still locked, or refused by the bus's
+//!   policy, is
 //!   `denied`; an item whose secret isn't 32 bytes is
 //!   `invalidated`/`item_form`, as the Keychain's. Anything else is
 //!   `backend`/`status` (`session` before the session opened). None of these
@@ -232,26 +236,34 @@ fn answer(error: &secret_service::Error) -> Answer {
             Answer::failed(super::unavailable("disconnected"), "disconnected")
         }
         secret_service::Error::Locked => Answer::failed(KeyStoreError::Denied, "locked"),
-        _ => match dbus_name(error).as_deref() {
-            Some(
-                "org.freedesktop.Secret.Error.NoSuchObject"
-                | "org.freedesktop.DBus.Error.UnknownObject"
-                | "org.freedesktop.DBus.Error.UnknownMethod",
-            ) => not_found(),
-            Some("org.freedesktop.Secret.Error.IsLocked") => {
-                Answer::failed(KeyStoreError::Denied, "locked")
-            }
-            Some("org.freedesktop.DBus.Error.AccessDenied") => {
-                Answer::failed(KeyStoreError::Denied, "access_denied")
-            }
-            Some(
-                "org.freedesktop.DBus.Error.NoReply"
-                | "org.freedesktop.DBus.Error.Disconnected"
-                | "org.freedesktop.DBus.Error.ServiceUnknown"
-                | "org.freedesktop.DBus.Error.NameHasNoOwner",
-            ) => Answer::failed(super::unavailable("disconnected"), "disconnected"),
-            _ => Answer::failed(backend("status"), "status"),
+        _ => match dbus_name(error) {
+            Some(name) => named(&name),
+            None => Answer::failed(backend("status"), "status"),
         },
+    }
+}
+
+/// The answer for a D-Bus error the bus or the service answered after the
+/// session opened, by its name. Only an object that isn't there is
+/// `not_found`, which a `forget` counts as done: `UnknownMethod` (the
+/// object lacks the method) proves nothing gone, so it is `backend`/
+/// `status`, and a `forget` answered so keeps its record (Codex round 1 on
+/// #567).
+fn named(name: &str) -> Answer {
+    match name {
+        "org.freedesktop.Secret.Error.NoSuchObject"
+        | "org.freedesktop.DBus.Error.UnknownObject" => not_found(),
+        "org.freedesktop.Secret.Error.IsLocked" => Answer::failed(KeyStoreError::Denied, "locked"),
+        "org.freedesktop.DBus.Error.AccessDenied" => {
+            Answer::failed(KeyStoreError::Denied, "access_denied")
+        }
+        "org.freedesktop.DBus.Error.NoReply"
+        | "org.freedesktop.DBus.Error.Disconnected"
+        | "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner" => {
+            Answer::failed(super::unavailable("disconnected"), "disconnected")
+        }
+        _ => Answer::failed(backend("status"), "status"),
     }
 }
 
@@ -346,6 +358,10 @@ mod tests {
                 ("not_found", None),
             ),
             (
+                fdo(zbus::fdo::Error::UnknownMethod("x".into())),
+                ("backend", Some("status")),
+            ),
+            (
                 secret_service::Error::Crypto("x"),
                 ("backend", Some("status")),
             ),
@@ -353,5 +369,74 @@ mod tests {
         ] {
             assert_eq!(code(&answer(&error)), expected, "{error}");
         }
+    }
+    /// By name: an object that isn't there is `not_found`; a method the
+    /// object lacks isn't, nor is any name not listed (Codex round 1 on
+    /// #567).
+    #[test]
+    fn only_an_object_not_there_is_not_found() {
+        for (name, expected) in [
+            (
+                "org.freedesktop.Secret.Error.NoSuchObject",
+                ("not_found", None),
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownObject",
+                ("not_found", None),
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                ("backend", Some("status")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownInterface",
+                ("backend", Some("status")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownProperty",
+                ("backend", Some("status")),
+            ),
+            (
+                "org.freedesktop.Secret.Error.IsLocked",
+                ("denied", Some("locked")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.AccessDenied",
+                ("denied", Some("access_denied")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.NoReply",
+                ("unavailable", Some("disconnected")),
+            ),
+            ("org.example.Error.Odd", ("backend", Some("status"))),
+        ] {
+            assert_eq!(code(&named(name)), expected, "{name}");
+        }
+    }
+
+    /// A `forget` whose delete meets `UnknownMethod`: the helper's answer,
+    /// relayed by main and taken by the core's client as a forget's, is an
+    /// error, so the secrets file's drain keeps its record (it drops one
+    /// only on `Ok`); one that meets `NoSuchObject` is done. As the core
+    /// takes each (`client::take`).
+    #[test]
+    fn a_forget_met_by_unknown_method_keeps_its_record() {
+        use super::super::Op;
+        use super::super::client::{Taken, take};
+        let item = ItemId::parse("00112233445566778899aabbccddeeff").unwrap();
+        let relayed = |answer: Answer| {
+            let text = answer.text();
+            take(
+                Op::Forget,
+                item,
+                false,
+                None,
+                Answer::parse(text.as_bytes()).unwrap(),
+            )
+        };
+        let unknown = answer(&fdo(zbus::fdo::Error::UnknownMethod("x".into())));
+        assert_eq!(relayed(unknown).err(), Some(backend("status")));
+        let gone = named("org.freedesktop.Secret.Error.NoSuchObject");
+        assert!(matches!(relayed(gone), Ok(Taken::Done)));
     }
 }

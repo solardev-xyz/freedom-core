@@ -1400,6 +1400,8 @@ mod tests {
         create_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
         /// What `open` answers, when it is set.
         open_fails: Mutex<Option<KeyStoreError>>,
+        /// What `forget` answers, when it is set.
+        forget_fails: Mutex<Option<KeyStoreError>>,
     }
 
     impl Fake {
@@ -1421,6 +1423,7 @@ mod tests {
                 forget_gate: Mutex::default(),
                 create_gate: Mutex::default(),
                 open_fails: Mutex::default(),
+                forget_fails: Mutex::default(),
             })
         }
 
@@ -1475,6 +1478,9 @@ mod tests {
             if let Some((entered, go)) = gate {
                 entered.send(()).unwrap();
                 go.recv().unwrap();
+            }
+            if let Some(error) = *self.forget_fails.lock().unwrap() {
+                return Err(error);
             }
             self.items.lock().unwrap().remove(&sealed.item());
             Ok(())
@@ -1847,5 +1853,27 @@ mod tests {
             std::fs::read(dir.path().join(SECRETS_FILE)).unwrap(),
             before
         );
+    }
+    /// A `forget` answered `backend`/`status` (what the Secret Service
+    /// backend answers a delete met by `UnknownMethod`, Codex round 1 on
+    /// #567) keeps its record, for the next drain; one that succeeds drops
+    /// it.
+    #[test]
+    fn a_forget_answered_backend_keeps_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = with_a_record(dir.path());
+        let fake = Fake::new(None);
+        *fake.forget_fails.lock().unwrap() = Some(KeyStoreError::Backend(
+            fc_keystore::BackendError::new("status"),
+        ));
+        let secrets = Secrets::new(dir.path().to_path_buf(), fake.clone());
+        secrets.drain();
+        assert_eq!(fake.calls(), ["forget"]);
+        assert_eq!(on_disk(dir.path()), file);
+        assert_eq!(on_disk(dir.path()).forget_list().len(), 1);
+        assert_eq!(secrets.unavailable(), None);
+        *fake.forget_fails.lock().unwrap() = None;
+        secrets.drain();
+        assert!(on_disk(dir.path()).forget_list().is_empty());
     }
 }
