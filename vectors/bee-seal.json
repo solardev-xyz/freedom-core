@@ -4751,6 +4751,61 @@
         }
       },
       {
+        "id": "eof-lone-cr",
+        "text": "password: value\r",
+        "decoded": {
+          "kind": "value",
+          "value": "value\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-null",
+        "text": "password: null\r",
+        "decoded": {
+          "kind": "value",
+          "value": "null\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-empty",
+        "text": "password:\r",
+        "decoded": {
+          "kind": "raw",
+          "line": "password:\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-quoted",
+        "text": "password: \"quoted\"\r",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"quoted\"\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-after-lines",
+        "text": "api-addr: 127.0.0.1:1633\npassword: value\r",
+        "decoded": {
+          "kind": "value",
+          "value": "value\r"
+        }
+      },
+      {
+        "id": "eof-crlf",
+        "text": "password: value\r\n",
+        "decoded": {
+          "kind": "value",
+          "value": "value"
+        }
+      },
+      {
+        "id": "eof-crlf-null",
+        "text": "password: null\r\n",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
         "id": "no-final-newline",
         "text": "password: last",
         "decoded": {

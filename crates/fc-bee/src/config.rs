@@ -96,11 +96,23 @@ fn continues(next: &str) -> bool {
             .is_some_and(|c| !js_space(c) && c != '#')
 }
 
+/// `text.split(/\r?\n/)`: a `\r` goes with the `\n` after it, so a lone one,
+/// at the end of the text too, stays in its line.
+fn split_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut parts = text.split('\n').peekable();
+    std::iter::from_fn(move || {
+        let part = parts.next()?;
+        Some(match parts.peek() {
+            // A `\n` ended this part.
+            Some(_) => part.strip_suffix('\r').unwrap_or(part),
+            None => part,
+        })
+    })
+}
+
 /// The decoded password `configText` gives Ant (`readConfigPassword`).
 pub fn read_config_password(text: &str) -> ConfigPassword<'_> {
-    // `split(/\r?\n/)`.
-    let lines = || text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
-    let mut keys = lines()
+    let mut keys = split_lines(text)
         .enumerate()
         .filter(|(_, line)| after_key(line).is_some());
     let Some((index, line)) = keys.next() else {
@@ -113,7 +125,7 @@ pub fn read_config_password(text: &str) -> ConfigPassword<'_> {
     if line.contains(['\u{85}', '\u{2028}', '\u{2029}']) {
         return ConfigPassword::Raw(line);
     }
-    if lines().nth(index + 1).is_some_and(continues) {
+    if split_lines(text).nth(index + 1).is_some_and(continues) {
         return ConfigPassword::Raw(line);
     }
     let Some(after) = after_key(line) else {

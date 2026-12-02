@@ -239,7 +239,7 @@ fn every_fixture_case_decodes_as_read_config_password_decodes_it() {
 fn every_extra_text_decodes_as_read_config_password_decodes_it() {
     let v = vectors();
     let extra = items(field(field(&v, "config_password"), "extra"));
-    assert_eq!(extra.len(), 67);
+    assert_eq!(extra.len(), 74);
     for case in extra {
         assert_decodes(
             text(field(case, "id")),
