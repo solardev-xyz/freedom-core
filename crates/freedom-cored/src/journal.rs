@@ -1,9 +1,10 @@
 //! Multi-file node-identity writes (design 0001, "Multi-file writes").
 //!
 //! A node identity is several files that must change together (Bee: the
-//! keystore and the config holding its password; Radicle: the key pair and
-//! the config). Node directories can be outside the profile, so all records
-//! live in the identity directory, where startup recovery always finds them.
+//! keystore and the config holding its password; Radicle: the config, the
+//! dirty marker and the key files' removal, design 0008). Node directories
+//! can be outside the profile, so all records live in the identity
+//! directory, where startup recovery always finds them.
 //!
 //! 0. **Intent.** `node-identity-staging.json` (`{ op_id, node, root }`) is
 //!    written durably first, so the staged files of an operation that dies
@@ -25,10 +26,19 @@
 //! at startup, in `freedom-cored recover`, and before every new write.
 //!
 //! **Recovery trusts nothing it reads.** A journal is acted on only if it is
-//! exactly what [`write`] produces: a supported node, a normalized absolute
-//! root, one of the node's [`shapes`] under it with sibling staged names, and
-//! valid digests. Anything else is set aside as `….corrupt` and reported. Only
+//! exactly what [`write`] produces, or an older core's writer produced: a
+//! supported node, a normalized absolute root, one of the node's
+//! [`recovered_shapes`] under it with sibling staged names, and valid
+//! digests. Anything else is set aside as `….corrupt` and reported. Only
 //! regular files are hashed or installed; symlinks are never followed.
+//!
+//! **Radicle's key-pair form is recovered, never written** (design 0008,
+//! implementation step 10): a core before it wrote `keys/radicle`,
+//! `keys/radicle.pub` and `config.json` for the in-process add-on. Its
+//! journal, left by such a core that stopped after the commit, is still
+//! finished, and its staged files, left before the commit, still removed, so
+//! an upgrade never strands a home in `pending_recovery`. [`write`] accepts
+//! only [`shapes`], which hold it no more.
 //!
 //! **Removals and the wipe** (design 0008, "The switch" and "Identity
 //! changes"): an entry can name a target to remove instead of a staged file,
@@ -79,8 +89,11 @@ const MAX_DONE: usize = 32;
 pub const MAX_FILE: u64 = 1 << 20;
 
 /// The files of a node identity, in order, under its root (`data_dir` for
-/// Bee, `home` for Radicle). The single source of truth for writers and for
-/// recovery's validation.
+/// Bee, `home` for Radicle): the shape that installs them all. Bee's writer
+/// installs it. Radicle's, the key pair and the config, no writer installs
+/// since design 0008's step 10: recovery finishes such a journal an older
+/// core left ([`recovered_shapes`]), and adoption tightens the files a home
+/// still has (`nodes::tighten_existing`).
 pub fn layout(node: &str, root: &Path) -> Option<Vec<PathBuf>> {
     match node {
         "bee" => Some(vec![
@@ -151,27 +164,19 @@ struct Shape {
     wipe: Vec<PathBuf>,
 }
 
-/// Every shape a writer produces for `node` under `root`: the single source
-/// of truth for writers and for recovery's validation.
+/// Every shape a writer produces for `node` under `root`: what [`write`]
+/// accepts, and, with [`retired_shapes`], what recovery acts on.
 ///
 /// - **Bee:** its [`layout`], installed.
-/// - **Radicle, today's form:** its [`layout`], installed: the key pair and
-///   the config.
-/// - **Radicle, 0008's form** (`custody: "sealed"`), with no key file
-///   written: the removal of `keys/radicle` and `keys/radicle.pub`, then the
-///   config. **The switch** installs the dirty marker, `node/dirty`, first,
-///   naming the identity whose key file it removes. **With `wipe`,**
+/// - **Radicle, 0008's form** (`custody: "sealed"`, the only one), with no
+///   key file written: the removal of `keys/radicle` and `keys/radicle.pub`,
+///   then the config. **The switch** installs the dirty marker, `node/dirty`,
+///   first, naming the identity whose key file it removes. **With `wipe`,**
 ///   `node/`, `cobs/` and `storage/` are wiped first, and no marker is
 ///   written: nothing is left to check.
 fn shapes(node: &str, root: &Path) -> Vec<Shape> {
-    let installed = |files: Vec<PathBuf>| -> Vec<(PathBuf, Action)> {
-        files.into_iter().map(|f| (f, Action::Install)).collect()
-    };
     match node {
-        "bee" => vec![Shape {
-            entries: installed(layout(node, root).unwrap_or_default()),
-            wipe: Vec::new(),
-        }],
+        "bee" => vec![installed(node, root)],
         "radicle" => {
             let removals = [
                 (root.join("keys").join("radicle"), Action::Remove),
@@ -182,10 +187,6 @@ fn shapes(node: &str, root: &Path) -> Vec<Shape> {
             let sealed: Vec<_> = removals.iter().cloned().chain([config.clone()]).collect();
             let switch: Vec<_> = [marker].into_iter().chain(sealed.iter().cloned()).collect();
             vec![
-                Shape {
-                    entries: installed(layout(node, root).unwrap_or_default()),
-                    wipe: Vec::new(),
-                },
                 Shape {
                     entries: sealed.clone(),
                     wipe: Vec::new(),
@@ -204,6 +205,40 @@ fn shapes(node: &str, root: &Path) -> Vec<Shape> {
     }
 }
 
+/// Shapes no writer produces any more, which recovery still acts on: the
+/// journal of an older core that stopped mid-write is finished, never
+/// stranded.
+///
+/// - **Radicle's key-pair form:** its [`layout`], installed: `keys/radicle`,
+///   `keys/radicle.pub` and the config, for the in-process add-on, gone with
+///   it (design 0008, implementation step 10).
+fn retired_shapes(node: &str, root: &Path) -> Vec<Shape> {
+    match node {
+        "radicle" => vec![installed(node, root)],
+        _ => Vec::new(),
+    }
+}
+
+/// Every shape recovery acts on for `node` under `root`: the writers'
+/// [`shapes`] and the [`retired_shapes`].
+fn recovered_shapes(node: &str, root: &Path) -> Vec<Shape> {
+    let mut all = shapes(node, root);
+    all.extend(retired_shapes(node, root));
+    all
+}
+
+/// The shape that installs `node`'s whole [`layout`].
+fn installed(node: &str, root: &Path) -> Shape {
+    Shape {
+        entries: layout(node, root)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| (f, Action::Install))
+            .collect(),
+        wipe: Vec::new(),
+    }
+}
+
 /// 0008's dirty marker in a Radicle home.
 pub fn radicle_marker(root: &Path) -> PathBuf {
     root.join("node").join("dirty")
@@ -214,11 +249,12 @@ pub fn radicle_wipe(root: &Path) -> Vec<PathBuf> {
     vec![root.join("node"), root.join("cobs"), root.join("storage")]
 }
 
-/// Every target any of `node`'s shapes installs: the staged files an
-/// operation that died before its commit may have left.
+/// Every target any of `node`'s shapes installs, a retired one's too: the
+/// staged files an operation that died before its commit may have left, an
+/// older core's included.
 fn staged_targets(node: &str, root: &Path) -> Vec<PathBuf> {
     let mut targets: Vec<PathBuf> = Vec::new();
-    for shape in shapes(node, root) {
+    for shape in recovered_shapes(node, root) {
         for (target, action) in shape.entries {
             if action == Action::Install && !targets.contains(&target) {
                 targets.push(target);
@@ -284,7 +320,7 @@ pub struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    /// Files to install: the only form before design 0008.
+    /// Files to install: Bee's form (Radicle's was too, before design 0008).
     pub fn install(files: &[FileSpec<'a>]) -> Self {
         Plan {
             entries: files.iter().cloned().map(Entry::Install).collect(),
@@ -758,9 +794,9 @@ fn op_seen(identity_dir: &Path, op_id: &str) -> std::io::Result<bool> {
     Ok(op_status(identity_dir, op_id)? != OpStatus::NotCommitted)
 }
 
-/// A journal exactly as [`write`] produces it: one of its node's
-/// [`shapes`], each install with its sibling staged name and a digest, each
-/// removal with neither.
+/// A journal exactly as [`write`] produces it, or an older core's writer
+/// did: one of its node's [`recovered_shapes`], each install with its
+/// sibling staged name and a digest, each removal with neither.
 fn valid_journal(journal: &Journal, identity_dir: &Path) -> bool {
     let shape = Shape {
         entries: journal
@@ -780,7 +816,7 @@ fn valid_journal(journal: &Journal, identity_dir: &Path) -> bool {
     valid_op_id(&journal.op_id)
         && normalized_absolute(&journal.root)
         && journal.root != identity_dir
-        && shapes(&journal.node, &journal.root).contains(&shape)
+        && recovered_shapes(&journal.node, &journal.root).contains(&shape)
         && journal.files.iter().all(|file| {
             if file.remove {
                 file.staged.is_none() && file.sha256.is_none()
@@ -1795,6 +1831,90 @@ mod tests {
         let done = read_done(&identity).unwrap();
         assert_eq!(done.ops.len(), MAX_DONE);
         assert_eq!(done.ops[0].op_id, "op-8");
+    }
+
+    /// Design 0008, implementation step 10: Radicle's key-pair form is
+    /// recovered, never written. [`super::write`] refuses it under the
+    /// home's own gate, before an intent or a staged file; recovery finishes
+    /// the journal of it an older core committed, so the home isn't
+    /// stranded.
+    #[test]
+    fn the_key_pair_form_is_recovered_but_never_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let identity = made(&tmp.path().join("identity"));
+        let locks = tmp.path().join("locks");
+        let zero = std::time::Duration::ZERO;
+        let gate = fc_service::gate::acquire(&tmp.path().join("home"), &locks, RADICLE_GATE, zero)
+            .unwrap();
+        let home = gate.data_dir.clone();
+        let targets = layout("radicle", &home).unwrap();
+        let contents: [&[u8]; 3] = [b"private key", b"public key", b"{}"];
+        let files: Vec<FileSpec<'_>> = targets
+            .iter()
+            .zip(contents)
+            .map(|(target, contents)| FileSpec {
+                target: target.clone(),
+                contents,
+            })
+            .collect();
+        let held = Gates {
+            lock_dir: locks.clone(),
+            retry: zero,
+            held: Some(home.clone()),
+            held_identity: gate.identity,
+            files: RadicleGates::default(),
+        };
+        let top = write_root("radicle", &home, gate.identity).unwrap();
+        assert!(matches!(
+            super::write(
+                &identity,
+                "key-pair",
+                "radicle",
+                &top,
+                &Plan::install(&files),
+                &held,
+                || true
+            ),
+            Err(WriteError::Layout)
+        ));
+        assert!(!identity.join(STAGING).exists());
+        assert!(!identity.join(JOURNAL).exists());
+        assert!(
+            targets
+                .iter()
+                .all(|t| !t.exists() && !staged_path(t).exists())
+        );
+        assert_eq!(
+            op_status(&identity, "key-pair").unwrap(),
+            OpStatus::NotCommitted
+        );
+
+        // An older core's journal of it, committed: finished.
+        let journal = Journal {
+            op_id: "older".into(),
+            node: "radicle".into(),
+            root: home.clone(),
+            files: files.iter().map(|f| stage(&top, f).unwrap()).collect(),
+            wipe: Vec::new(),
+        };
+        std::fs::write(
+            identity.join(JOURNAL),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+        drop(top);
+        drop(gate);
+        assert_eq!(
+            super::recover(&identity, &gates(&identity)).unwrap(),
+            Recovered::Finished {
+                op_id: "older".into(),
+                node: "radicle".into(),
+                status: OpStatus::Installed
+            }
+        );
+        for (target, contents) in targets.iter().zip(contents) {
+            assert_eq!(std::fs::read(target).unwrap(), contents);
+        }
     }
 
     /// Review of #177, round 2 (M3): an operation that died after its intent

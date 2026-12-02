@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use common::{BIN, Core, spawn_env};
+use common::{ABANDON_RADICLE_NID, BIN, Core, radicle_key_files, spawn_env};
 use serde_json::{Value, json};
 use sha2::Digest;
 
@@ -582,7 +582,8 @@ fn b64(text: &str) -> String {
 }
 
 /// `nodes.write_identity` for Bee and Radicle, into the node roots `serve`
-/// made before `confine` (C2), and a Radicle wipe, all confined.
+/// made before `confine` (C2), all confined: the Radicle switch, which
+/// removes the key files an older core left, and a wipe.
 #[test]
 fn node_writes_and_a_wipe_work_confined() {
     let w = world();
@@ -604,13 +605,20 @@ fn node_writes_and_a_wipe_work_confined() {
     assert_eq!(bee["result"]["status"], "installed", "{bee}");
     assert!(w.bee.join("keys/swarm.key").is_file());
     assert!(w.bee.join("config.yaml").is_file());
+    radicle_key_files(&w.radicle);
     let radicle = core.call(
         4,
         "nodes.write_identity",
-        json!({ "op_id": "op-rad", "node": "radicle", "home": w.radicle, "alias": "FreedomBrowser" }),
+        json!({ "op_id": "op-rad", "node": "radicle", "home": w.radicle,
+            "alias": "FreedomBrowser", "custody": "sealed" }),
     );
     assert_eq!(radicle["result"]["status"], "installed", "{radicle}");
-    assert!(w.radicle.join("keys/radicle.pub").is_file());
+    assert!(!w.radicle.join("keys/radicle").exists());
+    assert!(!w.radicle.join("keys/radicle.pub").exists());
+    assert_eq!(
+        std::fs::read(w.radicle.join("node/dirty")).unwrap(),
+        format!(r#"{{"node_ids":["{ABANDON_RADICLE_NID}"]}}"#).as_bytes()
+    );
     for dir in ["node", "cobs", "storage/rid"] {
         std::fs::create_dir_all(w.radicle.join(dir)).unwrap();
     }

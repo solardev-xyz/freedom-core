@@ -65,7 +65,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::approvals::{Approvals, Clocks};
 use crate::clock::Clock;
 use crate::journal;
-use crate::nodes::{self, Custody, NodeSpec};
+use crate::nodes::{self, NodeSpec};
 use crate::rng::OsRng;
 use crate::secrets::{self, Secrets};
 use crate::worker::Job;
@@ -826,8 +826,9 @@ struct NodeWriteParams {
     p2p_port: Option<u16>,
     home: Option<String>,
     alias: Option<String>,
-    /// Design 0008's form of the Radicle write: `"sealed"`. Absent, today's
-    /// form, which the add-on needs (the transitional selector).
+    /// The Radicle write's form: `"sealed"`, design 0008's, the only one.
+    /// Absent is refused (`custody_required`): the key-writing form went
+    /// with the add-on (0008, implementation step 10).
     custody: Option<String>,
     /// With `custody: "sealed"`: wipe the home's state too.
     wipe: Option<bool>,
@@ -838,16 +839,22 @@ struct OpStatusParams {
     op_id: String,
 }
 
-/// Whether the write derives a key: every form but 0008's sealed Radicle
-/// form, which writes none.
+/// Whether the write derives a key: Bee's. The Radicle form writes none
+/// (0008's `custody: "sealed"`).
 fn needs_keys(spec: &NodeSpec) -> bool {
-    !matches!(
-        spec,
-        NodeSpec::Radicle {
-            custody: Custody::Sealed { .. },
-            ..
-        }
+    matches!(spec, NodeSpec::Bee { .. })
+}
+
+/// The Radicle write without `custody`: the key-writing form, which wrote
+/// the plaintext node key pair for the in-process add-on, is gone with it
+/// (design 0008, implementation step 10). Refused at admission, before any
+/// gate, journal or key: nothing writes a Radicle key file.
+fn custody_required() -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::InvalidArgument,
+        "nodes.write_identity's Radicle form needs custody: \"sealed\"",
     )
+    .with_data(serde_json::json!({ "reason": "custody_required" }))
 }
 
 fn node_spec(p: NodeWriteParams) -> Option<NodeSpec> {
@@ -860,21 +867,17 @@ fn node_spec(p: NodeWriteParams) -> Option<NodeSpec> {
             p2p_port: p.p2p_port.filter(|&port| port > 0)?,
         }),
         "radicle" => {
-            // The alias goes into the key comment and the .pub line.
+            // The alias goes into `config.json`'s `node.alias`.
             let alias = p
                 .alias
                 .filter(|a| (1..=64).contains(&a.len()) && !a.chars().any(char::is_control))?;
-            let custody = match (p.custody.as_deref(), p.wipe) {
-                (None, None) => Custody::KeyFile,
-                (Some("sealed"), wipe) => Custody::Sealed {
-                    wipe: wipe.unwrap_or(false),
-                },
-                _ => return None,
-            };
+            if p.custody.as_deref() != Some("sealed") {
+                return None;
+            }
             Some(NodeSpec::Radicle {
                 home: absolute(p.home)?,
                 alias,
-                custody,
+                wipe: p.wipe.unwrap_or(false),
             })
         }
         _ => None,
@@ -2286,6 +2289,9 @@ impl Vault {
                 let p = params::<NodeWriteParams>(raw)?;
                 if !journal::valid_op_id(&p.op_id) {
                     return Err(invalid());
+                }
+                if p.node == "radicle" && p.custody.is_none() {
+                    return Err(custody_required());
                 }
                 let op_id = p.op_id.clone();
                 let spec = node_spec(p).ok_or_else(invalid)?;
@@ -4598,11 +4604,11 @@ fn job_node_write(
     // of #177).
     let canonical;
     let spec = match (spec, &home_gate) {
-        (NodeSpec::Radicle { alias, custody, .. }, Some(gate)) => {
+        (NodeSpec::Radicle { alias, wipe, .. }, Some(gate)) => {
             canonical = NodeSpec::Radicle {
                 home: gate.data_dir.clone(),
                 alias: alias.clone(),
-                custody: *custody,
+                wipe: *wipe,
             };
             &canonical
         }
@@ -4618,12 +4624,7 @@ fn job_node_write(
     // refused (review of #177, round 3).
     let top = journal::write_root(spec.name(), spec.root(), gates.held_identity)
         .map_err(|e| storage(&e))?;
-    if let NodeSpec::Radicle {
-        alias,
-        custody: Custody::Sealed { wipe },
-        ..
-    } = spec
-    {
+    if let NodeSpec::Radicle { alias, wipe, .. } = spec {
         drop(keys);
         let built = nodes::radicle_sealed(&top, alias, *wipe).map_err(build_error)?;
         let plan = journal::Plan {
@@ -4660,8 +4661,18 @@ fn job_node_write(
         // No DID: the node's identity arrives sealed at each start (0008).
         return Ok((outcome, serde_json::Map::new()));
     }
+    // Bee: the one node whose files carry a key.
+    let NodeSpec::Bee {
+        data_dir,
+        api_port,
+        p2p_port,
+    } = spec
+    else {
+        return Err(OpError::Internal);
+    };
     let keys = keys.ok_or(OpError::Internal)?;
-    let built = nodes::build(spec, &top, &keys, &mut OsRng).map_err(build_error)?;
+    let built =
+        nodes::bee(&keys, data_dir, *api_port, *p2p_port, &mut OsRng).map_err(build_error)?;
     drop(keys);
     let files: Vec<journal::FileSpec<'_>> = built
         .files

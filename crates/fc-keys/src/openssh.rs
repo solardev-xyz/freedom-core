@@ -2,7 +2,10 @@
 //! freedom-browser's `createRadicleIdentity` (`formats.js`):
 //!
 //! - unencrypted (`cipher none`, `kdf none`), one key;
-//! - the 4-byte check integer appears twice, and is random in production;
+//! - the 4-byte check integer appears twice. The core no longer writes a
+//!   Radicle key file (the node key is released sealed, design 0008), so the
+//!   only encoder takes the check integer it is given and reproduces an
+//!   existing file exactly;
 //! - padding bytes `01 02 …` up to the next multiple of 8, so 0–7 bytes,
 //!   as OpenSSH writes them. The reference pads an aligned section with a
 //!   full 8 bytes; OpenSSH reads that, but ssh-key (Radicle's reader)
@@ -13,23 +16,12 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rand_core::TryCryptoRng;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::{Ed25519Key, Error};
+use crate::Ed25519Key;
 
 const KEY_TYPE: &[u8] = b"ssh-ed25519";
 const LINE_WIDTH: usize = 70;
-
-/// The private key file, with a random check integer.
-pub fn private_key_file<R: TryCryptoRng + ?Sized>(
-    key: &Ed25519Key,
-    comment: &str,
-    rng: &mut R,
-) -> Result<Zeroizing<String>, Error> {
-    let check = rng.try_next_u32().map_err(|_| Error::Randomness)?;
-    Ok(private_key_file_with_check(key, comment, check))
-}
 
 /// The private key file with a given check integer; reproduces an existing
 /// file exactly.

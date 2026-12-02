@@ -9,23 +9,26 @@
 //!   password goes there. Main seals it at the next start of the bundled
 //!   node where sealing succeeds, and removes the line only after the seal
 //!   is verified and published (freedom-browser#942).
-//! - **Radicle** (`injectRadicleKey`): `<home>/keys/radicle` (OpenSSH, the
-//!   alias as comment), `<home>/keys/radicle.pub`, and `<home>/config.json`
-//!   with `node.alias` set and every other setting kept, serialized like
-//!   `JSON.stringify(config, null, 2)`.
+//! - **Radicle** (design 0008, "The switch" and "Identity changes"), only
+//!   with `custody: "sealed"`: no key file is written. The node key is
+//!   released sealed to the Radicle service at each start instead
+//!   (`nodes.seal_radicle_key`). The write removes `keys/radicle` and
+//!   `keys/radicle.pub`, installs `<home>/config.json` with `node.alias` set
+//!   and every other setting kept, serialized like
+//!   `JSON.stringify(config, null, 2)` (`injectRadicleKey`'s merge), and,
+//!   when it removes a key file, first adds that identity's node ID to the
+//!   dirty marker, `node/dirty`. With `wipe`, it wipes `node/`, `cobs/` and
+//!   `storage/` first, as main did before. It needs no vault, and returns
+//!   no DID.
+//!
+//! The key-writing Radicle form (`injectRadicleKey`'s port: the OpenSSH key
+//! pair and the config, for the in-process add-on) is gone with the add-on
+//! (0008, implementation step 10): a call without `custody` is refused, and
+//! nothing writes a Radicle key file. Recovery still finishes a journal of
+//! it that an older core left (`journal.rs`, [`journal::layout`]).
 //!
 //! Stopping the node and wiping its stale state stay in main, before the
 //! call (design 0001, "Ordering with the shell").
-//!
-//! **Radicle with `custody: "sealed"`** (design 0008, "The switch" and
-//! "Identity changes"; the transitional selector, until the add-on goes):
-//! no key file is written. The node key is released sealed to the Radicle
-//! service at each start instead (`nodes.seal_radicle_key`). The write
-//! removes `keys/radicle` and `keys/radicle.pub`, installs `config.json`,
-//! and, when it removes a key file, first adds that identity's node ID to
-//! the dirty marker, `node/dirty`. With `wipe`, it wipes `node/`, `cobs/`
-//! and `storage/` first, as main did before. It needs no vault, and returns
-//! no DID.
 
 use std::path::{Path, PathBuf};
 
@@ -47,21 +50,14 @@ pub enum NodeSpec {
         api_port: u16,
         p2p_port: u16,
     },
+    /// `custody: "sealed"`, the one Radicle form (design 0008, "The
+    /// switch"): no key file; any is removed. With `wipe`, the home's state
+    /// goes too.
     Radicle {
         home: PathBuf,
         alias: String,
-        custody: Custody,
+        wipe: bool,
     },
-}
-
-/// Which form of the Radicle write (design 0008, "The switch").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Custody {
-    /// Today's: the key pair is written, for the add-on.
-    KeyFile,
-    /// 0008's: no key file; any is removed. With `wipe`, the home's state
-    /// goes too.
-    Sealed { wipe: bool },
 }
 
 impl NodeSpec {
@@ -110,10 +106,10 @@ impl NodeRootArgs {
 /// One file: where it goes, and its contents (wiped on drop).
 pub type NodeFile = (PathBuf, Zeroizing<Vec<u8>>);
 
-/// The files of one node identity, and its public identity for the reply.
+/// The files of Bee's identity, and its public identity for the reply.
 pub struct NodeFiles {
     pub files: Vec<NodeFile>,
-    /// `{ address }` for Bee, `{ did, node_id }` for Radicle.
+    /// `{ address }`.
     pub public: Map<String, Value>,
 }
 
@@ -133,26 +129,8 @@ pub enum BuildError {
     IdentityCorrupt,
 }
 
-/// The node's files. `top` is its root, opened once by the writer
-/// ([`journal::write_root`]): what is read of it (Radicle's config) is read
-/// through that handle, as the journal stages and installs through it.
-pub fn build<R: TryCryptoRng + ?Sized>(
-    spec: &NodeSpec,
-    top: &Dir,
-    keys: &FreedomKeys,
-    rng: &mut R,
-) -> Result<NodeFiles, BuildError> {
-    match spec {
-        NodeSpec::Bee {
-            data_dir,
-            api_port,
-            p2p_port,
-        } => bee(keys, data_dir, *api_port, *p2p_port, rng),
-        NodeSpec::Radicle { alias, .. } => radicle(keys, top, alias, rng),
-    }
-}
-
-fn bee<R: TryCryptoRng + ?Sized>(
+/// Bee's files (`injectBeeIdentity`), in its [`journal::layout`].
+pub fn bee<R: TryCryptoRng + ?Sized>(
     keys: &FreedomKeys,
     data_dir: &Path,
     api_port: u16,
@@ -198,42 +176,6 @@ fn bee<R: TryCryptoRng + ?Sized>(
             vec![
                 Zeroizing::new(keystore.into_bytes()),
                 Zeroizing::new(config.as_bytes().to_vec()),
-            ],
-        )?,
-        public,
-    })
-}
-
-fn radicle<R: TryCryptoRng + ?Sized>(
-    keys: &FreedomKeys,
-    top: &Dir,
-    alias: &str,
-    rng: &mut R,
-) -> Result<NodeFiles, BuildError> {
-    let home = top.location();
-    let public_key = keys.radicle.public_key();
-    let private =
-        openssh::private_key_file(&keys.radicle, alias, rng).map_err(|_| BuildError::Keys)?;
-    let public_line = openssh::public_key_line(&public_key, alias);
-    let existing = read_config(top)?;
-    let config = radicle_config(existing.as_deref(), alias);
-    let mut public = Map::new();
-    public.insert(
-        "did".into(),
-        Value::String(multiformats::did_key(&public_key)),
-    );
-    public.insert(
-        "node_id".into(),
-        Value::String(multiformats::radicle_node_id(&public_key)),
-    );
-    Ok(NodeFiles {
-        files: in_layout(
-            "radicle",
-            home,
-            vec![
-                Zeroizing::new(private.as_bytes().to_vec()),
-                Zeroizing::new(public_line.into_bytes()),
-                Zeroizing::new(config.into_bytes()),
             ],
         )?,
         public,
@@ -398,7 +340,8 @@ fn read_marker(top: &Dir, path: &Path) -> Result<Option<Marker>, BuildError> {
     }
 }
 
-/// Pairs contents with the node's layout (same order as `journal::layout`).
+/// Pairs contents with the node's layout (same order as `journal::layout`):
+/// Bee's, the one node whose writer installs its layout.
 fn in_layout(
     node: &str,
     root: &Path,
