@@ -65,7 +65,8 @@ pub mod shell;
 
 pub use node::{
     Abort, Body, BodyAbort, BodyOut, CHUNK_REPLY_CAP, ErrorCode, Failed, FeedRef, Form, Head,
-    JSON_REPLY_CAP, MAX_FRAME, NodeCall, Reply, Rule, TreeRef, stream_charge, whole_charge,
+    JSON_REPLY_CAP, MAX_FRAME, NodeCall, Reply, Rule, TreeRef, leaves_charge, stream_charge,
+    whole_charge,
 };
 pub use page::Failure;
 
@@ -921,6 +922,22 @@ impl<W: World> Cx<'_, W> {
     pub fn stream(&mut self, call: NodeCall, holds: u64) -> AskId {
         let charge = stream_charge(usize::try_from(holds).unwrap_or(usize::MAX));
         self.asks.push(Need::Node(call), charge)
+    }
+
+    /// `readData`'s leaves: a streamed read that may hold `holds` bytes,
+    /// with room beside them for one leaf's own chunk at a time
+    /// ([`node::leaves_charge`]).
+    pub fn stream_leaves(&mut self, call: NodeCall, holds: u64) -> AskId {
+        let charge = node::leaves_charge(usize::try_from(holds).unwrap_or(usize::MAX));
+        self.asks.push(Need::Node(call), charge)
+    }
+
+    /// A leaf's own chunk, in the room its leaves' stream reserved
+    /// ([`Cx::stream_leaves`]), which the request keeps until its answer:
+    /// its charge is 0, and the request has at most one out at a time
+    /// (design 0015, "The swarm thread's memory").
+    pub fn leaf_chunk(&mut self, call: NodeCall) -> AskId {
+        self.asks.push(Need::Node(call), 0)
     }
 
     /// Work for the hashing pool. Its bytes are already held under the

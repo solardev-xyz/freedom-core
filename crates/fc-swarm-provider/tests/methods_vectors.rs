@@ -45,7 +45,9 @@ use fc_json::JsString;
 use fc_json::index::{Index, Kind, Value as V};
 use fc_swarm::tree;
 use fc_swarm::verify::{self, Chunk};
-use fc_swarm_provider::machine::{Call, Failure, Form, Outcome, Reply, stream_charge};
+use fc_swarm_provider::machine::{
+    Call, Failure, Form, Outcome, Reply, leaves_charge, stream_charge, whole_charge,
+};
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::value::Value;
 
@@ -263,10 +265,19 @@ fn check_read_data(id: &str, ran: &Ran, step: &StepView<'_>) {
                     "{id}"
                 );
                 assert_eq!(call.max_bytes as u64, n, "{id}");
-                assert_eq!(logged.charge, stream_charge(n as usize), "{id}");
+                assert_eq!(logged.charge, leaves_charge(n as usize), "{id}");
             }
             Form::Chunk => {
                 chunk_calls += 1;
+                // An intermediate chunk is a whole call's charge; a leaf's
+                // own chunk, after the stream, is in the room the stream's
+                // charge keeps for it.
+                let charge = if bytes_calls == 0 {
+                    whole_charge(Form::Chunk)
+                } else {
+                    0
+                };
+                assert_eq!(logged.charge, charge, "{id}");
                 let tree = call.tree.unwrap_or_else(|| panic!("{id}: tree"));
                 let address = call.path.strip_prefix("/chunks/").unwrap().to_owned();
                 let key = (address, tree.length, tree.depth);

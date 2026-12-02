@@ -6,6 +6,9 @@
 use super::*;
 use fc_swarm_provider::machine::shell::{MEMORY_WAIT_MS, WHOLE_REPLY_MS};
 
+/// A read's kept charge beside the pool's other waits (PR #559's round 2).
+mod kept_reads;
+
 /// The Swarm grants' writer, in memory: the change made, never failing.
 struct MemoryWriter;
 

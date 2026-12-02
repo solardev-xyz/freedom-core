@@ -123,6 +123,7 @@ use fc_swarm_provider::machine::{
     Reads, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS,
     World, whole_charge,
 };
+use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
 use fc_swarm_provider::ops;
 #[cfg(feature = "testhooks")]
@@ -821,7 +822,9 @@ struct Slot {
     hashing: usize,
     /// Its streamed reads' charges, whose bytes are its result's (or on
     /// the hashing pool): they go once it has ended, nothing of it is
-    /// open, and its answer has been written.
+    /// open, and its answer has been written. Nothing it asks after them
+    /// takes a charge: `readData`'s holds the room for its one leaf's own
+    /// chunk at a time (memory.rs).
     kept: usize,
 }
 
@@ -856,7 +859,8 @@ impl Slot {
 
     /// It keeps a charge until its answer beside its base: an upload's (its
     /// turn's, or one waiting for its turn), or its own reservation. Its
-    /// charges come first (memory.rs).
+    /// charges come first (memory.rs). A read's kept charge isn't one: its
+    /// request asks no charge after it.
     fn holds(&self) -> bool {
         self.turn > 0
             || self.reserved > 0
@@ -2244,13 +2248,36 @@ impl Engine {
         }
     }
 
-    /// An ask's charge, reserved in the pool's order (memory.rs): its own
-    /// reservation in the own budget; a holder's ahead of the requests that
-    /// hold nothing yet; any other first in, first out.
+    /// An ask's charge, reserved in the pool's order (memory.rs): none for
+    /// a leaf's own chunk, in the room its read's kept charge holds; its
+    /// own reservation in the own budget; a holder's ahead of the requests
+    /// that hold nothing yet; any other first in, first out.
     fn reserve(&mut self, id: u64, ask_id: AskId, charge: usize) -> bool {
         let Some(slot) = self.slots.get(&id) else {
             return false;
         };
+        // memory.rs's "why no wait is a cycle" counts a read's kept charge
+        // as one that goes with no further grant: after it, its request
+        // asks the pool for nothing, and has one leaf's own chunk out at a
+        // time, in the room that charge holds (`leaves_charge`).
+        if charge == 0 {
+            debug_assert!(
+                slot.kept > 0
+                    && slot
+                        .asks
+                        .values()
+                        .filter(|ask| ask.charge == 0 && matches!(ask.need, Need::Node(_)))
+                        .count()
+                        <= LEAF_CHUNKS_AT_ONCE,
+                "a call with no charge, beside {} bytes kept",
+                slot.kept
+            );
+            return true;
+        }
+        debug_assert!(
+            slot.kept == 0,
+            "a request that keeps a read's charge asks {charge} bytes"
+        );
         let who = Waiter::Ask(id, ask_id);
         if slot
             .asks

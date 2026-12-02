@@ -12,6 +12,10 @@
 //!   arrives while another waits, waits behind the ones before it, so a
 //!   large charge is never passed over by a stream of small ones, except
 //!   by a holder's.
+//! - **A leaf's own chunk** (`readData`'s, for a leaf whose streamed bytes
+//!   fail their check) asks no charge: its room is in its read's charge,
+//!   which its request keeps until its answer. It takes nothing of the
+//!   pool, so the engine never queues it here.
 //! - **A holder's charges first** ([`Pool::reserve_first`]): a request that
 //!   keeps a charge until its answer beside its base (an upload's, waiting
 //!   for its turn or holding it, or its own reservation: `swarm.publish`'s
@@ -23,24 +27,51 @@
 //!   room in their own budget, [`OWN_BUDGET`], first in, first out, before
 //!   they join the queue: one past it waits for a holder's answer outside
 //!   the queue, and holds nothing back.
-//! - **Why no wait is a cycle,** with the engine's default bounds. What a
-//!   request keeps until its answer is bounded: its base (64 running, 4
-//!   MiB), an upload's charge (64 × 300 KiB, 18.75 MiB) and its own
-//!   reservation (the budget, 32 MiB): 54.75 MiB together. Every other
-//!   charge goes without another grant, once main, the node, the mining
-//!   lane or the writer has done its part: a call's once the step that
-//!   takes its reply ends, a read's once its answer is written.
-//!   - A holder's charge, at most `/stamps`' 7.7 MiB, waits only for those
-//!     to go: 54.75 + 7.7 MiB fit the pool. Nothing else a holder waits
-//!     for is a request's that holds nothing yet: a turn is a holder's, a
-//!     stream's or a call's slot an ask's that holds its charge. So every
-//!     holder answers, and frees what it keeps.
-//!   - An own reservation past the budget waits only for holders to answer.
-//!   - Any other charge waits for holders and for those charges to go.
-//!     While it waits nobody becomes a holder (that takes a grant from
-//!     behind it), so the holders all answer, and then it fits: the bases
-//!     beside the largest charge, a list at the bound's 26.2 MiB, are 30.2
-//!     MiB.
+//! - **Why no wait is a cycle,** with the engine's default bounds.
+//!   - **What a request keeps until its answer,** beside its base (64
+//!     running, 4 MiB), and what it may ask after it:
+//!     - an upload's charge, waiting for its turn or holding it (64 × 300
+//!       KiB, 18.75 MiB): a holder, which asks after it its whole calls
+//!       (`/stamps` the largest, 7.7 MiB; an upload's 512 KiB);
+//!     - its own reservation, `swarm.publish`'s list (the budget, 32 MiB):
+//!       a holder, which asks after it `/stamps`, its upload's turn and its
+//!       upload's call;
+//!     - a streamed read's charge, from its stream's end, when its bytes
+//!       are the result's, until its answer is written: not a holder, for
+//!       its request asks the pool for nothing after it. `readFeedEntry`
+//!       answers at once. `readData` hands its leaves to the hashing pool,
+//!       and fetches each leaf that fails as its own chunk, one at a time,
+//!       in the room its charge holds for one (`leaves_charge`: a `chunk`
+//!       call's 512 KiB beside the bytes and their answer), with no charge
+//!       of its own. The engine's `debug_assert`s hold both: a request that
+//!       keeps a read's charge asks no charge, and a call with none is a
+//!       leaf's own chunk, one at a time, beside a read's kept charge.
+//!   - **Every other charge goes without another grant,** once main, the
+//!     node, the hashing pool, the mining lane or the writer has done its
+//!     part: a call's once the step that takes its reply ends, a stream's
+//!     at its terminal, a mining job's with its answer. So does a read's
+//!     kept charge: its leaves' own chunks wait for a call's slot at most,
+//!     and a slot is an ask's that holds its charge.
+//!   - **A holder's charge,** at most `/stamps`' 7.7 MiB, waits only
+//!     behind other holders' and for those charges to go. Holders keep at
+//!     most 54.75 MiB with every base (4 + 18.75 + 32 MiB), and 54.75 + 7.7
+//!     MiB fit the pool. Nothing else a holder waits for is a request's
+//!     that holds nothing yet: a turn is a holder's, a stream's or a call's
+//!     slot an ask's that holds its charge. So every holder answers, and
+//!     frees what it keeps.
+//!   - **An own reservation past the budget** waits only for holders to
+//!     answer.
+//!   - **Any other charge** waits for holders and for those charges to go.
+//!     A call with no charge passes it, and takes no room. While it waits
+//!     nobody becomes a holder (that takes a grant from behind it), so the
+//!     holders all answer, and then it fits: the bases beside the largest
+//!     charge, a list at the bound's 26.2 MiB, are 30.2 MiB (a 5 MiB
+//!     `readData`'s leaves, 18.9 MiB, are smaller).
+//!   - **Why a read's room is its own,** not a holder's charge served
+//!     first: four reads of about 4.31 MiB each, at a streamed read's
+//!     charge, fit the pool with less than a call's 512 KiB left, and each
+//!     needed a leaf's own chunk to answer (PR #559's round 2; the pool
+//!     before it, first in, first out, had the same wait).
 //! - **Bounded waits** are the engine's: a reservation still waiting at its
 //!   request's deadline ends the request `busy` (D13: 60 s for a request
 //!   with no total deadline), and is withdrawn here, which lets the ones
@@ -427,5 +458,40 @@ mod tests {
             "one at a time"
         );
         assert!(RUNNING_REQUESTS * REQUEST_CHARGE + list_charge(LIST_MAX_BYTES) <= POOL);
+        // `/stamps` is the largest charge a holder asks: its upload's turn
+        // and call are smaller.
+        for charge in [UPLOAD_CHARGE, whole_charge(Form::BzzTar)] {
+            assert!(charge <= whole_charge(Form::Stamps), "{charge}");
+        }
+    }
+
+    /// The module's "why no wait is a cycle" for a read's kept charge, in
+    /// the default bounds' numbers: `readData`'s leaves' charge holds the
+    /// room for the leaves' own chunks it has out at once, beside what a
+    /// streamed read of the same bytes holds (which at the larger read
+    /// budget's 5 MiB is past its floor), and fits beside every base. And
+    /// why that room is the read's own: at a streamed read's charge, four
+    /// reads that each still need a leaf's own chunk could fill the pool
+    /// with less than one's charge left, so serving them first would not
+    /// do.
+    #[test]
+    fn a_kept_read_holds_the_room_for_what_it_asks_after() {
+        use fc_swarm_provider::budgets::CONNECTED;
+        use fc_swarm_provider::machine::node::CHARGE_FLOOR;
+        use fc_swarm_provider::machine::shell::list::{LIST_MAX_BYTES, list_charge};
+        use fc_swarm_provider::machine::{
+            Form, REQUEST_CHARGE, RUNNING_REQUESTS, leaves_charge, stream_charge, whole_charge,
+        };
+        use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
+        let most = usize::try_from(CONNECTED.max_bytes).unwrap();
+        assert!(stream_charge(most) > CHARGE_FLOOR);
+        assert!(
+            leaves_charge(most) - stream_charge(most)
+                >= LEAF_CHUNKS_AT_ONCE * whole_charge(Form::Chunk)
+        );
+        assert!(RUNNING_REQUESTS * REQUEST_CHARGE + leaves_charge(most) <= POOL);
+        assert!(leaves_charge(most) < list_charge(LIST_MAX_BYTES));
+        let read = REQUEST_CHARGE + stream_charge(4_530_000);
+        assert!(4 * read <= POOL && POOL - 4 * read < whole_charge(Form::Chunk));
     }
 }
