@@ -438,6 +438,44 @@ fn settle_moves_pending_items_and_drops_dpapi_ones() {
 }
 
 #[test]
+fn a_pending_item_whose_create_left_nothing_is_dropped_without_a_record() {
+    // A first key's pending item: the key goes with it, and no record.
+    let first = SecretsFile::new()
+        .begin_create(Policy::Unattended, Backend::SecretService, id(2))
+        .unwrap();
+    let dropped = first.drop_pending(Policy::Unattended, id(2));
+    round_trips(&dropped);
+    assert_eq!(dropped, SecretsFile::new());
+    assert!(dropped.forget_list().is_empty());
+    // A replace's: the committed key and its entry stay as they were.
+    let committed = enrolled(Policy::Unattended);
+    let replacing = committed
+        .begin_create(Policy::Unattended, Backend::MacosKeychain, id(3))
+        .unwrap();
+    let dropped = replacing.drop_pending(Policy::Unattended, id(3));
+    round_trips(&dropped);
+    assert_eq!(dropped, committed);
+    // Another item, or another policy's: nothing changes.
+    assert_eq!(replacing.drop_pending(Policy::Unattended, id(4)), replacing);
+    assert_eq!(
+        replacing.drop_pending(Policy::UserPresence, id(3)),
+        replacing
+    );
+    assert_eq!(committed.drop_pending(Policy::Unattended, id(1)), committed);
+    // An earlier pending item that `begin_create` retired keeps its record.
+    let twice = first
+        .begin_create(Policy::Unattended, Backend::SecretService, id(5))
+        .unwrap();
+    let dropped = twice.drop_pending(Policy::Unattended, id(5));
+    assert_eq!(
+        dropped.forget_list(),
+        [sealed(Backend::SecretService, Policy::Unattended, id(2))]
+    );
+    assert_eq!(dropped.pending(Policy::Unattended), None);
+    round_trips(&dropped);
+}
+
+#[test]
 fn dpapi_keeps_its_blob_and_no_record() {
     let mut r = rng();
     let dpapi = |item| sealed(Backend::Dpapi, Policy::Unattended, item);

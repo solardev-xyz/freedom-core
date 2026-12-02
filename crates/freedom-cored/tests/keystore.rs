@@ -2,9 +2,12 @@
 //! key store over `shell.keystore` (design 0013, PRF-1).
 //!
 //! - **The helper's contract, on every OS:** a request out of form, or any
-//!   byte on stdin, is `bad_request` with no OS call; an OS without a
-//!   backend answers `unsupported`; one line, within 4 KiB.
-//! - **The core, on every OS:** where this OS offers no backend (or no
+//!   byte on stdin, is `bad_request` with no OS call; with no backend
+//!   (`FREEDOM_CORED_TEST_KEYSTORE_BACKEND=none` takes macOS's away too, so
+//!   these don't depend on which OS has one) it answers `unsupported`; one
+//!   line, within 4 KiB. A blob backend's stdin (DPAPI's) is the helper's
+//!   unit tests', through a stand-in store.
+//! - **The core, on every OS:** where the key store offers no backend (or no
 //!   policy), nothing is asked of main. On macOS the test plays main: it
 //!   answers the core's `shell.keystore` with forged answers (no keychain
 //!   touched) for the refusals and the deadline.
@@ -299,13 +302,19 @@ fn bytes_on_stdin_are_refused_before_any_os_call() {
             json!({ "ok": false, "error": "backend", "reason": "bad_request" })
         );
     }
-    // An empty pipe is no bytes: on an OS without a backend that reaches
-    // `unsupported`, so the refusal above came first.
-    if !cfg!(target_os = "macos") {
-        let run = helper(&create, Some(b""), &[], Duration::from_secs(60));
-        assert_eq!(answer(&run)["reason"], "unsupported");
+    // With no backend, the same; and an empty pipe is no bytes, which
+    // reaches `unsupported`, so the refusal came first.
+    for stdin in [&b"x"[..], &[7u8; 1025][..]] {
+        let run = helper(&create, Some(stdin), &[NO_BACKEND], Duration::from_secs(60));
+        assert_eq!(answer(&run)["reason"], "bad_request");
     }
+    let run = helper(&create, Some(b""), &[NO_BACKEND], Duration::from_secs(60));
+    assert_eq!(answer(&run)["reason"], "unsupported");
 }
+
+/// The test build's hook that leaves the helper, and the core's key store,
+/// no backend on any OS.
+const NO_BACKEND: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "none");
 
 #[test]
 fn oses_and_policies_without_a_backend_answer_unsupported() {
@@ -324,9 +333,6 @@ fn oses_and_policies_without_a_backend_answer_unsupported() {
     ];
     let unsupported = json!({ "ok": false, "error": "unavailable", "reason": "unsupported" });
     assert_eq!(answer(&ask(&presence)), unsupported);
-    if cfg!(target_os = "macos") {
-        return;
-    }
     for args in [
         vec![
             "--op",
@@ -350,7 +356,7 @@ fn oses_and_policies_without_a_backend_answer_unsupported() {
         ],
         vec!["--op", "forget", "--policy", "unattended", "--item", ITEM],
     ] {
-        let run = ask(&args);
+        let run = helper(&args, None, &[NO_BACKEND], Duration::from_secs(60));
         assert_eq!(answer(&run), unsupported, "{args:?}");
         assert_eq!(
             run.line.as_deref(),
@@ -399,27 +405,27 @@ fn respond(core: &mut common::Core, id: u64, result: Value) {
     core.send(&json!({ "type": "response", "id": id, "result": result }));
 }
 
-/// Where this OS has no backend, the core asks main nothing: a create is
-/// `unavailable`, and an open of a Keychain key `not_found`.
+/// Where the key store offers no backend, the core asks main nothing: a
+/// create is `unavailable`, and an open of a Keychain key `not_found`. On
+/// every OS: the hook takes this OS's backend away, as the runtime has none
+/// on a host without one.
 #[test]
 fn without_a_backend_the_core_asks_nothing() {
+    // UserPresence isn't offered on any OS yet.
     let (_root, mut core) = serve(&[]);
-    if cfg!(target_os = "macos") {
-        // UserPresence isn't offered yet.
-        call(
-            &mut core,
-            2,
-            json!({ "op": "create", "policy": "user_presence", "item": ITEM }),
-        );
-        let Next::Answer(result) = next(&mut core, 2) else {
-            panic!("asked main");
-        };
-        assert_eq!(
-            result,
-            json!({ "ok": false, "error": "unavailable", "reason": "unsupported" })
-        );
-        return;
-    }
+    call(
+        &mut core,
+        2,
+        json!({ "op": "create", "policy": "user_presence", "item": ITEM }),
+    );
+    let Next::Answer(result) = next(&mut core, 2) else {
+        panic!("asked main");
+    };
+    assert_eq!(
+        result,
+        json!({ "ok": false, "error": "unavailable", "reason": "unsupported" })
+    );
+    let (_root, mut core) = serve(&[NO_BACKEND]);
     call(
         &mut core,
         2,

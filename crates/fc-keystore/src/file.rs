@@ -778,6 +778,27 @@ impl SecretsFile {
         next
     }
 
+    /// Drops `item`, `policy`'s pending item, with no `forget` record: its
+    /// `create` was answered so that nothing can be in the OS (a definitive
+    /// `unavailable`, design 0013, T2). A key with only that pending item
+    /// goes; a committed one stays as it was. Any other item changes
+    /// nothing.
+    pub fn drop_pending(&self, policy: Policy, item: ItemId) -> SecretsFile {
+        let mut next = self.clone();
+        let slot = &mut next.keys[policy.index()];
+        let Some(key) = slot.as_mut() else {
+            return next;
+        };
+        if key.pending.is_none_or(|pending| pending.item != item) {
+            return next;
+        }
+        key.pending = None;
+        if key.item.is_none() {
+            *slot = None;
+        }
+        next
+    }
+
     /// Drops `item`'s `forget` record, once its `forget` answered `ok` or
     /// `not_found`. An item not in the list changes nothing.
     pub fn forgotten(&self, item: ItemId) -> SecretsFile {

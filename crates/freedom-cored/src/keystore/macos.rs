@@ -25,7 +25,7 @@
 //!   the key, which it frees unwiped: the helper exits right after.
 
 use core_foundation::data::CFData;
-use fc_keystore::{BackendError, ItemId, KeyStoreError, Policy};
+use fc_keystore::{BackendError, Blob, ItemId, KeyStoreError, Policy};
 use security_framework::item::{ItemAddOptions, ItemAddValue, ItemClass, Location};
 use security_framework::os::macos::keychain::SecKeychain;
 use security_framework::passwords::{
@@ -57,7 +57,8 @@ const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 pub struct Keychain;
 
 impl OsStore for Keychain {
-    fn create(&self, policy: Policy, item: ItemId, key: &[u8; 32]) -> Result<(), Answer> {
+    /// The Keychain keeps the item: no blob.
+    fn create(&self, policy: Policy, item: ItemId, key: &[u8; 32]) -> Result<Option<Blob>, Answer> {
         unattended(policy)?;
         let _quiet = quiet()?;
         let mut add = ItemAddOptions::new(ItemAddValue::Data {
@@ -68,10 +69,16 @@ impl OsStore for Keychain {
             .set_account_name(item.hex())
             .set_label(LABEL)
             .set_location(Location::DefaultFileKeychain);
-        add.add().map_err(|e| answer(e.code()))
+        add.add().map(|()| None).map_err(|e| answer(e.code()))
     }
 
-    fn open(&self, policy: Policy, item: ItemId) -> Result<Zeroizing<[u8; 32]>, Answer> {
+    /// Found by its id: the helper passes no blob here.
+    fn open(
+        &self,
+        policy: Policy,
+        item: ItemId,
+        _blob: Option<&Blob>,
+    ) -> Result<Zeroizing<[u8; 32]>, Answer> {
         unattended(policy)?;
         let _quiet = quiet()?;
         let data = Zeroizing::new(
