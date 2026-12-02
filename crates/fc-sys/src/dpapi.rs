@@ -310,16 +310,15 @@ mod calls {
 
         /// Zeroes the whole allocation, by its own size (`LocalSize`),
         /// which no length the call reported has to make valid, and at
-        /// least the bytes a successful call wrote. The count wiped: 0 for
-        /// no buffer.
+        /// least the bytes a successful call wrote.
         #[allow(unsafe_code)]
-        fn wipe(&mut self) -> usize {
+        fn wipe(&mut self) {
             if self.data.is_null() {
-                return 0;
+                return;
             }
             let len = local_size(self.data).max(self.written);
             if len == 0 {
-                return 0;
+                return;
             }
             // SAFETY: `data` is a live allocation of at least `len` bytes:
             // its own size, or the bytes a successful call wrote into it.
@@ -329,21 +328,100 @@ mod calls {
             let bytes =
                 unsafe { std::slice::from_raw_parts_mut(self.data.cast::<MaybeUninit<u8>>(), len) };
             bytes.zeroize();
-            len
         }
     }
 
     impl Drop for LocalBuffer {
-        #[allow(unsafe_code)]
         fn drop(&mut self) {
             if self.data.is_null() {
                 return;
             }
             self.wipe();
-            // SAFETY: `data` is the buffer the call allocated with
-            // LocalAlloc and handed over, for this value alone, freed once,
-            // here; no borrow of it outlives `self`.
-            unsafe { LocalFree(self.data.cast()) };
+            local_free(self.data);
+        }
+    }
+
+    /// `LocalFree` of a [`LocalBuffer`]'s allocation, once, from its drop;
+    /// the tests' seam sees the bytes it frees and whether it freed them.
+    #[allow(unsafe_code)]
+    fn local_free(data: *mut u8) {
+        seam::at_free(data);
+        // SAFETY: `data` is the buffer a call allocated with LocalAlloc and
+        // handed over, for one LocalBuffer alone, whose drop frees it once,
+        // here; no borrow of it outlives that value.
+        let left = unsafe { LocalFree(data.cast()) };
+        seam::freed(left.is_null());
+    }
+
+    /// The cleanup's seam outside tests: nothing.
+    #[cfg(not(test))]
+    mod seam {
+        pub(super) fn at_free(_data: *mut u8) {}
+        pub(super) fn freed(_ok: bool) {}
+    }
+
+    /// The cleanup's seam in tests: on a thread that [`seam::watch`]es, each
+    /// free [`local_free`] makes, with the allocation's bytes as
+    /// `LocalFree` gets them and whether it freed them. Other threads (the
+    /// real calls' tests) record nothing.
+    #[cfg(test)]
+    mod seam {
+        use std::cell::{Cell, RefCell};
+
+        use super::local_size;
+
+        /// One free: the allocation's bytes, all `LocalSize` of them, just
+        /// before `LocalFree`, and whether it returned NULL (freed).
+        pub(super) struct Free {
+            pub(super) bytes: Vec<u8>,
+            pub(super) freed: bool,
+        }
+
+        thread_local! {
+            static WATCHING: Cell<bool> = const { Cell::new(false) };
+            static FREES: RefCell<Vec<Free>> = const { RefCell::new(Vec::new()) };
+        }
+
+        /// Records this thread's frees from now on.
+        pub(super) fn watch() {
+            FREES.with_borrow_mut(Vec::clear);
+            WATCHING.set(true);
+        }
+
+        /// This thread's frees since [`watch`], which then stops.
+        pub(super) fn frees() -> Vec<Free> {
+            WATCHING.set(false);
+            FREES.with_borrow_mut(std::mem::take)
+        }
+
+        #[allow(unsafe_code)]
+        pub(super) fn at_free(data: *mut u8) {
+            if !WATCHING.get() {
+                return;
+            }
+            let len = local_size(data);
+            // SAFETY: `data` is a live allocation of `len` bytes, not yet
+            // freed and borrowed by nothing else. A watching thread's
+            // buffers are the seam tests', which wrote every byte of them,
+            // so all are initialized, whether or not the wipe ran.
+            let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+            FREES.with_borrow_mut(|frees| {
+                frees.push(Free {
+                    bytes,
+                    freed: false,
+                })
+            });
+        }
+
+        pub(super) fn freed(ok: bool) {
+            if !WATCHING.get() {
+                return;
+            }
+            FREES.with_borrow_mut(|frees| {
+                if let Some(last) = frees.last_mut() {
+                    last.freed = ok;
+                }
+            });
         }
     }
 
@@ -481,76 +559,78 @@ mod calls {
         Ok(Zeroizing::new(data.bytes().to_vec()))
     }
 
-    /// The output's cleanup, through its seam: a buffer as a call leaves
-    /// it, made here with `LocalAlloc` as DPAPI makes its own.
+    /// The output's cleanup, through its drop alone: a buffer as a call
+    /// leaves it, made here with `LocalAlloc` as DPAPI makes its own, and
+    /// watched at its free through [`seam`].
     #[cfg(test)]
     mod tests {
         use windows_sys::Win32::System::Memory::{LPTR, LocalAlloc};
 
-        use super::{CRYPT_INTEGER_BLOB, LocalBuffer, empty};
+        use super::{CRYPT_INTEGER_BLOB, LocalBuffer, empty, local_size, seam};
 
-        /// A fixed local allocation of `size` bytes, each 0xA5.
+        /// A fixed local allocation of at least `size` bytes, every one of
+        /// its `LocalSize` bytes 0xA5.
         #[allow(unsafe_code)]
         fn allocation(size: usize) -> *mut u8 {
             // SAFETY: LocalAlloc reads no memory of ours; LPTR asks for
             // fixed, zeroed memory, whose pointer is its handle.
             let data: *mut u8 = unsafe { LocalAlloc(LPTR, size) }.cast();
             assert!(!data.is_null());
-            // SAFETY: `data` is `size` zeroed bytes just allocated, ours
-            // alone until the test's LocalBuffer frees them.
-            unsafe { std::slice::from_raw_parts_mut(data, size) }.fill(0xA5);
+            let len = local_size(data);
+            assert!(len >= size, "{len}");
+            // SAFETY: `data` is a live allocation of `len` bytes, just made
+            // and ours alone; raw writes need none of them initialized.
+            unsafe { std::ptr::write_bytes(data, 0xA5, len) };
             data
         }
 
-        /// The `len` bytes at `data`, still allocated, which a wipe left
-        /// initialized.
-        #[allow(unsafe_code)]
-        fn read(data: *const u8, len: usize) -> Vec<u8> {
-            // SAFETY: `data` is a live allocation of at least `len` bytes,
-            // all written by the wipe, and nothing writes them meanwhile.
-            unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
-        }
-
-        /// A failed call that leaves a buffer: wiped whole by its own size,
-        /// though the call's length (0 here) says nothing, then freed once
-        /// on drop.
-        #[test]
-        fn a_failed_call_s_buffer_is_wiped_whole_before_its_free() {
-            let data = allocation(48);
-            let out = CRYPT_INTEGER_BLOB {
-                cbData: 0,
-                pbData: data,
-            };
-            let mut buffer = LocalBuffer::adopt(out, false);
-            assert!(buffer.bytes().is_empty());
-            let wiped = buffer.wipe();
-            assert!(wiped >= 48, "{wiped}");
-            assert!(read(data, wiped).iter().all(|&b| b == 0));
+        /// `out` as a call leaves it, dropped: the one free it makes, with
+        /// every byte zero at it.
+        fn dropped_once(out: CRYPT_INTEGER_BLOB, succeeded: bool, bytes: &[u8]) {
+            seam::watch();
+            let buffer = LocalBuffer::adopt(out, succeeded);
+            assert_eq!(buffer.bytes(), bytes);
             drop(buffer);
+            let frees = seam::frees();
+            assert_eq!(frees.len(), 1, "frees");
+            assert!(frees[0].freed, "LocalFree didn't free it");
+            assert!(frees[0].bytes.len() >= 48, "{}", frees[0].bytes.len());
+            assert!(
+                frees[0].bytes.iter().all(|&b| b == 0),
+                "not wiped at the free: {:02x?}",
+                frees[0].bytes
+            );
         }
 
-        /// A successful call's buffer reads as its length, and is wiped
-        /// past it, to the allocation's end.
+        /// A successful call's buffer reads as its length, and is zero to
+        /// the allocation's end at its one free.
         #[test]
-        fn a_successful_call_s_buffer_is_wiped_past_its_length() {
-            let data = allocation(48);
+        fn a_successful_call_s_buffer_is_zero_at_its_one_free() {
             let out = CRYPT_INTEGER_BLOB {
                 cbData: 16,
-                pbData: data,
+                pbData: allocation(48),
             };
-            let mut buffer = LocalBuffer::adopt(out, true);
-            assert_eq!(buffer.bytes(), &[0xA5; 16]);
-            let wiped = buffer.wipe();
-            assert!(wiped >= 48, "{wiped}");
-            assert!(read(data, wiped).iter().all(|&b| b == 0));
-            drop(buffer);
+            dropped_once(out, true, &[0xA5; 16]);
+        }
+
+        /// A failed call that leaves a buffer: its length (0 here) says
+        /// nothing, yet the whole allocation is zero at its one free.
+        #[test]
+        fn a_failed_call_s_buffer_is_zero_at_its_one_free() {
+            let out = CRYPT_INTEGER_BLOB {
+                cbData: 0,
+                pbData: allocation(48),
+            };
+            dropped_once(out, false, &[]);
         }
 
         #[test]
-        fn no_buffer_is_neither_wiped_nor_freed() {
-            let mut buffer = LocalBuffer::adopt(empty(), false);
+        fn no_buffer_is_never_freed() {
+            seam::watch();
+            let buffer = LocalBuffer::adopt(empty(), false);
             assert!(buffer.bytes().is_empty());
-            assert_eq!(buffer.wipe(), 0);
+            drop(buffer);
+            assert!(seam::frees().is_empty());
         }
     }
 }
