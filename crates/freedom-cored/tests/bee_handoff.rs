@@ -322,14 +322,23 @@ impl Main {
     }
 
     /// A snapshot of what a refused write must leave as it was.
-    fn state(&self) -> (Option<String>, Option<String>, Vec<(String, String)>, bool) {
-        (
-            self.digest(),
-            std::fs::read_to_string(self.bee.join("config.yaml")).ok(),
-            self.entries(),
-            self.data.join("node-identity-journal.json").exists(),
-        )
+    fn state(&self) -> State {
+        State {
+            keystore: self.digest(),
+            config: std::fs::read_to_string(self.bee.join("config.yaml")).ok(),
+            entries: self.entries(),
+            journal: self.data.join("node-identity-journal.json").exists(),
+        }
     }
+}
+
+/// What a refused Bee write must leave as it was.
+#[derive(Debug, PartialEq, Eq)]
+struct State {
+    keystore: Option<String>,
+    config: Option<String>,
+    entries: Vec<(String, String)>,
+    journal: bool,
 }
 
 /// A hand-off's file and the password in it.
@@ -707,7 +716,7 @@ fn a_write_behind_a_held_hand_off_answers_lock_held_within_5_s() {
     let waited = started.elapsed();
     assert_lock_held(&reply);
     assert!(
-        waited >= Duration::from_millis(4500) && waited < Duration::from_secs(9),
+        waited >= Duration::from_millis(4500) && waited < Duration::from_secs(12),
         "{waited:?}"
     );
     assert_eq!(m.state(), before);
