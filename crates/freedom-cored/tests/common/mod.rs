@@ -939,3 +939,161 @@ impl Core {
         panic!("no response to {method}");
     }
 }
+
+// ----- The key store's helper, as main runs it (design 0013, PRF-7c)
+
+/// Main's executor for one `shell.keystore` request: the real helper, run
+/// with the request's fields as argv (`--op`, `--policy`, `--item`, and
+/// `--reply-key` and `--reason` when the request has them), stdin the null
+/// device, and `env` besides the test's own; killed past 60 s, as main
+/// kills it. Its one line, or `None` (no line, or more than one).
+pub fn run_keystore_helper(params: &Value, env: &[(&str, &str)]) -> Option<Value> {
+    assert!(params.get("sealed").is_none(), "{params}");
+    let mut args = vec!["keystore".to_owned()];
+    for (field, flag) in [
+        ("op", "--op"),
+        ("policy", "--policy"),
+        ("item", "--item"),
+        ("reply_key", "--reply-key"),
+        ("reason", "--reason"),
+    ] {
+        if let Some(value) = params.get(field) {
+            args.push(flag.to_owned());
+            args.push(value.as_str().unwrap().to_owned());
+        }
+    }
+    let mut command = Command::new(BIN);
+    command
+        .args(&args)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = {
+        let _spawning = spawning();
+        command.spawn().unwrap()
+    };
+    let mut stdout = child.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut stdout).take(4097).read_to_end(&mut bytes);
+        bytes
+    });
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let bytes = reader.join().unwrap();
+    let line = std::str::from_utf8(&bytes)
+        .ok()?
+        .strip_suffix('\n')
+        .filter(|line| !line.contains('\n'))?;
+    Some(serde_json::from_str(line).unwrap())
+}
+
+/// Whether CI's step made a private session bus with its own Secret Service
+/// (design 0013's PRF-7 C1): `FREEDOM_TEST_SECRET_SERVICE` holds the
+/// address of the bus it made, on Linux only. Panics, before any key-store
+/// call, if that isn't this process's session bus, or if it is the user's
+/// own (under `/run/user/`, or `$XDG_RUNTIME_DIR/bus`): then the user's
+/// login keyring would be used. Everywhere else the Secret Service tests
+/// return at once, except where `FREEDOM_TEST_SECRET_SERVICE_REQUIRED` is
+/// set (CI's Secret Service job): there a missing bus fails, so the job
+/// can't pass by skipping them.
+pub fn secret_service_bus() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let Some(made) = std::env::var_os("FREEDOM_TEST_SECRET_SERVICE") else {
+        assert!(
+            std::env::var_os("FREEDOM_TEST_SECRET_SERVICE_REQUIRED").is_none(),
+            "the job requires the private bus, and its step made none"
+        );
+        return false;
+    };
+    let made = made.into_string().unwrap();
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+    assert_eq!(
+        bus.as_deref(),
+        Some(made.as_str()),
+        "the session bus isn't the one CI's step made"
+    );
+    assert!(
+        !made.contains("/run/user/"),
+        "{made} is a user's own session bus"
+    );
+    if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") {
+        assert!(
+            !made.contains(&format!("{runtime}/bus")),
+            "{made} is this user's own session bus"
+        );
+    }
+    // dbus-run-session's own bus: its address carries the daemon's GUID.
+    assert!(made.contains("guid="), "{made}: no bus a step started");
+    true
+}
+
+/// The attributes of Freedom's key-store item `item` in the Secret Service
+/// (`keystore::secret_service`'s).
+#[cfg(target_os = "linux")]
+fn secret_service_attributes(item: &str) -> std::collections::HashMap<&str, &str> {
+    std::collections::HashMap::from([("service", "baby.freedom.keystore"), ("item", item)])
+}
+
+/// Whether the private bus's Secret Service holds Freedom's item `item`,
+/// locked or not, in any collection: asked with secret-service itself, the
+/// test's own connection. Only after [`secret_service_bus`].
+#[cfg(target_os = "linux")]
+pub fn secret_service_holds(item: &str) -> bool {
+    secret_service_count(item) > 0
+}
+
+/// How many items with Freedom's attributes for `item` the private bus's
+/// Secret Service holds.
+#[cfg(target_os = "linux")]
+pub fn secret_service_count(item: &str) -> usize {
+    use secret_service::{EncryptionType, blocking::SecretService};
+    let service = SecretService::connect(EncryptionType::Plain).unwrap();
+    let found = service
+        .search_items(secret_service_attributes(item))
+        .unwrap();
+    found.unlocked.len() + found.locked.len()
+}
+
+/// Removes Freedom's item `item` from the private bus's Secret Service, as
+/// a user would by hand.
+#[cfg(target_os = "linux")]
+pub fn secret_service_remove(item: &str) {
+    use secret_service::{EncryptionType, blocking::SecretService};
+    let service = SecretService::connect(EncryptionType::Plain).unwrap();
+    let found = service
+        .search_items(secret_service_attributes(item))
+        .unwrap();
+    for item in found.unlocked {
+        item.delete().unwrap();
+    }
+    assert!(found.locked.is_empty(), "a locked item");
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn secret_service_holds(_item: &str) -> bool {
+    unreachable!("no Secret Service here")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn secret_service_count(_item: &str) -> usize {
+    unreachable!("no Secret Service here")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn secret_service_remove(_item: &str) {
+    unreachable!("no Secret Service here")
+}

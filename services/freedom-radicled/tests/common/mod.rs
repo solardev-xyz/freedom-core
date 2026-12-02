@@ -574,12 +574,17 @@ impl Radicled {
     /// `rad.identity` with the key sealed, `rad.reconcile`, then `rad.start`,
     /// whose reply it returns.
     pub fn start(&mut self) -> Value {
+        self.start_with(json!({ "alias": "started" }))
+    }
+
+    /// [`Radicled::start`], with `params` for `rad.start`.
+    pub fn start_with(&mut self, params: Value) -> Value {
         let hello = self.hello();
         let identity = self.call("rad.identity", sealed_to(&hello, &SEED));
         assert!(identity["result"].is_object(), "{identity}");
         let reconciled = self.call("rad.reconcile", json!({}));
         assert!(reconciled["result"].is_object(), "{reconciled}");
-        self.call("rad.start", json!({ "alias": "started" }))
+        self.call("rad.start", params)
     }
 
     /// The import process's steps before `rad.import_repo`, as `SEED`'s

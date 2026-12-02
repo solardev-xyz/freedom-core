@@ -165,9 +165,10 @@
 //!   answers, as one killed there would (design 0013, "The failure
 //!   contract").
 //! - `FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE` set: the key-store helper,
-//!   once it has refused child processes and checked the request, tries to
-//!   start `/usr/bin/true` instead of calling the OS, and answers
-//!   `backend` with `reason` `spawned` or `no_spawn`.
+//!   once it has refused child processes and checked the request, starts a
+//!   thread, then tries to start `/usr/bin/true`, instead of calling the
+//!   OS, and answers `backend` with `reason` `no_thread` (the thread
+//!   failed), `spawned` or `no_spawn`.
 //! - `FREEDOM_CORED_TEST_KEYSTORE_BACKEND=macos-keychain`: the core's key
 //!   store offers the macOS Keychain's `Unattended` on any OS, as macOS
 //!   does, so a test playing main answers its `shell.keystore` requests
@@ -175,7 +176,7 @@
 //!   `=secret-service` and `=dpapi` offer that backend's `Unattended` the
 //!   same way, as Linux and Windows will (PRF-7c, PRF-7e): with `dpapi` an
 //!   `open` carries the key's blob, and a `create`'s answer must carry one.
-//!   The helper is unchanged by these: it still has no backend off macOS.
+//!   The helper is unchanged by these: its backend stays this OS's own.
 //!   `=none`: the key store offers nothing, on any OS (macOS's own Keychain
 //!   included), and the helper has no backend either, so the tests of no
 //!   key store don't depend on which OS has one (PRF-7's C3).
@@ -514,16 +515,20 @@ pub fn keystore_exit_after_store() -> bool {
 }
 
 #[cfg(feature = "testhooks")]
-pub fn keystore_spawn_probe() -> Option<bool> {
+pub fn keystore_spawn_probe() -> Option<&'static str> {
     std::env::var_os("FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE")?;
-    Some(
-        std::process::Command::new("/usr/bin/true")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok(),
-    )
+    // A thread first: the backends need theirs (zbus's, on Linux).
+    let thread = std::thread::Builder::new().spawn(|| 7u8).map(|t| t.join());
+    if !matches!(thread, Ok(Ok(7))) {
+        return Some("no_thread");
+    }
+    let spawned = std::process::Command::new("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok();
+    Some(if spawned { "spawned" } else { "no_spawn" })
 }
 
 #[cfg(feature = "testhooks")]
@@ -1402,7 +1407,7 @@ pub fn keystore_exit_after_store() -> bool {
 }
 
 #[cfg(not(feature = "testhooks"))]
-pub fn keystore_spawn_probe() -> Option<bool> {
+pub fn keystore_spawn_probe() -> Option<&'static str> {
     None
 }
 
