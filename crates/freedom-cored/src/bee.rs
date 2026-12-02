@@ -4,9 +4,14 @@
 //! ([`crate::secrets::bee`]); the identity write is `vault.rs`'s
 //! `job_node_write`.
 //!
-//! - **The Bee lock:** one per Bee data directory, by its canonical path
-//!   ([`Locks`]). Every Bee request that reads or writes the two names
-//!   takes it: `nodes.bee_handoff` for its whole call, waiting within its
+//! - **The Bee lock** ([`Locks`]): one per core, for every Bee data
+//!   directory at once, rather than one per directory by its canonical path
+//!   as the design has it: a canonical path depends on whether the
+//!   directory exists yet (a write makes it), and on macOS and Windows a
+//!   missing directory's path and its canonical one differ, so a hand-off
+//!   and a write could key the same root apart. The hello has one Bee root,
+//!   so nothing waits that wouldn't have. Every Bee request that reads or
+//!   writes the two names takes it: `nodes.bee_handoff` for its whole call, waiting within its
 //!   key-store deadline; `nodes.write_identity`'s Bee form from before its
 //!   recovery through the settlement after its commit, waiting at most
 //!   [`WRITE_WAIT`] for it and for any live hand-off ([`wait_for_write`]),
@@ -28,7 +33,6 @@
 //!   whatever it answers, and at each Bee identity write that names main's
 //!   `run`, before it looks for a lease.
 
-use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
@@ -101,29 +105,22 @@ fn of_run(name: &OsStr, run: &str) -> bool {
     })
 }
 
-/// The lock key of a Bee data directory: its canonical path, or the path
-/// as given where it can't be resolved (missing).
-fn lock_key(data_dir: &Path) -> PathBuf {
-    std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_owned())
-}
-
-/// The Bee locks, one per data directory (see the module documentation).
+/// The Bee lock (see the module documentation).
 #[derive(Default)]
 pub struct Locks {
-    held: Mutex<BTreeSet<PathBuf>>,
+    held: Mutex<bool>,
     freed: Condvar,
 }
 
-/// One Bee lock, held until dropped.
+/// The Bee lock, held until dropped.
 pub struct Held {
     locks: Arc<Locks>,
-    key: PathBuf,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         if let Ok(mut held) = self.locks.held.lock() {
-            held.remove(&self.key);
+            *held = false;
         }
         self.locks.freed.notify_all();
     }
@@ -134,17 +131,15 @@ impl Locks {
         Arc::new(Locks::default())
     }
 
-    /// The Bee lock of `data_dir`, waiting for it until `until`: `None`
-    /// if it was still held then.
-    pub fn acquire(self: &Arc<Self>, data_dir: &Path, until: Instant) -> Option<Held> {
-        let key = lock_key(data_dir);
+    /// The Bee lock, waiting for it until `until`: `None` if it was still
+    /// held then.
+    pub fn acquire(self: &Arc<Self>, until: Instant) -> Option<Held> {
         let mut held = self.held.lock().ok()?;
         loop {
-            if !held.contains(&key) {
-                held.insert(key.clone());
+            if !*held {
+                *held = true;
                 return Some(Held {
                     locks: Arc::clone(self),
-                    key,
                 });
             }
             let left = until.checked_duration_since(Instant::now())?;
@@ -343,14 +338,14 @@ pub enum Wait {
 }
 
 /// A Bee identity write's wait (design 0013, "The Bee lock" and "A live
-/// hand-off is a lease"): the Bee lock of `data_dir` and no live hand-off,
+/// hand-off is a lease"): the Bee lock and no live hand-off,
 /// at most [`WRITE_WAIT`] for both. With main's `run`, other runs'
 /// hand-offs are swept first, each time it looks. The lock comes back
 /// held; the caller keeps it through the settlement after its commit.
-pub fn wait_for_write(bee: &Bee, data_dir: &Path, run: Option<&str>) -> Result<Held, Wait> {
+pub fn wait_for_write(bee: &Bee, run: Option<&str>) -> Result<Held, Wait> {
     let until = Instant::now() + WRITE_WAIT;
     loop {
-        let held = bee.locks.acquire(data_dir, until).ok_or(Wait::Held)?;
+        let held = bee.locks.acquire(until).ok_or(Wait::Held)?;
         let Some(handoffs) = &bee.handoffs else {
             return Ok(held);
         };
@@ -452,16 +447,11 @@ pub fn handoff(
         .ok_or(HandoffError::Storage("no_root"))?;
     // First, whatever it answers.
     handoffs.sweep(&request.run);
-    let held = bee
-        .locks
-        .acquire(&request.data_dir, until)
-        .ok_or(HandoffError::Deadline)?;
+    let held = bee.locks.acquire(until).ok_or(HandoffError::Deadline)?;
     crate::testhooks::secrets_step("bee-handoff-locked");
     // A committed write's keystore that isn't installed yet: settling now
     // would take its `.next` off.
-    if crate::journal::pending_bee_root(identity_dir)
-        .is_some_and(|root| lock_key(&root) == lock_key(&request.data_dir))
-    {
+    if crate::journal::pending_bee_root(identity_dir).is_some() {
         return Err(HandoffError::PendingRecovery);
     }
     let top = Dir::open_root(&request.data_dir, Resolve::Follow)
@@ -545,33 +535,29 @@ mod tests {
     }
 
     #[test]
-    fn a_lock_waits_until_its_holder_drops_it() {
+    fn the_lock_waits_until_its_holder_drops_it() {
         let locks = Locks::new();
-        let dir = tempfile::tempdir().unwrap();
         let held = locks
-            .acquire(dir.path(), Instant::now() + Duration::from_secs(1))
+            .acquire(Instant::now() + Duration::from_secs(1))
             .unwrap();
         let start = Instant::now();
         assert!(
             locks
-                .acquire(dir.path(), Instant::now() + Duration::from_millis(100))
+                .acquire(Instant::now() + Duration::from_millis(100))
                 .is_none()
         );
         assert!(start.elapsed() >= Duration::from_millis(100));
-        // Another directory isn't held.
-        let other = tempfile::tempdir().unwrap();
-        assert!(locks.acquire(other.path(), Instant::now()).is_some());
         let waiter = {
             let locks = Arc::clone(&locks);
-            let path = dir.path().to_owned();
             std::thread::spawn(move || {
                 locks
-                    .acquire(&path, Instant::now() + Duration::from_secs(10))
+                    .acquire(Instant::now() + Duration::from_secs(10))
                     .is_some()
             })
         };
         std::thread::sleep(Duration::from_millis(50));
         drop(held);
         assert!(waiter.join().unwrap());
+        assert!(locks.acquire(Instant::now()).is_some());
     }
 }

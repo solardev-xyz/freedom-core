@@ -528,6 +528,34 @@ fn the_entry_is_bound_to_swarm_key_as_it_is_now() {
     m.done(&path);
 }
 
+/// A dead `Unattended` key (a profile copied to another computer, a reset
+/// keyring): the re-injection still writes the identity, with the password
+/// in `config.yaml`, and changes nothing in the secrets file; the new
+/// keystore has no entry, so main adopts the line (PRF-7h).
+#[test]
+fn a_dead_key_store_item_keeps_the_line_and_the_file() {
+    let mut m = Main::new("secret-service");
+    m.start(&[]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    let entries = m.entries();
+    let file = std::fs::read(m.data.join("secrets.json")).unwrap();
+    m.keychain.items.clear();
+    let written = m.write("op-1", None).unwrap();
+    assert_eq!(written["result"]["status"], "installed", "{written}");
+    let config = m.config();
+    let password = config
+        .lines()
+        .find_map(|line| line.strip_prefix("password: "))
+        .unwrap_or_else(|| panic!("{config}"))
+        .to_owned();
+    assert!(m.opens(&password));
+    assert_eq!(std::fs::read(m.data.join("secrets.json")).unwrap(), file);
+    assert_eq!(m.entries(), entries);
+    let reply = m.handoff(RUN);
+    assert_eq!(reply["error"]["code"], "not_found", "{reply}");
+}
+
 /// Design 0013, "Keystore-less starts" (T4): with no keystore and no
 /// entry, a hand-off mints a password (32 random bytes in hex) and keeps
 /// it as the entry bound to no keystore, without a vault. It serves while

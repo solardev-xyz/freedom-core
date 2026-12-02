@@ -24,7 +24,8 @@
 use std::sync::MutexGuard;
 
 use fc_keystore::{
-    Binding, EntryName, ItemId, OpenError, Policy, Put, Refused, SecretsFile, WrapKey,
+    Binding, EntryName, ItemId, KeyStoreError, OpenError, Policy, Put, Refused, SecretsFile,
+    WrapKey,
 };
 use zeroize::Zeroizing;
 
@@ -346,8 +347,8 @@ impl Secrets {
     /// The result holds the file's lock until [`StagedBee::committed`] or
     /// [`StagedBee::rolled_back`]. A file that doesn't read, a key-store
     /// refusal or a write that fails refuses the identity write before
-    /// anything in the Bee root changes; the caller takes the no-key-store
-    /// path for [`no_key_store`]'s errors.
+    /// anything in the Bee root changes; the caller keeps the line in
+    /// `config.yaml` for [`keeps_line`]'s errors.
     pub fn bee_stage<'a>(
         &'a self,
         before: &Keystore,
@@ -396,14 +397,25 @@ impl Secrets {
     }
 }
 
-/// Whether an error from [`Secrets::bee_stage`] means no key store answers
-/// (design 0013, "The identity write": none on this OS, a definitive
-/// `unavailable` at run time, or `forget_backlog`): the identity write then
-/// keeps the password in `config.yaml`, as today. Any other error (`timeout`,
-/// `cancelled`, `denied`, `backend`, the file's own) refuses the write.
-pub fn no_key_store(error: &Error) -> bool {
+/// Whether an error from [`Secrets::bee_stage`] keeps the password in
+/// `config.yaml`, as before design 0013's 5.4c:
+///
+/// - **No key store answers** ("The identity write": none on this OS, a
+///   definitive `unavailable` at run time, or `forget_backlog`).
+/// - **The `Unattended` key is dead** (`not_found`, `invalidated`: a
+///   profile copied to another computer, a reset keyring). 0013 says such a
+///   profile re-injects once, but leaves open what the write does with the
+///   dead key and the other secrets under it. Replacing the key would drop
+///   every entry under it, RPC keys included; refusing would leave the
+///   re-injection failing for good. This write takes neither: it leaves the
+///   file as it is and keeps the line, the no-key-store branch's place.
+///
+/// Any other error (`timeout`, `cancelled`, `denied`, `backend`, the file's
+/// own, an entry that doesn't open) refuses the write, nothing changed.
+pub fn keeps_line(error: &Error) -> bool {
     match error {
         Error::ForgetBacklog => true,
+        Error::KeyStore(KeyStoreError::NotFound | KeyStoreError::Invalidated) => true,
         Error::KeyStore(error) => crate::keystore::definitive(error).is_some(),
         _ => false,
     }

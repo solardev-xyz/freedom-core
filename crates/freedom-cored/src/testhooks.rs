@@ -194,7 +194,16 @@
 //!   `before-meta-journal-rename` (its temp file written, the claim taken),
 //!   `after-meta-journal`, `after-meta-install-vault`,
 //!   `after-meta-install-meta`, `after-meta-done`, and `before-journal-finish`,
-//!   `after-journal-finish` for recovery's secrets-file write): there the
+//!   `after-journal-finish` for recovery's secrets-file write), or of a Bee
+//!   identity write (design 0013, "The identity write": `before-bee-stage`,
+//!   `after-bee-stage` and their `-pending` for a new key; `before-bee-journal`;
+//!   `after-bee-node-commit`, the node journal committed and nothing
+//!   installed; `after-bee-journal`, installed and not settled;
+//!   `before-bee-fold`, `after-bee-fold`; `before-bee-rollback`,
+//!   `after-bee-rollback`), or of a hand-off (`bee-handoff-locked`, the Bee
+//!   lock just taken; `before-bee-settle`, `after-bee-settle`;
+//!   `before-bee-mint`, `after-bee-mint` and their `-pending`;
+//!   `before-bee-handoff-file`, `after-bee-handoff-file`): there the
 //!   core exits at once with 99, as if killed,
 //!   the files as that step left them (design 0013, PRF-1: "a crash hook
 //!   before and after each write"). The vault's two steps are those of

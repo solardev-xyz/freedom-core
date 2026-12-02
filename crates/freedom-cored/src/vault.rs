@@ -4809,16 +4809,16 @@ fn job_node_write(
     // committed Bee journal, so a hand-off never settles the names while
     // that keystore lands.
     let bee_lock = match spec {
-        NodeSpec::Bee { data_dir, run, .. } => Some(
-            crate::bee::wait_for_write(bee, data_dir, run.as_deref()).map_err(|e| match e {
+        NodeSpec::Bee { run, .. } => Some(
+            crate::bee::wait_for_write(bee, run.as_deref()).map_err(|e| match e {
                 crate::bee::Wait::Held => OpError::BeeLockHeld,
                 crate::bee::Wait::Storage(kind) => OpError::Storage(kind),
             })?,
         ),
         NodeSpec::Radicle { .. } => match journal::pending_bee_root(identity_dir) {
-            Some(root) => Some(
+            Some(_) => Some(
                 bee.locks
-                    .acquire(&root, Instant::now() + crate::bee::WRITE_WAIT)
+                    .acquire(Instant::now() + crate::bee::WRITE_WAIT)
                     .ok_or(OpError::BeeLockHeld)?,
             ),
             None => None,
@@ -4958,10 +4958,10 @@ fn job_node_write(
                 control.abandoned()
             }) {
                 Ok(staged) => Some(staged),
-                Err(error) if crate::secrets::bee::no_key_store(&error) => {
-                    crate::log::info(
-                        "no key store answers; Bee's password stays in config.yaml",
-                        serde_json::json!({}),
+                Err(error) if crate::secrets::bee::keeps_line(&error) => {
+                    crate::log::warn(
+                        "Bee's password stays in config.yaml: no key store answers, or its key is gone",
+                        serde_json::json!({ "error": format!("{error:?}") }),
                     );
                     None
                 }
