@@ -420,10 +420,11 @@ impl fmt::Display for BackendError {
 
 /// Why no key store answered, in a fixed form: `key_store_unavailable`'s
 /// `data.reason` (0013, API). The helper's own (`unsupported`,
-/// `no_keychain`, `read_only`), or the core's: `timeout` (main killed the
-/// helper past its deadline, or no answer came in time), `closed` (the
-/// core is exiting, or main closed the call), `no_executor` (main has no
-/// `shell.keystore`), and `helper` for a reason the core doesn't know.
+/// `no_keychain`, `read_only`, `no_service`, `no_authority`), or the
+/// core's: `timeout` (main killed the helper past its deadline, or no
+/// answer came in time), `closed` (the core is exiting, or main closed the
+/// call), `no_executor` (main has no `shell.keystore`), and `helper` for a
+/// reason the core doesn't know.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnavailableReason {
     reason: &'static str,

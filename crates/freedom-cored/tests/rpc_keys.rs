@@ -4,8 +4,12 @@
 //! `shell.keystore` requests from a keychain of its own, with
 //! `FREEDOM_CORED_TEST_KEYSTORE_BACKEND` offering the Keychain's
 //! `Unattended` on every OS; with `none` the core has no key store on any
-//! OS, as on Linux and Windows until PRF-7. The keychain outlives each core, so a
-//! crash hook's exit and a restart show what each place holds.
+//! OS, so the tests of none don't depend on which OS has one (PRF-7's C3).
+//! With `secret-service` or `dpapi` it offers that backend's, as Linux and
+//! Windows will: main answering that no Secret Service (or no executor)
+//! answers is the runtime's no key store (design 0013, T2), and a DPAPI
+//! key's blob travels with each `open`. The keychain outlives each core, so
+//! a crash hook's exit and a restart show what each place holds.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -53,46 +57,94 @@ impl rand_core::TryRng for OsRng {
 
 impl rand_core::TryCryptoRng for OsRng {}
 
+/// How main answers a `create`, instead of from the keychain.
+#[derive(Clone)]
+enum CreateFault {
+    /// This line, as the helper's answer.
+    Line(Value),
+    /// An error response of main's own, by its code.
+    MainError(&'static str),
+}
+
 /// Main's keychain.
 #[derive(Default)]
 struct Keychain {
     items: BTreeMap<String, [u8; 32]>,
+    /// DPAPI's blobs, by item: with `dpapi`, a `create` answers one and an
+    /// `open` must carry it.
+    blobs: BTreeMap<String, Vec<u8>>,
+    dpapi: bool,
+    create_fault: Option<CreateFault>,
     /// Every op asked, in order.
     calls: Vec<String>,
 }
 
 impl Keychain {
-    /// Main's answer to one `shell.keystore` request, or none.
-    fn answer(&mut self, params: &Value) -> Option<Value> {
+    /// Main's answer to one `shell.keystore` request (the `result`, or an
+    /// error code), or none.
+    fn answer(&mut self, params: &Value) -> Option<Result<Value, &'static str>> {
         let op = params["op"].as_str().unwrap().to_owned();
         let item = params["item"].as_str().unwrap().to_owned();
         assert_eq!(params["policy"], "unattended", "{params}");
-        assert!(params.get("sealed").is_none(), "{params}");
+        // DPAPI's blob, on a DPAPI `open` alone.
+        if !(self.dpapi && op == "open") {
+            assert!(params.get("sealed").is_none(), "{params}");
+        }
         self.calls.push(op.clone());
-        match op.as_str() {
+        match (op.as_str(), &self.create_fault) {
+            ("create", Some(CreateFault::Line(line))) => return Some(Ok(line.clone())),
+            ("create", Some(CreateFault::MainError(code))) => return Some(Err(code)),
+            _ => {}
+        }
+        Some(Ok(match op.as_str() {
             "create" => {
                 assert!(!self.items.contains_key(&item), "a create of a named item");
                 let mut key = [0u8; 32];
                 getrandom::fill(&mut key).unwrap();
                 self.items.insert(item.clone(), key);
-                Some(sealed(params, "create", &item, &key))
+                if self.dpapi {
+                    let mut blob = vec![0u8; 230];
+                    getrandom::fill(&mut blob).unwrap();
+                    self.blobs.insert(item.clone(), blob.clone());
+                    sealed_with(params, "create", &item, &key, Some(&blob))
+                } else {
+                    sealed(params, "create", &item, &key)
+                }
             }
             "open" => match self.items.get(&item) {
-                Some(key) => Some(sealed(params, "open", &item, key)),
-                None => Some(json!({ "ok": false, "error": "not_found" })),
-            },
-            "forget" => Some(match self.items.remove(&item) {
-                Some(_) => json!({ "ok": true }),
+                Some(key) => {
+                    if self.dpapi {
+                        let carried = STANDARD
+                            .decode(params["sealed"].as_str().expect("a DPAPI open's blob"))
+                            .unwrap();
+                        assert_eq!(Some(&carried), self.blobs.get(&item), "another blob");
+                    }
+                    sealed(params, "open", &item, key)
+                }
                 None => json!({ "ok": false, "error": "not_found" }),
-            }),
+            },
+            "forget" => {
+                assert!(!self.dpapi, "a DPAPI forget makes no call");
+                match self.items.remove(&item) {
+                    Some(_) => json!({ "ok": true }),
+                    None => json!({ "ok": false, "error": "not_found" }),
+                }
+            }
             other => panic!("op {other}"),
-        }
+        }))
     }
 }
 
 /// `key` sealed to the request's `reply_key`, bound to its op and item, as
 /// the helper answers.
 fn sealed(params: &Value, op: &str, item: &str, key: &[u8; 32]) -> Value {
+    sealed_with(params, op, item, key, None)
+}
+
+/// [`sealed`], with a DPAPI `create`'s blob beside the key and its SHA-256
+/// in the seal's associated data.
+fn sealed_with(params: &Value, op: &str, item: &str, key: &[u8; 32], blob: Option<&[u8]>) -> Value {
+    use sha2::Digest as _;
     let reply: [u8; 32] = STANDARD
         .decode(params["reply_key"].as_str().unwrap())
         .unwrap()
@@ -102,10 +154,19 @@ fn sealed(params: &Value, op: &str, item: &str, key: &[u8; 32]) -> Value {
     aad.extend_from_slice(op.as_bytes());
     aad.push(0);
     aad.extend_from_slice(item.as_bytes());
+    if let Some(blob) = blob {
+        aad.push(0);
+        aad.extend_from_slice(&sha2::Sha256::digest(blob));
+    }
     let seal = fc_seal::seal_with(&reply, key, b"freedom-keystore/1", &aad, &mut OsRng).unwrap();
     let mut bytes = seal.enc.to_vec();
     bytes.extend_from_slice(&seal.ciphertext);
-    json!({ "ok": true, "key": STANDARD.encode(bytes) })
+    match blob {
+        Some(blob) => {
+            json!({ "ok": true, "sealed": STANDARD.encode(blob), "key": STANDARD.encode(bytes) })
+        }
+        None => json!({ "ok": true, "key": STANDARD.encode(bytes) }),
+    }
 }
 
 /// A profile, its keychain, and the core running on it, if one is.
@@ -121,9 +182,19 @@ struct Main {
     moved: Vec<&'static str>,
     /// Whether the core has the test's key store.
     key_store: bool,
+    /// The backend the test's key store offers.
+    backend: &'static str,
 }
 
 impl Main {
+    /// The test's key store offering `backend`'s `Unattended`.
+    fn with_backend(backend: &'static str) -> Main {
+        let mut main = Main::new(true);
+        main.backend = backend;
+        main.keychain.dpapi = backend == "dpapi";
+        main
+    }
+
     fn new(key_store: bool) -> Main {
         let (root, data, locks) = common::dirs();
         let grant_root = root.path().join("userData");
@@ -138,13 +209,14 @@ impl Main {
             next_id: 10,
             moved: vec!["rpc_api_keys"],
             key_store,
+            backend: BACKEND.1,
         }
     }
 
     fn env(&self, env: &[(&str, &str)]) -> Vec<(&'static str, String)> {
         let mut all: Vec<(&'static str, String)> = Vec::new();
         if self.key_store {
-            all.push((BACKEND.0, BACKEND.1.into()));
+            all.push((BACKEND.0, self.backend.into()));
             all.push((DEADLINE.0, DEADLINE.1.into()));
         } else {
             // macOS's own Keychain off too.
@@ -180,9 +252,15 @@ impl Main {
         };
         if message["type"] == "request" && message["method"] == "shell.keystore" {
             let id = message["id"].as_u64().unwrap();
-            if let Some(result) = self.keychain.answer(&message["params"]) {
-                self.core()
-                    .send(&json!({ "type": "response", "id": id, "result": result }));
+            match self.keychain.answer(&message["params"]) {
+                Some(Ok(result)) => self
+                    .core()
+                    .send(&json!({ "type": "response", "id": id, "result": result })),
+                Some(Err(code)) => self.core().send(&json!({
+                    "type": "response", "id": id,
+                    "error": { "code": code, "message": "x" },
+                })),
+                None => {}
             }
             return Ok(None);
         }
@@ -241,7 +319,7 @@ impl Main {
             {
                 answered = true;
                 for request in std::mem::take(&mut held) {
-                    let result = self.keychain.answer(&request["params"]).unwrap();
+                    let result = self.keychain.answer(&request["params"]).unwrap().unwrap();
                     let id = request["id"].as_u64().unwrap();
                     self.core()
                         .send(&json!({ "type": "response", "id": id, "result": result }));
@@ -261,7 +339,7 @@ impl Main {
                     "nothing asked the key store: {message}"
                 );
                 for request in held {
-                    let result = self.keychain.answer(&request["params"]).unwrap();
+                    let result = self.keychain.answer(&request["params"]).unwrap().unwrap();
                     let id = request["id"].as_u64().unwrap();
                     self.core()
                         .send(&json!({ "type": "response", "id": id, "result": result }));
@@ -797,4 +875,301 @@ fn a_write_that_isnt_durable_keeps_the_file() {
     assert_eq!(main.file().unwrap()["infura"]["apiKey"], "k-i");
     let reply = main.set("drpc", "k-d");
     assert!(reply["result"].get("durable").is_none(), "{reply}");
+}
+
+/// Design 0013, T2: the OS has a backend, but no Secret Service answers
+/// (or main has no executor, or the helper no backend). The first `create`
+/// is answered so: its `pending` item is dropped at once, and the request
+/// goes on as without a key store. The start remembers it, so ten sets go
+/// into `rpc-api-keys.json` with nothing asked, nothing pending and no
+/// forget backlog; each key stays where it is. The next start with a key
+/// store moves them.
+#[test]
+fn no_secret_service_keeps_each_key_where_it_is() {
+    let unavailable = |reason: &str| {
+        CreateFault::Line(json!({ "ok": false, "error": "unavailable", "reason": reason }))
+    };
+    for (what, fault, first_a_set) in [
+        ("no Secret Service", unavailable("no_service"), false),
+        (
+            "no Secret Service, a set first",
+            unavailable("no_service"),
+            true,
+        ),
+        ("no backend in the helper", unavailable("unsupported"), true),
+        (
+            "no executor in main",
+            CreateFault::MainError("unknown_method"),
+            false,
+        ),
+    ] {
+        let mut main = Main::with_backend("secret-service");
+        main.keychain.create_fault = Some(fault);
+        let text = reference_text(&[("alchemy", "k-a"), ("infura", "k-i")]);
+        std::fs::write(main.file_path(), &text).unwrap();
+        main.start(&[]);
+        let mut expected: BTreeMap<String, String> = [("alchemy", "k-a"), ("infura", "k-i")]
+            .into_iter()
+            .map(|(id, key)| (id.into(), key.into()))
+            .collect();
+        if first_a_set {
+            // The migration rides in the set's write: the set goes into the
+            // file with the rest.
+            let reply = main.set("drpc", "k-d");
+            assert!(reply["result"].is_object(), "{what}: {reply}");
+            expected.insert("drpc".into(), "k-d".into());
+        } else {
+            assert_eq!(main.keys(), expected, "{what}");
+            assert_eq!(std::fs::read_to_string(main.file_path()).unwrap(), text);
+        }
+        assert_eq!(main.keychain.calls, ["create"], "{what}");
+        // No pending item, no record: the file as if none was asked for.
+        assert_eq!(main.secrets(), SecretsFile::new(), "{what}");
+        for n in 0..10 {
+            let (id, key) = (format!("p{n}"), format!("k{n}"));
+            let reply = main.set(&id, &key);
+            assert!(reply["result"].is_object(), "{what}: {reply}");
+            expected.insert(id, key);
+        }
+        assert_eq!(main.keychain.calls, ["create"], "{what}: asked again");
+        assert_eq!(main.secrets(), SecretsFile::new(), "{what}");
+        assert!(main.entries().is_empty());
+        let file = main.file().unwrap();
+        assert_eq!(file.as_object().unwrap().len(), expected.len(), "{what}");
+        assert_eq!(main.keys(), expected, "{what}");
+        assert_eq!(main.status().len(), expected.len());
+        main.remove("alchemy");
+        expected.remove("alchemy");
+        assert!(main.file().unwrap().get("alchemy").is_none());
+        assert_eq!(main.keychain.calls, ["create"], "{what}");
+        // The next start has a key store: everything moves.
+        main.keychain.create_fault = None;
+        main.start(&[]);
+        assert_eq!(main.keys(), expected, "{what}");
+        assert!(main.file().is_none(), "{what}");
+        assert_eq!(main.entries().len(), expected.len());
+        assert_eq!(main.keychain.calls, ["create", "create", "open"], "{what}");
+    }
+}
+
+/// A `create` past its deadline (`timeout`) keeps today's forget path:
+/// the set fails, its `pending` item stays for the next start, nothing is
+/// remembered (the next set asks again), and the next start forgets both.
+#[test]
+fn a_timed_out_create_keeps_the_forget_path() {
+    let mut main = Main::with_backend("secret-service");
+    main.keychain.create_fault = Some(CreateFault::Line(
+        json!({ "ok": false, "error": "unavailable", "reason": "timeout" }),
+    ));
+    main.start(&[]);
+    for _ in 0..2 {
+        let reply = main.set("alchemy", "k");
+        assert_eq!(code(&reply), "key_store_unavailable", "{reply}");
+        assert_eq!(reply["error"]["data"]["reason"], "timeout");
+        assert!(
+            main.secrets()
+                .pending(fc_keystore::Policy::Unattended)
+                .is_some()
+        );
+    }
+    // Asked again: the second create moved the first's pending item into
+    // `forget` (which the drain may already have forgotten).
+    let creates = |main: &Main| {
+        main.keychain
+            .calls
+            .iter()
+            .filter(|c| *c == "create")
+            .count()
+    };
+    assert_eq!(creates(&main), 2);
+    assert!(main.file().is_none());
+    // The next start settles the pending item and forgets both.
+    main.keychain.create_fault = None;
+    main.start(&[]);
+    let reply = main.set("alchemy", "k");
+    assert!(reply["result"].is_object(), "{reply}");
+    assert_eq!(creates(&main), 3);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !main.secrets().forget_list().is_empty() {
+        assert!(Instant::now() < until, "records left");
+        main.serve_one(Duration::from_millis(100)).unwrap();
+    }
+    assert!(
+        main.keychain
+            .calls
+            .iter()
+            .filter(|c| *c == "forget")
+            .count()
+            >= 2
+    );
+    assert_eq!(main.secrets().items().len(), 1);
+    assert_eq!(main.keys()["alchemy"], "k");
+}
+
+/// A DPAPI key's blob travels with each `open` and with nothing else, and
+/// a DPAPI `forget` makes no call. A blob in the file that's missing, of
+/// 1,025 bytes, or not in base64 form is refused by the core before any
+/// call: the file is out of form, nothing it names is opened, and it isn't
+/// written over.
+#[test]
+fn a_dpapi_blob_out_of_form_is_refused_before_any_call() {
+    let mut main = Main::with_backend("dpapi");
+    main.start(&[]);
+    assert!(main.set("alchemy", "k-a")["result"].is_object());
+    assert_eq!(main.keys()["alchemy"], "k-a");
+    assert_eq!(main.keychain.calls, ["create", "open"]);
+    let good = std::fs::read_to_string(main.data.join("secrets.json")).unwrap();
+    let parsed: Value = serde_json::from_str(&good).unwrap();
+    let blob = parsed["keys"]["unattended"]["sealed"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(parsed["keys"]["unattended"]["backend"], "dpapi");
+    let too_long = STANDARD.encode([5u8; 1025]);
+    let unpadded = blob.trim_end_matches('=').to_owned();
+    let mut cases = vec![
+        ("missing", "null".to_owned()),
+        ("1,025 bytes", format!("\"{too_long}\"")),
+        ("not base64", "\"not base64!\"".to_owned()),
+        ("empty", "\"\"".to_owned()),
+    ];
+    if unpadded != blob {
+        cases.push(("unpadded", format!("\"{unpadded}\"")));
+    }
+    for (what, sealed) in cases {
+        let text = good.replace(&format!("\"{blob}\""), &sealed);
+        assert_ne!(text, good);
+        std::fs::write(main.data.join("secrets.json"), &text).unwrap();
+        main.start(&[]);
+        let calls = main.keychain.calls.len();
+        let reply = main.call("shell", "secrets.rpc_api_keys", json!({}));
+        assert_eq!(code(&reply), "storage", "{what}: {reply}");
+        let reply = main.set("infura", "k-i");
+        assert_eq!(code(&reply), "storage", "{what}: {reply}");
+        assert_eq!(main.keychain.calls.len(), calls, "{what}: asked main");
+        assert_eq!(
+            std::fs::read_to_string(main.data.join("secrets.json")).unwrap(),
+            text,
+            "{what}"
+        );
+    }
+    // Back in form, it opens; a remove drops the key and its blob with no
+    // forget call (the keychain would panic on one).
+    std::fs::write(main.data.join("secrets.json"), &good).unwrap();
+    main.start(&[]);
+    assert_eq!(main.keys()["alchemy"], "k-a");
+    main.remove("alchemy");
+    assert_eq!(main.secrets(), SecretsFile::new());
+    assert!(!main.keychain.calls.contains(&"forget".to_owned()));
+}
+
+/// The write that drops a `pending` item whose `create` met no key store,
+/// killed on either side of it (Codex's round 1 on #564), for the
+/// migration, a set and a remove (each with keys in the file, so each
+/// needs a new key). The request is never answered, and:
+/// - `rpc-api-keys.json` is as it was, byte for byte, and no entry exists;
+/// - before the drop, the `pending` item is still there; after it, none;
+/// - at the restart (still no Secret Service) the start settles a `pending`
+///   item left into `forget`, the drain forgets it (nothing was stored, so
+///   main answers `not_found`), and the request asked again takes the
+///   file: each key where the reference keeps it, none lost, and the
+///   secrets file empty.
+#[test]
+fn a_pending_drop_killed_at_each_step() {
+    let keys = [("alchemy", "k-a"), ("infura", "k-i")];
+    let text = reference_text(&keys);
+    let no_service =
+        CreateFault::Line(json!({ "ok": false, "error": "unavailable", "reason": "no_service" }));
+    for (what, pending_step) in [
+        ("migration", "rpc-migrate-pending"),
+        ("set", "rpc-set-pending"),
+        ("remove", "rpc-remove-pending"),
+    ] {
+        for side in ["before", "after"] {
+            let step = format!("{side}-{pending_step}-dropped");
+            let mut main = Main::with_backend("secret-service");
+            main.keychain.create_fault = Some(no_service.clone());
+            std::fs::write(main.file_path(), &text).unwrap();
+            let request = |main: &mut Main| match what {
+                "migration" => main.try_call("shell", "secrets.rpc_api_keys", json!({})),
+                "set" => main.try_call(
+                    "chrome",
+                    "secrets.set_rpc_api_key",
+                    json!({ "id": "drpc", "api_key": "k-d" }),
+                ),
+                _ => main.try_call(
+                    "chrome",
+                    "secrets.remove_rpc_api_key",
+                    json!({ "id": "alchemy" }),
+                ),
+            };
+            main.start(&[("FREEDOM_CORED_TEST_SECRETS_CRASH", &step)]);
+            assert!(request(&mut main).is_none(), "{step}: answered");
+            assert_eq!(main.keychain.calls, ["create"], "{step}");
+            assert_eq!(
+                std::fs::read_to_string(main.file_path()).unwrap(),
+                text,
+                "{step}"
+            );
+            assert!(main.entries().is_empty(), "{step}");
+            let left = main.secrets();
+            if side == "before" {
+                assert!(
+                    left.pending(fc_keystore::Policy::Unattended).is_some(),
+                    "{step}"
+                );
+            } else {
+                assert_eq!(left, SecretsFile::new(), "{step}");
+            }
+            assert!(left.forget_list().is_empty(), "{step}");
+            // The restart, still with no Secret Service: the start settles
+            // the pending item, and the drain (after the hello, before the
+            // request) forgets it.
+            main.start(&[]);
+            let until = Instant::now() + Duration::from_secs(20);
+            while !main.secrets().forget_list().is_empty() {
+                assert!(Instant::now() < until, "{step}: records left");
+                main.serve_one(Duration::from_millis(100)).unwrap();
+            }
+            assert_eq!(main.secrets(), SecretsFile::new(), "{step}");
+            let answered = request(&mut main).expect("answered after the restart");
+            assert!(answered["result"].is_object(), "{step}: {answered}");
+            assert_eq!(main.secrets(), SecretsFile::new(), "{step}");
+            assert!(main.entries().is_empty(), "{step}");
+            let forgets = main
+                .keychain
+                .calls
+                .iter()
+                .filter(|c| *c == "forget")
+                .count();
+            assert_eq!(forgets, usize::from(side == "before"), "{step}");
+            let creates = main
+                .keychain
+                .calls
+                .iter()
+                .filter(|c| *c == "create")
+                .count();
+            assert_eq!(creates, 2, "{step}");
+            let mut expected: BTreeMap<String, String> = keys
+                .iter()
+                .map(|(id, key)| ((*id).into(), (*key).into()))
+                .collect();
+            match what {
+                "set" => {
+                    expected.insert("drpc".into(), "k-d".into());
+                }
+                "remove" => {
+                    expected.remove("alchemy");
+                }
+                _ => assert_eq!(
+                    std::fs::read_to_string(main.file_path()).unwrap(),
+                    text,
+                    "{step}"
+                ),
+            }
+            assert_eq!(main.keys(), expected, "{step}");
+            let file = main.file().unwrap();
+            assert_eq!(file.as_object().unwrap().len(), expected.len(), "{step}");
+        }
+    }
 }

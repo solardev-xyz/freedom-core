@@ -2378,9 +2378,13 @@ impl Vault {
         {
             Ok(())
         } else {
-            Err(secrets_body(secrets::Error::KeyStore(
-                crate::keystore::unavailable("unsupported"),
-            )))
+            // A start that met no key store at runtime (design 0013, T2)
+            // says why; otherwise this OS offers none.
+            let why = secrets.unavailable().map_or_else(
+                || crate::keystore::unavailable("unsupported"),
+                fc_keystore::KeyStoreError::Unavailable,
+            );
+            Err(secrets_body(secrets::Error::KeyStore(why)))
         }
     }
 
