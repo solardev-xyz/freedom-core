@@ -1115,7 +1115,8 @@ fn a_refused_confinement_answers_confine() {
 /// blob is refused in argv, on a `create`'s or a `forget`'s stdin, and
 /// missing from an `open`'s; a stray `forget` answers `ok` and changes
 /// nothing (the blob still opens). A blob fc-sys makes under the entropy
-/// the design spells, the label then the id's 16 bytes, opens too.
+/// the design spells, the label then the id's 16 bytes, opens too, and one
+/// of a payload that isn't 32 bytes is `backend`/`blob_form`.
 #[test]
 fn the_helper_creates_and_opens_dpapi_keys() {
     if !cfg!(windows) {
@@ -1150,6 +1151,15 @@ fn the_helper_creates_and_opens_dpapi_keys() {
     assert_eq!(open(&fresh_item(), &made), Err(invalidated()));
     let labelled = protect(&mine, ENTROPY_LABEL);
     assert_eq!(open(&item, &labelled), Err(invalidated()));
+    // A blob that opens to anything but 32 bytes is no key of the helper's.
+    for size in [0, 16, 31, 33, 64] {
+        let wrong = protect(&vec![7u8; size], &spelled_entropy(&item));
+        assert_eq!(
+            open(&item, &wrong),
+            Err(json!({ "ok": false, "error": "backend", "reason": "blob_form" })),
+            "{size}"
+        );
+    }
 }
 
 /// Each blob DPAPI refuses is `invalidated` through the helper: changed in
