@@ -159,6 +159,19 @@ pub fn stream_charge(n: usize) -> usize {
         .max(CHARGE_FLOOR)
 }
 
+/// What `readData`'s leaves' stream reserves (design 0015, "The swarm
+/// thread's memory"): a streamed read's `n + 2 × b64(n) + 16 KiB`, and
+/// beside it a `chunk` call's charge, the room for the one leaf's own
+/// chunk its request may have out at a time ([`crate::machine::Cx::leaf_chunk`]).
+/// An error reply, which comes in the bytes' place, takes that room too,
+/// so the charge is never less than a streamed read's. The request keeps
+/// it until its answer, and asks nothing more of the pool after it.
+pub fn leaves_charge(n: usize) -> usize {
+    n.saturating_add(b64(n).saturating_mul(2))
+        .saturating_add(ENVELOPE)
+        .saturating_add(whole_charge(Form::Chunk))
+}
+
 /// A feed update a `chunk` call asks for: main builds its address from
 /// these and the row's topic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -541,3 +554,25 @@ pub(crate) fn reply_in_bounds(
 
 /// The most of an error body main sends.
 pub const ERROR_BODY: usize = ERROR_BODY_CAP;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `readData`'s leaves' charge: never less than a streamed read's, and
+    /// a `chunk` call's charge above what the bytes and their answer take,
+    /// for every size the walk streams (past one chunk, up to the larger
+    /// read budget's `maxBytes`).
+    #[test]
+    fn the_leaves_charge_has_room_for_a_leafs_own_chunk() {
+        let most = crate::budgets::CONNECTED.max_bytes as usize;
+        for n in [4097, 8192, 64 * KIB, 139 * KIB, 140 * KIB, 1 << 20, most] {
+            let charge = leaves_charge(n);
+            assert!(charge >= stream_charge(n), "{n}");
+            let answer = n + 2 * b64(n) + ENVELOPE;
+            assert!(charge - answer >= whole_charge(Form::Chunk), "{n}");
+        }
+        // A chunk call's charge is the floor: an error body can come.
+        assert_eq!(whole_charge(Form::Chunk), CHARGE_FLOOR);
+    }
+}

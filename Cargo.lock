@@ -952,6 +952,7 @@ dependencies = [
  "rusqlite",
  "sha2",
  "thiserror",
+ "tracking-allocator",
  "url",
 ]
 
