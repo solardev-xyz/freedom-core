@@ -23,11 +23,14 @@
 //! 6. **`Embedded::start_with_key`,** with the key `rad.identity` delivered,
 //!    which the start takes: the service keeps no copy of it. The node
 //!    listens nowhere, has no control socket, and its default seeding policy
-//!    is `block`, whatever `config.json` says ("Seeding and serving").
+//!    is `block`, whatever `config.json` says ("Seeding and serving"). Its
+//!    inventory mode is the `inventory` param's ([`Inventory`]), passed
+//!    every time, so `config.json`'s `node.inventory` never decides it.
 //!    libradicle's failure is `start_failed`, with its message.
 //!
-//! The reply is `{ did, nid, alias }`: the profile's alias, which the
-//! `alias` param sets only on a home that has none yet.
+//! The reply is `{ did, nid, alias, inventory }`: the profile's alias, which
+//! the `alias` param sets only on a home that has none yet, and the
+//! inventory mode the node was started with.
 //!
 //! **Re-signed repositories are announced by the node itself:** heartwood's
 //! start queues a refs announcement for each seeded repository whose signed
@@ -200,9 +203,10 @@ use fc_service::conn::{Connection, End};
 use fc_service::network::NetworkPolicy;
 use fc_service::{Exit, log};
 use freedom_ipfs_addr::Nat64State;
-use radicle::node::config::{ConnectAddress, DefaultSeedingPolicy};
+use radicle::node::config::{ConnectAddress, DefaultSeedingPolicy, InventoryMode};
 use radicle::node::gate::{self, RepoGate, RepoState};
 use radicle::storage::git::reconcile::quarantine::{self, Quarantine};
+use serde::Deserialize;
 use serde_json::json;
 
 use crate::pools::Pools;
@@ -481,8 +485,50 @@ enum Phase {
 pub struct Start {
     pub home: PathBuf,
     pub alias: String,
+    pub inventory: Inventory,
     pub network: NetworkPolicy,
     pub key: libradicle::HostKey,
+}
+
+/// `rad.start`'s `inventory` (0008, "Seeding and serving"): whether the node
+/// announces the repositories it seeds. The service's own names, so that
+/// what `rad.start` takes is exactly these two, whatever heartwood's
+/// `InventoryMode` comes to name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Inventory {
+    /// As Radicle works, and the default: the node's signed inventory lists
+    /// the repositories it seeds, its subscription filter names them, and
+    /// it announces the refs it fetches.
+    #[default]
+    Announce,
+    /// "Don't announce what I seed", the user's setting: heartwood's
+    /// `InventoryMode::None`, with libradicle's `relay: never`. The node
+    /// sends an empty signed inventory, so peers drop the routes an earlier
+    /// one gave them; a subscription filter that matches every repository;
+    /// no refs announcement after a fetch; and no other node's
+    /// announcement. It still announces the refs of its own writes, which
+    /// name the repository written to, and serves a repository it seeds to
+    /// a peer that asks for it by its RID.
+    None,
+}
+
+impl Inventory {
+    /// The name `rad.start` takes, and its reply echoes.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Announce => "announce",
+            Self::None => "none",
+        }
+    }
+
+    /// heartwood's mode, which the start hands libradicle.
+    fn mode(self) -> InventoryMode {
+        match self {
+            Self::Announce => InventoryMode::Announce,
+            Self::None => InventoryMode::None,
+        }
+    }
 }
 
 /// The node, from `rad.start` to the stop.
@@ -638,6 +684,7 @@ impl Node {
                 .name("start-deadline".into())
                 .spawn(move || node.expire(&conn, id, deadline))
         };
+        let inventory = start.inventory;
         let worker = timer.is_ok().then(|| {
             let (node, conn) = (self.clone(), conn.clone());
             std::thread::Builder::new()
@@ -648,7 +695,7 @@ impl Node {
                         || run(start),
                     );
                     match outcome {
-                        Ok(running) => node.started(&conn, id, running),
+                        Ok(running) => node.started(&conn, id, running, inventory),
                         Err(error) => node.failed(&conn, id, &error),
                     }
                 })
@@ -700,9 +747,16 @@ impl Node {
         crate::service::fail_start(conn, id, error);
     }
 
-    /// The node runs: the reply, and its watch. Past the deadline, or once
-    /// the connection has ended, it is stopped instead.
-    fn started(self: &Arc<Self>, conn: &Connection, id: u64, mut running: Running) {
+    /// The node runs, started with `inventory`: the reply, and its watch.
+    /// Past the deadline, or once the connection has ended, it is stopped
+    /// instead.
+    fn started(
+        self: &Arc<Self>,
+        conn: &Connection,
+        id: u64,
+        mut running: Running,
+        inventory: Inventory,
+    ) {
         let mut phase = self.lock();
         if !matches!(*phase, Phase::Starting) {
             drop(phase);
@@ -733,7 +787,12 @@ impl Node {
         self.pools.open();
         let _ = conn.reply(
             id,
-            &json!({ "did": identity.did, "nid": identity.nid, "alias": identity.alias }),
+            &json!({
+                "did": identity.did,
+                "nid": identity.nid,
+                "alias": identity.alias,
+                "inventory": inventory.name(),
+            }),
         );
         if testhooks::stop_node() {
             // No time to wait: the node is asked, and its thread ends after.
@@ -1036,6 +1095,7 @@ fn run(start: Start) -> Result<Running, ErrorBody> {
     let Start {
         home,
         alias,
+        inventory,
         network,
         key,
     } = start;
@@ -1069,6 +1129,8 @@ fn run(start: Start) -> Result<Running, ErrorBody> {
             control_socket: false,
             routing: Some(routing),
             seeding_policy: Some(SEEDING),
+            // Always `Some`: `config.json`'s `node.inventory` never decides.
+            inventory: Some(inventory.mode()),
             isolated: false,
             repositories: Some(repositories.clone()),
         },
@@ -1372,6 +1434,7 @@ mod tests {
                 control_socket: false,
                 routing: Some(routing),
                 seeding_policy: Some(SEEDING),
+                inventory: Some(InventoryMode::Announce),
                 isolated: true,
                 repositories: None,
             },
@@ -1466,5 +1529,13 @@ mod tests {
             .map(|c| c.addr.to_string())
             .collect();
         assert_eq!(hosts, ["seed.lan:8776", "192.168.1.2:8776"]);
+    }
+
+    /// The start hands libradicle heartwood's mode of the same name.
+    #[test]
+    fn each_inventory_is_heartwoods_mode_of_its_name() {
+        assert_eq!(Inventory::default(), Inventory::Announce);
+        assert_eq!(Inventory::Announce.mode(), InventoryMode::Announce);
+        assert_eq!(Inventory::None.mode(), InventoryMode::None);
     }
 }

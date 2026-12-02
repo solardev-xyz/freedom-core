@@ -34,17 +34,18 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at `integration/rust-core` (6a991c4, #41's merge),
+# libradicle at `integration/rust-core` (5ae6edc, #43's merge),
 # built with `no-spawn`,
 # explicitly (0008, "Spawn and lock"): serving runs in process and `git gc`
 # is skipped. It carries the upstream changes 0008 lists for the service's
 # first steps: the routing, `isolated` and `control_socket` options, the
 # bounded reads and shutdown, the node's health, the host key
-# (`HostKey`, `start_with_key`), and heartwood at bef1fc97 (upstream
+# (`HostKey`, `start_with_key`), and heartwood at 633bf00f (upstream
 # 1.10.3 merged in, heartwood #29: the identity COB injection fix, the frame
 # allocation cap, the Subscribe panic, routingMaxSize, dead-socket
 # termination; heartwood #31: a Connect command redials a disconnected
-# session, outbound, libradicle #38's stale seed session), whose
+# session, outbound, libradicle #38's stale seed session; heartwood #32: its
+# dependencies' advisories; heartwood #33: the inventory mode), whose
 # reconciliation driver `rad.reconcile` runs on, with its seed gate and its
 # host failures (`driver::Error::Host`). It also has the shipped seeds for a
 # main-network profile only, an isolated node with no proxy, onion, I2P or
@@ -73,10 +74,13 @@ fc-seal = { path = "../../crates/fc-seal" }
 # thing in src/main.rs, which does what `isolate_git_config` does and
 # installs libgit2's allocator and SQLite's allocation wrappers, each ending
 # the process with exit 71 on a NULL; `Error::is_out_of_memory`, the
-# backstop; and `Error::ProcessInit`. Pinned by commit until those changes
+# backstop; and `Error::ProcessInit`. And the inventory mode (#43; 0008,
+# "Seeding and serving"): `Options::inventory`, set in memory over
+# `config.json`, with `relay` forced to `never` under `InventoryMode::None`,
+# which `rad.start` always passes. Pinned by commit until those changes
 # are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "6a991c4d28e3e1c92ceb006ac208c02de990031e", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "5ae6edcc2bf936264f8a760ed36dde3bdcc9a03d", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with
@@ -91,9 +95,10 @@ git2 = { version = "0.21", default-features = false }
 libz-sys = { version = "1", default-features = false, features = ["static"] }
 # heartwood's `radicle`, at the commit libradicle pins, so that both resolve
 # to one package (build_info's test holds them to one commit): the node
-# identity's public forms (`did:key`, the node ID), and, from the next step,
-# the reconciliation driver. Already in libradicle's graph.
-radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "bef1fc97245f088d48c483cdc3e1c001539bc97c" }
+# identity's public forms (`did:key`, the node ID), the reconciliation
+# driver, and the inventory mode `rad.start` takes. Already in libradicle's
+# graph.
+radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "633bf00f593b9203dc52d2cd6671e3f5a8f02b64" }
 # The dial gate's address policy (0008, "The address policy": "one table and
 # one classifier serve both services"): 0007's target classification, its
 # table of refused blocks and the configured-target exemption, as

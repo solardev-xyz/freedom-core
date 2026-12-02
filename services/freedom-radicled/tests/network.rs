@@ -83,7 +83,7 @@ impl Canary {
 struct Peer {
     node: Option<libradicle::Embedded>,
     addr: SocketAddr,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 impl Peer {
@@ -104,8 +104,14 @@ impl Peer {
     /// A peer that holds and seeds a repository of its own, `name`, made in
     /// its home before it starts.
     fn serving(name: &str) -> (Self, RepoId) {
+        Self::serving_with_seeds(name, &[])
+    }
+
+    /// [`Peer::serving`], with [`Peer::with_seeds`]' preferred seeds.
+    fn serving_with_seeds(name: &str, seeds: &[String]) -> (Self, RepoId) {
         let home = tempfile::tempdir().unwrap();
         configure(home.path(), json!({ "alias": "peer" }));
+        preferred(home.path(), seeds);
         let rid = fixture::repository(home.path(), &OTHER_SEED, name);
         (Self::start(home), rid)
     }
@@ -126,6 +132,7 @@ impl Peer {
                     gate: common::hermetic::gate(),
                 }),
                 seeding_policy: None,
+                inventory: None,
                 isolated: false,
                 repositories: None,
             },
@@ -135,12 +142,16 @@ impl Peer {
         Self {
             node: Some(node),
             addr,
-            _home: home,
+            home,
         }
     }
 
     fn nid(&self) -> String {
         fixture::nid_of(&OTHER_SEED)
+    }
+
+    fn home(&self) -> &Path {
+        self.home.path()
     }
 
     fn connected(&self) -> usize {
@@ -624,4 +635,249 @@ fn a_clone_from_a_loopback_peer_is_ok_and_its_repository_is_read() {
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
     let log = radicled.stderr();
     assert!(log.contains("the dirty marker is cleared"), "{log}");
+}
+
+/// The announcements `nid`'s node made that `home`'s node has stored, as
+/// heartwood keeps them in its database, of `kind` (`inventory` or `refs`):
+/// each one's repository (its URN, empty for an inventory) and its signed
+/// message in the wire format. Each kind keeps only a node's latest per
+/// repository.
+fn stored(home: &Path, nid: &str, kind: &str) -> Vec<(String, Vec<u8>)> {
+    let mut db = sqlite::open(home.join("node").join("node.db")).unwrap();
+    db.set_busy_timeout(5_000).unwrap();
+    let mut stmt = db
+        .prepare("SELECT repo, message FROM announcements WHERE node = ?1 AND type = ?2")
+        .unwrap();
+    stmt.bind((1, nid)).unwrap();
+    stmt.bind((2, kind)).unwrap();
+    let mut rows = Vec::new();
+    while stmt.next().unwrap() == sqlite::State::Row {
+        rows.push((
+            stmt.read::<String, _>(0).unwrap(),
+            stmt.read::<Vec<u8>, _>(1).unwrap(),
+        ));
+    }
+    rows
+}
+
+/// `nid`'s inventory as `home`'s node last stored it, in the wire format:
+/// heartwood keeps one per node, its latest.
+fn inventory(home: &Path, nid: &str) -> Vec<u8> {
+    stored(home, nid, "inventory").remove(0).1
+}
+
+/// Whether a message in the wire format names `rid`: its 20 bytes, as the
+/// wire writes a repository ID.
+fn names(message: &[u8], rid: RepoId) -> bool {
+    let id: &[u8] = (*rid).as_ref();
+    message.windows(id.len()).any(|window| window == id)
+}
+
+/// Whether `home`'s routing table has `nid` seeding `rid`: the routes a
+/// node's inventory gives, and a refs announcement's.
+fn routes(home: &Path, rid: RepoId, nid: &str) -> bool {
+    let nid: radicle::prelude::NodeId = nid.parse().unwrap();
+    use radicle::node::routing::Store as _;
+    radicle::profile::Home::new(home.to_path_buf())
+        .unwrap()
+        .routing(Default::default())
+        .unwrap()
+        .get(&rid)
+        .unwrap()
+        .contains(&nid)
+}
+
+/// What a peer learned of the repositories the node seeds (0008, "Seeding
+/// and serving"), the node started with `rad.start`'s `params`.
+#[derive(Debug)]
+struct Learned {
+    /// `rad.start`'s reply.
+    started: serde_json::Value,
+    /// Whether the node's first inventory, as the peer stored it, named
+    /// `mine`, the repository it seeded before it started, and whether the
+    /// peer, having handled it, routed `mine` to the node.
+    first: (bool, bool),
+    /// The same at the end, for `mine` and `theirs`, the repository the
+    /// node then cloned from the peer: whether the node's last inventory
+    /// named each, and whether the peer routed each to the node.
+    listed: (bool, bool),
+    routed: (bool, bool),
+    /// Whether a refs announcement of the node's naming `theirs`, the refs
+    /// it fetched, reached the peer.
+    fetched: bool,
+    /// The peer's clone of `mine` from the node, which it asks by its RID:
+    /// its preferred seed, connected.
+    served: Result<(), String>,
+    /// Whether the refs announcement of the node's own write, an issue on
+    /// `mine`, reached the peer.
+    own: bool,
+}
+
+/// The node, seeding `mine`, a repository a third identity made, connects
+/// to a peer that seeds `theirs`, and is started with `params`. Once the
+/// peer has the node's first inventory, the node clones `theirs` from the
+/// peer, the peer clones `mine` from the node, and the node writes an issue
+/// on `mine`. The node's announcements reach the peer in order, so once the
+/// last, the issue's refs, has, every earlier one has too.
+fn peer_learns(params: serde_json::Value) -> Learned {
+    let (mut peer, theirs) =
+        Peer::serving_with_seeds("theirs", &[format!("{NID}@127.0.0.1:{}", free_port())]);
+    let at = format!("{}@{}", peer.nid(), peer.addr);
+    let dirs = Dirs::new();
+    configure(&dirs.home, json!({ "connect": [at.clone()] }));
+    preferred(&dirs.home, &[at]);
+    let mine = fixture::repository(&dirs.home, &[9; 32], "mine");
+
+    let mut radicled = Radicled::serve(&dirs, &[]);
+    let started = radicled.start_with(params);
+    assert!(started["result"].is_object(), "{started}");
+    assert!(
+        eventually(Duration::from_secs(30), || !stored(
+            peer.home(),
+            NID,
+            "inventory"
+        )
+        .is_empty()),
+        "the peer never stored the node's inventory"
+    );
+    // The peer's reactor handled the inventory before it answers this: its
+    // routing table is as the inventory left it.
+    peer.connected();
+    let first = (
+        names(&inventory(peer.home(), NID), mine),
+        routes(peer.home(), mine, NID),
+    );
+
+    let cloned = radicled.call(
+        "rad.clone",
+        json!({ "rid": theirs.to_string(), "timeout_ms": 30_000 }),
+    );
+    assert_eq!(cloned["result"], json!({ "ok": true }), "{cloned}");
+    let served = peer.clone_repo(mine).map_err(|e| e.to_string());
+    // The node has the peer's inventory with `mine` in it, so the peer's
+    // subscription takes `mine`'s refs.
+    if served.is_ok() {
+        assert!(
+            eventually(Duration::from_secs(30), || routes(
+                &dirs.home,
+                mine,
+                &peer.nid()
+            )),
+            "the node never learned that the peer seeds mine"
+        );
+    }
+    let wrote = radicled.call(
+        "rad.write",
+        json!({ "op": "create_issue", "args": {
+            "rid": mine.to_string(), "title": "Seen", "description": "Its body.", "labels": [],
+        } }),
+    );
+    assert!(wrote["result"]["id"].is_string(), "{wrote}");
+    let refs = |rid: RepoId| {
+        stored(peer.home(), NID, "refs")
+            .iter()
+            .any(|(repo, _)| *repo == rid.urn())
+    };
+    let own = eventually(Duration::from_secs(30), || refs(mine));
+    peer.connected();
+    let learned = Learned {
+        started: started["result"].clone(),
+        first,
+        listed: (
+            names(&inventory(peer.home(), NID), mine),
+            names(&inventory(peer.home(), NID), theirs),
+        ),
+        routed: (
+            routes(peer.home(), mine, NID),
+            routes(peer.home(), theirs, NID),
+        ),
+        fetched: refs(theirs),
+        served,
+        own,
+    };
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    learned
+}
+
+/// "Don't announce what I seed" (0008, "Seeding and serving"): under
+/// `inventory: "none"` no repository the node seeds reaches the peer, in
+/// its inventory, its routes or the refs the node fetched, while the node
+/// still serves one the peer asks for by its RID, and the refs of its own
+/// write still go, naming the repository written to.
+#[test]
+fn under_inventory_none_no_seeded_repository_reaches_a_peer_but_fetches_and_own_writes_do() {
+    let learned = peer_learns(json!({ "alias": "x", "inventory": "none" }));
+    assert_eq!(learned.started["inventory"], "none", "{learned:?}");
+    assert_eq!(learned.first, (false, false), "{learned:?}");
+    assert_eq!(learned.listed, (false, false), "{learned:?}");
+    assert!(!learned.routed.1, "{learned:?}");
+    assert!(!learned.fetched, "{learned:?}");
+    assert_eq!(learned.served, Ok(()), "{learned:?}");
+    assert!(learned.own, "{learned:?}");
+    // The own write's refs announcement names `mine`, and gives the peer
+    // the route: the one announcement that does.
+    assert!(learned.routed.0, "{learned:?}");
+}
+
+/// The default, with `inventory` absent or `"announce"`, is Radicle's, as
+/// before: the node's inventory names what it seeds, the peer routes to it,
+/// and the refs it fetches are announced.
+#[test]
+fn by_default_and_under_announce_the_inventory_names_what_the_node_seeds() {
+    for params in [
+        json!({ "alias": "x" }),
+        json!({ "alias": "x", "inventory": "announce" }),
+    ] {
+        let learned = peer_learns(params.clone());
+        assert_eq!(
+            learned.started["inventory"], "announce",
+            "{params}: {learned:?}"
+        );
+        assert_eq!(learned.first, (true, true), "{params}: {learned:?}");
+        assert_eq!(learned.listed, (true, true), "{params}: {learned:?}");
+        assert_eq!(learned.routed, (true, true), "{params}: {learned:?}");
+        assert!(learned.fetched, "{params}: {learned:?}");
+        assert_eq!(learned.served, Ok(()), "{params}: {learned:?}");
+        assert!(learned.own, "{params}: {learned:?}");
+    }
+}
+
+/// The setting turned on (0008, "Seeding and serving"; the user's U1): the
+/// node's next inventory is empty and signed, so the peer drops the route
+/// the node's earlier inventory gave it.
+#[test]
+fn turning_inventory_none_on_makes_a_peer_drop_the_routes_the_node_announced() {
+    let peer = Peer::new();
+    let dirs = Dirs::new();
+    configure(
+        &dirs.home,
+        json!({ "connect": [format!("{}@{}", peer.nid(), peer.addr)] }),
+    );
+    let mine = fixture::repository(&dirs.home, &[9; 32], "mine");
+
+    let mut radicled = Radicled::serve(&dirs, &[]);
+    assert_eq!(
+        radicled.start_with(json!({ "alias": "x" }))["result"]["inventory"],
+        "announce"
+    );
+    assert!(
+        eventually(Duration::from_secs(30), || routes(peer.home(), mine, NID)),
+        "the peer never routed the node's repository"
+    );
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+
+    let mut radicled = Radicled::serve(&dirs, &[]);
+    assert_eq!(
+        radicled.start_with(json!({ "alias": "x", "inventory": "none" }))["result"]["inventory"],
+        "none"
+    );
+    assert!(
+        eventually(Duration::from_secs(30), || !routes(peer.home(), mine, NID)),
+        "the peer kept the route the node announced before"
+    );
+    assert!(!names(&inventory(peer.home(), NID), mine));
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
 }
