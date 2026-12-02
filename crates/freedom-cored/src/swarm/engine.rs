@@ -118,10 +118,12 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Job, KNOWN_METHODS,
-    Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, Request,
-    STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World,
+    AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Form, Job,
+    KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS,
+    Reads, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS,
+    World, whole_charge,
 };
+use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
 use fc_swarm_provider::ops;
 #[cfg(feature = "testhooks")]
@@ -773,6 +775,11 @@ impl Machine {
                 ShellOutcome::Cancelled => Ok(cancelled()),
                 ShellOutcome::Busy => Ok(protocol_busy()),
                 ShellOutcome::Protocol(protocol) => Err(Fault(category(*protocol))),
+                // An entry of `swarm.publish`'s list: refused as params are.
+                ShellOutcome::Invalid(invalid) => Ok(Answer::Error(ErrorBody::new(
+                    ErrorCode::InvalidArgument,
+                    bounded_text(&invalid.0),
+                ))),
             },
         })
     }
@@ -802,6 +809,10 @@ struct Slot {
     base: usize,
     /// What its upload's turn holds, until its answer.
     turn: usize,
+    /// What its own reservations hold ([`Need::Reserve`]: `swarm.publish`'s
+    /// list), until its answer: taken from the pool's own budget, and given
+    /// back to it ([`memory::OWN_BUDGET`]).
+    reserved: usize,
     answered: bool,
     written: bool,
     /// When its upload's streams, idle since, end (D13): while a part or a
@@ -811,7 +822,9 @@ struct Slot {
     hashing: usize,
     /// Its streamed reads' charges, whose bytes are its result's (or on
     /// the hashing pool): they go once it has ended, nothing of it is
-    /// open, and its answer has been written.
+    /// open, and its answer has been written. Nothing it asks after them
+    /// takes a charge: `readData`'s holds the room for its one leaf's own
+    /// chunk at a time (memory.rs).
     kept: usize,
 }
 
@@ -842,6 +855,19 @@ impl Slot {
             }
         }
         (due != Ms::MAX).then_some(due)
+    }
+
+    /// It keeps a charge until its answer beside its base: an upload's (its
+    /// turn's, or one waiting for its turn), or its own reservation. Its
+    /// charges come first (memory.rs). A read's kept charge isn't one: its
+    /// request asks no charge after it.
+    fn holds(&self) -> bool {
+        self.turn > 0
+            || self.reserved > 0
+            || self
+                .asks
+                .values()
+                .any(|ask| matches!(ask.need, Need::Upload) && ask.held > 0)
     }
 
     /// Its `busy` (D5): 4900 inside `{ error_typed }` for a page, the
@@ -1022,7 +1048,7 @@ impl Engine {
             slots: BTreeMap::new(),
             admission: VecDeque::new(),
             running: 0,
-            memory: Pool::new(bounds.memory),
+            memory: Pool::new(bounds.memory, memory::OWN_BUDGET),
             api_open: 0,
             api_queue: VecDeque::new(),
             outbox: VecDeque::new(),
@@ -1199,6 +1225,7 @@ impl Engine {
                 placed: false,
                 base: 0,
                 turn: 0,
+                reserved: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1290,6 +1317,7 @@ impl Engine {
                 placed: false,
                 base: 0,
                 turn: 0,
+                reserved: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1824,6 +1852,14 @@ impl Engine {
         ask.held = ask.charge;
         if matches!(ask.need, Need::Upload) {
             self.take_turn(id, ask_id);
+        } else if matches!(ask.need, Need::Reserve) {
+            // The request's from now on, until its answer.
+            if let Some(slot) = self.slots.get_mut(&id)
+                && let Some(ask) = slot.asks.remove(&ask_id)
+            {
+                slot.reserved += ask.held;
+            }
+            self.ready.push_back((id, ask_id, Event::Reserved));
         } else if matches!(ask.need, Need::Mine(_)) {
             ask.stage = Stage::Mine;
             self.mine_queue.push_back((id, ask_id));
@@ -2089,7 +2125,7 @@ impl Engine {
                     .insert((id, ask_id), now.saturating_add(*answer_within_ms));
                 Stage::Outbox
             }
-            Need::Node(_) | Need::Upload | Need::Mine(_) => Stage::Memory,
+            Need::Node(_) | Need::Upload | Need::Reserve | Need::Mine(_) => Stage::Memory,
             // A part's bytes are held under its upload's turn: it needs only
             // a stream's slot.
             Need::Part(_) => Stage::Streams,
@@ -2207,9 +2243,58 @@ impl Engine {
             self.outbox.push_back((id, ask_id));
         } else if stage == Stage::Streams {
             self.stream_queue.push_back((id, ask_id));
-        } else if stage == Stage::Memory && self.memory.reserve(Waiter::Ask(id, ask_id), charge) {
+        } else if stage == Stage::Memory && self.reserve(id, ask_id, charge) {
             self.charged(id, ask_id);
         }
+    }
+
+    /// An ask's charge, reserved in the pool's order (memory.rs): none for
+    /// a leaf's own chunk, in the room its read's kept charge holds; its
+    /// own reservation in the own budget; a holder's ahead of the requests
+    /// that hold nothing yet; any other first in, first out.
+    fn reserve(&mut self, id: u64, ask_id: AskId, charge: usize) -> bool {
+        let Some(slot) = self.slots.get(&id) else {
+            return false;
+        };
+        // memory.rs's "why no wait is a cycle" counts a read's kept charge
+        // as one that goes with no further grant: after it, its request
+        // asks the pool for nothing, and has one leaf's own chunk out at a
+        // time, in the room that charge holds (`leaves_charge`).
+        if charge == 0 {
+            debug_assert!(
+                slot.kept > 0
+                    && slot
+                        .asks
+                        .values()
+                        .filter(|ask| ask.charge == 0 && matches!(ask.need, Need::Node(_)))
+                        .count()
+                        <= LEAF_CHUNKS_AT_ONCE,
+                "a call with no charge, beside {} bytes kept",
+                slot.kept
+            );
+            return true;
+        }
+        debug_assert!(
+            slot.kept == 0,
+            "a request that keeps a read's charge asks {charge} bytes"
+        );
+        let who = Waiter::Ask(id, ask_id);
+        if slot
+            .asks
+            .get(&ask_id)
+            .is_some_and(|ask| matches!(ask.need, Need::Reserve))
+        {
+            return self.memory.reserve_own(who, charge);
+        }
+        if slot.holds() {
+            // memory.rs's "why no wait is a cycle" counts on it.
+            debug_assert!(
+                charge <= whole_charge(Form::Stamps),
+                "a holder asks {charge} bytes"
+            );
+            return self.memory.reserve_first(who, charge);
+        }
+        self.memory.reserve(who, charge)
     }
 
     fn take_turn(&mut self, id: u64, ask_id: AskId) {
@@ -2245,7 +2330,7 @@ impl Engine {
     }
 
     /// The request's answer has gone: its upload's turn and its topics go
-    /// to the next in line.
+    /// to the next in line, and its own reservations to the pool.
     fn end_holdings(&mut self, io: &mut impl Io, id: u64) {
         // A hold its request still has (never: the machine waits for the
         // signature, or cancels it, before it ends) goes with its answer.
@@ -2262,14 +2347,20 @@ impl Engine {
         for hold in holds {
             self.release_hold(io, hold);
         }
-        let turn = self
-            .slots
-            .get_mut(&id)
-            .map_or(0, |slot| std::mem::take(&mut slot.turn));
+        let (turn, reserved) = self.slots.get_mut(&id).map_or((0, 0), |slot| {
+            (
+                std::mem::take(&mut slot.turn),
+                std::mem::take(&mut slot.reserved),
+            )
+        });
         if turn > 0 {
             self.turns = self.turns.saturating_sub(1);
             self.release(turn);
             self.next_turn();
+        }
+        if reserved > 0 {
+            let granted = self.memory.release_own(reserved);
+            self.grant(granted);
         }
         self.release_locks(id);
     }

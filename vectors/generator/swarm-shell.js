@@ -376,6 +376,17 @@ function publishCases(env) {
   out.push(collection('collection-index-default', [{ path: 'index.html', bytes: Buffer.from('<h1>home</h1>') }, { path: 'a/b.txt', bytes: Buffer.from('b') }]));
   out.push(collection('collection-nested-no-index', [{ path: 'docs/a.txt', bytes: Buffer.from('a') }, { path: 'c.txt', bytes: Buffer.from('cc') }]));
   out.push(collection('collection-options', [{ path: 'x.txt', bytes: Buffer.from('x') }], { batchId: C.BATCH_B, encrypt: true, indexDocument: 'x.txt' }));
+  // A collection's list (design 0015, "A folder's list"; SWM U-4): the
+  // entries carried as a part after the files', each { path, bytes, part }
+  // as JSON and a newline, which `list` names in the params' `parts` place.
+  const listed = (id, files) => {
+    const spec = collection(id, files);
+    const list = Buffer.from(spec.params.parts.map((p) => `${JSON.stringify(p)}\n`).join(''), 'utf8');
+    return { ...spec, params: { kind: 'collection', list: { bytes: list.length, part: files.length }, pin: true, deferred: true },
+      parts: [...spec.parts, list] };
+  };
+  out.push(listed('collection-list', [{ path: 'index.html', bytes: Buffer.from('<h1>home</h1>') }, { path: 'a/b.txt', bytes: Buffer.from('b') },
+    { path: 'docs/ünï.txt', bytes: Buffer.from('ü') }]));
   return out;
 }
 

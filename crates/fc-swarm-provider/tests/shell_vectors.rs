@@ -36,9 +36,10 @@ use common::*;
 use fc_json::JsString;
 use fc_json::index::{Index, KeyOrder, Kind, Value as V};
 use fc_swarm_provider::machine::node::{BodyAbort, BodyOut, CHARGE_FLOOR, MAX_FRAME, WINDOW};
+use fc_swarm_provider::machine::shell::list::{ENTRY_MAX_BYTES, LIST_MAX_BYTES, list_charge};
 use fc_swarm_provider::machine::shell::{
-    AskBound, Deadline, HISTORY_INSERT, HISTORY_UPDATE, OWNER_CHANGED, OWNER_CHANGED_MESSAGE,
-    Shell, ShellCall, ShellError, ShellMethod, ShellOutcome, ask_bound,
+    AskBound, Deadline, HISTORY_INSERT, HISTORY_UPDATE, Invalid, OWNER_CHANGED,
+    OWNER_CHANGED_MESSAGE, Shell, ShellCall, ShellError, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
     Abort, Ask, AskId, Body, Effect, ErrorCode, Event, Failed, Form, Need, NodeCall, Outcome,
@@ -168,6 +169,9 @@ impl<'a> Main<'a> {
         let mut played = Played::default();
         let mut queue: VecDeque<Effect> = shell.take_effects().into();
         let mut parts: Vec<PartFeed> = Vec::new();
+        // Parts main has ended: a credit for one may still come, for bytes
+        // that went out after its end.
+        let mut ended_parts: std::collections::BTreeSet<AskId> = Default::default();
         let mut credits: VecDeque<(AskId, usize)> = VecDeque::new();
         let mut at: BTreeMap<AskId, usize> = BTreeMap::new();
         loop {
@@ -186,10 +190,10 @@ impl<'a> Main<'a> {
                         played.asks.push(ask.clone());
                         self.answer(&mut shell, &mut played, &mut parts, &mut at, ask);
                     }
-                    Effect::Credit { id, bytes } => {
-                        let part = parts.iter_mut().find(|p| p.id == id).expect("a part");
-                        part.window += bytes;
-                    }
+                    Effect::Credit { id, bytes } => match parts.iter_mut().find(|p| p.id == id) {
+                        Some(part) => part.window += bytes,
+                        None => assert!(ended_parts.contains(&id), "a credit for no part"),
+                    },
                     Effect::Cancel(id) => played.cancels.push(id),
                     Effect::Body { id, out } => match out {
                         BodyOut::Head { bytes } => {
@@ -246,6 +250,12 @@ impl<'a> Main<'a> {
                     part.ended = true;
                     shell.answer(&mut self.world, id, Event::End);
                 }
+                // Ended parts go, so a body of many parts is fed in time
+                // linear in them.
+                for part in parts.iter().filter(|p| p.ended) {
+                    ended_parts.insert(part.id);
+                }
+                parts.retain(|p| !p.ended);
                 queue.extend(shell.take_effects());
                 continue;
             }
@@ -357,6 +367,7 @@ impl<'a> Main<'a> {
                 Event::PartHead(len)
             }
             Need::Upload => Event::Turn,
+            Need::Reserve => Event::Reserved,
             Need::Lock(_) => Event::Locked,
             Need::Owner(key) => {
                 Event::Owner(Ok(self.unlocked.then(|| fc_evm::address_of(self.key(key)))))
@@ -733,6 +744,16 @@ fn scenario_params(id: &str, scenario: V<'_, '_>) -> (String, BTreeMap<u32, Vec<
                 items.join(",")
             )
         }
+        // A collection's list: the scenario's params and parts are whole
+        // (the list's bytes its last part).
+        "swarm.publish-collection-list" => {
+            let (mtime, _) = untar(&body().unwrap());
+            clock = mtime * 1000;
+            for (k, part) in get(scenario, "parts").children().enumerate() {
+                parts.insert(k as u32, common::b64(&string(get(part, "base64"))));
+            }
+            get(scenario, "params").stringify(KeyOrder::Property)
+        }
         _ => get(scenario, "params").stringify(KeyOrder::Property),
     };
     (params, parts, clock)
@@ -842,6 +863,7 @@ fn check_scenario_result(id: &str, result: &Value, played: &Played) {
         "swarm.publish-file-default" => upload(&body_sha(), &a1, 9),
         "swarm.publish-collection-index-default" => upload(&body_sha(), &a1, 5),
         "swarm.publish-collection-batch-encrypt" => upload(&body_sha(), &b2, 1),
+        "swarm.publish-collection-list" => upload(&body_sha(), &a1, 5),
         // feed-service.js's `createFeed`: the owner as `toChecksum()`.
         "swarm.feed-create-batch" => Value::object([
             (
@@ -967,6 +989,20 @@ fn no_forbidden_alternative_is_made() {
                     .iter()
                     .all(|c| matches!(c.call.form, Form::Stamps | Form::Stamp))
             ),
+            // A listed collection: the index document and the tar's bound
+            // its list's entries give.
+            "swarm.publish-list-index-missing" => {
+                let tar = played.calls.last().unwrap();
+                assert_eq!(
+                    header(tar, "swarm-index-document").as_deref(),
+                    Some("index.html")
+                );
+            }
+            "swarm.publish-list-body-past-bound" => {
+                let tar = played.calls.last().unwrap();
+                let (_, entries) = untar(&tar.body);
+                assert!(tar.body.len() as u64 <= tar_bound(&entries));
+            }
             // swarm.feed's read: one feed_head, the probe only after its
             // 404, and nothing else.
             "swarm.feed-read-whole-latest" => {
@@ -1001,7 +1037,7 @@ fn no_forbidden_alternative_is_made() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 10);
+    assert_eq!(checked, 12);
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1083,63 @@ fn publish_collection(
     (outcome, played.calls[0].clone())
 }
 
+/// `entries` as a collection's list (design 0015, "A folder's list"):
+/// each `{ path, bytes, part }` as main's JSON, part `k` for entry `k`, and
+/// a newline.
+fn list_text(entries: &[(String, Vec<u8>)]) -> String {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(k, (path, data))| {
+            format!(
+                r#"{{"path":{},"bytes":{},"part":{k}}}"#,
+                fc_json::JsValue::string(path.as_str()).stringify(),
+                data.len()
+            ) + "\n"
+        })
+        .collect()
+}
+
+/// A collection of `entries` through `swarm.publish` with its list, part
+/// `entries.len()`, and a given batch, `extra` more params: each entry
+/// streamed as part `k`.
+fn publish_listed(
+    keys: &Keys,
+    now: u64,
+    entries: &[(String, Vec<u8>)],
+    extra: &str,
+) -> (ShellOutcome, Played) {
+    let mut main = Main::new(keys, honest_node(Vec::new()));
+    main.world.now = now;
+    let list = list_text(entries);
+    let batch = format!(r#","batch":"{}"{extra}"#, "a1".repeat(32));
+    let (params, parts) = listed_params(entries, &list, &batch);
+    main.parts = parts;
+    let (outcome, played, _) = main.play(parse(ShellMethod::Publish, &params));
+    (outcome, played)
+}
+
+/// The params and parts of a listed collection of `entries`, the list
+/// `list` as part `entries.len()`, with `extra` more params.
+fn listed_params(
+    entries: &[(String, Vec<u8>)],
+    list: &str,
+    extra: &str,
+) -> (String, BTreeMap<u32, Vec<u8>>) {
+    let mut parts: BTreeMap<u32, Vec<u8>> = entries
+        .iter()
+        .enumerate()
+        .map(|(k, (_, data))| (k as u32, data.clone()))
+        .collect();
+    let n = entries.len() as u32;
+    parts.insert(n, list.as_bytes().to_vec());
+    let params = format!(
+        r#"{{"kind":"collection","list":{{"bytes":{},"part":{n}}}{extra},"pin":true,"deferred":true}}"#,
+        list.len()
+    );
+    (params, parts)
+}
+
 #[test]
 fn every_tar_body_byte_for_byte() {
     let v = Vectors::load();
@@ -1069,6 +1162,14 @@ fn every_tar_body_byte_for_byte() {
             matches!(outcome, ShellOutcome::Result(_)),
             "{id}: {outcome:?}"
         );
+        // The same entries as a list: the same call, the same tar.
+        let (listed, played) = publish_listed(&keys, now, &entries, "");
+        assert_eq!(listed, outcome, "{id}: through the list");
+        let [listed_upload] = &played.calls[..] else {
+            panic!("{id}: {:?}", played.calls)
+        };
+        assert_eq!(listed_upload.call, upload.call, "{id}: through the list");
+        assert_eq!(listed_upload.body, upload.body, "{id}: through the list");
         assert_eq!(upload.call.form, Form::BzzTar);
         assert_eq!(
             upload.call.body,
@@ -3345,5 +3446,405 @@ fn every_shell_case_through_the_machines() {
         .collect();
     named.sort();
     assert_eq!(left_out, named, "every left-out case is in the vectors");
-    assert_eq!(played, 48, "cases played");
+    assert_eq!(played, 49, "cases played");
+}
+
+// ---------------------------------------------------------------------------
+// A folder's list (design 0015, "A folder's list"; SWM U-4).
+
+/// `n` small files in nested folders, an `index.html` at the top: a folder
+/// whose single-frame params (each file a part) pass one request frame.
+fn many_files(n: usize) -> Vec<(String, Vec<u8>)> {
+    let mut entries = vec![("index.html".to_owned(), b"<h1>".to_vec())];
+    for k in 1..n {
+        entries.push((
+            format!("assets/d{:03}/file-{k:05}.txt", k % 500),
+            vec![(k % 251) as u8; k % 3],
+        ));
+    }
+    entries
+}
+
+/// A folder of 40,000 files, whose single-frame params would pass 1 MiB,
+/// publishes through its list: the list's memory first, at its charge, then
+/// its part read whole, then the publish exactly as the single-frame form
+/// makes it (the row, `/stamps`, the turn, one tar of every entry in the
+/// list's order, each entry's part asked in turn), the default index
+/// document from the list, and the row `completed`.
+#[test]
+fn a_folder_past_one_frame_publishes_through_its_list() {
+    let v = Vectors::load();
+    let keys = keys_of(&v);
+    let n = 40_000usize;
+    let entries = many_files(n);
+    let list = list_text(&entries);
+    assert!(list.len() > 1 << 20, "{} bytes of entries", list.len());
+    let mut main = Main::new(&keys, honest_node(a1_stamps()));
+    main.db = Some(HistoryDb::open());
+    let (params, parts) = listed_params(
+        &entries,
+        &list,
+        r#","history":{"type":"directory","name":"site"}"#,
+    );
+    assert!(params.len() < 200, "{params}");
+    main.parts = parts;
+    let (outcome, played, shell) = main.play(parse(ShellMethod::Publish, &params));
+    let forms: Vec<Form> = played.calls.iter().map(|c| c.call.form).collect();
+    assert_eq!(forms, [Form::Stamps, Form::BzzTar]);
+    let upload = &played.calls[1];
+    let size: u64 = entries.iter().map(|(_, d)| d.len() as u64).sum();
+    assert_eq!(
+        outcome,
+        ShellOutcome::Result(Value::object([
+            ("reference", Value::str(&sha(&upload.body))),
+            ("tag_uid", Value::int(101)),
+            ("batch", Value::str(&"a1".repeat(32))),
+            ("bytes", Value::int(size)),
+        ]))
+    );
+    assert!(
+        upload
+            .call
+            .headers
+            .iter()
+            .any(|(k, v)| k == "swarm-index-document" && v == "index.html")
+    );
+    assert_eq!(untar(&upload.body), (CLOCK / 1000, entries.clone()));
+    assert!(upload.body.len() as u64 <= tar_bound(&entries));
+    // The list's memory, then its part, then the row: nothing of the
+    // publish before the list is read.
+    assert_eq!(
+        (played.asks[0].need.clone(), played.asks[0].charge),
+        (Need::Reserve, list_charge(list.len() as u64))
+    );
+    assert_eq!(
+        ask_bound(Deadline::Idle, &played.asks[0].need),
+        AskBound::None
+    );
+    assert_eq!(played.asks[1].need, Need::Part(n as u32));
+    assert_eq!(played.asks[1].charge, 0);
+    assert_eq!(
+        ask_bound(Deadline::Idle, &played.asks[1].need),
+        AskBound::Idle(60_000)
+    );
+    assert!(matches!(
+        played.asks[2].need,
+        Need::Write(StoreWrite::HistoryInsert(_))
+    ));
+    let asked: Vec<u32> = played
+        .asks
+        .iter()
+        .filter_map(|a| match a.need {
+            Need::Part(k) => Some(k),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.len(), n + 1);
+    assert!(asked[1..].iter().copied().eq(0..n as u32));
+    let rows = main.db.as_ref().unwrap().entries();
+    assert_eq!(
+        entry_field(&rows[0], "status"),
+        fc_json::JsValue::string("completed")
+    );
+    assert_eq!(shell.open_asks(), 0);
+}
+
+/// Each list its rules refuse is `invalid_argument` with the rule's text,
+/// before anything else of the publish: no row, no node call, no write;
+/// its part cancelled where the refusal came before its end.
+#[test]
+fn a_list_its_rules_refuse_is_refused_before_anything() {
+    let v = Vectors::load();
+    let keys = keys_of(&v);
+    let entries = many_files(6);
+    let good = list_text(&entries);
+    let lines: Vec<&str> = good.lines().collect();
+    let with = |k: usize, line: &str| {
+        let mut l = lines.clone();
+        l[k] = line;
+        l.iter().map(|l| format!("{l}\n")).collect::<String>()
+    };
+    let long_path = format!(
+        r#"{{"path":"{}","bytes":0,"part":3}}"#,
+        "p".repeat(ENTRY_MAX_BYTES)
+    );
+    for (what, list, why, mid) in [
+        (
+            "an empty path",
+            with(3, r#"{"path":"","bytes":0,"part":3}"#),
+            "params.list[3].path: a collection's part needs one",
+            true,
+        ),
+        (
+            "inline bytes",
+            with(3, r#"{"path":"x","bytes":1,"base64":"eA=="}"#),
+            "params.list[3]: an unknown member base64",
+            true,
+        ),
+        (
+            "past a tar entry's size field",
+            with(3, r#"{"path":"x","bytes":8589934592,"part":3}"#),
+            "params.list[3].bytes: past a tar entry's size field",
+            true,
+        ),
+        (
+            "not JSON",
+            with(3, r#"{"path":"x","#),
+            "params.list[3]: not JSON",
+            true,
+        ),
+        (
+            "an entry past 64 KiB",
+            with(3, &long_path),
+            "params.list[3]: an entry past 64 KiB",
+            true,
+        ),
+        (
+            "a part named twice",
+            with(3, r#"{"path":"x","bytes":0,"part":1}"#),
+            "params.list: a part named twice",
+            false,
+        ),
+        (
+            "the list's own part",
+            with(3, r#"{"path":"x","bytes":0,"part":6}"#),
+            "params.list: a part named twice",
+            true,
+        ),
+        (
+            "no newline at its end",
+            good.trim_end().to_owned(),
+            "params.list: its last entry has no newline",
+            false,
+        ),
+    ] {
+        let mut main = Main::new(&keys, honest_node(a1_stamps()));
+        main.db = Some(HistoryDb::open());
+        let (params, parts) = listed_params(
+            &entries,
+            &list,
+            r#","history":{"type":"directory","name":"site"}"#,
+        );
+        main.parts = parts;
+        let (outcome, played, shell) = main.play(parse(ShellMethod::Publish, &params));
+        assert_eq!(
+            outcome,
+            ShellOutcome::Invalid(Invalid(why.to_owned())),
+            "{what}"
+        );
+        assert!(played.calls.is_empty(), "{what}");
+        assert!(played.writes.is_empty(), "{what}: no row");
+        assert!(main.db.as_ref().unwrap().entries().is_empty(), "{what}");
+        let list_ask = played.asks[1].id;
+        assert_eq!(played.asks[1].need, Need::Part(6), "{what}");
+        assert_eq!(played.asks.len(), 2, "{what}: nothing asked after");
+        assert_eq!(played.cancels.contains(&list_ask), mid, "{what}");
+        assert_eq!(shell.open_asks(), usize::from(mid), "{what}");
+    }
+}
+
+/// A list of another length than its params give breaks the protocol
+/// (`swarm_part_length`); a list main couldn't stream, or main's grammar
+/// refused, is -32603 `Internal error`, with no row.
+#[test]
+fn a_list_that_fails_ends_the_publish() {
+    let v = Vectors::load();
+    let keys = keys_of(&v);
+    let entries = many_files(3);
+    let list = list_text(&entries);
+    for (what, data, abort, want) in [
+        (
+            "a byte more than its length",
+            format!("{list} "),
+            None,
+            ShellOutcome::Protocol(Protocol::PartLength),
+        ),
+        (
+            "a byte less",
+            list[..list.len() - 1].to_owned(),
+            None,
+            ShellOutcome::Protocol(Protocol::PartLength),
+        ),
+        (
+            "aborted",
+            list.clone(),
+            Some(Abort::BodyStreamError),
+            error("Internal error"),
+        ),
+    ] {
+        let mut main = Main::new(&keys, honest_node(a1_stamps()));
+        main.db = Some(HistoryDb::open());
+        let (params, mut parts) = listed_params(
+            &entries,
+            &list,
+            r#","history":{"type":"directory","name":"site"}"#,
+        );
+        parts.insert(3, data.into_bytes());
+        main.parts = parts;
+        main.abort_part = abort.map(|a| (3, a));
+        let (outcome, played, _) = main.play(parse(ShellMethod::Publish, &params));
+        assert_eq!(outcome, want, "{what}");
+        assert!(played.calls.is_empty(), "{what}");
+        assert!(played.writes.is_empty(), "{what}: no row");
+    }
+    // Refused by main's grammar before its head.
+    let mut world = TestWorld::new(CLOCK);
+    let (params, _) = listed_params(&entries, &list, "");
+    let mut shell = Shell::start(parse(ShellMethod::Publish, &params), &mut world);
+    let effects = shell.take_effects();
+    let [Effect::Ask(reserve)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    shell.answer(&mut world, reserve.id, Event::Reserved);
+    let effects = shell.take_effects();
+    let [Effect::Ask(part)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    shell.answer(&mut world, part.id, Event::Refused(Rule::Order));
+    assert_eq!(shell.outcome(), Some(&error("Internal error")));
+}
+
+/// A cancel while the list comes in: its part is cancelled, nothing else
+/// is asked, written or uploaded, and nothing stays open but the part until
+/// main's terminal; the memory goes with the request (the engine's).
+#[test]
+fn a_cancel_mid_list_asks_nothing_more() {
+    let entries = many_files(2_000);
+    let list = list_text(&entries);
+    let mut world = TestWorld::new(CLOCK);
+    let (params, _) = listed_params(
+        &entries,
+        &list,
+        r#","history":{"type":"directory","name":"site"}"#,
+    );
+    let mut shell = Shell::start(parse(ShellMethod::Publish, &params), &mut world);
+    let effects = shell.take_effects();
+    let [Effect::Ask(reserve)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(
+        (reserve.need.clone(), reserve.charge),
+        (Need::Reserve, list_charge(list.len() as u64))
+    );
+    shell.answer(&mut world, reserve.id, Event::Reserved);
+    let effects = shell.take_effects();
+    let [Effect::Ask(part)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    shell.answer(&mut world, part.id, Event::PartHead(list.len() as u64));
+    // Half the window's worth, in frames.
+    for frame in list.as_bytes()[..WINDOW as usize / 2].chunks(MAX_FRAME / 4) {
+        shell.answer(&mut world, part.id, Event::Data(frame.to_vec()));
+    }
+    let credited: usize = shell
+        .take_effects()
+        .iter()
+        .map(|e| match e {
+            Effect::Credit { id, bytes } if *id == part.id => *bytes,
+            other => panic!("{other:?}"),
+        })
+        .sum();
+    assert_eq!(
+        credited,
+        WINDOW as usize / 2,
+        "each byte credited back as read"
+    );
+    shell.cancel();
+    assert_eq!(shell.outcome(), Some(&ShellOutcome::Cancelled));
+    assert_eq!(shell.take_effects(), [Effect::Cancel(part.id)]);
+    assert_eq!(shell.open_asks(), 1);
+    // Main's terminal for the cancelled part is taken and dropped.
+    shell.answer(&mut world, part.id, Event::Abort(Abort::Cancelled));
+    assert_eq!(shell.open_asks(), 0);
+    assert!(shell.take_effects().is_empty());
+}
+
+/// A listed entry's file that main can't read names its file and code,
+/// as the single-frame form's does (`describePickedPathError`).
+#[test]
+fn a_listed_entrys_read_error_names_its_file() {
+    let v = Vectors::load();
+    let keys = keys_of(&v);
+    let entries = vec![
+        ("index.html".to_owned(), b"<h1>".to_vec()),
+        ("assets/app.js".to_owned(), vec![9; 200_000]),
+    ];
+    let list = list_text(&entries);
+    let mut main = Main::new(&keys, honest_node(a1_stamps()));
+    main.db = Some(HistoryDb::open());
+    let (params, parts) = listed_params(
+        &entries,
+        &list,
+        r#","history":{"type":"directory","name":"site"}"#,
+    );
+    main.parts = parts;
+    main.abort_part = Some((1, Abort::Unreadable(ErrorCode::new("ENOENT").unwrap())));
+    let (outcome, _, _) = main.play(parse(ShellMethod::Publish, &params));
+    let want = r#"Could not read "app.js" (ENOENT)"#;
+    assert_eq!(outcome, error(want));
+    let rows = main.db.as_ref().unwrap().entries();
+    assert_eq!(
+        entry_field(&rows[0], "errorMessage"),
+        fc_json::JsValue::string(want)
+    );
+}
+
+/// The list's bound and its charge: a list of 16 MiB is read, its charge
+/// the design's; past it, the params are refused before anything.
+#[test]
+fn the_longest_list_is_read_within_its_charge() {
+    // 16 MiB of the shortest entries: one byte of path, no bytes.
+    let line = |k: usize, path: &str| format!(r#"{{"path":"{path}","bytes":0,"part":{k}}}"#) + "\n";
+    let mut list = String::new();
+    let mut k = 0;
+    while list.len() + 2 * line(k + 1, "a").len() <= LIST_MAX_BYTES as usize {
+        list.push_str(&line(k, "a"));
+        k += 1;
+    }
+    // The last entry's path pads the list to the bound.
+    let pad = LIST_MAX_BYTES as usize - list.len() - line(k, "").len();
+    list.push_str(&line(k, &"b".repeat(pad)));
+    k += 1;
+    assert_eq!(list.len() as u64, LIST_MAX_BYTES);
+    assert!(k > 400_000, "{k} entries");
+    let params = format!(
+        r#"{{"kind":"collection","list":{{"bytes":{LIST_MAX_BYTES},"part":{k}}},"batch":"{}","pin":true,"deferred":true}}"#,
+        "a1".repeat(32)
+    );
+    let mut world = TestWorld::new(CLOCK);
+    let mut shell = Shell::start(parse(ShellMethod::Publish, &params), &mut world);
+    let effects = shell.take_effects();
+    let [Effect::Ask(reserve)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(reserve.charge, 27_463_680);
+    shell.answer(&mut world, reserve.id, Event::Reserved);
+    let effects = shell.take_effects();
+    let [Effect::Ask(part)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    shell.answer(&mut world, part.id, Event::PartHead(LIST_MAX_BYTES));
+    for frame in list.as_bytes().chunks(MAX_FRAME) {
+        shell.answer(&mut world, part.id, Event::Data(frame.to_vec()));
+        // Credited back at once.
+        assert!(matches!(&shell.take_effects()[..], [Effect::Credit { .. }]));
+    }
+    shell.answer(&mut world, part.id, Event::End);
+    // Read whole: the tar's turn comes next (a batch is given, no row).
+    let effects = shell.take_effects();
+    let [Effect::Ask(turn)] = &effects[..] else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(turn.need, Need::Upload);
+    // A byte past the bound is refused as params are.
+    let past = params.replace(
+        &format!(r#""bytes":{LIST_MAX_BYTES}"#),
+        &format!(r#""bytes":{}"#, LIST_MAX_BYTES + 1),
+    );
+    assert_eq!(
+        ShellCall::parse(ShellMethod::Publish, &fc_json::parse(&past).unwrap())
+            .unwrap_err()
+            .0,
+        "params.list.bytes: past 16 MiB"
+    );
 }
