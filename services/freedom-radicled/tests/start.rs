@@ -65,7 +65,12 @@ fn the_node_runs_as_the_sealed_key_and_a_clean_stop_clears_the_marker() {
     // The profile's alias: `alias` names a home that has none yet.
     assert_eq!(
         started["result"],
-        json!({ "did": format!("did:key:{NID}"), "nid": NID, "alias": "quiet" }),
+        json!({
+            "did": format!("did:key:{NID}"),
+            "nid": NID,
+            "alias": "quiet",
+            "inventory": "announce",
+        }),
         "{started}"
     );
     // Present while the node runs.
@@ -103,7 +108,8 @@ fn a_fresh_home_gets_the_alias_asked_for() {
 }
 
 /// `rad.start` is admitted once, after `rad.reconcile`, with an alias
-/// heartwood takes; anything else answers, then ends the process.
+/// heartwood takes and an `inventory` of `announce` or `none`, or none;
+/// anything else answers, then ends the process.
 #[test]
 fn rad_start_is_admitted_once_after_reconciliation() {
     let dirs = Dirs::new();
@@ -122,6 +128,12 @@ fn rad_start_is_admitted_once_after_reconciliation() {
         json!({}),
         json!({ "alias": "two words" }),
         json!({ "alias": "x", "listen": [] }),
+        json!({ "alias": "x", "inventory": "hidden" }),
+        json!({ "alias": "x", "inventory": "None" }),
+        json!({ "alias": "x", "inventory": "" }),
+        json!({ "alias": "x", "inventory": null }),
+        json!({ "alias": "x", "inventory": false }),
+        json!({ "inventory": "none" }),
     ] {
         let mut radicled = Radicled::serve(&dirs, &[]);
         let hello = radicled.hello();
