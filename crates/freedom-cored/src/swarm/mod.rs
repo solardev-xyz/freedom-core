@@ -6,7 +6,8 @@
 //!   deadlines, the memory pool, the asks of main and their bounds, the
 //!   live facts, a topic's turn and an upload's, the streams both ways and
 //!   their idle bound, and the hashing pool's work;
-//! - [`memory`]: the thread's 64 MiB, reserved first in, first out;
+//! - [`memory`]: the thread's 64 MiB, reserved first in, first out, a
+//!   holder's charges first;
 //! - [`lane`]: the mining lane, GSOC searches on a thread of their own;
 //! - [`wire`]: the messages, read strictly and written;
 //! - [`stream`]: the messages around the streams: a part's request and

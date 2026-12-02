@@ -584,6 +584,19 @@ async function mainRows(env) {
     encrypt: true, batch: C.BATCH_B, pin: true, deferred: true }, stamps,
   (ref) => ref.publishService.publishCollection(one.map(([p, bytes]) => ({ path: p, bytes })), { batchId: C.BATCH_B, encrypt: true, indexDocument: 'x.txt' }),
   oneParts.bytes);
+  // A collection's list (design 0015, "A folder's list"; SWM U-4): the
+  // site's entries carried as a part after theirs, each { path, bytes, part }
+  // as JSON and a newline, which `list` names in the params' `parts` place.
+  // The reference uploads the same tar; main reads the row's index document
+  // and the tar's bound from the list's entries.
+  const listed = (entries) => {
+    const { parts, bytes } = streamed(entries);
+    const list = Buffer.from(parts.map((p) => `${JSON.stringify(p)}\n`).join(''), 'utf8');
+    return { list: { bytes: list.length, part: parts.length }, bytes: [...bytes, inline(list)] };
+  };
+  const siteList = listed(site);
+  await record('swarm.publish-collection-list', 'swarm.publish:collection', { kind: 'collection', list: siteList.list, pin: true, deferred: true },
+    stamps, (ref) => ref.publishService.publishCollection(site.map(([p, bytes]) => ({ path: p, bytes }))), siteList.bytes);
   const signer = async (ref) => ref.load('./swarm-signer.js').resolveSwarmSigner({ mode: 'bee-wallet' });
   const agentTopic = 'freedom-agent/publications';
   // swarm.feed's params name the Bee wallet's owner main showed (core PR
@@ -635,6 +648,12 @@ async function mainRows(env) {
     delete s.indexHeaders;
   }
   return out;
+}
+
+/** A listed collection's entries, read back from its list's part (the scenario's last). */
+function listEntries(scenario) {
+  const list = Buffer.from(scenario.parts.at(-1).base64, 'base64').toString('utf8');
+  return list.split('\n').filter((line) => line !== '').map((line) => JSON.parse(line));
 }
 
 /** Each row's nearest wrong calls (design 0015, the forbidden alternatives), from honest scenarios. */
@@ -801,6 +820,17 @@ function forbiddenFrom(honest, env) {
   add('swarm.publish-encrypt-not-asked', 'swarm.publish-data-default', 'header', 'swarm-encrypt under swarm.publish without encrypt', (calls) => {
     last(calls).headers.push(['swarm-encrypt', 'true']);
   });
+  // A listed collection's row binds what its list's entries give, which
+  // its params don't name: the default index document, and T(entries).
+  add('swarm.publish-list-index-missing', 'swarm.publish-collection-list', 'header', 'no swarm-index-document though a top-level entry of the list is index.html',
+    (calls) => { last(calls).headers = last(calls).headers.filter(([n]) => n !== 'swarm-index-document'); });
+  add('swarm.publish-list-body-past-bound', 'swarm.publish-collection-list', 'body', 'a tar past T(the list\'s entries)', (calls, base) => {
+    const entries = listEntries(base);
+    const bound = 1024 + entries.reduce((t, e) => t + 1024 + Math.ceil(Buffer.byteLength(e.path) / 512) * 512 + Math.ceil(e.bytes / 512) * 512, 0);
+    const body = Buffer.alloc(bound + 1);
+    Buffer.from(last(calls).body.base64, 'base64').copy(body);
+    last(calls).body = { bytes: body.length, base64: b64(body) };
+  });
   add('swarm.stamps-write', 'swarm.stamps-list', 'form', 'any write under swarm.stamps', () => [call('chunk_up', 'POST', '/chunks',
     { headers: mainHeaders([['content-type', 'application/octet-stream']]), body: Buffer.alloc(9) })]);
   // swarm.feed's read: feed_head once, and the head probe only after its 404.
@@ -885,7 +915,8 @@ const GRAMMAR_FORMATS = {
   checked: 'the requests of every vectors/swarm.json methods case, by row: each matched its row as `form <name>`, was its ready probe, or was one of a named deviation\'s requests.',
   scenarios: 'honest and forbidden: { id, row, from, key (the page key), params (swarm.json\'s typed form, or main\'s own params, whole, in the wire '
     + 'form swarm.json\'s shell cases use), parts (main\'s own rows: part k\'s bytes, { bytes, base64 }, for a { part: k } in params, as a shell '
-    + 'step\'s parts), ready, calls }. '
+    + 'step\'s parts; for a collection\'s list, list: { bytes, part } in place of params.parts, that part\'s bytes are its entries, each '
+    + '{ path, bytes, part } as JSON and a newline), ready, calls }. '
     + 'A call: form, method, path, query, headers (as main sends them, main_headers included), body ({ bytes, base64 } or { bytes, sha256 }), '
     + 'max_bytes, feed { owner, index }, tree { length, depth }, and reply (status, headers, body { base64 } or body_ref naming the chunk store it comes from, '
     + 'such as dweb-verify.json swarm.chunks). Every call of an honest scenario is admitted in order; a forbidden scenario\'s calls before its last are '

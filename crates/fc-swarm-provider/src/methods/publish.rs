@@ -450,11 +450,11 @@ impl Publish {
                 }
                 // Each header's time is the clock as it is written
                 // (`tarPieces` reads `Date.now()` for each in turn).
-                let entries = std::mem::take(files)
+                let entries: Vec<(String, Piece)> = std::mem::take(files)
                     .into_iter()
                     .map(|(path, piece)| (path.as_str().to_owned(), piece))
                     .collect();
-                let Some(writer) = BodyWriter::tar(entries) else {
+                let Some(writer) = BodyWriter::tar(entries.into()) else {
                     return self.close_failed(cx, internal());
                 };
                 let bytes = writer.total();
