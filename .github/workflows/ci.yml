@@ -114,6 +114,47 @@ jobs:
             security delete-keychain "$FREEDOM_TEST_KEYCHAIN"
           fi
 
+  keystore-linux:
+    # The key store's Linux backend (design 0013, PRF-7c): the helper and the
+    # core against the Secret Service of a private session bus each step
+    # makes (dbus-run-session), with a gnome-keyring of its own in a home of
+    # its own, unlocked with a random password (scripts/keystore-secret-
+    # service.sh; the PRF-7 plan's C1). No user's bus or keyring is ever
+    # used: the tests check that their session bus is the one the step made
+    # (FREEDOM_TEST_SECRET_SERVICE) before they touch any, and skip
+    # everywhere else; here a missing one fails instead
+    # (FREEDOM_TEST_SECRET_SERVICE_REQUIRED). The plain test job has no bus:
+    # that is the no-Secret-Service case.
+    name: keystore (Linux Secret Service)
+    runs-on: ubuntu-latest
+    env:
+      FREEDOM_TEST_SECRET_SERVICE_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: D-Bus and gnome-keyring
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus dbus-daemon gnome-keyring
+      - run: cargo test --locked -p freedom-cored --all-features --test keystore --test quick_unlock --no-run
+      # On Linux with stdio alone, as main spawns the core: the runner leaks
+      # a pipe into each step, which a confined serve refuses (design 0010).
+      - name: The helper and the core on a private bus
+        run: dbus-run-session -- scripts/keystore-secret-service.sh python3 scripts/stdio-only.py cargo test --locked -p freedom-cored --all-features --test keystore -- --test-threads=1
+      # PRF-1's forgetting tests, main's keychain the Secret Service.
+      - name: The forgetting tests on a private bus
+        run: dbus-run-session -- scripts/keystore-secret-service.sh python3 scripts/stdio-only.py cargo test --locked -p freedom-cored --all-features --test quick_unlock on_the_secret_service -- --test-threads=1
+      # A locked collection whose prompt is dismissed (gnome-keyring has no
+      # prompter here, and dismisses at once): on a bus of its own, since
+      # nothing can unlock the collection again.
+      - name: A locked collection, on a bus of its own
+        env:
+          FREEDOM_TEST_SECRET_SERVICE_LOCK: "1"
+        run: dbus-run-session -- scripts/keystore-secret-service.sh python3 scripts/stdio-only.py cargo test --locked -p freedom-cored --all-features --test keystore a_locked_collection_whose_prompt_is_dismissed_is_cancelled -- --exact
+
   clippy-windows:
     # Confinement's Windows code (design 0010): fc-sys's job object and
     # mitigation calls and fc-service's use of them, which Linux's Clippy
