@@ -1062,3 +1062,114 @@ fn a_dpapi_blob_out_of_form_is_refused_before_any_call() {
     assert_eq!(main.secrets(), SecretsFile::new());
     assert!(!main.keychain.calls.contains(&"forget".to_owned()));
 }
+
+/// The write that drops a `pending` item whose `create` met no key store,
+/// killed on either side of it (Codex's round 1 on #564), for the
+/// migration, a set and a remove (each with keys in the file, so each
+/// needs a new key). The request is never answered, and:
+/// - `rpc-api-keys.json` is as it was, byte for byte, and no entry exists;
+/// - before the drop, the `pending` item is still there; after it, none;
+/// - at the restart (still no Secret Service) the start settles a `pending`
+///   item left into `forget`, the drain forgets it (nothing was stored, so
+///   main answers `not_found`), and the request asked again takes the
+///   file: each key where the reference keeps it, none lost, and the
+///   secrets file empty.
+#[test]
+fn a_pending_drop_killed_at_each_step() {
+    let keys = [("alchemy", "k-a"), ("infura", "k-i")];
+    let text = reference_text(&keys);
+    let no_service =
+        CreateFault::Line(json!({ "ok": false, "error": "unavailable", "reason": "no_service" }));
+    for (what, pending_step) in [
+        ("migration", "rpc-migrate-pending"),
+        ("set", "rpc-set-pending"),
+        ("remove", "rpc-remove-pending"),
+    ] {
+        for side in ["before", "after"] {
+            let step = format!("{side}-{pending_step}-dropped");
+            let mut main = Main::with_backend("secret-service");
+            main.keychain.create_fault = Some(no_service.clone());
+            std::fs::write(main.file_path(), &text).unwrap();
+            let request = |main: &mut Main| match what {
+                "migration" => main.try_call("shell", "secrets.rpc_api_keys", json!({})),
+                "set" => main.try_call(
+                    "chrome",
+                    "secrets.set_rpc_api_key",
+                    json!({ "id": "drpc", "api_key": "k-d" }),
+                ),
+                _ => main.try_call(
+                    "chrome",
+                    "secrets.remove_rpc_api_key",
+                    json!({ "id": "alchemy" }),
+                ),
+            };
+            main.start(&[("FREEDOM_CORED_TEST_SECRETS_CRASH", &step)]);
+            assert!(request(&mut main).is_none(), "{step}: answered");
+            assert_eq!(main.keychain.calls, ["create"], "{step}");
+            assert_eq!(
+                std::fs::read_to_string(main.file_path()).unwrap(),
+                text,
+                "{step}"
+            );
+            assert!(main.entries().is_empty(), "{step}");
+            let left = main.secrets();
+            if side == "before" {
+                assert!(
+                    left.pending(fc_keystore::Policy::Unattended).is_some(),
+                    "{step}"
+                );
+            } else {
+                assert_eq!(left, SecretsFile::new(), "{step}");
+            }
+            assert!(left.forget_list().is_empty(), "{step}");
+            // The restart, still with no Secret Service: the start settles
+            // the pending item, and the drain (after the hello, before the
+            // request) forgets it.
+            main.start(&[]);
+            let until = Instant::now() + Duration::from_secs(20);
+            while !main.secrets().forget_list().is_empty() {
+                assert!(Instant::now() < until, "{step}: records left");
+                main.serve_one(Duration::from_millis(100)).unwrap();
+            }
+            assert_eq!(main.secrets(), SecretsFile::new(), "{step}");
+            let answered = request(&mut main).expect("answered after the restart");
+            assert!(answered["result"].is_object(), "{step}: {answered}");
+            assert_eq!(main.secrets(), SecretsFile::new(), "{step}");
+            assert!(main.entries().is_empty(), "{step}");
+            let forgets = main
+                .keychain
+                .calls
+                .iter()
+                .filter(|c| *c == "forget")
+                .count();
+            assert_eq!(forgets, usize::from(side == "before"), "{step}");
+            let creates = main
+                .keychain
+                .calls
+                .iter()
+                .filter(|c| *c == "create")
+                .count();
+            assert_eq!(creates, 2, "{step}");
+            let mut expected: BTreeMap<String, String> = keys
+                .iter()
+                .map(|(id, key)| ((*id).into(), (*key).into()))
+                .collect();
+            match what {
+                "set" => {
+                    expected.insert("drpc".into(), "k-d".into());
+                }
+                "remove" => {
+                    expected.remove("alchemy");
+                }
+                _ => assert_eq!(
+                    std::fs::read_to_string(main.file_path()).unwrap(),
+                    text,
+                    "{step}"
+                ),
+            }
+            assert_eq!(main.keys(), expected, "{step}");
+            let file = main.file().unwrap();
+            assert_eq!(file.as_object().unwrap().len(), expected.len(), "{step}");
+        }
+    }
+}

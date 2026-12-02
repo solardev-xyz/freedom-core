@@ -59,7 +59,10 @@
 //!   ([`Secrets::capabilities`]) and is asked nothing: each secret takes its
 //!   no-key-store path, the caller's to follow in the same request (RPC
 //!   keys: `rpc-api-keys.json`; quick unlock: `key_store_unavailable`), and
-//!   the drain makes no call. A `create` past its deadline (`timeout`)
+//!   the drain makes no call, not even a pass already under way. Every
+//!   key-store call goes through one lock, `calls`, which a `create` holds
+//!   until its answer is recorded: a call either ran before that, or sees
+//!   the start remember it ([`Secrets::call`]). A `create` past its deadline (`timeout`)
 //!   keeps the forget path above: its helper may have stored the item. The
 //!   start's dropping of foreign records reads the store's own, static
 //!   capabilities, never what the start remembers.
@@ -151,6 +154,10 @@ pub struct Secrets {
     /// The definitive `unavailable` a `create` was answered this start, if
     /// one was (design 0013, T2): no key store for the rest of it.
     gone: OnceLock<UnavailableReason>,
+    /// Held across each key-store call and, for a `create`, until `gone`
+    /// records its answer ([`Secrets::call`]). Taken after the file's lock,
+    /// never before it.
+    calls: Mutex<()>,
 }
 
 /// Quick unlock's two names: `quick-unlock`, then `quick-unlock.next`.
@@ -212,6 +219,7 @@ impl Secrets {
             view: Mutex::new(View::default()),
             drain: Mutex::new(None),
             gone: OnceLock::new(),
+            calls: Mutex::new(()),
         })
     }
 
@@ -237,12 +245,27 @@ impl Secrets {
             .map(|why| Error::KeyStore(KeyStoreError::Unavailable(why)))
     }
 
-    /// The key store's `open`, unless the start remembers it gone.
-    fn open_key(&self, sealed: &Sealed, reason: Option<Reason>) -> Result<WrapKey, Error> {
+    /// One key-store call, unless the start remembers no key store. Under
+    /// `calls`, which a `create` holds until its answer is recorded
+    /// ([`Secrets::create_key`]): so a call either ran before a definitive
+    /// `unavailable` was recorded, or sees it and makes none. Checking
+    /// `gone` alone, before the call, would leave a gap: a drain's `forget`
+    /// queued behind a `create` (main runs one helper at a time) would go
+    /// out right after that `create`'s answer.
+    fn call<T>(
+        &self,
+        call: impl FnOnce(&dyn KeyStore) -> Result<T, KeyStoreError>,
+    ) -> Result<T, Error> {
+        let _ordered = self.calls.lock().map_err(|_| Error::Internal)?;
         if let Some(gone) = self.gone_error() {
             return Err(gone);
         }
-        self.store.open(sealed, reason).map_err(Error::KeyStore)
+        call(&*self.store).map_err(Error::KeyStore)
+    }
+
+    /// The key store's `open`, unless the start remembers it gone.
+    fn open_key(&self, sealed: &Sealed, reason: Option<Reason>) -> Result<WrapKey, Error> {
+        self.call(|store| store.open(sealed, reason))
     }
 
     /// The key store's `create` of `item`, `pending`'s pending item under
@@ -251,7 +274,8 @@ impl Secrets {
     /// at once, with no `forget` record, and is remembered for the rest of
     /// the start; the caller then takes the secret's no-key-store path. Any
     /// other failure leaves the `pending` item for the next start's settle.
-    /// With the file's lock held.
+    /// With the file's lock held. The call and the recording of its answer
+    /// are one step under `calls` ([`Secrets::call`]).
     fn create_key(
         &self,
         pending: &SecretsFile,
@@ -259,23 +283,34 @@ impl Secrets {
         item: ItemId,
         step: &str,
     ) -> Result<(WrapKey, Sealed), Error> {
-        let error = match self.store.create(policy, &Label::new(item)) {
-            Ok((key, sealed)) => {
-                if sealed.item() != item || sealed.policy() != policy || sealed.backend() != backend
-                {
-                    return Err(Error::Internal);
-                }
-                return Ok((key, sealed));
+        let error = {
+            let _ordered = self.calls.lock().map_err(|_| Error::Internal)?;
+            if let Some(gone) = self.gone_error() {
+                return Err(gone);
             }
-            Err(error) => error,
-        };
-        if let Some(why) = crate::keystore::definitive(&error) {
-            if self.gone.set(why).is_ok() {
+            let error = match self.store.create(policy, &Label::new(item)) {
+                Ok((key, sealed)) => {
+                    if sealed.item() != item
+                        || sealed.policy() != policy
+                        || sealed.backend() != backend
+                    {
+                        return Err(Error::Internal);
+                    }
+                    return Ok((key, sealed));
+                }
+                Err(error) => error,
+            };
+            if let Some(why) = crate::keystore::definitive(&error)
+                && self.gone.set(why).is_ok()
+            {
                 crate::log::warn(
                     "no key store answers; each secret stays where it is until the next start",
                     serde_json::json!({ "reason": why.reason() }),
                 );
             }
+            error
+        };
+        if crate::keystore::definitive(&error).is_some() {
             let next = pending.drop_pending(policy, item);
             if next != *pending
                 && let Err(dropped) = self.write(&next, &format!("{step}-dropped"), &|| true)
@@ -600,8 +635,9 @@ impl Secrets {
 
     /// One pass over the `forget` list: each record forgotten through the
     /// key store, without the file's lock, and dropped under it once done.
-    /// None once the start remembers no key store: the records stay for the
-    /// next start.
+    /// None once the start remembers no key store, and a pass under way
+    /// stops at its next record ([`Secrets::call`]): the records stay for
+    /// the next start.
     pub fn drain(&self) {
         if self.gone.get().is_some() {
             return;
@@ -611,7 +647,7 @@ impl Secrets {
             Err(_) => return,
         };
         for sealed in records {
-            match self.store.forget(&sealed) {
+            match self.call(|store| store.forget(&sealed)) {
                 Ok(()) => {
                     let dropped = self.lock().and_then(|_held| {
                         let file = self.load()?;
@@ -628,9 +664,14 @@ impl Secrets {
                         );
                     }
                 }
+                // No key store this start: the rest stay too, unasked.
+                Err(_) if self.gone.get().is_some() => return,
                 Err(error) => crate::log::warn(
                     "a key-store forget failed; its record stays",
-                    serde_json::json!({ "error": error.code() }),
+                    serde_json::json!({ "error": match error {
+                        Error::KeyStore(error) => error.code(),
+                        _ => "internal",
+                    } }),
                 ),
             }
         }
@@ -641,7 +682,7 @@ impl Secrets {
     /// file as it then stands.
     fn drain_held(&self, mut file: SecretsFile) -> Result<SecretsFile, Error> {
         for sealed in file.forget_list() {
-            if self.store.forget(&sealed).is_ok() {
+            if self.call(|store| store.forget(&sealed)).is_ok() {
                 let next = file.forgotten(sealed.item());
                 self.write(&next, "forgotten", &|| true)?;
                 file = next;
@@ -1323,6 +1364,11 @@ mod tests {
         fails: Mutex<Option<KeyStoreError>>,
         items: Mutex<BTreeMap<ItemId, [u8; 32]>>,
         calls: Mutex<Vec<&'static str>>,
+        /// Holds the next `forget` (inside the call): it says it entered,
+        /// then waits for the word to go on.
+        forget_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+        /// The same for the next `create`, held before it answers.
+        create_gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     }
 
     impl Fake {
@@ -1341,6 +1387,8 @@ mod tests {
                 fails: Mutex::new(fails),
                 items: Mutex::default(),
                 calls: Mutex::default(),
+                forget_gate: Mutex::default(),
+                create_gate: Mutex::default(),
             })
         }
 
@@ -1360,6 +1408,11 @@ mod tests {
             label: &Label,
         ) -> Result<(WrapKey, Sealed), KeyStoreError> {
             self.calls.lock().unwrap().push("create");
+            let gate = self.create_gate.lock().unwrap().take();
+            if let Some((entered, go)) = gate {
+                entered.send(()).unwrap();
+                go.recv().unwrap();
+            }
             if let Some(error) = *self.fails.lock().unwrap() {
                 return Err(error);
             }
@@ -1383,6 +1436,11 @@ mod tests {
 
         fn forget(&self, sealed: &Sealed) -> Result<(), KeyStoreError> {
             self.calls.lock().unwrap().push("forget");
+            let gate = self.forget_gate.lock().unwrap().take();
+            if let Some((entered, go)) = gate {
+                entered.send(()).unwrap();
+                go.recv().unwrap();
+            }
             self.items.lock().unwrap().remove(&sealed.item());
             Ok(())
         }
@@ -1470,6 +1528,131 @@ mod tests {
             assert_eq!(store.calls(), ["create", "create"]);
             assert!(next.capabilities().offers(Policy::Unattended));
         }
+    }
+
+    /// A drain pass under way when a `create` records a definitive
+    /// `unavailable` makes no further call (Codex's round 1 on #564): the
+    /// drain forgets its first record, is held between records (its drop
+    /// write waits on the file's lock), a `create` meets no Secret Service
+    /// meanwhile, and the pass then stops at its second record, unasked.
+    #[test]
+    fn a_drain_under_way_stops_once_a_create_finds_no_key_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = SecretsFile::new()
+            .begin_create(
+                Policy::Unattended,
+                Backend::SecretService,
+                ItemId::from_bytes([7; 16]),
+            )
+            .unwrap()
+            .begin_create(
+                Policy::Unattended,
+                Backend::SecretService,
+                ItemId::from_bytes([8; 16]),
+            )
+            .unwrap()
+            .settle();
+        assert_eq!(records.forget_list().len(), 2);
+        std::fs::write(dir.path().join(SECRETS_FILE), records.text()).unwrap();
+        let store = Fake::new(None);
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *store.forget_gate.lock().unwrap() = Some((entered_tx, go_rx));
+        let secrets = Secrets::new(dir.path().to_owned(), store.clone());
+        let draining = {
+            let secrets = Arc::clone(&secrets);
+            std::thread::spawn(move || secrets.drain())
+        };
+        // The first record's forget is under way: hold the file's lock,
+        // so once it returns the pass waits between records.
+        entered.recv().unwrap();
+        let held = secrets.lock().unwrap();
+        go.send(()).unwrap();
+        // A create meets no Secret Service meanwhile (the file's lock held,
+        // as every create runs).
+        let no_service = KeyStoreError::Unavailable(UnavailableReason::new("no_service"));
+        *store.fails.lock().unwrap() = Some(no_service);
+        let item = ItemId::from_bytes([9; 16]);
+        let pending = records
+            .begin_create(Policy::Unattended, Backend::SecretService, item)
+            .unwrap();
+        secrets
+            .write(&pending, "rpc-set-pending", &|| true)
+            .unwrap();
+        let created = secrets.create_key(
+            &pending,
+            (Policy::Unattended, Backend::SecretService),
+            item,
+            "rpc-set-pending",
+        );
+        assert_eq!(created.err(), Some(Error::KeyStore(no_service)));
+        drop(held);
+        draining.join().unwrap();
+        // One forget, the create, and nothing after it.
+        assert_eq!(store.calls(), ["forget", "create"]);
+        let file = on_disk(dir.path());
+        assert_eq!(
+            file.forget_list(),
+            [Sealed::new(
+                Backend::SecretService,
+                Policy::Unattended,
+                ItemId::from_bytes([8; 16]),
+                None
+            )
+            .unwrap()]
+        );
+        assert_eq!(file.pending(Policy::Unattended), None);
+        // A later pass asks nothing either.
+        secrets.drain();
+        assert_eq!(store.calls(), ["forget", "create"]);
+    }
+
+    /// A call that waits while a `create` is under way makes none once that
+    /// `create` finds no key store: the `create` holds `calls` until its
+    /// answer is recorded, so a drain's `forget` can't go out between the
+    /// answer and the record. (Checked by the outcome: the drain, started
+    /// while the `create` is held, has had time to reach its call.)
+    #[test]
+    fn a_call_waiting_on_a_create_makes_none_once_it_finds_no_key_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let records = with_a_record(dir.path());
+        let no_service = KeyStoreError::Unavailable(UnavailableReason::new("no_service"));
+        let store = Fake::new(Some(no_service));
+        let (entered_tx, entered) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        *store.create_gate.lock().unwrap() = Some((entered_tx, go_rx));
+        let secrets = Secrets::new(dir.path().to_owned(), store.clone());
+        let item = ItemId::from_bytes([9; 16]);
+        let pending = records
+            .begin_create(Policy::Unattended, Backend::SecretService, item)
+            .unwrap();
+        secrets
+            .write(&pending, "rpc-set-pending", &|| true)
+            .unwrap();
+        let creating = {
+            let secrets = Arc::clone(&secrets);
+            std::thread::spawn(move || {
+                secrets
+                    .create_key(
+                        &pending,
+                        (Policy::Unattended, Backend::SecretService),
+                        item,
+                        "rpc-set-pending",
+                    )
+                    .err()
+            })
+        };
+        entered.recv().unwrap();
+        let draining = {
+            let secrets = Arc::clone(&secrets);
+            std::thread::spawn(move || secrets.drain())
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        go.send(()).unwrap();
+        assert_eq!(creating.join().unwrap(), Some(Error::KeyStore(no_service)));
+        draining.join().unwrap();
+        assert_eq!(store.calls(), ["create"]);
+        assert_eq!(on_disk(dir.path()), records);
     }
 
     /// Any other failure keeps today's path: the `pending` item stays for

@@ -1701,6 +1701,86 @@ fn no_secret_service_refuses_quick_unlock_and_leaves_nothing_pending() {
     assert!(main.file().forget_list().is_empty());
 }
 
+/// A call the test makes, and the core's answer, or none if it exited.
+type Op = fn(&mut Main) -> Option<Value>;
+
+/// The write that drops a `pending` item whose `create` met no Secret
+/// Service, killed on either side of it (Codex's round 1 on #564), for an
+/// enroll and for `vault.import` with `quick_unlock: true` over the vault
+/// in place. The core exits unanswered, the vault is as it was, byte for
+/// byte, and before the drop the `pending` item is still there, after it
+/// none. At the restart (still no Secret Service) the start settles a
+/// `pending` item left into `forget`, the drain forgets it (`not_found`:
+/// nothing was stored), the vault still unlocks with its password, and the
+/// request asked again is `key_store_unavailable` (`no_service`), the
+/// vault untouched and the secrets file empty.
+#[test]
+fn a_pending_drop_killed_at_each_step_keeps_the_vault() {
+    let import = |main: &mut Main| {
+        main.try_call(
+            "chrome",
+            "vault.import",
+            json!({
+                "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON),
+                "overwrite": true, "quick_unlock": true,
+            }),
+        )
+    };
+    let ops: [(&str, &str, Op); 2] = [
+        ("enroll", "pending", enroll_op),
+        ("import", "stage-pending", import),
+    ];
+    for (what, pending_step, op) in ops {
+        for side in ["before", "after"] {
+            let hook = format!("{side}-{pending_step}-dropped");
+            let mut main = with_vault();
+            let vault = std::fs::read(main.vault_path()).unwrap();
+            main.keychain.faults.insert("create", Fault::NoService);
+            main.start_with(&[
+                SECRET_SERVICE,
+                DEADLINE,
+                ("FREEDOM_CORED_TEST_SECRETS_CRASH", &hook),
+            ]);
+            assert!(op(&mut main).is_none(), "{hook}: answered");
+            assert_eq!(main.core().exit_code(Duration::from_secs(10)), 99);
+            main.core = None;
+            assert_eq!(main.keychain.calls, ["create"], "{hook}");
+            assert_eq!(std::fs::read(main.vault_path()).unwrap(), vault, "{hook}");
+            let left = main.file();
+            if side == "before" {
+                assert!(left.pending(Policy::Unattended).is_some(), "{hook}");
+            } else {
+                assert_eq!(left, SecretsFile::new(), "{hook}");
+            }
+            assert!(left.forget_list().is_empty(), "{hook}");
+            // The restart, still with no Secret Service.
+            main.start_with(&[SECRET_SERVICE, DEADLINE]);
+            main.drained();
+            assert_eq!(main.file(), SecretsFile::new(), "{hook}");
+            let forgets = main
+                .keychain
+                .calls
+                .iter()
+                .filter(|c| *c == "forget")
+                .count();
+            assert_eq!(forgets, usize::from(side == "before"), "{hook}");
+            assert_eq!(std::fs::read(main.vault_path()).unwrap(), vault, "{hook}");
+            let unlock = main.call("vault.unlock", json!({ "password_b64": b64(PASSWORD) }));
+            assert!(unlock["result"].is_object(), "{hook}: {unlock}");
+            let refused = op(&mut main).expect("answered after the restart");
+            assert_eq!(
+                error_code(&refused),
+                "key_store_unavailable",
+                "{what}: {refused}"
+            );
+            assert_eq!(refused["error"]["data"]["reason"], "no_service", "{what}");
+            assert_eq!(std::fs::read(main.vault_path()).unwrap(), vault, "{hook}");
+            assert_eq!(main.file(), SecretsFile::new(), "{hook}");
+            assert!(!main.enrolled(), "{hook}");
+        }
+    }
+}
+
 /// Design 0013, "The re-wrap": a password change keeps quick unlock, under
 /// the same key, bound to the new vault. Unlock works unlocked and locked,
 /// the old entry never opens the new vault, and enroll takes the new
