@@ -113,6 +113,10 @@ pub enum Out {
     },
     /// A job for the worker, with its ID.
     Job(u64, Job),
+    /// Request `id`'s `nodes.bee_handoff` (design 0013, 5.4c), for the Bee
+    /// thread, off the vault's worker: its reply, or none once the loop
+    /// answered it ([`Vault::bee_done`]).
+    BeeJob(u64, crate::bee::Job),
     /// One of the core's own chain reads (design 0012, "Phone jobs"), for
     /// the chain thread.
     ChainRead(crate::phone::ChainRead),
@@ -162,6 +166,9 @@ pub enum OpError {
     Invalid(&'static str),
     /// A Radicle home's gate is held (design 0008, "Identity changes").
     LockHeld,
+    /// The Bee lock, or a live hand-off's lease, held past 5 s (design
+    /// 0013, 5.4c): nothing changed.
+    BeeLockHeld,
     /// The switch can't name the identity whose key file it would remove.
     IdentityCorrupt,
     Internal,
@@ -214,6 +221,10 @@ impl OpError {
             OpError::Invalid(message) => ErrorBody::new(ErrorCode::InvalidArgument, *message),
             OpError::Secrets(error) => secrets_body(*error),
             OpError::LockHeld => ErrorBody::new(ErrorCode::LockHeld, "The Radicle home is in use"),
+            OpError::BeeLockHeld => {
+                ErrorBody::new(ErrorCode::LockHeld, "Bee's keystore password is in use")
+                    .with_data(serde_json::json!({ "node": "bee" }))
+            }
             OpError::IdentityCorrupt => ErrorBody::new(
                 ErrorCode::NodeIdentityCorrupt,
                 "The Radicle key file names no readable identity",
@@ -542,7 +553,7 @@ const JOB_ABANDONED: u8 = 1;
 const JOB_COMMITTED: u8 = 2;
 
 impl JobControl {
-    fn new(claim_by: Instant) -> Arc<Self> {
+    pub(crate) fn new(claim_by: Instant) -> Arc<Self> {
         Arc::new(JobControl {
             state: AtomicU8::new(JOB_RUNNING),
             claim_by,
@@ -553,7 +564,7 @@ impl JobControl {
     /// by this call, or already by the worker, past its claim time. So the
     /// loop answers a job the worker stopped as it would one it stopped,
     /// without waiting for the worker's cleanup to finish.
-    fn abandon(&self) -> bool {
+    pub(crate) fn abandon(&self) -> bool {
         match self.state.compare_exchange(
             JOB_RUNNING,
             JOB_ABANDONED,
@@ -568,7 +579,7 @@ impl JobControl {
     /// Worker: claims the commit point. False if the job was abandoned, or
     /// if it is past its claim time: it then stops as if abandoned, and the
     /// loop answers `deadline`.
-    fn commit(&self) -> bool {
+    pub(crate) fn commit(&self) -> bool {
         if Instant::now() >= self.claim_by {
             self.abandon();
             return false;
@@ -585,12 +596,12 @@ impl JobControl {
 
     /// Whether the worker claimed the commit point (deadlines and revocation
     /// no longer apply).
-    fn committed(&self) -> bool {
+    pub(crate) fn committed(&self) -> bool {
         self.state.load(Ordering::Acquire) == JOB_COMMITTED
     }
 
     /// Worker: whether to stop early (skip the KDF).
-    fn abandoned(&self) -> bool {
+    pub(crate) fn abandoned(&self) -> bool {
         self.state.load(Ordering::Acquire) == JOB_ABANDONED
     }
 }
@@ -734,6 +745,36 @@ pub struct Vault {
     /// `payments.*` method answers `not_moved`, and the database stays
     /// unopened, until `store_moved` names `payments`.
     payments: crate::payments_store::Store,
+    /// Bee's keystore password (design 0013, 5.4c): the Bee locks, the
+    /// hand-off directory once the hello names the Freedom root, and the
+    /// secrets file.
+    bee: crate::bee::Bee,
+    /// The `nodes.bee_handoff` requests on the Bee thread, by request ID.
+    bee_jobs: std::collections::BTreeMap<u64, BeeRunning>,
+}
+
+/// A `nodes.bee_handoff` on the Bee thread: its deadline (the key-store
+/// class's), who wins between its claim and the loop's answer, and whether
+/// the loop answered it.
+struct BeeRunning {
+    deadline: Instant,
+    control: Arc<JobControl>,
+    answered: bool,
+}
+
+/// At most this many `nodes.bee_handoff` requests wait on the Bee thread;
+/// past it, `busy`.
+const MAX_BEE_JOBS: usize = 8;
+
+#[derive(Deserialize)]
+struct BeeHandoffParams {
+    data_dir: String,
+    run: String,
+}
+
+#[derive(Deserialize)]
+struct BeeDoneParams {
+    handoff: String,
 }
 
 #[derive(Deserialize)]
@@ -832,6 +873,9 @@ struct NodeWriteParams {
     custody: Option<String>,
     /// With `custody: "sealed"`: wipe the home's state too.
     wipe: Option<bool>,
+    /// Bee's: main's run id, in the intent journal's form (design 0013,
+    /// 5.4c). With it, other runs' hand-offs are swept first.
+    run: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -861,11 +905,20 @@ fn node_spec(p: NodeWriteParams) -> Option<NodeSpec> {
     let absolute = |dir: Option<String>| dir.map(PathBuf::from).filter(|path| path.is_absolute());
     match p.node.as_str() {
         "bee" if p.custody.is_some() || p.wipe.is_some() => None,
+        "bee"
+            if p.run
+                .as_deref()
+                .is_some_and(|run| !crate::bee::valid_run(run)) =>
+        {
+            None
+        }
         "bee" => Some(NodeSpec::Bee {
             data_dir: absolute(p.data_dir)?,
             api_port: p.api_port.filter(|&port| port > 0)?,
             p2p_port: p.p2p_port.filter(|&port| port > 0)?,
+            run: p.run,
         }),
+        "radicle" if p.run.is_some() => None,
         "radicle" => {
             // The alias goes into `config.json`'s `node.alias`.
             let alias = p
@@ -973,11 +1026,18 @@ impl Vault {
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
             intents: crate::intents::IntentStore::new(),
             payments: crate::payments_store::Store::new(),
+            bee: crate::bee::Bee {
+                locks: crate::bee::Locks::new(),
+                handoffs: None,
+                secrets: None,
+            },
+            bee_jobs: std::collections::BTreeMap::new(),
         }
     }
 
     /// The secrets file and key store quick unlock uses.
     pub fn set_secrets(&mut self, secrets: Arc<Secrets>) {
+        self.bee.secrets = Some(Arc::clone(&secrets));
         self.secrets = Some(secrets);
     }
 
@@ -1037,6 +1097,8 @@ impl Vault {
     /// The hello's `grant_root` and `grant_moved` (design 0012, "The
     /// files"): the moved files are loaded now.
     pub fn configure_grants(&mut self, root: PathBuf, moved: Vec<fc_approval::stores::StoreKind>) {
+        // Bee's hand-off directory is under it (design 0013, T1).
+        self.bee.handoffs = Some(crate::bee::Handoffs::new(root.clone()));
         let wall_ms = self.clocks().wall_ms;
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
@@ -1617,6 +1679,8 @@ impl Vault {
                 | "nodes.write_identity"
                 | "nodes.op_status"
                 | "nodes.seal_radicle_key"
+                | "nodes.bee_handoff"
+                | "nodes.bee_handoff_done"
                 | "keys.generate_mnemonic"
                 | "keys.validate_mnemonic"
                 | "keys.addresses"
@@ -1675,6 +1739,14 @@ impl Vault {
             "keys.radicle_did" => {
                 params::<PublicKeyParams>(raw).and_then(|p| radicle_did(id, &p.public_key))
             }
+            "nodes.bee_handoff" => match self.bee_handoff(id, raw) {
+                Ok(job) => {
+                    out.push(Out::BeeJob(id, job));
+                    return out;
+                }
+                Err(error) => Err(error),
+            },
+            "nodes.bee_handoff_done" => self.bee_handoff_done(id, raw),
             // A Ledger key's goes on to the device lane, authorized (design
             // 0016, L4); a vault key's signs now.
             _ if crate::signing::METHODS.contains(&method) => {
@@ -1887,6 +1959,14 @@ impl Vault {
     /// committed. A committed one replies with its success.
     pub fn cancel(&mut self, id: u64) -> Vec<Out> {
         let mut out = self.safes.cancel(id);
+        // A hand-off not yet claimed: its file, if written, goes again.
+        if let Some(running) = self.bee_jobs.get_mut(&id)
+            && !running.answered
+            && running.control.abandon()
+        {
+            running.answered = true;
+            out.push(Out::Send(error_payload(id, &cancelled())));
+        }
         if let Some(position) = self.queue.iter().position(|p| p.id == id) {
             self.queue.remove(position);
             self.reply_error(&mut out, id, cancelled());
@@ -1929,6 +2009,13 @@ impl Vault {
                 self.refuse_queued(&mut out, pending, deadline_exceeded());
             }
         }
+        // The hand-offs on the Bee thread, by their own deadline.
+        for (id, running) in &mut self.bee_jobs {
+            if !running.answered && instant >= running.deadline && running.control.abandon() {
+                running.answered = true;
+                out.push(Out::Send(error_payload(*id, &deadline_exceeded())));
+            }
+        }
         // The Safe methods' bounds.
         out.extend(self.safes.tick(instant));
         // Phone payments' rechecks, and the events a start left.
@@ -1955,7 +2042,13 @@ impl Vault {
         let queued = self.queue.front().map(|p| p.deadline);
         let phone = self.phone.next_wakeup();
         let safes = self.safes.next_wakeup();
-        [auto_lock, running, queued, phone, safes]
+        let bee = self
+            .bee_jobs
+            .values()
+            .filter(|r| !r.answered && !r.control.committed())
+            .map(|r| r.deadline)
+            .min();
+        [auto_lock, running, queued, phone, safes, bee]
             .into_iter()
             .flatten()
             .min()
@@ -2112,6 +2205,102 @@ impl Vault {
                 },
             }),
         ))
+    }
+
+    /// `nodes.bee_handoff { data_dir, run }` (design 0013, "At each Ant
+    /// start"), admitted: `data_dir` the Bee root a Bee write may write
+    /// (`serve`'s `--node-root bee=`, when given), `run` main's, in the
+    /// intent journal's form. Its job runs on the Bee thread, off the
+    /// vault's worker and with no vault needed, under the key-store class's
+    /// 70 s; [`Vault::tick`] answers `deadline` once past, and the job then
+    /// takes its file back.
+    fn bee_handoff(&mut self, id: u64, raw: Option<&str>) -> Result<crate::bee::Job, ErrorBody> {
+        let invalid = || ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters");
+        let p = params::<BeeHandoffParams>(raw)?;
+        let data_dir = PathBuf::from(p.data_dir);
+        if !journal::normalized_absolute(&data_dir) || !crate::bee::valid_run(&p.run) {
+            return Err(invalid());
+        }
+        if !self.node_roots.admit_bee(&data_dir) {
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidArgument,
+                "nodes.bee_handoff's directory isn't serve's --node-root",
+            ));
+        }
+        if self.bee_jobs.contains_key(&id) {
+            return Err(invalid());
+        }
+        if self.bee_jobs.len() >= MAX_BEE_JOBS {
+            return Err(ErrorBody::new(
+                ErrorCode::Busy,
+                "Too many hand-offs waiting",
+            ));
+        }
+        let ms = fc_protocol::methods::Deadline::KeyStore
+            .default_ms()
+            .unwrap_or(70_000);
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        // The claim leaves the reply time to go before the deadline.
+        let claim_by = deadline - crate::bee::CLAIM_MARGIN;
+        let control = JobControl::new(claim_by);
+        self.bee_jobs.insert(
+            id,
+            BeeRunning {
+                deadline,
+                control: Arc::clone(&control),
+                answered: false,
+            },
+        );
+        let bee = self.bee.clone();
+        let dir = self.dir.clone();
+        let request = crate::bee::HandoffRequest {
+            data_dir,
+            run: p.run,
+        };
+        Ok(Box::new(move || {
+            if control.abandoned() {
+                return None;
+            }
+            let claim = || control.commit();
+            let result = crate::bee::handoff(&bee, &dir, &request, claim_by, &claim);
+            bee_reply(id, result)
+        }))
+    }
+
+    /// `nodes.bee_handoff_done { handoff }`: the core's hand-off removed,
+    /// on the loop, with no lock (design 0013, "The Bee lock": it reads no
+    /// name). One already gone is success; a path that isn't one of the
+    /// core's hand-offs is `invalid_argument`.
+    fn bee_handoff_done(
+        &self,
+        id: u64,
+        raw: Option<&str>,
+    ) -> Result<Option<Zeroizing<Vec<u8>>>, ErrorBody> {
+        let p = params::<BeeDoneParams>(raw)?;
+        let handoffs = self.bee.handoffs.as_ref().ok_or_else(internal)?;
+        match handoffs.done(Path::new(&p.handoff)) {
+            Ok(()) => Ok(json_result(id, &serde_json::json!({}))),
+            Err(None) => Err(ErrorBody::new(
+                ErrorCode::InvalidArgument,
+                "Not one of the core's hand-offs",
+            )),
+            Err(Some(e)) => Err(storage(&e).body(false)),
+        }
+    }
+
+    /// The Bee thread finished request `id`'s hand-off: its reply, unless
+    /// the loop answered it first (its deadline, a cancel).
+    pub fn bee_done(&mut self, id: u64, payload: Option<Zeroizing<Vec<u8>>>) -> Vec<Out> {
+        let Some(running) = self.bee_jobs.remove(&id) else {
+            return Vec::new();
+        };
+        match payload {
+            _ if running.answered => Vec::new(),
+            Some(payload) => vec![Out::Send(payload)],
+            // A job stops without a reply only once abandoned, which the
+            // loop answers; never leave a request without one.
+            None => vec![Out::Send(error_payload(id, &internal()))],
+        }
     }
 
     /// `nodes.seal_radicle_key` (design 0008, "The sealed release"): the
@@ -2649,6 +2838,7 @@ impl Vault {
             Kind::NodeWrite { op_id, spec, keys } => {
                 let lock_dir = self.lock_dir.clone();
                 let gates = self.radicle_gates.clone();
+                let bee = self.bee.clone();
                 (
                     RunningKind::NodeWrite,
                     Box::new(move |dir, control| {
@@ -2658,6 +2848,7 @@ impl Vault {
                             &op_id,
                             &spec,
                             keys,
+                            &bee,
                             control,
                         ))
                     }),
@@ -3304,7 +3495,7 @@ fn throttle_outcome(output: &JobOutput) -> Outcome {
 /// `data.reason`, `key_store_cancelled`, `not_found` with
 /// `quick-unlock.js`'s message when there is no entry for this vault, and
 /// `storage` for the secrets file.
-fn secrets_body(error: secrets::Error) -> ErrorBody {
+pub(crate) fn secrets_body(error: secrets::Error) -> ErrorBody {
     use fc_keystore::KeyStoreError;
     let unavailable = |reason: &str| {
         ErrorBody::new(
@@ -3340,6 +3531,32 @@ fn secrets_body(error: secrets::Error) -> ErrorBody {
         secrets::Error::VaultStorage(kind) => OpError::Storage(kind).body(false),
         secrets::Error::Abandoned | secrets::Error::Internal => internal(),
     }
+}
+
+/// A hand-off's reply (design 0013, API): `{ handoff }`, the file's path,
+/// or its error; none once the loop answered the request.
+fn bee_reply(
+    id: u64,
+    result: Result<PathBuf, crate::bee::HandoffError>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    use crate::bee::HandoffError;
+    let error = match result {
+        Ok(path) => {
+            return match path.to_str() {
+                Some(path) => json_result(id, &serde_json::json!({ "handoff": path })),
+                None => Some(error_payload(id, &internal())),
+            };
+        }
+        Err(HandoffError::Abandoned) => return None,
+        Err(HandoffError::NotFound) => {
+            ErrorBody::new(ErrorCode::NotFound, "The keystore has no entry")
+        }
+        Err(HandoffError::Secrets(error)) => secrets_body(error),
+        Err(HandoffError::Storage(kind)) => OpError::Storage(kind).body(false),
+        Err(HandoffError::PendingRecovery) => OpError::Storage("pending_recovery").body(false),
+        Err(HandoffError::Deadline) => deadline_exceeded(),
+    };
+    Some(error_payload(id, &error))
 }
 
 fn throttled_error(retry_after_ms: u64) -> ErrorBody {
@@ -4538,17 +4755,75 @@ fn job_reconcile(
 /// journal write; after it, the reply is `installed` or `pending_recovery`.
 /// Radicle homes' gates are taken in `lock_dir`, or through the gate files
 /// `serve` opened ahead (`files`, design 0017, C3) when they have the home.
+///
+/// **Bee** (design 0013, "The identity write"; PRF-7g): its files are built
+/// first, in memory. Then the Bee lock and no live hand-off, waited for at
+/// most 5 s (`lock_held` past it, nothing changed), held from before the
+/// recovery through the settlement after the commit. Where the profile's
+/// `Unattended` key answers, the password is staged as
+/// `bee-keystore-password.next` before the journal, which installs a
+/// `config.yaml` without the line; after the commit, one write leaves only
+/// `bee-keystore-password`, and a failure before it takes `.next` off.
+/// Where no key store answers, the line stays. The journal removes #946's
+/// seal either way.
+#[allow(clippy::too_many_arguments)]
 fn job_node_write(
     identity_dir: &Path,
     (lock_dir, files): (&Path, &journal::RadicleGates),
     op_id: &str,
     spec: &NodeSpec,
     keys: Option<Box<FreedomKeys>>,
+    bee: &crate::bee::Bee,
     control: &JobControl,
 ) -> Result<(journal::Outcome, serde_json::Map<String, serde_json::Value>), OpError> {
     if control.abandoned() {
         return Err(OpError::Abandoned);
     }
+    let build_error = |e: nodes::BuildError| match e {
+        nodes::BuildError::Io(e) => storage(&e),
+        nodes::BuildError::Config(kind) => OpError::Storage(kind),
+        nodes::BuildError::IdentityCorrupt => OpError::IdentityCorrupt,
+        nodes::BuildError::Keys | nodes::BuildError::Path => OpError::Internal,
+    };
+    // Bee's files, in memory (the keystore's scrypt), before any wait.
+    let built = match spec {
+        NodeSpec::Bee {
+            data_dir,
+            api_port,
+            p2p_port,
+            ..
+        } => {
+            let keys = keys.ok_or(OpError::Internal)?;
+            let built = nodes::bee(&keys, data_dir, *api_port, *p2p_port, &mut OsRng)
+                .map_err(build_error)?;
+            drop(keys);
+            Some(built)
+        }
+        NodeSpec::Radicle { .. } => {
+            drop(keys);
+            None
+        }
+    };
+    // The Bee lock (design 0013, 5.4c): a Bee write holds it from here, and
+    // waits for no live hand-off. A Radicle write takes it only to finish a
+    // committed Bee journal, so a hand-off never settles the names while
+    // that keystore lands.
+    let bee_lock = match spec {
+        NodeSpec::Bee { data_dir, run, .. } => Some(
+            crate::bee::wait_for_write(bee, data_dir, run.as_deref()).map_err(|e| match e {
+                crate::bee::Wait::Held => OpError::BeeLockHeld,
+                crate::bee::Wait::Storage(kind) => OpError::Storage(kind),
+            })?,
+        ),
+        NodeSpec::Radicle { .. } => match journal::pending_bee_root(identity_dir) {
+            Some(root) => Some(
+                bee.locks
+                    .acquire(&root, Instant::now() + crate::bee::WRITE_WAIT)
+                    .ok_or(OpError::BeeLockHeld)?,
+            ),
+            None => None,
+        },
+    };
     // Design 0001: recovery runs before any node write, and here before
     // anything of the requested node is made, taken or read: an outstanding
     // journal (for this root or another) is finished first, under its own
@@ -4568,6 +4843,11 @@ fn job_node_write(
         Ok(_) => {}
         Err(e) => return Err(storage(&e)),
     }
+    // A Radicle write's hold on the Bee lock was for that recovery only.
+    let bee_lock = match spec {
+        NodeSpec::Bee { .. } => bee_lock,
+        NodeSpec::Radicle { .. } => None,
+    };
     // A Radicle write holds the home's gate for its whole length, from
     // before it reads anything of the home (design 0008, "Identity changes"):
     // a running Radicle service holds it, so the write answers `lock_held`
@@ -4596,12 +4876,6 @@ fn job_node_write(
         journal::WriteError::Layout => OpError::Internal,
         journal::WriteError::LockHeld => OpError::LockHeld,
     };
-    let build_error = |e: nodes::BuildError| match e {
-        nodes::BuildError::Io(e) => storage(&e),
-        nodes::BuildError::Config(kind) => OpError::Storage(kind),
-        nodes::BuildError::IdentityCorrupt => OpError::IdentityCorrupt,
-        nodes::BuildError::Keys | nodes::BuildError::Path => OpError::Internal,
-    };
     // A Radicle write works under the gate's canonical home, never the path
     // main named: the plan and the journal's root are both that path, so a
     // symlink retargeted after the gate was taken redirects nothing (review
@@ -4629,7 +4903,6 @@ fn job_node_write(
     let top = journal::write_root(spec.name(), spec.root(), gates.held_identity)
         .map_err(|e| storage(&e))?;
     if let NodeSpec::Radicle { alias, wipe, .. } = spec {
-        drop(keys);
         let built = nodes::radicle_sealed(&top, alias, *wipe).map_err(build_error)?;
         let plan = journal::Plan {
             entries: built
@@ -4666,42 +4939,80 @@ fn job_node_write(
         return Ok((outcome, serde_json::Map::new()));
     }
     // Bee: the one node whose files carry a key.
-    let NodeSpec::Bee {
-        data_dir,
-        api_port,
-        p2p_port,
-    } = spec
-    else {
+    let (NodeSpec::Bee { data_dir, .. }, Some(mut built)) = (spec, built) else {
         return Err(OpError::Internal);
     };
-    let keys = keys.ok_or(OpError::Internal)?;
-    let built =
-        nodes::bee(&keys, data_dir, *api_port, *p2p_port, &mut OsRng).map_err(build_error)?;
-    drop(keys);
-    let files: Vec<journal::FileSpec<'_>> = built
-        .files
-        .iter()
-        .map(|(target, contents)| journal::FileSpec {
-            target: target.clone(),
-            contents: contents.as_slice(),
-        })
-        .collect();
-    let outcome = journal::write(
+    // `swarm.key` as it is now, for the settlement: a root the core can't
+    // read refuses the write before anything changes.
+    let current = crate::bee::keystore_now(Some(&top)).map_err(|e| storage(&e))?;
+    let digest = built.digest();
+    // Step 1: the entry staged, where the `Unattended` key answers; where
+    // none does, the line stays in `config.yaml`.
+    let staged = match bee.secrets.as_deref() {
+        Some(secrets)
+            if secrets
+                .capabilities()
+                .offers(fc_keystore::Policy::Unattended) =>
+        {
+            match secrets.bee_stage(&current, &digest, built.password.as_bytes(), &|| {
+                control.abandoned()
+            }) {
+                Ok(staged) => Some(staged),
+                Err(error) if crate::secrets::bee::no_key_store(&error) => {
+                    crate::log::info(
+                        "no key store answers; Bee's password stays in config.yaml",
+                        serde_json::json!({}),
+                    );
+                    None
+                }
+                Err(error) => return Err(OpError::from_secrets(error)),
+            }
+        }
+        _ => None,
+    };
+    // Step 2: the node journal, its commit the operation's.
+    crate::testhooks::secrets_step("before-bee-journal");
+    let written = journal::write(
         identity_dir,
         op_id,
         spec.name(),
         &top,
-        &journal::Plan::install(&files),
+        &built.plan(data_dir, staged.is_none()),
         &gates,
         || claim(control),
-    )
-    .map_err(write_error)?;
+    );
     drop(top);
     drop(home_gate);
-    if outcome == journal::Outcome::Abandoned {
-        return Err(OpError::Abandoned);
+    let outcome = match written {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            // Step 4: nothing committed.
+            if let Some(staged) = staged {
+                staged.rolled_back();
+            }
+            return Err(write_error(e));
+        }
+    };
+    match (outcome, staged) {
+        (journal::Outcome::Abandoned, staged) => {
+            if let Some(staged) = staged {
+                staged.rolled_back();
+            }
+            return Err(OpError::Abandoned);
+        }
+        // Step 3: only `bee-keystore-password` left, bound to the keystore
+        // installed.
+        (journal::Outcome::Installed, Some(staged)) => {
+            crate::testhooks::secrets_step("after-bee-journal");
+            staged.committed(built.password.as_bytes());
+        }
+        // Committed, not installed: both names stay for the next Bee
+        // request, once recovery has run.
+        (_, Some(staged)) => staged.left(),
+        (_, None) => {}
     }
-    Ok((outcome, built.public))
+    drop(bee_lock);
+    Ok((outcome, std::mem::take(&mut built.public)))
 }
 
 /// Create and import do every fallible step before the write, so nothing

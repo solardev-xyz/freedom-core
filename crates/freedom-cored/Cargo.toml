@@ -68,6 +68,10 @@ name = "nodes"
 required-features = ["testhooks"]
 
 [[test]]
+name = "bee_handoff"
+required-features = ["testhooks"]
+
+[[test]]
 name = "profiles"
 required-features = ["testhooks"]
 

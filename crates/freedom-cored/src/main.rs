@@ -30,6 +30,7 @@
 
 mod accounts;
 mod approvals;
+mod bee;
 mod chain;
 mod clock;
 mod confine;

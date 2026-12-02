@@ -1,8 +1,9 @@
 //! Multi-file node-identity writes (design 0001, "Multi-file writes").
 //!
 //! A node identity is several files that must change together (Bee: the
-//! keystore and the config holding its password; Radicle: the config, the
-//! dirty marker and the key files' removal, design 0008). Node directories
+//! keystore, its config, and #946's seal's removal, design 0013; Radicle:
+//! the config, the dirty marker and the key files' removal, design 0008).
+//! Node directories
 //! can be outside the profile, so all records live in the identity
 //! directory, where startup recovery always finds them.
 //!
@@ -167,7 +168,10 @@ struct Shape {
 /// Every shape a writer produces for `node` under `root`: what [`write`]
 /// accepts, and, with [`retired_shapes`], what recovery acts on.
 ///
-/// - **Bee:** its [`layout`], installed.
+/// - **Bee** (design 0013, "The identity write"; PRF-7g): its [`layout`],
+///   installed, then the removal of #946's seal, `keys/keystore-password.sealed`
+///   ([`bee_seal`]), which names the keystore being replaced. The config
+///   holds the password only where no key store answers.
 /// - **Radicle, 0008's form** (`custody: "sealed"`, the only one), with no
 ///   key file written: the removal of `keys/radicle` and `keys/radicle.pub`,
 ///   then the config. **The switch** installs the dirty marker, `node/dirty`,
@@ -176,7 +180,14 @@ struct Shape {
 ///   written: nothing is left to check.
 fn shapes(node: &str, root: &Path) -> Vec<Shape> {
     match node {
-        "bee" => vec![installed(node, root)],
+        "bee" => {
+            let mut entries = installed(node, root).entries;
+            entries.push((bee_seal(root), Action::Remove));
+            vec![Shape {
+                entries,
+                wipe: Vec::new(),
+            }]
+        }
         "radicle" => {
             let removals = [
                 (root.join("keys").join("radicle"), Action::Remove),
@@ -209,12 +220,15 @@ fn shapes(node: &str, root: &Path) -> Vec<Shape> {
 /// journal of an older core that stopped mid-write is finished, never
 /// stranded.
 ///
+/// - **Bee's before PRF-7g:** its [`layout`], installed: the keystore, and
+///   `config.yaml` with the password line (design 0013, "The identity
+///   write": recovery still finishes the Bee shape an older core wrote).
 /// - **Radicle's key-pair form:** its [`layout`], installed: `keys/radicle`,
 ///   `keys/radicle.pub` and the config, for the in-process add-on, gone with
 ///   it (design 0008, implementation step 10).
 fn retired_shapes(node: &str, root: &Path) -> Vec<Shape> {
     match node {
-        "radicle" => vec![installed(node, root)],
+        "bee" | "radicle" => vec![installed(node, root)],
         _ => Vec::new(),
     }
 }
@@ -237,6 +251,12 @@ fn installed(node: &str, root: &Path) -> Shape {
             .collect(),
         wipe: Vec::new(),
     }
+}
+
+/// #946's seal in a Bee root, which every Bee write removes (design 0013,
+/// "The identity write").
+pub fn bee_seal(root: &Path) -> PathBuf {
+    root.join("keys").join(crate::bee::SEAL)
 }
 
 /// 0008's dirty marker in a Radicle home.
@@ -320,7 +340,9 @@ pub struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    /// Files to install: Bee's form (Radicle's was too, before design 0008).
+    /// Files to install, and nothing else: Bee's and Radicle's forms before
+    /// designs 0013 and 0008, which only recovery acts on now.
+    #[cfg(test)]
     pub fn install(files: &[FileSpec<'a>]) -> Self {
         Plan {
             entries: files.iter().cloned().map(Entry::Install).collect(),
@@ -540,6 +562,7 @@ pub fn write(
     }
     // The journal supersedes the intent.
     let _ = fsx::remove(&identity_dir.join(STAGING), || true);
+    crate::testhooks::secrets_step(&format!("after-{node}-node-commit"));
 
     // 3 and 4. After the commit, a failure leaves the journal for recovery.
     Ok(match conclude(identity_dir, &journal, Some(top)) {
@@ -728,6 +751,15 @@ pub fn home_gate(
             fc_service::gate::acquire_existing(home, &gates.lock_dir, RADICLE_GATE, gates.retry)
         }
     }
+}
+
+/// The root of a valid outstanding Bee journal, if one is there: a
+/// committed Bee write whose keystore isn't installed yet, which a hand-off
+/// must not settle against (design 0013, 5.4c).
+pub fn pending_bee_root(identity_dir: &Path) -> Option<PathBuf> {
+    let bytes = read_record(&identity_dir.join(JOURNAL)).ok()??;
+    let journal: Journal = serde_json::from_slice(&bytes).ok()?;
+    (journal.node == "bee" && valid_journal(&journal, identity_dir)).then_some(journal.root)
 }
 
 /// The op ID and node of a valid outstanding journal, if one is there (for
@@ -1427,7 +1459,8 @@ mod tests {
         }
     }
 
-    /// [`super::write`] for files to install, under [`gates`].
+    /// [`super::write`] for files to install, under [`gates`]: Bee's with
+    /// the seal's removal after them, as its writer's shape has it.
     fn write(
         identity: &Path,
         op_id: &str,
@@ -1441,15 +1474,11 @@ mod tests {
             return Err(WriteError::Layout);
         }
         let top = super::write_root(node, root, None)?;
-        super::write(
-            identity,
-            op_id,
-            node,
-            &top,
-            &Plan::install(files),
-            &gates(identity),
-            commit,
-        )
+        let mut plan = Plan::install(files);
+        if node == "bee" {
+            plan.entries.push(Entry::Remove(bee_seal(root)));
+        }
+        super::write(identity, op_id, node, &top, &plan, &gates(identity), commit)
     }
 
     /// [`super::recover`] under [`gates`].
@@ -1915,6 +1944,76 @@ mod tests {
         for (target, contents) in targets.iter().zip(contents) {
             assert_eq!(std::fs::read(target).unwrap(), contents);
         }
+    }
+
+    /// Design 0013, "The identity write" (PRF-7g): a Bee write removes
+    /// #946's seal in its journal, and the shape of a core before it (the
+    /// keystore and the config alone) is recovered but never written.
+    #[test]
+    fn bees_seal_goes_with_the_write_and_the_older_shape_is_recovered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (identity, root) = (tmp.path().join("identity"), tmp.path().join("bee"));
+        std::fs::create_dir_all(root.join("keys")).unwrap();
+        std::fs::write(bee_seal(&root), b"{\"version\":2}").unwrap();
+        let files = bee_files(&root, b"key", b"config");
+        assert_eq!(
+            write(&identity, "with-seal", "bee", &root, &files, || true).unwrap(),
+            Outcome::Installed
+        );
+        assert!(!bee_seal(&root).exists());
+        assert_eq!(std::fs::read(root.join("keys/swarm.key")).unwrap(), b"key");
+        // No seal: the removal is done as it is.
+        assert_eq!(
+            write(&identity, "no-seal", "bee", &root, &files, || true).unwrap(),
+            Outcome::Installed
+        );
+
+        // The older shape: refused to a writer.
+        let top = super::write_root("bee", &root, None).unwrap();
+        assert!(matches!(
+            super::write(
+                &identity,
+                "older-write",
+                "bee",
+                &top,
+                &Plan::install(&files),
+                &gates(&identity),
+                || true
+            ),
+            Err(WriteError::Layout)
+        ));
+        assert!(!identity.join(STAGING).exists());
+        // An older core's committed journal of it: finished, the seal kept.
+        std::fs::write(bee_seal(&root), b"seal").unwrap();
+        let older = bee_files(&root, b"older key", b"older config");
+        let journal = Journal {
+            op_id: "older".into(),
+            node: "bee".into(),
+            root: root.clone(),
+            files: older.iter().map(|f| stage(&top, f).unwrap()).collect(),
+            wipe: Vec::new(),
+        };
+        std::fs::write(
+            identity.join(JOURNAL),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(pending_bee_root(&identity), Some(root.clone()));
+        drop(top);
+        assert_eq!(
+            recover(&identity).unwrap(),
+            Recovered::Finished {
+                op_id: "older".into(),
+                node: "bee".into(),
+                status: OpStatus::Installed
+            }
+        );
+        assert_eq!(pending_bee_root(&identity), None);
+        assert_eq!(
+            std::fs::read(root.join("keys/swarm.key")).unwrap(),
+            b"older key"
+        );
+        assert_eq!(std::fs::read(bee_seal(&root)).unwrap(), b"seal");
     }
 
     /// Review of #177, round 2 (M3): an operation that died after its intent

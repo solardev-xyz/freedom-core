@@ -798,3 +798,144 @@ pub fn naming_snapshot() -> Value {
         "tezos": ["t1", "t2", "t3"],
     })
 }
+
+/// Main's keychain, for a test that plays main's `shell.keystore` executor
+/// (design 0013, "The call"): with `FREEDOM_CORED_TEST_KEYSTORE_BACKEND`
+/// offering a backend's `Unattended` on every OS, it answers the core's
+/// requests from items of its own, the key sealed to the request's
+/// `reply_key` as the helper seals it. It outlives each core, so a crash
+/// and a restart see what the OS still holds.
+#[derive(Default)]
+pub struct Keychain {
+    pub items: BTreeMap<String, [u8; 32]>,
+    /// While set, the helper's answer to every `create` instead.
+    pub create_answer: Option<Value>,
+    /// Every op asked, in order.
+    pub calls: Vec<String>,
+}
+
+/// The OS's RNG for the keychain's seals.
+struct KeychainRng;
+
+impl rand_core::TryRng for KeychainRng {
+    type Error = std::convert::Infallible;
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut b = [0u8; 4];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut b = [0u8; 8];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        getrandom::fill(dst).unwrap();
+        Ok(())
+    }
+}
+
+impl rand_core::TryCryptoRng for KeychainRng {}
+
+impl Keychain {
+    /// The helper's answer to one `shell.keystore` request.
+    pub fn answer(&mut self, params: &Value) -> Value {
+        use base64::Engine as _;
+        let op = params["op"].as_str().unwrap().to_owned();
+        let item = params["item"].as_str().unwrap().to_owned();
+        self.calls.push(op.clone());
+        let sealed = |key: &[u8; 32]| {
+            let reply: [u8; 32] = base64::engine::general_purpose::STANDARD
+                .decode(params["reply_key"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+            let mut aad = b"freedom-keystore/1\0".to_vec();
+            aad.extend_from_slice(op.as_bytes());
+            aad.push(0);
+            aad.extend_from_slice(item.as_bytes());
+            let seal =
+                fc_seal::seal_with(&reply, key, b"freedom-keystore/1", &aad, &mut KeychainRng)
+                    .unwrap();
+            let mut bytes = seal.enc.to_vec();
+            bytes.extend_from_slice(&seal.ciphertext);
+            json!({ "ok": true, "key": base64::engine::general_purpose::STANDARD.encode(bytes) })
+        };
+        match op.as_str() {
+            "create" => {
+                if let Some(answer) = &self.create_answer {
+                    return answer.clone();
+                }
+                assert!(!self.items.contains_key(&item), "a create of a named item");
+                let mut key = [0u8; 32];
+                getrandom::fill(&mut key).unwrap();
+                self.items.insert(item.clone(), key);
+                sealed(&key)
+            }
+            "open" => match self.items.get(&item) {
+                Some(key) => sealed(key),
+                None => json!({ "ok": false, "error": "not_found" }),
+            },
+            "forget" => match self.items.remove(&item) {
+                Some(_) => json!({ "ok": true }),
+                None => json!({ "ok": false, "error": "not_found" }),
+            },
+            other => panic!("op {other}"),
+        }
+    }
+}
+
+impl Core {
+    /// The next message within `within`, `keychain` answering every
+    /// `shell.keystore` request meanwhile: `Ok(None)` if none came, `Err(())`
+    /// once the core has closed stdout.
+    pub fn serve_keychain(
+        &mut self,
+        keychain: &mut Keychain,
+        within: Duration,
+    ) -> Result<Option<Value>, ()> {
+        let until = Instant::now() + within;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let Some(message) = self.recv_or_closed(left)? else {
+                return Ok(None);
+            };
+            if message["type"] == "request" && message["method"] == "shell.keystore" {
+                let id = message["id"].as_u64().unwrap();
+                let result = keychain.answer(&message["params"]);
+                self.send(&json!({ "type": "response", "id": id, "result": result }));
+                continue;
+            }
+            return Ok(Some(message));
+        }
+    }
+
+    /// `method` from `caller` as request `id`, `keychain` answering the
+    /// core's key-store requests until its response: `None` if the core
+    /// exited first.
+    pub fn call_keychain(
+        &mut self,
+        keychain: &mut Keychain,
+        id: u64,
+        caller: &str,
+        method: &str,
+        params: Value,
+    ) -> Option<Value> {
+        self.send(&json!({
+            "type": "request", "id": id, "method": method, "params": params,
+            "context": { "caller": caller },
+        }));
+        let until = Instant::now() + READ_TIMEOUT;
+        while Instant::now() < until {
+            match self.serve_keychain(keychain, Duration::from_millis(200)) {
+                Err(()) => return None,
+                Ok(Some(message)) if message["type"] == "response" && message["id"] == id => {
+                    return Some(message);
+                }
+                Ok(Some(message)) if message["type"] == "event" => self.events.push(message),
+                Ok(_) => {}
+            }
+        }
+        panic!("no response to {method}");
+    }
+}

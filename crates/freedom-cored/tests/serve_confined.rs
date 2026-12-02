@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use common::{ABANDON_RADICLE_NID, BIN, Core, radicle_key_files, spawn_env};
+use common::{ABANDON_RADICLE_NID, BIN, Core, Keychain, radicle_key_files, spawn_env};
 use serde_json::{Value, json};
 use sha2::Digest;
 
@@ -587,7 +587,8 @@ fn b64(text: &str) -> String {
 #[test]
 fn node_writes_and_a_wipe_work_confined() {
     let w = world();
-    let mut core = w.spawn(&[]);
+    // No key store on any OS: the Bee write keeps its line (PRF-7's C3).
+    let mut core = w.spawn(&[("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "none")]);
     w.hello(&mut core, &[]);
     // C2: both made, empty, before the hello's answer.
     assert!(w.bee.is_dir() && w.radicle.is_dir());
@@ -636,6 +637,73 @@ fn node_writes_and_a_wipe_work_confined() {
         assert!(!w.radicle.join(dir).exists(), "{dir} survived the wipe");
     }
     assert!(!w.radicle.join("keys/radicle").exists());
+    core.close_stdin();
+    assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
+}
+
+/// Design 0013, 5.4c (PRF-7g), confined (0017, C2): a Bee write keeps its
+/// password in the profile's secrets file, the hand-off is made in
+/// `run/ant-handoff/` under the Freedom root, which `serve` makes, another
+/// run's file is swept, and `done` removes the file, all from inside the
+/// confined `serve`. The test plays main's key-store executor.
+#[test]
+fn bees_hand_off_works_confined() {
+    let w = world();
+    let mut core = w.spawn(&[("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "secret-service")]);
+    let hello = w.hello(&mut core, &[]);
+    check_report(&hello["result"]["confinement"]);
+    let mut keychain = Keychain::default();
+    let mut call = |core: &mut Core, id: u64, method: &str, params: Value| {
+        core.call_keychain(&mut keychain, id, "shell", method, params)
+            .unwrap_or_else(|| panic!("the core exited during {method}"))
+    };
+    let imported = call(
+        &mut core,
+        2,
+        "vault.import",
+        json!({ "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON) }),
+    );
+    assert!(imported["result"].is_object(), "{imported}");
+    let written = call(
+        &mut core,
+        3,
+        "nodes.write_identity",
+        json!({ "op_id": "op-bee", "node": "bee", "data_dir": w.bee, "api_port": 1733,
+            "p2p_port": 1734, "run": "run-aaaaaaaa" }),
+    );
+    assert_eq!(written["result"]["status"], "installed", "{written}");
+    let config = std::fs::read_to_string(w.bee.join("config.yaml")).unwrap();
+    assert!(!config.contains("password"), "{config}");
+    assert!(w.identity.join("secrets.json").is_file());
+
+    let dir = w.freedom.join("run").join("ant-handoff");
+    std::fs::create_dir_all(&dir).unwrap();
+    let stray = dir.join(format!("bee-run-bbbbbbbb-{}", "0".repeat(32)));
+    std::fs::write(&stray, "another run's").unwrap();
+    let reply = call(
+        &mut core,
+        4,
+        "nodes.bee_handoff",
+        json!({ "data_dir": w.bee, "run": "run-aaaaaaaa" }),
+    );
+    let path = PathBuf::from(
+        reply["result"]["handoff"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{reply}")),
+    );
+    assert_eq!(path.parent(), Some(dir.as_path()));
+    let password = std::fs::read_to_string(&path).unwrap();
+    let keystore = std::fs::read_to_string(w.bee.join("keys/swarm.key")).unwrap();
+    assert!(fc_keys::keystore::decrypt(&keystore, &password).is_ok());
+    assert!(!stray.exists());
+    let done = call(
+        &mut core,
+        5,
+        "nodes.bee_handoff_done",
+        json!({ "handoff": path }),
+    );
+    assert_eq!(done["result"], json!({}), "{done}");
+    assert!(!path.exists());
     core.close_stdin();
     assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
 }
