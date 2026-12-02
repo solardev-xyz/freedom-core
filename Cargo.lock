@@ -478,6 +478,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-bee"
+version = "0.36.0"
+dependencies = [
+ "fc-json",
+ "sha2",
+ "zeroize",
+]
+
+[[package]]
 name = "fc-chain"
 version = "0.36.0"
 dependencies = [

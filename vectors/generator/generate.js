@@ -30,6 +30,7 @@ const { buildSafe } = require('./safe');
 const { buildJournal } = require('./journal');
 const { buildStores } = require('./stores');
 const { buildSqlite } = require('./sqlite');
+const { buildBeeSeal } = require('./bee-seal');
 const { buildColibri } = require('./colibri');
 const { buildLedger } = require('./ledger');
 
@@ -69,8 +70,10 @@ const JOURNAL_REFERENCE_COMMIT = APPROVALS_REFERENCE_COMMIT;
 // address checks (#1065, #1078), the verified deployed mark (#1066) and the
 // core's vault backend. Its generator (stores.js) loads that file whole and
 // reads no package of the checkout's: ethers and @sinonjs/fake-timers come
-// from the main reference's install. Like the Radicle reference, it moves on
-// its own.
+// from the main reference's install. bee-seal.js (PRF-7f) loads its
+// swarm/ant-keystore-password.js and ant-config-password.js, byte for byte
+// integration/rust-core's at 25801e8c2, and reads no package. Like the
+// Radicle reference, it moves on its own.
 const STORES_REFERENCE_COMMIT = '9d4ea62516034731dea082c6d81765e355f1182f';
 // The Colibri vectors' reference (design 0014, COL-1): freedom-browser's
 // integration/rust-core, with #1081 (no local proving), #1071 (the private
@@ -821,6 +824,13 @@ async function main() {
       ...stores.meta,
       packages: { 'better-sqlite3': packageVersion(createRequire(path.join(reference.checkout, 'package.json')), 'better-sqlite3') },
     })],
+    // Design 0013's 5.4c (PRF-7f): #946's seal records and config.yaml's
+    // `password:` line, which the core reads as migration input, from the
+    // stores reference's ant-keystore-password.js (with Electron's
+    // safeStorage stubbed) and ant-config-password.js with its serde_yaml
+    // fixture, over fixtures/bee-keystores.json's keystores.
+    ['bee-seal.json', () => buildBeeSeal(stores.checkout, stores.meta,
+      JSON.parse(fs.readFileSync(path.join(OUTPUT, 'fixtures/bee-keystores.json'), 'utf8')))],
     // Design 0016's Safe (SAFE-1): the Safe reference's src/main/wallet/safe/
     // over its own protocol-kit and safe-deployments and the browser's test
     // chain, keys.json's accounts as the owners; its phone owners (C2) from

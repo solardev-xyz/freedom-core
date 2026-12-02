@@ -47,6 +47,7 @@ FILES.push('generator/tx-decode.js');
 FILES.push('safe.json', 'generator/safe.js');
 FILES.push('journal.json', 'generator/journal.js');
 FILES.push('sqlite.json', 'generator/sqlite.js', 'generator/sqlite-payments.js');
+FILES.push('bee-seal.json', 'generator/bee-seal.js');
 FILES.push('colibri.json', 'generator/colibri.js', 'generator/colibri-cases.js', 'generator/colibri-contract.js',
   'generator/colibri-capture.js', 'fixtures/colibri/sessions.json',
   ...fs.readdirSync(path.join(SOURCE, 'fixtures/colibri/bodies')).map((name) => `fixtures/colibri/bodies/${name}`));
@@ -1016,6 +1017,24 @@ test('check rejects a changed SQLite schema row', () => {
     row.rootpage += 1;
   });
   assert.match(stderr, /Byte mismatch: sqlite.json/);
+});
+
+test('check rejects a changed seal verdict and a changed decoded password', () => {
+  for (const corrupt of [
+    // A null-digest seal opened beside a keystore (design 0013's T4).
+    (contents) => {
+      const record = contents.records.find((item) => item.id === 'sealed-none');
+      record.unseal.ascii.linux = { password: record.unseal.none.linux.password };
+    },
+    // A line the reference keeps raw, decoded.
+    (contents) => {
+      const item = contents.config_password.cases.find((c) => c.text.includes('password: !!str tagged'));
+      item.decoded = { kind: 'value', value: 'tagged' };
+    },
+  ]) {
+    const stderr = corruptedCheck('bee-seal.json', corrupt);
+    assert.match(stderr, /Byte mismatch: bee-seal.json/);
+  }
 });
 
 test('check rejects a changed Colibri step text', () => {
