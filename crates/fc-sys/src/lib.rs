@@ -56,10 +56,11 @@
 //!   refuses and no security authority reachable (design 0013, "DPAPI's
 //!   blob").
 //!
-//! On every other platform the crate is empty. Its tests build
-//! [`dpapi`]'s error map everywhere, since the map is pure.
+//! On every other platform the crate holds only [`dpapi`]'s error map,
+//! which is pure: it builds everywhere, so its table test and
+//! `freedom-cored`'s DPAPI backend, through a stand-in for the calls, run
+//! on every OS (PRF-7e). The calls are Windows-only.
 
-#[cfg(any(windows, test))]
 pub mod dpapi;
 #[cfg(target_os = "linux")]
 pub mod linux;

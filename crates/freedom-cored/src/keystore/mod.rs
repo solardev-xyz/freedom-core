@@ -7,14 +7,17 @@
 //!   exits.
 //! - [`client`]: the core's [`fc_keystore::KeyStore`], which sends each call
 //!   to main as `shell.keystore`, so `serve` never calls a key store itself.
-//! - `macos`: the macOS Keychain's `Unattended` backend, the only one so
-//!   far. Every other OS answers `unavailable` (`reason: "unsupported"`)
-//!   until its backend lands (PRF-7): no backend is ever faked.
+//! - `macos`: the macOS Keychain's `Unattended` backend; `dpapi`: Windows'
+//!   (PRF-7e), whose blob the secrets file keeps. Linux answers
+//!   `unavailable` (`reason: "unsupported"`) until its backend lands
+//!   (PRF-7c): no backend is ever faked.
 //!
 //! What both sides share is here: the ops, the answer's form, and what its
 //! seal binds.
 
 pub mod client;
+#[cfg(any(windows, test))]
+mod dpapi;
 pub mod helper;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -129,14 +132,17 @@ impl Op {
 pub fn native() -> Option<Backend> {
     if cfg!(target_os = "macos") {
         Some(Backend::MacosKeychain)
+    } else if cfg!(windows) {
+        Some(Backend::Dpapi)
     } else {
         None
     }
 }
 
-/// What this OS offers: on macOS `Unattended` only, until the entitlement
-/// spike (PRF-1c) shows the core can carry `UserPresence`; nothing
-/// elsewhere yet.
+/// What this OS offers: `Unattended` only, on macOS until the entitlement
+/// spike (PRF-1c) shows the core can carry `UserPresence`, and on Windows
+/// (DPAPI, PRF-7e) unless Q13b adds Windows Hello; nothing on Linux yet
+/// (PRF-7c).
 pub fn capabilities() -> Capabilities {
     match native() {
         Some(backend) => Capabilities {
@@ -589,6 +595,10 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(caps.backend, Some(Backend::MacosKeychain));
             assert!(caps.offers(fc_keystore::Policy::Unattended));
+        } else if cfg!(windows) {
+            assert_eq!(caps.backend, Some(Backend::Dpapi));
+            assert!(caps.offers(fc_keystore::Policy::Unattended));
+            assert_eq!(native(), Some(Backend::Dpapi));
         } else {
             assert_eq!(caps, Capabilities::NONE);
         }
