@@ -2236,12 +2236,16 @@ impl Vault {
                 "Too many hand-offs waiting",
             ));
         }
-        let ms = fc_protocol::methods::Deadline::KeyStore
-            .default_ms()
-            .unwrap_or(70_000);
+        let ms = crate::testhooks::bee_handoff_deadline_ms(
+            fc_protocol::methods::Deadline::KeyStore
+                .default_ms()
+                .unwrap_or(70_000),
+        );
         let deadline = Instant::now() + Duration::from_millis(ms);
         // The claim leaves the reply time to go before the deadline.
-        let claim_by = deadline - crate::bee::CLAIM_MARGIN;
+        let claim_by = deadline
+            .checked_sub(crate::bee::CLAIM_MARGIN)
+            .unwrap_or(deadline);
         let control = JobControl::new(claim_by);
         self.bee_jobs.insert(
             id,
@@ -2289,7 +2293,8 @@ impl Vault {
     }
 
     /// The Bee thread finished request `id`'s hand-off: its reply, unless
-    /// the loop answered it first (its deadline, a cancel).
+    /// the loop answered it first (its deadline, a cancel). One the worker
+    /// stopped at its claim time carries the deadline's answer itself.
     pub fn bee_done(&mut self, id: u64, payload: Option<Zeroizing<Vec<u8>>>) -> Vec<Out> {
         let Some(running) = self.bee_jobs.remove(&id) else {
             return Vec::new();

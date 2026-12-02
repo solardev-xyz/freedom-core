@@ -692,6 +692,13 @@ fn bees_hand_off_works_confined() {
             .unwrap_or_else(|| panic!("{reply}")),
     );
     assert_eq!(path.parent(), Some(dir.as_path()));
+    // Made here with the default mode, both narrowed (owner-only, C4).
+    #[cfg(unix)]
+    for made in [w.freedom.join("run"), dir.clone()] {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&made).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{}", made.display());
+    }
     let password = std::fs::read_to_string(&path).unwrap();
     let keystore = std::fs::read_to_string(w.bee.join("keys/swarm.key")).unwrap();
     assert!(fc_keys::keystore::decrypt(&keystore, &password).is_ok());

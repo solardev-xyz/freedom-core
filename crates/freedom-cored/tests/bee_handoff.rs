@@ -827,6 +827,83 @@ fn the_sweep_takes_other_runs_hand_offs_and_spares_the_run_s_own() {
     assert_eq!(written["result"]["status"], "installed", "{written}");
 }
 
+/// Review of #570, round 1: a write's sweep is bounded by its 5 s. A stale
+/// tree of another run too large to remove in that time (each removal
+/// stalled 40 ms, 400 entries: 16 s) is left where the sweep stops, for the
+/// next sweep, and doesn't hold the write off: for a write that names the
+/// current run, another run's file is stale whether or not it is gone.
+#[test]
+fn a_stale_tree_the_sweep_cant_finish_leaves_the_write_in_its_bound() {
+    let mut m = Main::new("secret-service");
+    m.start(&[("FREEDOM_CORED_TEST_SWEEP_DELAY_MS", "40")]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    let stale = m
+        .handoff_dir()
+        .join(format!("bee-{OTHER_RUN}-{}", "ab".repeat(16)));
+    std::fs::create_dir_all(&stale).unwrap();
+    for i in 0..400 {
+        std::fs::write(stale.join(format!("f{i}")), "x").unwrap();
+    }
+    let started = Instant::now();
+    let written = m.write("op-1", Some(RUN)).unwrap();
+    let took = started.elapsed();
+    assert_eq!(written["result"]["status"], "installed", "{written}");
+    assert!(took < Duration::from_secs(10), "{took:?}");
+    // Stopped part way: some entries gone, the rest left for the next sweep.
+    let left = std::fs::read_dir(&stale).unwrap().count();
+    assert!(left > 0 && left < 400, "{left}");
+}
+
+/// Review of #570, round 1: a hand-off whose work ends after its claim
+/// time (2 s before its deadline) but before the deadline itself answers
+/// `deadline`, from the worker, and leaves no file.
+#[test]
+fn a_hand_off_past_its_claim_time_answers_deadline() {
+    let mut m = Main::new("secret-service");
+    m.start(&[("FREEDOM_CORED_TEST_BEE_HANDOFF_DEADLINE_MS", "4000")]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    m.hold_at("before-bee-handoff-file");
+    let started = Instant::now();
+    let params = m.handoff_params(RUN);
+    let handoff = m.send("nodes.bee_handoff", params);
+    m.wait_held(handoff);
+    // Past the claim time (2 s), short of the deadline (4 s).
+    let release = started + Duration::from_millis(2500);
+    std::thread::sleep(release.saturating_duration_since(Instant::now()));
+    m.release();
+    let reply = m.response(handoff, Duration::from_secs(10)).unwrap();
+    let took = started.elapsed();
+    assert_eq!(reply["error"]["code"], "deadline", "{reply}");
+    assert!(took < Duration::from_millis(3900), "{took:?}");
+    assert!(m.handed().is_empty(), "{:?}", m.handed());
+}
+
+/// Review of #570, round 1: `run/` and `run/ant-handoff/` are managed
+/// directories, as main's `openDir` manages them: ones already there,
+/// open to other accounts, are narrowed to 0700 before a hand-off is made
+/// in them.
+#[cfg(unix)]
+#[test]
+fn an_open_hand_off_tree_is_narrowed_to_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut m = Main::new("secret-service");
+    m.start(&[]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    std::fs::create_dir_all(m.handoff_dir()).unwrap();
+    for dir in [m.grant_root.join("run"), m.handoff_dir()] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let (path, password) = handed_off(&m.handoff(RUN));
+    assert!(m.opens(&password));
+    assert_eq!(mode(&m.grant_root.join("run")), 0o700);
+    assert_eq!(mode(&m.handoff_dir()), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    m.done(&path);
+}
+
 /// A committed Bee journal not yet installed (an install that failed after
 /// the commit): a hand-off reads and settles nothing until recovery has
 /// run, so the keystore about to land keeps its staged entry.

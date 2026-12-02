@@ -154,6 +154,12 @@
 //! - `FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS` replaces how long the core
 //!   waits for main's answer to a `shell.keystore` request (design 0013:
 //!   main's 60 s or 10 s, and 5 s more).
+//! - `FREEDOM_CORED_TEST_BEE_HANDOFF_DEADLINE_MS` replaces
+//!   `nodes.bee_handoff`'s 70 s (design 0013, T5); its claim stays 2 s
+//!   before it, so a test reaches the claim time in seconds.
+//! - `FREEDOM_CORED_TEST_SWEEP_DELAY_MS` stalls the hand-off sweep after
+//!   each entry it removes (design 0013, "The sweep"), so a few hundred
+//!   entries stand for a tree too large to remove within a write's 5 s.
 //! - `FREEDOM_CORED_TEST_KEYSTORE_EXIT_AFTER_STORE` set: the key-store
 //!   helper exits after the OS stored a `create`'s item and before it
 //!   answers, as one killed there would (design 0013, "The failure
@@ -488,6 +494,18 @@ pub fn commit_delay() {
 #[cfg(feature = "testhooks")]
 pub fn keystore_deadline(default: Duration) -> Duration {
     millis("FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS").map_or(default, Duration::from_millis)
+}
+
+#[cfg(feature = "testhooks")]
+pub fn bee_handoff_deadline_ms(default: u64) -> u64 {
+    millis("FREEDOM_CORED_TEST_BEE_HANDOFF_DEADLINE_MS").unwrap_or(default)
+}
+
+#[cfg(feature = "testhooks")]
+pub fn sweep_entry() {
+    if let Some(ms) = millis("FREEDOM_CORED_TEST_SWEEP_DELAY_MS") {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
 
 #[cfg(feature = "testhooks")]
@@ -1369,6 +1387,14 @@ pub fn kdf_deadline(default: Duration) -> Duration {
 pub fn keystore_deadline(default: Duration) -> Duration {
     default
 }
+
+#[cfg(not(feature = "testhooks"))]
+pub fn bee_handoff_deadline_ms(default: u64) -> u64 {
+    default
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn sweep_entry() {}
 
 #[cfg(not(feature = "testhooks"))]
 pub fn keystore_exit_after_store() -> bool {
