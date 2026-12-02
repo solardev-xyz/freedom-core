@@ -35,10 +35,12 @@
 //! steps both processes answer ([`crate::steps`]).
 //!
 //! **`rad.start`** is admitted once, after `rad.reconcile` has succeeded,
-//! with `{ alias }`, an alias heartwood takes. Anything else is
+//! with `{ alias, inventory }`: an alias heartwood takes, and whether the
+//! node announces the repositories it seeds, `"announce"` or `"none"`
+//! ([`node::Inventory`]), absent meaning `"announce"`. Anything else is
 //! `invalid_argument`: before `rad.reconcile` has succeeded, a second
-//! `rad.start`, or other params. Like every failed start step, it ends the
-//! process after its reply.
+//! `rad.start`, or other params, another `inventory` among them. Like every
+//! failed start step, it ends the process after its reply.
 //!
 //! `rad.shutdown` is the connection's own ([`fc_service::conn`]): its end
 //! stops the node ([`crate::node::Node::stop`]). A method 0008 doesn't list
@@ -87,6 +89,10 @@ const NEED_IDENTITY: &[&str] = &["rad.reconcile", "rad.start"];
 #[serde(deny_unknown_fields)]
 struct StartParams {
     alias: String,
+    /// The inventory mode (0008, "Seeding and serving"): absent is
+    /// `"announce"`, as Radicle works; any value but the two is refused.
+    #[serde(default)]
+    inventory: node::Inventory,
 }
 
 pub struct RadicleService {
@@ -255,7 +261,9 @@ impl RadicleService {
             .params
             .and_then(|raw| serde_json::from_str::<StartParams>(raw.get()).ok())
         else {
-            return invalid("rad.start takes { alias }");
+            return invalid(
+                r#"rad.start takes { alias, inventory }, inventory "announce" or "none""#,
+            );
         };
         if radicle::node::Alias::from_str(&params.alias).is_err() {
             return invalid("the alias isn't one Radicle takes");
@@ -271,13 +279,17 @@ impl RadicleService {
                 &ErrorBody::new(ErrorCode::Internal, "Internal error"),
             );
         };
-        log::info("starting the node", json!({ "resigned": resigned }));
+        log::info(
+            "starting the node",
+            json!({ "resigned": resigned, "inventory": params.inventory.name() }),
+        );
         self.node.start(
             conn,
             request.id,
             node::Start {
                 home: self.steps.home.clone(),
                 alias: params.alias,
+                inventory: params.inventory,
                 network: self.policy,
                 key,
             },
@@ -373,5 +385,52 @@ impl Service for RadicleService {
         self.node.stop(conn, &self.steps.home, end);
         self.progress.stop();
         log::info("connection ended", json!({ "end": end.name() }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node::Inventory;
+
+    /// `rad.start`'s params' inventory mode, or `None` for params refused.
+    fn inventory(params: Value) -> Option<Inventory> {
+        serde_json::from_value::<StartParams>(params)
+            .ok()
+            .map(|params| params.inventory)
+    }
+
+    /// `inventory` is `announce` or `none`, absent meaning `announce`, and
+    /// the reply's names are those it takes; any other value is refused.
+    #[test]
+    fn start_params_take_announce_or_none_and_absent_is_announce() {
+        assert_eq!(
+            inventory(json!({ "alias": "x" })),
+            Some(Inventory::Announce)
+        );
+        for mode in [Inventory::Announce, Inventory::None] {
+            assert_eq!(
+                inventory(json!({ "alias": "x", "inventory": mode.name() })),
+                Some(mode)
+            );
+        }
+        assert_eq!(Inventory::Announce.name(), "announce");
+        assert_eq!(Inventory::None.name(), "none");
+        for refused in [
+            json!("None"),
+            json!("ANNOUNCE"),
+            json!("hidden"),
+            json!(""),
+            json!(null),
+            json!(false),
+            json!(0),
+            json!({ "mode": "none" }),
+        ] {
+            assert_eq!(
+                inventory(json!({ "alias": "x", "inventory": refused })),
+                None,
+                "{refused}"
+            );
+        }
     }
 }
