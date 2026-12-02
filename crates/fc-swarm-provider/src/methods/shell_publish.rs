@@ -4,7 +4,11 @@
 //! when main asks for it, the history row its IPC handlers keep for
 //! `freedom://publish` (`swarm:publish-data`, `-file`, `-directory`).
 //!
-//! In the reference's order:
+//! In the reference's order, after a collection's list when the params
+//! carry one (design 0015, "A folder's list"): its memory reserved, then
+//! its part read whole, each entry by the rules of a `parts[i]`, before
+//! anything else of the publish, so a list it refuses is refused as params
+//! are (`invalid_argument`), with no row and no node call:
 //! 1. with `history`, the row (`addEntry({ type, name, status: 'uploading',
 //!    origin: 'freedom://publish' })`), then the bound (deviation
 //!    `history-bound`);
@@ -36,15 +40,14 @@
 //! D13's bounds, `busy`, a protocol error) leaves the row's update to
 //! [`ShellPublish::closing`].
 
-use std::collections::BTreeMap;
-
 use fc_json::{JsString, JsValue};
 
-use super::body::{BodyWriter, Fault, Piece};
+use super::body::{BodyWriter, Fault, Piece, TarEntries};
 use super::writes::{BeeRead, bee_upload_read};
 use crate::chunks::hex;
 use crate::errors::{self, ServiceError, Site};
 use crate::machine::node::{Body, BodyAbort, INLINE_BODY};
+use crate::machine::shell::list::{ListError, ListPart, ListReader, list_charge};
 use crate::machine::shell::{
     self, HISTORY_INSERT, HISTORY_UPDATE, HistoryEntry, HistoryKind, PublishCall, PublishKind,
     ShellError, ShellOutcome, ShellStep,
@@ -69,12 +72,16 @@ pub const EARLY_ANSWER_MESSAGE: &str = "The node answered before it had taken th
 #[derive(Debug)]
 enum Upload {
     File(Piece),
-    /// The tar's entries, in the parts' order.
-    Tar(Vec<(String, Piece)>),
+    /// The tar's entries, in the parts' (or the list's) order.
+    Tar(TarEntries),
 }
 
 #[derive(Debug)]
 enum Stage {
+    /// The list's memory ([`list_charge`]).
+    Reserve(AskId),
+    /// The list's part, read as it comes.
+    List(AskId),
     Insert(AskId),
     Trim(AskId),
     Stamps(AskId),
@@ -114,7 +121,11 @@ enum Last {
 }
 
 pub(crate) struct ShellPublish {
+    kind: PublishKind,
     upload: Upload,
+    /// The list the params name, until it is read.
+    list: Option<ListPart>,
+    reader: Option<ListReader>,
     /// The query's `name` (one file).
     name: String,
     /// The `content-type` header (one file).
@@ -131,8 +142,6 @@ pub(crate) struct ShellPublish {
     /// The row's last update is asked.
     closed: bool,
     body: Option<BodyWriter>,
-    /// Each streamed part's file name, for a read error's text.
-    picked: BTreeMap<u32, String>,
     /// The clock at the last answer, for the row's update when the request
     /// ends without the machine.
     now: u64,
@@ -170,31 +179,18 @@ impl ShellPublish {
             .parts
             .iter()
             .any(|p| p.path.as_ref().is_some_and(|path| *path == "index.html"));
+        // A list's own default comes once it is read.
         let index_document = match call.kind {
             PublishKind::Collection => text(call.index_document.as_ref())
                 .or_else(|| top_index.then(|| "index.html".to_owned())),
             _ => None,
         };
-        // The file each streamed part reads, by its name
-        // (`path.basename`): a picked file's, or a collection entry's, for
-        // `describePickedPathError`. A data part reads no file.
-        let mut picked = BTreeMap::new();
-        for p in &call.parts {
-            let file = match (call.kind, &p.path) {
-                (PublishKind::File, _) => call.name.as_ref(),
-                (PublishKind::Collection, Some(path)) => Some(path),
-                _ => None,
-            };
-            if let (Source::Part(k), Some(file)) = (&p.source, file) {
-                picked.insert(*k, basename(file.as_str()).to_owned());
-            }
-        }
         let piece = |source: Source, len: u64| match source {
             Source::Inline(bytes) => Piece::Own(bytes),
             Source::Part(part) => Piece::Part { part, len },
         };
         let upload = match call.kind {
-            PublishKind::Collection => Upload::Tar(
+            PublishKind::Collection => Upload::Tar(TarEntries::Params(
                 call.parts
                     .into_iter()
                     .map(|p| {
@@ -202,14 +198,17 @@ impl ShellPublish {
                         (path, piece(p.source, p.bytes))
                     })
                     .collect(),
-            ),
+            )),
             _ => match call.parts.into_iter().next() {
                 Some(p) => Upload::File(piece(p.source, p.bytes)),
                 None => return Err(shell::internal()),
             },
         };
         let mut publish = ShellPublish {
+            kind: call.kind,
             upload,
+            list: call.list,
+            reader: None,
             name,
             content_type,
             index_document,
@@ -222,12 +221,15 @@ impl ShellPublish {
             row: None,
             closed: false,
             body: None,
-            picked,
             now: cx.world.now(),
         };
-        let step = match publish.history.clone() {
-            Some(entry) => publish.insert(cx, &entry),
-            None => publish.batch_step(cx),
+        let step = match publish.list {
+            // Reserved before use, as every charge is.
+            Some(list) => {
+                publish.stage = Stage::Reserve(cx.hold_memory(list_charge(list.bytes)));
+                ShellStep::Wait
+            }
+            None => publish.first_step(cx),
         };
         match step {
             ShellStep::Wait => Ok(publish),
@@ -243,6 +245,15 @@ impl ShellPublish {
     ) -> ShellStep {
         self.now = cx.world.now();
         match std::mem::replace(&mut self.stage, Stage::Gone) {
+            Stage::Reserve(ask) if ask == id => match (event, self.list) {
+                (Event::Reserved, Some(list)) => {
+                    self.reader = Some(ListReader::new(list));
+                    self.stage = Stage::List(cx.part(list.part));
+                    ShellStep::Wait
+                }
+                _ => ShellStep::Done(shell::internal()),
+            },
+            Stage::List(ask) if ask == id => self.list_event(cx, ask, event),
             Stage::Insert(ask) if ask == id => match event {
                 Event::Inserted(Ok(row)) => {
                     self.row = Some(row);
@@ -318,7 +329,9 @@ impl ShellPublish {
             ShellOutcome::Error(err) => err.message.clone(),
             ShellOutcome::Cancelled => JsString::from("cancelled"),
             ShellOutcome::Busy => JsString::from("busy"),
-            ShellOutcome::Protocol(_) => JsString::from("Internal error"),
+            ShellOutcome::Protocol(_) | ShellOutcome::Invalid(_) => {
+                JsString::from("Internal error")
+            }
         };
         match (self.row, &self.stage) {
             (Some(row), _) => Some(Closing::Row(RowEnd {
@@ -344,6 +357,62 @@ impl ShellPublish {
         };
         let (id, out) = self.body.as_mut()?.terminal(why)?;
         Some(Effect::Body { id, out })
+    }
+
+    /// The publish's first step once its parts are known: the row, else
+    /// the batch.
+    fn first_step<W: World>(&mut self, cx: &mut Cx<'_, W>) -> ShellStep {
+        match self.history.clone() {
+            Some(entry) => self.insert(cx, &entry),
+            None => self.batch_step(cx),
+        }
+    }
+
+    /// The list's part: its head (its length, which the params gave), its
+    /// bytes, each entry read as it comes and the bytes credited back at
+    /// once, and its end, which makes the entries the tar's. A part of
+    /// another length breaks the protocol (`swarm_part_length`); an entry
+    /// its rules refuse is `invalid_argument`; a list main couldn't stream
+    /// is -32603 `Internal error`. Nothing else of the publish has run.
+    fn list_event<W: World>(&mut self, cx: &mut Cx<'_, W>, ask: AskId, event: Event) -> ShellStep {
+        let (Some(list), Some(reader)) = (self.list, self.reader.as_mut()) else {
+            return ShellStep::Done(shell::internal());
+        };
+        let failed = |err: ListError| match err {
+            ListError::Length => ShellOutcome::Protocol(Protocol::PartLength),
+            ListError::Invalid(invalid) => ShellOutcome::Invalid(invalid),
+        };
+        match event {
+            Event::PartHead(len) if len == list.bytes => {}
+            Event::PartHead(_) => return ShellStep::Done(failed(ListError::Length)),
+            Event::Data(bytes) => {
+                if let Err(err) = reader.feed(&bytes) {
+                    cx.cancel(ask);
+                    return ShellStep::Done(failed(err));
+                }
+                cx.credit(ask, bytes.len());
+            }
+            Event::End => {
+                let Some(reader) = self.reader.take() else {
+                    return ShellStep::Done(shell::internal());
+                };
+                let read = match reader.finish() {
+                    Ok(read) => read,
+                    Err(err) => return ShellStep::Done(failed(err)),
+                };
+                self.list = None;
+                self.size = read.size;
+                if self.index_document.is_none() && read.top_index {
+                    self.index_document = Some("index.html".to_owned());
+                }
+                self.upload = Upload::Tar(read.entries.into());
+                return self.first_step(cx);
+            }
+            // Aborted, failed, or refused by main's rules.
+            _ => return ShellStep::Done(shell::internal()),
+        }
+        self.stage = Stage::List(ask);
+        ShellStep::Wait
     }
 
     /// `addEntry(…)`, answered with the new row's rowid.
@@ -576,6 +645,18 @@ impl ShellPublish {
             Fault::Part | Fault::Unreadable { .. } => BodyAbort::BodyStreamError,
             Fault::PartLength | Fault::Internal => BodyAbort::Internal,
         };
+        // The file the part read, by its name (`path.basename`): a picked
+        // file's, or the collection entry's being written, for
+        // `describePickedPathError`. A data part reads no file.
+        let file = match self.kind {
+            PublishKind::File => Some(basename(&self.name).to_owned()),
+            PublishKind::Collection => self
+                .body
+                .as_ref()
+                .and_then(BodyWriter::entry_path)
+                .map(|path| basename(path).to_owned()),
+            PublishKind::Data => None,
+        };
         if let Some(body) = self.body.as_mut() {
             body.abort(cx, why);
         }
@@ -584,7 +665,7 @@ impl ShellPublish {
             Fault::PartLength => ShellStep::Done(ShellOutcome::Protocol(Protocol::PartLength)),
             // publishFile's and publishDirectory's catches: the file and the
             // error's code, the path itself never.
-            Fault::Unreadable { part, code } => match self.picked.get(&part) {
+            Fault::Unreadable { code, .. } => match file {
                 Some(name) => {
                     let text = format!("Could not read \"{name}\" ({})", code.as_str());
                     self.close_failed(cx, shell::error(text))
@@ -727,7 +808,9 @@ fn outcome_text(outcome: &ShellOutcome) -> JsString {
         ShellOutcome::Error(err) => err.message.clone(),
         ShellOutcome::Busy => JsString::from("busy"),
         ShellOutcome::Cancelled => JsString::from("cancelled"),
-        ShellOutcome::Result(_) | ShellOutcome::Protocol(_) => JsString::from("Internal error"),
+        ShellOutcome::Result(_) | ShellOutcome::Protocol(_) | ShellOutcome::Invalid(_) => {
+            JsString::from("Internal error")
+        }
     }
 }
 

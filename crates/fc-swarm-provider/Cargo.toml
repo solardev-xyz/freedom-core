@@ -48,3 +48,8 @@ base64 = "0.22"
 # freedom-cored links; a test-only dependency, so the library still builds
 # for iOS and Android without a C compiler.
 rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
+# swarm.publish's list measured by the allocator (tests/list_memory.rs): an
+# allocator that reports each allocation and release, so the test counts
+# its own thread's against the list's charge. The version fc-dweb's and
+# freedom-cored's memory tests pin; a test-only dependency.
+tracking-allocator = { version = "=0.4.0", default-features = false }

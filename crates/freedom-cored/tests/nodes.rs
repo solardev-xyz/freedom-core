@@ -19,9 +19,6 @@ const ABANDON: &str =
 /// From vectors/fixtures/bee-keystores.json (abandon-12).
 const BEE_ADDRESS: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
 const BEE_KEY: &str = "9a983cb3d832fbde5ab49d692b7a8bf5b5d232479c99333d0fc8e1d21f1b55b6";
-/// From vectors/fixtures/radicle-openssh.json (abandon-12).
-const RADICLE_DID: &str = "did:key:z6Mkgb93MjdiDEUrHVCY2X4EfaSwzoFCorViqqPnjoQX8gAn";
-const RADICLE_PUB: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB+8GdHjhvmWnF55Jdcc5bMys5nuYysX9HQ6MkiCPiSL FreedomBrowser\n";
 
 fn b64(s: &str) -> String {
     STANDARD.encode(s)
@@ -155,26 +152,12 @@ fn bee_identity_matches_the_js_files() {
     assert!(!data.join("node-identity-journal.json").exists());
 }
 
-/// The check integer of an OpenSSH private key file.
-fn check_integer(file: &str) -> u32 {
-    let body: String = file.lines().filter(|l| !l.starts_with("-----")).collect();
-    let blob = STANDARD.decode(body).unwrap();
-    let mut at = b"openssh-key-v1\0".len();
-    let skip_string = |at: &mut usize| {
-        let len = u32::from_be_bytes(blob[*at..*at + 4].try_into().unwrap()) as usize;
-        *at += 4 + len;
-    };
-    for _ in 0..3 {
-        skip_string(&mut at); // cipher, kdf, kdf options
-    }
-    at += 4; // key count
-    skip_string(&mut at); // public key blob
-    at += 4; // private section length
-    u32::from_be_bytes(blob[at..at + 4].try_into().unwrap())
-}
-
+/// The Radicle write, `custody: "sealed"` (design 0008), keeps the config
+/// as `injectRadicleKey` merged it, and writes no key: the key-writing form
+/// is gone (0008, implementation step 10). The config is `0600`, like every
+/// file the core installs.
 #[test]
-fn radicle_identity_matches_the_js_files_and_keeps_the_config() {
+fn radicle_identity_keeps_the_config_like_js_and_writes_no_key() {
     let (root, data, locks) = dirs();
     let home = root.path().join("radicle");
     std::fs::create_dir_all(&home).unwrap();
@@ -187,32 +170,16 @@ fn radicle_identity_matches_the_js_files_and_keeps_the_config() {
     let written = core.call(
         3,
         "nodes.write_identity",
-        json!({ "op_id": "op-rad-1", "node": "radicle", "home": home, "alias": "FreedomBrowser" }),
+        json!({ "op_id": "op-rad-1", "node": "radicle", "home": home,
+            "alias": "FreedomBrowser", "custody": "sealed" }),
     );
-    let result = &written["result"];
-    assert_eq!(result["status"], "installed", "{written}");
-    assert_eq!(result["did"], RADICLE_DID);
+    // No DID: the node's identity arrives sealed at each start.
     assert_eq!(
-        result["node_id"],
-        RADICLE_DID.strip_prefix("did:key:").unwrap()
+        written["result"],
+        json!({ "status": "installed" }),
+        "{written}"
     );
-
-    assert_eq!(
-        std::fs::read_to_string(home.join("keys/radicle.pub")).unwrap(),
-        RADICLE_PUB
-    );
-    // The private key file is exactly fc-keys' (JS-parity) encoding at its
-    // own random check integer.
-    let private = std::fs::read_to_string(home.join("keys/radicle")).unwrap();
-    let mnemonic = fc_keys::Mnemonic::parse(ABANDON).unwrap();
-    let keys = fc_keys::freedom::derive_all(&mnemonic.to_seed()).unwrap();
-    let expected = fc_keys::openssh::private_key_file_with_check(
-        &keys.radicle,
-        "FreedomBrowser",
-        check_integer(&private),
-    );
-    assert_eq!(private, expected.as_str());
-    assert_eq!(mode(&home.join("keys/radicle")), 0o600);
+    assert!(!home.join("keys").exists());
 
     // config.json: alias set, everything else kept, JSON.stringify(_, null, 2).
     let config = std::fs::read_to_string(home.join("config.json")).unwrap();
@@ -220,6 +187,7 @@ fn radicle_identity_matches_the_js_files_and_keeps_the_config() {
         config,
         "{\n  \"preferredSeeds\": [\n    \"z6Mk@seed.example:8776\"\n  ],\n  \"node\": {\n    \"alias\": \"FreedomBrowser\",\n    \"listen\": []\n  },\n  \"web\": {\n    \"pinned\": {}\n  }\n}"
     );
+    assert_eq!(mode(&home.join("config.json")), 0o600);
     no_leftovers(root.path());
 }
 
@@ -233,7 +201,7 @@ fn writes_need_an_unlocked_vault_and_valid_parameters() {
         params("bad op id!"),
         json!({ "op_id": "a", "node": "bee", "data_dir": "relative/dir", "api_port": 1, "p2p_port": 2 }),
         json!({ "op_id": "a", "node": "bee", "data_dir": bee, "api_port": 0, "p2p_port": 2 }),
-        json!({ "op_id": "a", "node": "radicle", "home": bee, "alias": "line\nbreak" }),
+        json!({ "op_id": "a", "node": "radicle", "home": bee, "alias": "line\nbreak", "custody": "sealed" }),
         json!({ "op_id": "a", "node": "ipfs" }),
     ];
     for (offset, bad) in invalid.into_iter().enumerate() {
@@ -290,8 +258,8 @@ fn writes_need_the_node_root_arguments() {
         json!({ "op_id": "op-1", "node": "bee", "data_dir": other, "api_port": 1, "p2p_port": 2 }),
         json!({ "op_id": "op-2", "node": "bee", "data_dir": home, "api_port": 1, "p2p_port": 2 }),
         json!({ "op_id": "op-3", "node": "bee", "data_dir": dotted, "api_port": 1, "p2p_port": 2 }),
-        json!({ "op_id": "op-4", "node": "radicle", "home": other, "alias": "FreedomBrowser" }),
-        json!({ "op_id": "op-5", "node": "radicle", "home": bee, "alias": "FreedomBrowser" }),
+        json!({ "op_id": "op-4", "node": "radicle", "home": other, "alias": "FreedomBrowser", "custody": "sealed" }),
+        json!({ "op_id": "op-5", "node": "radicle", "home": bee, "alias": "FreedomBrowser", "custody": "sealed" }),
         json!({ "op_id": "op-6", "node": "radicle", "home": other, "alias": "FreedomBrowser", "custody": "sealed", "wipe": true }),
     ];
     let radicle_gates = || {
@@ -342,14 +310,15 @@ fn writes_need_the_node_root_arguments() {
     let written = core.call(
         21,
         "nodes.write_identity",
-        json!({ "op_id": "op-rad", "node": "radicle", "home": home, "alias": "FreedomBrowser" }),
+        json!({ "op_id": "op-rad", "node": "radicle", "home": home,
+            "alias": "FreedomBrowser", "custody": "sealed" }),
     );
-    assert_eq!(written["result"]["status"], "installed", "{written}");
-    assert_eq!(written["result"]["did"], RADICLE_DID);
     assert_eq!(
-        std::fs::read_to_string(home.join("keys/radicle.pub")).unwrap(),
-        RADICLE_PUB
+        written["result"],
+        json!({ "status": "installed" }),
+        "{written}"
     );
+    assert!(home.join("config.json").is_file());
     assert_eq!(radicle_gates(), 1);
     assert!(walk(&other).is_empty(), "{:?}", walk(&other));
     no_leftovers(root.path());
@@ -515,7 +484,7 @@ fn op_ids_are_single_use_and_oversized_configs_are_refused() {
     let refused = core.call(
         5,
         "nodes.write_identity",
-        json!({ "op_id": "op-2", "node": "radicle", "home": home, "alias": "me" }),
+        json!({ "op_id": "op-2", "node": "radicle", "home": home, "alias": "me", "custody": "sealed" }),
     );
     assert_eq!(refused["error"]["code"], "storage", "{refused}");
     assert_eq!(refused["error"]["data"]["kind"], "too_large");

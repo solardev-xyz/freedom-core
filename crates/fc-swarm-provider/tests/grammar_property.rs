@@ -1899,6 +1899,7 @@ impl Main<'_> {
                 }
             }
             Need::Upload => self.give(request, checker, id, Event::Turn),
+            Need::Reserve => self.give(request, checker, id, Event::Reserved),
             Need::Lock(_) => self.give(request, checker, id, Event::Locked),
             // From the case's world, as the synchronous reads it replaces
             // read it, with no roll (no random cancel or `busy` first): every
@@ -2741,6 +2742,7 @@ fn every_shell_call_matches_its_row() {
             Some(ShellOutcome::Cancelled) => "cancelled",
             Some(ShellOutcome::Busy) => "busy",
             Some(ShellOutcome::Protocol(_)) => "protocol",
+            Some(ShellOutcome::Invalid(_)) => "invalid",
             None => "none",
         };
         *outcomes.entry(kind).or_default() += 1;

@@ -225,7 +225,7 @@ Crates:
 - pem 3.0.6: MIT
 - percent-encoding 2.3.2: MIT OR Apache-2.0
 - pin-project 1.1.11: Apache-2.0 OR MIT
-- pin-project-lite 0.2.17: Apache-2.0 OR MIT
+- pin-project-lite 0.2.19: Apache-2.0 OR MIT
 - pkcs8 0.10.2: Apache-2.0 OR MIT
 - poly1305 0.8.0: Apache-2.0 OR MIT
 - polyval 0.6.2: Apache-2.0 OR MIT
@@ -287,7 +287,7 @@ Crates:
 - siphasher 1.0.4: MIT OR Apache-2.0
 - slab 0.4.12: MIT
 - smallvec 1.15.1: MIT OR Apache-2.0
-- snow 0.9.6: Apache-2.0 OR MIT
+- snow 0.9.7: Apache-2.0 OR MIT
 - socket2 0.5.10: MIT OR Apache-2.0
 - socket2 0.6.3: MIT OR Apache-2.0
 - soketto 0.8.1: Apache-2.0 OR MIT
@@ -1786,7 +1786,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 ========================================================================
-Used by: anyhow 1.0.104 (LICENSE-MIT), atomic-waker 1.1.2 (LICENSE-MIT), dtoa 1.0.11 (LICENSE-MIT), itoa 1.0.18 (LICENSE-MIT), linux-raw-sys 0.12.1 (LICENSE-MIT), minimal-lexical 0.2.1 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), pin-project 1.1.11 (LICENSE-MIT), pin-project-lite 0.2.17 (LICENSE-MIT), portable-atomic 1.13.1 (LICENSE-MIT), rustc-hash 2.1.2 (LICENSE-MIT), rustix 1.1.6 (LICENSE-MIT), serde 1.0.228 (LICENSE-MIT), serde_bytes 0.11.19 (LICENSE-MIT), serde_core 1.0.228 (LICENSE-MIT), serde_json 1.0.149 (LICENSE-MIT), serde_path_to_error 0.1.20 (LICENSE-MIT), thiserror 1.0.69 (LICENSE-MIT), thiserror 2.0.18 (LICENSE-MIT), zmij 1.0.21 (LICENSE-MIT), adler2 2.0.1 (LICENSE-MIT)
+Used by: anyhow 1.0.104 (LICENSE-MIT), atomic-waker 1.1.2 (LICENSE-MIT), dtoa 1.0.11 (LICENSE-MIT), itoa 1.0.18 (LICENSE-MIT), linux-raw-sys 0.12.1 (LICENSE-MIT), minimal-lexical 0.2.1 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), pin-project 1.1.11 (LICENSE-MIT), pin-project-lite 0.2.19 (LICENSE-MIT), portable-atomic 1.13.1 (LICENSE-MIT), rustc-hash 2.1.2 (LICENSE-MIT), rustix 1.1.6 (LICENSE-MIT), serde 1.0.228 (LICENSE-MIT), serde_bytes 0.11.19 (LICENSE-MIT), serde_core 1.0.228 (LICENSE-MIT), serde_json 1.0.149 (LICENSE-MIT), serde_path_to_error 0.1.20 (LICENSE-MIT), thiserror 1.0.69 (LICENSE-MIT), thiserror 2.0.18 (LICENSE-MIT), zmij 1.0.21 (LICENSE-MIT), adler2 2.0.1 (LICENSE-MIT)
 ------------------------------------------------------------------------
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -10558,7 +10558,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-Used by: num-conv 0.2.1 (LICENSE-Apache), pin-project 1.1.11 (LICENSE-APACHE), pin-project-lite 0.2.17 (LICENSE-APACHE), portable-atomic 1.13.1 (LICENSE-APACHE), sync_wrapper 1.0.2 (LICENSE), time 0.3.47 (LICENSE-Apache), time-core 0.1.8 (LICENSE-Apache), widestring 1.2.1 (LICENSE-APACHE), miniz_oxide 0.9.1 (LICENSE-APACHE.md)
+Used by: num-conv 0.2.1 (LICENSE-Apache), pin-project 1.1.11 (LICENSE-APACHE), pin-project-lite 0.2.19 (LICENSE-APACHE), portable-atomic 1.13.1 (LICENSE-APACHE), sync_wrapper 1.0.2 (LICENSE), time 0.3.47 (LICENSE-Apache), time-core 0.1.8 (LICENSE-Apache), widestring 1.2.1 (LICENSE-APACHE), miniz_oxide 0.9.1 (LICENSE-APACHE.md)
 ------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -11659,7 +11659,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 
 ========================================================================
-Used by: rand 0.10.3 (LICENSE-APACHE), rand 0.8.6 (LICENSE-APACHE), rand 0.9.4 (LICENSE-APACHE), rand_chacha 0.9.0 (LICENSE-APACHE), snow 0.9.6 (LICENSE-APACHE)
+Used by: rand 0.10.3 (LICENSE-APACHE), rand 0.8.6 (LICENSE-APACHE), rand 0.9.4 (LICENSE-APACHE), rand_chacha 0.9.0 (LICENSE-APACHE), snow 0.9.7 (LICENSE-APACHE)
 ------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -13578,7 +13578,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: snow 0.9.6 (LICENSE-MIT)
+Used by: snow 0.9.7 (LICENSE-MIT)
 ------------------------------------------------------------------------
 MIT License
 

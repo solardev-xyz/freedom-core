@@ -17,7 +17,11 @@
 //! eight at once; then the leaves as one ranged `bytes` stream of exactly
 //! the size, each leaf checked against the address its verified parent
 //! names on the hashing pool; a leaf that fails is fetched once as its own
-//! chunk, which must be at its address and hold the streamed bytes. Bad
+//! chunk, which must be at its address and hold the streamed bytes. Those
+//! go one at a time, in the room the stream's charge keeps for one
+//! ([`crate::machine::node::leaves_charge`]): the request keeps that
+//! charge until its answer, and asks nothing more of the swarm thread's
+//! memory after it (design 0015, "The swarm thread's memory"). Bad
 //! data, more than 2,562 data children, and an intermediate chunk at 0009's
 //! eighth level are `chunk_type_mismatch`.
 //!
@@ -52,8 +56,11 @@ const B: u64 = 5 * 1024 * 1024;
 pub const MAX_SLOTS: usize = 2 + 2 * (B as usize).div_ceil(CHUNK_SIZE);
 /// 0009's `MAX_LEVELS`: an intermediate chunk is fetched only above it.
 pub const MAX_LEVELS: u8 = 8;
-/// At most this many `chunk` calls open at once.
+/// At most this many intermediate `chunk` calls open at once.
 pub const OPEN_AT_ONCE: usize = 8;
+/// At most this many leaves' own chunks open at once: the room the
+/// leaves' stream reserved holds one.
+pub const LEAF_CHUNKS_AT_ONCE: usize = 1;
 
 const READ: ChunkRead = ChunkRead::Data;
 
@@ -292,7 +299,7 @@ impl ReadData {
             return fail(Failure::internal_error());
         };
         let call = NodeCall::bytes(&self.address, Some((0, size - 1)), n);
-        let id = cx.stream(call, size);
+        let id = cx.stream_leaves(call, size);
         self.stage = Stage::Stream {
             id,
             walk,
@@ -302,6 +309,8 @@ impl ReadData {
     }
 }
 
+/// Asks for the failed leaves' own chunks, in order, as many at once as
+/// the stream's charge has room for ([`LEAF_CHUNKS_AT_ONCE`]).
 fn fill_fallbacks<W: World>(cx: &mut Cx<'_, W>, stage: &mut Stage) {
     let Stage::Fallbacks {
         walk,
@@ -312,13 +321,13 @@ fn fill_fallbacks<W: World>(cx: &mut Cx<'_, W>, stage: &mut Stage) {
     else {
         return;
     };
-    while open.len() < OPEN_AT_ONCE {
+    while open.len() < LEAF_CHUNKS_AT_ONCE {
         let Some(index) = waiting.pop_front() else {
             break;
         };
         let leaf = walk.leaves[index];
         let call = NodeCall::chunk(&leaf.address).with_tree(leaf.length as u64, leaf.depth);
-        open.insert(cx.whole(call), index);
+        open.insert(cx.leaf_chunk(call), index);
     }
 }
 

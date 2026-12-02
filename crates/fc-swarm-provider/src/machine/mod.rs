@@ -65,7 +65,8 @@ pub mod shell;
 
 pub use node::{
     Abort, Body, BodyAbort, BodyOut, CHUNK_REPLY_CAP, ErrorCode, Failed, FeedRef, Form, Head,
-    JSON_REPLY_CAP, MAX_FRAME, NodeCall, Reply, Rule, TreeRef, stream_charge, whole_charge,
+    JSON_REPLY_CAP, MAX_FRAME, NodeCall, Reply, Rule, TreeRef, leaves_charge, stream_charge,
+    whole_charge,
 };
 pub use page::Failure;
 
@@ -220,6 +221,14 @@ pub enum Need {
     /// with [`UPLOAD_CHARGE`] reserved: [`Event::Turn`] once one is free.
     /// The turn is the request's until it ends.
     Upload,
+    /// Memory for what the request itself holds from now on, its charge
+    /// the ask's: [`Event::Reserved`] once the swarm thread's pool has
+    /// reserved it, first in, first out, within the pool's budget for these
+    /// (design 0015, "The swarm thread's memory"). The request keeps it
+    /// until its answer has gone, as it keeps an upload's turn, and asks
+    /// after it only for bounded charges, which come first
+    /// (`swarm.publish`'s list, design 0015's "A folder's list").
+    Reserve,
     /// A signature from the vault (the Feeds and SOCs piece).
     Sign(SignSoc),
     /// A durable write of a store (0013), or the history's statements.
@@ -391,6 +400,8 @@ pub enum Event {
     Inserted(Result<i64, JsString>),
     /// The upload's turn.
     Turn,
+    /// The memory [`Need::Reserve`] asked for is the request's.
+    Reserved,
     /// Main's `swarm.body { for }` for a call whose body streams: the core
     /// sends the head, then the bytes within a window of
     /// [`node::WINDOW`], which [`Event::BodyCredit`] extends.
@@ -594,6 +605,7 @@ enum Kind {
     Write,
     Insert,
     Turn,
+    Reserve,
     Mine,
     Owner,
     Lock,
@@ -644,6 +656,7 @@ impl Asks {
             Need::Write(StoreWrite::HistoryInsert(_)) => Kind::Insert,
             Need::Write(_) => Kind::Write,
             Need::Upload => Kind::Turn,
+            Need::Reserve => Kind::Reserve,
             Need::Mine(_) => Kind::Mine,
             Need::Owner(_) => Kind::Owner,
             Need::Lock(_) => Kind::Lock,
@@ -806,6 +819,7 @@ impl Asks {
             | (Kind::Write, Event::Written(_))
             | (Kind::Insert, Event::Inserted(_))
             | (Kind::Turn, Event::Turn)
+            | (Kind::Reserve, Event::Reserved)
             | (Kind::Mine, Event::Mined(_))
             | (Kind::Owner, Event::Owner(_))
             | (Kind::Lock, Event::Locked)
@@ -910,6 +924,22 @@ impl<W: World> Cx<'_, W> {
         self.asks.push(Need::Node(call), charge)
     }
 
+    /// `readData`'s leaves: a streamed read that may hold `holds` bytes,
+    /// with room beside them for one leaf's own chunk at a time
+    /// ([`node::leaves_charge`]).
+    pub fn stream_leaves(&mut self, call: NodeCall, holds: u64) -> AskId {
+        let charge = node::leaves_charge(usize::try_from(holds).unwrap_or(usize::MAX));
+        self.asks.push(Need::Node(call), charge)
+    }
+
+    /// A leaf's own chunk, in the room its leaves' stream reserved
+    /// ([`Cx::stream_leaves`]), which the request keeps until its answer:
+    /// its charge is 0, and the request has at most one out at a time
+    /// (design 0015, "The swarm thread's memory").
+    pub fn leaf_chunk(&mut self, call: NodeCall) -> AskId {
+        self.asks.push(Need::Node(call), 0)
+    }
+
     /// Work for the hashing pool. Its bytes are already held under the
     /// charge of the call that brought them.
     pub fn hash(&mut self, job: Job) -> AskId {
@@ -928,6 +958,12 @@ impl<W: World> Cx<'_, W> {
     /// A streaming upload's turn, with its memory.
     pub fn turn(&mut self) -> AskId {
         self.asks.push(Need::Upload, UPLOAD_CHARGE)
+    }
+
+    /// `charge` of the swarm thread's memory, the request's until its
+    /// answer has gone.
+    pub fn hold_memory(&mut self, charge: usize) -> AskId {
+        self.asks.push(Need::Reserve, charge)
     }
 
     /// A store write.

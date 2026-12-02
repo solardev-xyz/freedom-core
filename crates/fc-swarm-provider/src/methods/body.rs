@@ -13,6 +13,7 @@ use fc_swarm::chunker::{Chunker, Root};
 use fc_swarm::tar::TarWriter;
 
 use crate::machine::node::{Abort, BodyAbort, BodyOut, ErrorCode, MAX_FRAME, WINDOW};
+use crate::machine::shell::list::Entries;
 use crate::machine::{AskId, Cx, Event, World};
 
 /// Where some of a body's bytes come from.
@@ -33,13 +34,85 @@ impl Piece {
     }
 }
 
+/// A tar's entries, taken one at a time as the body reaches each.
+#[derive(Debug)]
+pub(crate) enum TarEntries {
+    /// As the params carry them: a page's files, a collection's `parts`.
+    Params(VecDeque<(String, Piece)>),
+    /// A collection's list (`swarm.publish`'s `list`), held compactly, and
+    /// the next entry's index.
+    List(Entries, usize),
+}
+
+impl From<Vec<(String, Piece)>> for TarEntries {
+    fn from(entries: Vec<(String, Piece)>) -> Self {
+        TarEntries::Params(entries.into())
+    }
+}
+
+impl From<Entries> for TarEntries {
+    fn from(entries: Entries) -> Self {
+        TarEntries::List(entries, 0)
+    }
+}
+
+impl Default for TarEntries {
+    fn default() -> Self {
+        TarEntries::Params(VecDeque::new())
+    }
+}
+
+impl TarEntries {
+    /// The tar's length over these entries, as the writer will make it, or
+    /// `None` where it refuses an entry.
+    fn total(&self) -> Option<u64> {
+        // A header's length doesn't depend on its time.
+        let mut measure = TarWriter::new(0).ok()?;
+        let mut total: u64 = 0;
+        let mut add = |path: &str, len: u64| -> Option<()> {
+            let header = measure.begin(path, len).ok()?;
+            measure.data(usize::try_from(len).ok()?).ok()?;
+            let padding = measure.end().ok()?;
+            total = total
+                .checked_add(header.len() as u64)?
+                .checked_add(len)?
+                .checked_add(padding.len() as u64)?;
+            Some(())
+        };
+        match self {
+            TarEntries::Params(entries) => {
+                for (path, piece) in entries {
+                    add(path, piece.len())?;
+                }
+            }
+            TarEntries::List(entries, _) => {
+                for (path, len, _) in entries.iter() {
+                    add(path, len)?;
+                }
+            }
+        }
+        total.checked_add(measure.finish().ok()?.len() as u64)
+    }
+
+    /// The next entry: its path and where its bytes come from.
+    fn next(&mut self) -> Option<(String, Piece)> {
+        match self {
+            TarEntries::Params(entries) => entries.pop_front(),
+            TarEntries::List(entries, at) => {
+                let (path, len, part) = entries.get(*at)?;
+                *at += 1;
+                Some((path.to_owned(), Piece::Part { part, len }))
+            }
+        }
+    }
+}
+
 /// What the body writes next.
 #[derive(Debug)]
 enum Next {
     Piece(Piece),
-    /// A tar entry's header.
+    /// A tar entry's header, for the entry being written.
     Header {
-        path: String,
         len: u64,
     },
     /// The end of a tar entry of `len` bytes: its padding.
@@ -86,6 +159,11 @@ pub(crate) struct BodyWriter {
     ended: bool,
     tar: Option<TarWriter>,
     queue: VecDeque<Next>,
+    /// A tar's entries not yet begun: each goes into `queue` once the
+    /// entry before it has gone out.
+    entries: Option<TarEntries>,
+    /// The path of the tar entry being written.
+    entry: Option<String>,
     /// Bytes ready to go, each with the part they came from.
     pending: VecDeque<(Vec<u8>, Option<AskId>)>,
     copy: Option<Copy>,
@@ -120,31 +198,22 @@ impl BodyWriter {
     /// `TarStream` write it, or `None` where the tar writer refuses an
     /// entry. Each header is stamped with the clock as it is written,
     /// `Math.floor(Date.now() / 1000)`: once the entry before it has gone
-    /// out, as both read `Date.now()` for each header in turn.
-    pub(crate) fn tar(entries: Vec<(String, Piece)>) -> Option<BodyWriter> {
-        // A header's length doesn't depend on its time.
-        let mut measure = TarWriter::new(0).ok()?;
-        let mut total: u64 = 0;
-        let mut queue = VecDeque::new();
-        for (path, piece) in entries {
-            let len = piece.len();
-            // Each header's length, as the writer will make it.
-            let header = measure.begin(&path, len).ok()?;
-            measure.data(usize::try_from(len).ok()?).ok()?;
-            let padding = measure.end().ok()?;
-            total = total
-                .checked_add(header.len() as u64)?
-                .checked_add(len)?
-                .checked_add(padding.len() as u64)?;
-            queue.push_back(Next::Header { path, len });
-            queue.push_back(Next::Piece(piece));
-            queue.push_back(Next::EndEntry { len });
-        }
-        total = total.checked_add(measure.finish().ok()?.len() as u64)?;
-        queue.push_back(Next::Finish);
+    /// out, as both read `Date.now()` for each header in turn. The entries
+    /// are taken one at a time, so the writer holds no more of them than
+    /// they already hold.
+    pub(crate) fn tar(entries: TarEntries) -> Option<BodyWriter> {
+        let total = entries.total()?;
         // Each entry's header makes its own writer, stamped then.
         let tar = TarWriter::new(0).ok()?;
-        Some(BodyWriter::new(total, Some(tar), queue))
+        let mut writer = BodyWriter::new(total, Some(tar), VecDeque::new());
+        writer.entries = Some(entries);
+        Some(writer)
+    }
+
+    /// The path of the tar entry being written: the file a part's read
+    /// error names.
+    pub(crate) fn entry_path(&self) -> Option<&str> {
+        self.entry.as_deref()
     }
 
     fn new(total: u64, tar: Option<TarWriter>, queue: VecDeque<Next>) -> BodyWriter {
@@ -157,6 +226,8 @@ impl BodyWriter {
             ended: false,
             tar,
             queue,
+            entries: None,
+            entry: None,
             pending: VecDeque::new(),
             copy: None,
             hash: None,
@@ -238,6 +309,7 @@ impl BodyWriter {
         }
         self.pending.clear();
         self.queue.clear();
+        self.entries = None;
         if self.opened && !self.ended {
             self.ended = true;
             cx.body(self.call, BodyOut::Abort(why));
@@ -251,11 +323,34 @@ impl BodyWriter {
         self.copy = None;
         self.pending.clear();
         self.queue.clear();
+        self.entries = None;
         if !self.opened || self.ended {
             return None;
         }
         self.ended = true;
         Some((self.call, BodyOut::Abort(why)))
+    }
+
+    /// The next tar entry into the queue (its header, its bytes, its
+    /// padding), or, once none is left, the tar's end.
+    fn begin_entry(&mut self) {
+        let Some(entries) = self.entries.as_mut() else {
+            return;
+        };
+        match entries.next() {
+            Some((path, piece)) => {
+                let len = piece.len();
+                self.entry = Some(path);
+                self.queue.push_back(Next::Header { len });
+                self.queue.push_back(Next::Piece(piece));
+                self.queue.push_back(Next::EndEntry { len });
+            }
+            None => {
+                self.entries = None;
+                self.entry = None;
+                self.queue.push_back(Next::Finish);
+            }
+        }
     }
 
     /// Sends what the window allows, and takes the next piece once the
@@ -305,6 +400,9 @@ impl BodyWriter {
                 }
                 self.copy = None;
             }
+            if self.queue.is_empty() {
+                self.begin_entry();
+            }
             match self.queue.pop_front() {
                 None => {
                     if self.sent != self.total {
@@ -330,15 +428,15 @@ impl BodyWriter {
                         ended: false,
                     });
                 }
-                Some(Next::Header { path, len }) => {
-                    if self.tar.is_none() {
+                Some(Next::Header { len }) => {
+                    let (Some(_), Some(path)) = (&self.tar, &self.entry) else {
                         return Err(Fault::Internal);
-                    }
+                    };
                     // The clock now, as `Date.now()` is read for each
                     // header; no entry is open between two.
                     let mut tar =
                         TarWriter::new(cx.world.now() / 1000).map_err(|_| Fault::Internal)?;
-                    let header = tar.begin(&path, len).map_err(|_| Fault::Internal)?;
+                    let header = tar.begin(path, len).map_err(|_| Fault::Internal)?;
                     self.tar = Some(tar);
                     self.pending.push_back((header, None));
                 }
