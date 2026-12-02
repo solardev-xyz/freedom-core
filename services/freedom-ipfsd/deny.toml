@@ -23,6 +23,19 @@ ignore = [
     # advisory, not by version, so `[bans]` refuses every other version
     # before 1.0.10.
     { id = "RUSTSEC-2026-0381", reason = "only webpki-roots 0.26.11, a shim re-exporting 1's roots; [bans] refuses every other affected version" },
+    # curve25519-dalek 4.1.3, through ed25519-dalek 2 (libp2p-identity), and
+    # x25519-dalek 2 and snow 0.9 (libp2p-noise): on the AVX-512 IFMA
+    # backend, a scalar multiplication of an attacker-chosen Edwards or
+    # Ristretto point can return a wrong result. Only 5.1.0 fixes it. In
+    # 4.0.0-4.1.3 that backend exists only on a nightly compiler: the crate's
+    # build script sets cfg(nightly) only when rustc's channel is nightly,
+    # and the backend and its runtime selection are behind it. Every build
+    # here uses the stable toolchain rust-toolchain.toml pins, so the AVX2 or
+    # serial backend runs. An ignore is by advisory, not by version, so
+    # `[bans]` refuses 5.0.0, the one affected version a stable compiler can
+    # build with that backend. Remove this entry when 4.1.3 leaves the lock:
+    # libp2p on curve25519-dalek 5.1 or later.
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 has the AVX-512 backend on nightly only, and every build here is on the pinned stable toolchain; [bans] refuses 5.0.0" },
 ]
 
 [licenses]
@@ -60,10 +73,19 @@ allow-wildcard-paths = true
 # other affected version out: 0.26.10 and older embed the root themselves.
 # A range doesn't match prereleases, so the only ones published, 0.26.0's
 # three alphas (crates.io's index, 2026-10-20), are banned by their own.
+#
+# curve25519-dalek 5.0.0 can build its faulty AVX-512 backend on a stable
+# compiler too (rustc 1.89 or later), given
+# `--cfg curve25519_dalek_backend="avx512"` or the avx512ifma and avx512vl
+# target features (RUSTSEC-2026-0620). The advisory is ignored above for
+# 4.1.3, which has that backend on nightly only, so this ban keeps 5.0.0
+# out; 5.1.0 is fixed. Every other affected version, like 4.1.3, builds it
+# only on nightly.
 deny = [
     { crate = "webpki-roots:<0.26.11", reason = "embeds the distrusted emSign root (RUSTSEC-2026-0381)" },
     { crate = "webpki-roots:>=0.26.0-alpha.0, <0.26.0", reason = "embeds the distrusted emSign root (RUSTSEC-2026-0381)" },
     { crate = "webpki-roots:>0.26.11, <1.0.10", reason = "embeds the distrusted emSign root (RUSTSEC-2026-0381)" },
+    { crate = "curve25519-dalek:=5.0.0", reason = "can build the faulty AVX-512 backend on stable (RUSTSEC-2026-0620); 5.1.0 is fixed" },
 ]
 
 [sources]
