@@ -70,8 +70,9 @@ libc = "0.2"
 # GetStdHandle's (System_Console) standard error, then TerminateProcess;
 # and DPAPI's CryptProtectData and CryptUnprotectData (Security_Cryptography)
 # for the key store's Unattended backend (design 0013, "DPAPI's blob",
-# PRF-7d), each output wiped (zeroize, which the core already links) and
-# freed with LocalFree.
+# PRF-7d), each output wiped whole by its own size (LocalSize, in
+# System_Memory; zeroize, which the core already links) and freed with
+# LocalFree.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
@@ -87,6 +88,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_ErrorReporting",
     "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_Memory",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

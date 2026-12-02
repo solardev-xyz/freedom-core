@@ -10,10 +10,11 @@
 //!   caller's entropy, none when it is empty.
 //! - **Each FFI call** (`CryptProtectData`, `CryptUnprotectData`, and
 //!   `LocalFree` on the buffer each allocates for its output) is one unsafe
-//!   block with its `SAFETY` comment. That buffer is owned from the moment
-//!   the call returns, on every path, and freed once on drop, wiped first
-//!   when the call filled it. [`unprotect`] copies the bytes into a
-//!   `Zeroizing` vector before the free.
+//!   block with its `SAFETY` comment, as is `LocalSize`. That buffer is
+//!   owned from the moment the call returns, on every path, and on drop is
+//!   wiped whole, by the allocation's own size, then freed once.
+//!   [`unprotect`] copies the bytes into a `Zeroizing` vector before the
+//!   free.
 //! - **The error map** ([`DpapiError::from_code`]) sorts Windows' codes
 //!   into a blob DPAPI refuses (`invalidated`), no security authority
 //!   reachable (`unavailable`, `no_authority`), and anything else. It is
@@ -186,11 +187,13 @@ pub use calls::{protect, unprotect};
 #[cfg(windows)]
 mod calls {
     use std::marker::PhantomData;
+    use std::mem::MaybeUninit;
 
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData,
     };
+    use windows_sys::Win32::System::Memory::LocalSize;
     use windows_sys::core::BOOL;
     use zeroize::{Zeroize, Zeroizing};
 
@@ -222,9 +225,15 @@ mod calls {
         const _: () = assert!(d::ERROR_ARITHMETIC_OVERFLOW == f::ERROR_ARITHMETIC_OVERFLOW);
     }
 
+    /// The address an empty input points to: DPAPI refuses a NULL
+    /// `pbData` even with `cbData` 0, so an empty input is this live byte
+    /// with length 0, as .NET's `ProtectedData` points an empty array at a
+    /// one-byte one. Length 0, so DPAPI never reads it.
+    static NON_EMPTY: [u8; 1] = [0];
+
     /// A `DATA_BLOB` borrowing `'a`'s bytes: a call's input, which DPAPI
-    /// only reads. Empty bytes are a null pointer and a zero length, as
-    /// .NET's `ProtectedData` passes an empty array.
+    /// only reads. Empty bytes are [`NON_EMPTY`]'s live address and a zero
+    /// length.
     struct In<'a> {
         blob: CRYPT_INTEGER_BLOB,
         bytes: PhantomData<&'a [u8]>,
@@ -235,7 +244,7 @@ mod calls {
             let len = u32::try_from(bytes.len())
                 .map_err(|_| DpapiError::from_code(ERROR_ARITHMETIC_OVERFLOW))?;
             let data = if bytes.is_empty() {
-                std::ptr::null_mut()
+                NON_EMPTY.as_ptr().cast_mut()
             } else {
                 bytes.as_ptr().cast_mut()
             };
@@ -248,8 +257,8 @@ mod calls {
             })
         }
 
-        /// The entropy: `None`, so no entropy blob at all, when it is
-        /// empty.
+        /// The entropy: `None`, so a NULL optional entropy blob, when it
+        /// is empty.
         fn optional(bytes: &'a [u8]) -> Result<Option<In<'a>>, DpapiError> {
             if bytes.is_empty() {
                 return Ok(None);
@@ -264,36 +273,63 @@ mod calls {
     }
 
     /// The buffer a call allocated for its output (`LocalAlloc`), owned
-    /// from the call's return on every path, and freed (`LocalFree`) once,
-    /// on drop, wiped first when the call filled it. A failed call's
-    /// buffer, if it left one, is freed unread.
+    /// from the call's return on every path: wiped whole, then freed
+    /// (`LocalFree`) once, on drop. `out` starts NULL, so after a failed
+    /// call it is NULL or a buffer the call handed over (.NET's
+    /// `ProtectedData` wipes and frees it on every path too).
     struct LocalBuffer {
         data: *mut u8,
-        /// The bytes a successful call wrote, 0 after a failed one.
-        len: usize,
+        /// The bytes a successful call wrote. 0 after a failed one, whose
+        /// `cbData` nothing makes valid.
+        written: usize,
     }
 
     impl LocalBuffer {
-        /// Owns `out` as the call left it: its bytes if it succeeded.
+        /// Owns `out` as the call left it, trusting its length only if the
+        /// call succeeded.
         fn adopt(out: CRYPT_INTEGER_BLOB, succeeded: bool) -> LocalBuffer {
             LocalBuffer {
                 data: out.pbData,
                 // A u32 always fits a Windows target's usize.
-                len: if succeeded { out.cbData as usize } else { 0 },
+                written: if succeeded { out.cbData as usize } else { 0 },
             }
         }
 
-        /// The output's bytes.
+        /// The bytes a successful call wrote.
         #[allow(unsafe_code)]
         fn bytes(&self) -> &[u8] {
-            if self.data.is_null() || self.len == 0 {
+            if self.data.is_null() || self.written == 0 {
                 return &[];
             }
-            // SAFETY: a successful call left `data` pointing to `len`
+            // SAFETY: a successful call left `data` pointing to `written`
             // initialized bytes (at most `u32::MAX`, one allocation) it
             // allocated for this value alone, live until drop frees them;
             // nothing writes them while `self` is borrowed.
-            unsafe { std::slice::from_raw_parts(self.data, self.len) }
+            unsafe { std::slice::from_raw_parts(self.data, self.written) }
+        }
+
+        /// Zeroes the whole allocation, by its own size (`LocalSize`),
+        /// which no length the call reported has to make valid, and at
+        /// least the bytes a successful call wrote. The count wiped: 0 for
+        /// no buffer.
+        #[allow(unsafe_code)]
+        fn wipe(&mut self) -> usize {
+            if self.data.is_null() {
+                return 0;
+            }
+            let len = local_size(self.data).max(self.written);
+            if len == 0 {
+                return 0;
+            }
+            // SAFETY: `data` is a live allocation of at least `len` bytes:
+            // its own size, or the bytes a successful call wrote into it.
+            // It is ours alone, and `&mut self` makes this the only borrow.
+            // As `MaybeUninit<u8>` it may hold bytes no call initialized,
+            // which a failed call's buffer may.
+            let bytes =
+                unsafe { std::slice::from_raw_parts_mut(self.data.cast::<MaybeUninit<u8>>(), len) };
+            bytes.zeroize();
+            len
         }
     }
 
@@ -303,19 +339,22 @@ mod calls {
             if self.data.is_null() {
                 return;
             }
-            if self.len > 0 {
-                // SAFETY: as in `bytes`; `&mut self` makes this the only
-                // borrow of the buffer, which is ours to write.
-                let bytes = unsafe { std::slice::from_raw_parts_mut(self.data, self.len) };
-                bytes.zeroize();
-            }
+            self.wipe();
             // SAFETY: `data` is the buffer the call allocated with
             // LocalAlloc and handed over, for this value alone, freed once,
-            // here; no borrow of it outlives `self`. `out` started NULL, so
-            // after a failed call it is NULL or such a buffer (.NET's
-            // `ProtectedData` frees it on every path too).
+            // here; no borrow of it outlives `self`.
             unsafe { LocalFree(self.data.cast()) };
         }
+    }
+
+    /// `LocalSize`: the size of the local allocation at `data`, in bytes;
+    /// 0 if it can't tell.
+    #[allow(unsafe_code)]
+    fn local_size(data: *mut u8) -> usize {
+        // SAFETY: `data` is a live, fixed local allocation (its pointer is
+        // its handle, as `LocalFree` takes it), not yet freed; LocalSize
+        // only reads its bookkeeping and keeps no reference.
+        unsafe { LocalSize(data.cast()) }
     }
 
     /// The thread's last error, read right after a failed call.
@@ -440,6 +479,79 @@ mod calls {
             return Err(DpapiError::from_code(code));
         }
         Ok(Zeroizing::new(data.bytes().to_vec()))
+    }
+
+    /// The output's cleanup, through its seam: a buffer as a call leaves
+    /// it, made here with `LocalAlloc` as DPAPI makes its own.
+    #[cfg(test)]
+    mod tests {
+        use windows_sys::Win32::System::Memory::{LPTR, LocalAlloc};
+
+        use super::{CRYPT_INTEGER_BLOB, LocalBuffer, empty};
+
+        /// A fixed local allocation of `size` bytes, each 0xA5.
+        #[allow(unsafe_code)]
+        fn allocation(size: usize) -> *mut u8 {
+            // SAFETY: LocalAlloc reads no memory of ours; LPTR asks for
+            // fixed, zeroed memory, whose pointer is its handle.
+            let data: *mut u8 = unsafe { LocalAlloc(LPTR, size) }.cast();
+            assert!(!data.is_null());
+            // SAFETY: `data` is `size` zeroed bytes just allocated, ours
+            // alone until the test's LocalBuffer frees them.
+            unsafe { std::slice::from_raw_parts_mut(data, size) }.fill(0xA5);
+            data
+        }
+
+        /// The `len` bytes at `data`, still allocated, which a wipe left
+        /// initialized.
+        #[allow(unsafe_code)]
+        fn read(data: *const u8, len: usize) -> Vec<u8> {
+            // SAFETY: `data` is a live allocation of at least `len` bytes,
+            // all written by the wipe, and nothing writes them meanwhile.
+            unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
+        }
+
+        /// A failed call that leaves a buffer: wiped whole by its own size,
+        /// though the call's length (0 here) says nothing, then freed once
+        /// on drop.
+        #[test]
+        fn a_failed_call_s_buffer_is_wiped_whole_before_its_free() {
+            let data = allocation(48);
+            let out = CRYPT_INTEGER_BLOB {
+                cbData: 0,
+                pbData: data,
+            };
+            let mut buffer = LocalBuffer::adopt(out, false);
+            assert!(buffer.bytes().is_empty());
+            let wiped = buffer.wipe();
+            assert!(wiped >= 48, "{wiped}");
+            assert!(read(data, wiped).iter().all(|&b| b == 0));
+            drop(buffer);
+        }
+
+        /// A successful call's buffer reads as its length, and is wiped
+        /// past it, to the allocation's end.
+        #[test]
+        fn a_successful_call_s_buffer_is_wiped_past_its_length() {
+            let data = allocation(48);
+            let out = CRYPT_INTEGER_BLOB {
+                cbData: 16,
+                pbData: data,
+            };
+            let mut buffer = LocalBuffer::adopt(out, true);
+            assert_eq!(buffer.bytes(), &[0xA5; 16]);
+            let wiped = buffer.wipe();
+            assert!(wiped >= 48, "{wiped}");
+            assert!(read(data, wiped).iter().all(|&b| b == 0));
+            drop(buffer);
+        }
+
+        #[test]
+        fn no_buffer_is_neither_wiped_nor_freed() {
+            let mut buffer = LocalBuffer::adopt(empty(), false);
+            assert!(buffer.bytes().is_empty());
+            assert_eq!(buffer.wipe(), 0);
+        }
     }
 }
 
