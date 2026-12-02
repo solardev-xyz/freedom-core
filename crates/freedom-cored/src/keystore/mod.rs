@@ -117,6 +117,15 @@ impl Op {
 }
 
 /// The backend this OS's helper calls; `None` where it has none yet.
+///
+/// Static per OS (design 0013, T2), never a probe: whether a key store
+/// answers at runtime (a Secret Service on the session bus, main's
+/// executor) is the answer to each call, which [`Secrets`] remembers for
+/// the rest of a start ([`definitive`]). So the forget file and the start's
+/// dropping of foreign `forget` records keep naming this OS's backend while
+/// none answers.
+///
+/// [`Secrets`]: crate::secrets::Secrets
 pub fn native() -> Option<Backend> {
     if cfg!(target_os = "macos") {
         Some(Backend::MacosKeychain)
@@ -313,18 +322,31 @@ pub fn unavailable(reason: &'static str) -> KeyStoreError {
 
 /// An `unavailable` answer's reason, as one of the helper's own or main's
 /// `timeout`: anything else, or none, is `helper`.
+///
+/// - `unsupported`: no backend here, or none for the policy.
+/// - `no_keychain`, `read_only`: the macOS Keychain's.
+/// - `no_service`: no Secret Service answers (no session bus, or none on
+///   it). A backend answers it only when it made no call that could have
+///   stored an item (PRF-7c).
+/// - `no_authority`: DPAPI couldn't reach the security authority (0013,
+///   "DPAPI's blob"; PRF-7d's map).
+/// - `timeout`: main killed the helper past its deadline.
 fn known_unavailable(reason: Option<&str>) -> UnavailableReason {
     UnavailableReason::new(match reason {
         Some("unsupported") => "unsupported",
         Some("no_keychain") => "no_keychain",
         Some("read_only") => "read_only",
+        Some("no_service") => "no_service",
+        Some("no_authority") => "no_authority",
         Some("timeout") => "timeout",
         _ => "helper",
     })
 }
 
 /// A `backend` answer's reason, as one of the helper's own: anything else
-/// is `helper`.
+/// is `helper`. `blob_form`: a backend's `create` answered with a blob
+/// where it keeps none, or none where it keeps one (DPAPI's blob past
+/// 1 KiB, which `Blob` can't hold).
 fn known_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("bad_request") => "bad_request",
@@ -333,7 +355,27 @@ fn known_reason(reason: Option<&str>) -> &'static str {
         Some("status") => "status",
         Some("seal") => "seal",
         Some("confine") => "confine",
+        Some("blob_form") => "blob_form",
         _ => "helper",
+    }
+}
+
+/// The reason of a definitive `unavailable` (design 0013, T2): one that
+/// says no key store answers this start and that nothing can be in the OS,
+/// so the `pending` item of a `create` answered so is dropped with no
+/// `forget` record, and the start remembers it. `no_service` (no Secret
+/// Service), `no_executor` (main has no `shell.keystore`) and
+/// `unsupported` (no backend for the policy). `timeout` isn't: a helper
+/// killed late may have stored the item, so its `pending` takes the forget
+/// path. Nor is any other.
+pub fn definitive(error: &KeyStoreError) -> Option<UnavailableReason> {
+    match error {
+        KeyStoreError::Unavailable(why)
+            if matches!(why.reason(), "no_service" | "no_executor" | "unsupported") =>
+        {
+            Some(*why)
+        }
+        _ => None,
     }
 }
 
@@ -492,6 +534,52 @@ mod tests {
             panic!("not backend");
         };
         assert_eq!(backend.reason(), "helper");
+    }
+
+    /// The reasons PRF-7's backends answer keep their names through the
+    /// core, and only `no_service`, `no_executor` and `unsupported` are
+    /// definitive (design 0013, T2).
+    #[test]
+    fn the_reasons_the_core_knows_and_which_are_definitive() {
+        for (reason, kept, is_definitive) in [
+            ("no_service", "no_service", true),
+            ("unsupported", "unsupported", true),
+            ("no_authority", "no_authority", false),
+            ("no_keychain", "no_keychain", false),
+            ("read_only", "read_only", false),
+            ("timeout", "timeout", false),
+            ("no_executor", "helper", false),
+            ("something_new", "helper", false),
+        ] {
+            let line = format!(r#"{{"ok":false,"error":"unavailable","reason":"{reason}"}}"#);
+            let Ok(Answer::Failed { error, .. }) = Answer::parse(line.as_bytes()) else {
+                panic!("refused: {line}");
+            };
+            assert_eq!(error, unavailable(kept), "{reason}");
+            assert_eq!(definitive(&error).is_some(), is_definitive, "{reason}");
+        }
+        // `no_executor` is the core's own (main answered `unknown_method`).
+        assert!(definitive(&unavailable("no_executor")).is_some());
+        for other in [
+            unavailable("closed"),
+            unavailable("helper"),
+            KeyStoreError::NotFound,
+            KeyStoreError::Cancelled,
+            KeyStoreError::Denied,
+            KeyStoreError::Invalidated,
+            KeyStoreError::Backend(fc_keystore::BackendError::new("status")),
+        ] {
+            assert_eq!(definitive(&other), None, "{other:?}");
+        }
+        let Ok(Answer::Failed { error, .. }) =
+            Answer::parse(br#"{"ok":false,"error":"backend","reason":"blob_form"}"#)
+        else {
+            panic!("refused");
+        };
+        assert_eq!(
+            error,
+            KeyStoreError::Backend(fc_keystore::BackendError::new("blob_form"))
+        );
     }
 
     #[test]

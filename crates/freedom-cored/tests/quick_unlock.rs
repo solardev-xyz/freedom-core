@@ -67,6 +67,11 @@ const PASSWORD: &str = "testpass1";
 const BACKEND: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "macos-keychain");
 /// How long the core waits for main's answer to a `shell.keystore`, here.
 const DEADLINE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS", "1500");
+/// No key store on any OS, macOS's own Keychain included: the tests of no
+/// key store don't depend on which OS has one (PRF-7's C3).
+const NO_BACKEND: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "none");
+/// The Secret Service's `Unattended` on any OS, as Linux offers it.
+const SECRET_SERVICE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "secret-service");
 
 fn b64(text: &str) -> String {
     STANDARD.encode(text)
@@ -108,6 +113,9 @@ enum Fault {
     KilledAfterStore,
     /// `invalidated`: the item is there, but its key no longer opens.
     Invalidated,
+    /// `unavailable` (`no_service`): no Secret Service answers, so the
+    /// helper made no call (design 0013, T2).
+    NoService,
 }
 
 /// Main's keychain.
@@ -136,6 +144,9 @@ impl Keychain {
         match (op.as_str(), fault) {
             (_, Some(Fault::Hold)) => None,
             (_, Some(Fault::Invalidated)) => Some(json!({ "ok": false, "error": "invalidated" })),
+            (_, Some(Fault::NoService)) => {
+                Some(json!({ "ok": false, "error": "unavailable", "reason": "no_service" }))
+            }
             ("create", Some(Fault::KilledAfterStore)) => {
                 let mut key = [0u8; 32];
                 getrandom::fill(&mut key).unwrap();
@@ -624,14 +635,11 @@ fn callers() {
 
 #[test]
 fn no_key_store() {
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let mut main = Main::new();
     main.start(&[]);
     main.import();
-    // Without the hook this OS has no backend: nothing is asked of main.
-    main.start_with(&[]);
+    // The hook leaves no backend, on any OS: nothing is asked of main.
+    main.start_with(&[NO_BACKEND]);
     assert_eq!(
         main.status(),
         json!({ "enabled": false, "policy": null, "available": false })
@@ -1611,11 +1619,8 @@ fn create_and_import_with_quick_unlock() {
 
 #[test]
 fn quick_unlock_on_create_needs_a_key_store() {
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let mut main = Main::new();
-    main.start_with(&[]);
+    main.start_with(&[NO_BACKEND]);
     for (method, params) in [
         (
             "vault.create",
@@ -1639,6 +1644,61 @@ fn quick_unlock_on_create_needs_a_key_store() {
     );
     assert_eq!(error_code(&refused), "weak_password", "{refused}");
     assert!(main.keychain.calls.is_empty());
+}
+
+/// Design 0013, T2: where the OS has a backend but no Secret Service
+/// answers, quick unlock is `key_store_unavailable` (`no_service`), the
+/// create's `pending` item is dropped at once (no record), and the start
+/// remembers it: nothing more is asked, `available` turns false, and the
+/// vault isn't written for `quick_unlock: true`. The next start asks again.
+#[test]
+fn no_secret_service_refuses_quick_unlock_and_leaves_nothing_pending() {
+    let mut main = Main::new();
+    main.start(&[]);
+    main.import();
+    main.keychain.faults.insert("create", Fault::NoService);
+    main.start_with(&[SECRET_SERVICE, DEADLINE]);
+    assert_eq!(main.status()["available"], true);
+    for _ in 0..3 {
+        let refused = main.enroll();
+        assert_eq!(error_code(&refused), "key_store_unavailable", "{refused}");
+        assert_eq!(refused["error"]["data"]["reason"], "no_service");
+    }
+    assert_eq!(main.keychain.calls, ["create"], "asked again");
+    // The pending write, then the write that dropped it: an empty file.
+    assert_eq!(main.file(), SecretsFile::new());
+    assert_eq!(
+        main.status(),
+        json!({ "enabled": false, "policy": null, "available": false })
+    );
+    // `quick_unlock: true` on a create: refused before the vault, with the
+    // reason this start met.
+    std::fs::remove_file(main.vault_path()).unwrap();
+    main.start_with(&[SECRET_SERVICE, DEADLINE]);
+    let refused = main.call(
+        "vault.import",
+        json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON), "quick_unlock": true }),
+    );
+    assert_eq!(error_code(&refused), "key_store_unavailable", "{refused}");
+    assert_eq!(refused["error"]["data"]["reason"], "no_service");
+    assert!(!main.vault_path().exists());
+    assert_eq!(main.file(), SecretsFile::new());
+    let refused = main.call(
+        "vault.import",
+        json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON), "quick_unlock": true }),
+    );
+    assert_eq!(
+        refused["error"]["data"]["reason"], "no_service",
+        "{refused}"
+    );
+    assert_eq!(main.keychain.calls, ["create", "create"]);
+    // A Secret Service again at the next start: quick unlock works.
+    main.keychain.faults.clear();
+    main.import();
+    main.start_with(&[SECRET_SERVICE, DEADLINE]);
+    assert_eq!(main.enroll()["result"], json!({}));
+    assert!(main.enrolled());
+    assert!(main.file().forget_list().is_empty());
 }
 
 /// Design 0013, "The re-wrap": a password change keeps quick unlock, under

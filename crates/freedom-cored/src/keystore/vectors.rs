@@ -171,17 +171,30 @@ impl Scripted {
     }
 }
 
+/// Every case's backend keeps its item: no blob either way.
 impl OsStore for Scripted {
-    fn create(&self, policy: Policy, item: ItemId, key: &[u8; 32]) -> Result<(), Answer> {
+    fn create(
+        &self,
+        policy: Policy,
+        item: ItemId,
+        key: &[u8; 32],
+    ) -> Result<Option<fc_keystore::Blob>, Answer> {
         self.record(vec![
             "create".into(),
             policy.name().into(),
             item.hex(),
             hex(key),
-        ])
+        ])?;
+        Ok(None)
     }
 
-    fn open(&self, policy: Policy, item: ItemId) -> Result<Zeroizing<[u8; 32]>, Answer> {
+    fn open(
+        &self,
+        policy: Policy,
+        item: ItemId,
+        blob: Option<&fc_keystore::Blob>,
+    ) -> Result<Zeroizing<[u8; 32]>, Answer> {
+        assert!(blob.is_none(), "a blob for a Keychain case");
         self.record(vec!["open".into(), policy.name().into(), item.hex()])?;
         Ok(self.opened_key())
     }

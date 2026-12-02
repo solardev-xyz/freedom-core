@@ -28,6 +28,15 @@
 //! - **A set** writes the entry first, then takes the provider out of the
 //!   file; without a key store it writes the file. **A remove** takes the
 //!   key from both places.
+//! - **No key store at runtime** (design 0013, T2): a `create` answered
+//!   with a definitive `unavailable` (no Secret Service, no executor in
+//!   main) makes the secrets file drop its `pending` item and remember it
+//!   for the rest of the start ([`Secrets::capabilities`] then offers
+//!   nothing). The request that met it goes on as without a key store: a
+//!   set or a remove writes the file, and the migration leaves every key in
+//!   it, so each key stays where it is. Later requests go there at once.
+//!   (A `create` is asked only where no `Unattended` key is committed, so
+//!   no RPC-key entry exists then for that path to miss.)
 //! - **An unreadable file** (not a regular file the user owns, over 1 MiB,
 //!   not JSON, or not an object) is renamed to `rpc-api-keys.json.unreadable`
 //!   and logged (`rpc-keys-unreadable`); if the rename fails, nothing writes
@@ -736,21 +745,27 @@ impl RpcKeys {
         };
         let counted = file.counted();
         let gate = (|| commit.abandoned(), || commit.claim());
-        let (moved, done) = self
-            .secrets
-            .change_entries(
-                "rpc-migrate",
-                &Gate {
-                    abandoned: &gate.0,
-                    claim: &gate.1,
-                },
-                |secrets| {
-                    let mut change = Change::default();
-                    let moved = migration(&counted, secrets, &mut change);
-                    Ok((change, moved))
-                },
-            )
-            .map_err(Failure::Secrets)?;
+        let changed = self.secrets.change_entries(
+            "rpc-migrate",
+            &Gate {
+                abandoned: &gate.0,
+                claim: &gate.1,
+            },
+            |secrets| {
+                let mut change = Change::default();
+                let moved = migration(&counted, secrets, &mut change);
+                Ok((change, moved))
+            },
+        );
+        let (moved, done) = match changed {
+            Ok(changed) => changed,
+            // No key store answers this start: every key stays in the file.
+            Err(_) if !self.key_store() => {
+                *migrated = true;
+                return Ok(());
+            }
+            Err(error) => return Err(Failure::Secrets(error)),
+        };
         // Not durable: every key stays in the file too, which wins.
         if done == Done::Durable && !moved.is_empty() {
             for id in &moved {
@@ -825,26 +840,7 @@ impl RpcKeys {
         let mut migrated = self.begin()?;
         if !self.key_store() {
             *migrated = true;
-            return match op {
-                Op::Set { id, key, at_ms } => {
-                    let mut file = self.load(commit)?.unwrap_or_default();
-                    file.set(id, key, *at_ms);
-                    if file.text_len() > MAX_FILE_BYTES {
-                        return Err(Failure::Invalid("rpc-keys-file-size"));
-                    }
-                    self.save(&file, true, commit)
-                }
-                Op::Remove { id } => {
-                    let Some(mut file) = self.load(commit)? else {
-                        return Ok(Done::Durable);
-                    };
-                    if file.delete(id, true) {
-                        self.save(&file, true, commit)
-                    } else {
-                        Ok(Done::Durable)
-                    }
-                }
-            };
+            return self.change_file(op, commit);
         }
         let file = self.load(commit)?;
         // This start's migration rides in the same secrets write.
@@ -859,52 +855,59 @@ impl RpcKeys {
             Op::Remove { .. } => "rpc-remove",
         };
         let gate = (|| commit.abandoned(), || commit.claim());
-        let ((moved, taken), written) = self
-            .secrets
-            .change_entries(
-                step,
-                &Gate {
-                    abandoned: &gate.0,
-                    claim: &gate.1,
-                },
-                |secrets| {
-                    let mut change = Change::default();
-                    let moved = migration(&counted, secrets, &mut change);
-                    // `false`: a set refused at the bound.
-                    let mut taken = true;
-                    match (op, &name) {
-                        (Op::Set { key, .. }, Some(name)) => {
-                            let entries = rpc_entries(secrets)
-                                + change
-                                    .put
-                                    .iter()
-                                    .filter(|(n, _)| new_entry(secrets, n))
-                                    .count();
-                            let there = !new_entry(secrets, name)
-                                || change.put.iter().any(|(n, _)| n == name);
-                            if there || entries < MAX_KEYS {
-                                change.put.retain(|(n, _)| n != name);
-                                change
-                                    .put
-                                    .push((name.clone(), Zeroizing::new(key.as_bytes().to_vec())));
-                            } else {
-                                taken = false;
-                            }
-                        }
-                        (Op::Remove { .. }, Some(name)) => {
+        let changed = self.secrets.change_entries(
+            step,
+            &Gate {
+                abandoned: &gate.0,
+                claim: &gate.1,
+            },
+            |secrets| {
+                let mut change = Change::default();
+                let moved = migration(&counted, secrets, &mut change);
+                // `false`: a set refused at the bound.
+                let mut taken = true;
+                match (op, &name) {
+                    (Op::Set { key, .. }, Some(name)) => {
+                        let entries = rpc_entries(secrets)
+                            + change
+                                .put
+                                .iter()
+                                .filter(|(n, _)| new_entry(secrets, n))
+                                .count();
+                        let there =
+                            !new_entry(secrets, name) || change.put.iter().any(|(n, _)| n == name);
+                        if there || entries < MAX_KEYS {
                             change.put.retain(|(n, _)| n != name);
-                            if !new_entry(secrets, name) {
-                                change.remove.push(name.clone());
-                            }
+                            change
+                                .put
+                                .push((name.clone(), Zeroizing::new(key.as_bytes().to_vec())));
+                        } else {
+                            taken = false;
                         }
-                        // A remove for an id outside the entry form: the
-                        // file alone holds it.
-                        _ => {}
                     }
-                    Ok((change, (moved, taken)))
-                },
-            )
-            .map_err(Failure::Secrets)?;
+                    (Op::Remove { .. }, Some(name)) => {
+                        change.put.retain(|(n, _)| n != name);
+                        if !new_entry(secrets, name) {
+                            change.remove.push(name.clone());
+                        }
+                    }
+                    // A remove for an id outside the entry form: the
+                    // file alone holds it.
+                    _ => {}
+                }
+                Ok((change, (moved, taken)))
+            },
+        );
+        let ((moved, taken), written) = match changed {
+            Ok(changed) => changed,
+            // No key store answers this start: this change goes into the
+            // file, as without one, and nothing moves.
+            Err(_) if !self.key_store() => {
+                *migrated = true;
+                return self.change_file(op, commit);
+            }
+            Err(error) => return Err(Failure::Secrets(error)),
+        };
         *migrated = true;
         let durable = written == Done::Durable;
         let Some(mut file) = file else {
@@ -941,6 +944,32 @@ impl RpcKeys {
         } else {
             Done::NotDurable
         })
+    }
+}
+
+impl RpcKeys {
+    /// A set or a remove without a key store: the file alone.
+    fn change_file(&self, op: &Op, commit: &Commit<'_>) -> Result<Done, Failure> {
+        match op {
+            Op::Set { id, key, at_ms } => {
+                let mut file = self.load(commit)?.unwrap_or_default();
+                file.set(id, key, *at_ms);
+                if file.text_len() > MAX_FILE_BYTES {
+                    return Err(Failure::Invalid("rpc-keys-file-size"));
+                }
+                self.save(&file, true, commit)
+            }
+            Op::Remove { id } => {
+                let Some(mut file) = self.load(commit)? else {
+                    return Ok(Done::Durable);
+                };
+                if file.delete(id, true) {
+                    self.save(&file, true, commit)
+                } else {
+                    Ok(Done::Durable)
+                }
+            }
+        }
     }
 }
 
