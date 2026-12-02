@@ -49,10 +49,18 @@
 //!   ends the process with (design 0010, "The memory cap");
 //! - [`macos::set_times`]: the profile lock's mtime in `freedom-cored`,
 //!   through the one call a confined process's `file-write-times` covers
-//!   (design 0013, "The lock").
+//!   (design 0013, "The lock");
+//! - [`dpapi::protect`] and [`dpapi::unprotect`]: DPAPI on Windows, for
+//!   the key store's `Unattended` backend in `freedom-cored`'s helper, and
+//!   [`dpapi::DpapiError`], their error codes sorted into a blob DPAPI
+//!   refuses and no security authority reachable (design 0013, "DPAPI's
+//!   blob").
 //!
-//! On every other platform the crate is empty.
+//! On every other platform the crate is empty. Its tests build
+//! [`dpapi`]'s error map everywhere, since the map is pure.
 
+#[cfg(any(windows, test))]
+pub mod dpapi;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]

@@ -428,8 +428,9 @@ pub enum RpcAnswer {
     /// The providers with a key; a set's or a remove's provider is listed
     /// with its presence after it, and whether its change is durable.
     Providers(Vec<String>, Option<(String, bool)>, bool),
-    /// `secrets.rpc_api_keys`: each provider's key.
-    Keys(std::collections::BTreeMap<String, Zeroizing<String>>),
+    /// `secrets.rpc_api_keys`: each provider's key, and the providers whose
+    /// key only an entry holds while no key store answers.
+    Keys(crate::rpc_keys::Keys),
 }
 
 /// The RPC-key methods (design 0013, "RPC API keys").
@@ -3910,7 +3911,9 @@ impl std::io::Write for Counted {
 
 /// An RPC-key job's answer: `{ providers: [{ id, present }] }`, never a key,
 /// with `durable: false` when a set's or a remove's change isn't durable;
-/// `secrets.rpc_api_keys`'s `{ keys: [{ id, api_key }] }`, written straight
+/// `secrets.rpc_api_keys`'s `{ keys: [{ id, api_key }], unavailable? }`
+/// (`unavailable`: the providers held only in the secrets file while no key
+/// store answers, PRF-7c), written straight
 /// into the zeroized payload. That payload's size is counted first, by the
 /// same writer, so its buffer is allocated once, exactly, and never grows
 /// (a grown buffer would leave the keys in the allocation it freed).
@@ -3945,19 +3948,28 @@ fn rpc_reply(id: u64, answer: &RpcAnswer) -> Option<Zeroizing<Vec<u8>>> {
             }
             json_result(id, &result)
         }
-        RpcAnswer::Keys(keys) => {
-            let keys: Vec<Key<'_>> = keys
+        RpcAnswer::Keys(answer) => {
+            let keys: Vec<Key<'_>> = answer
+                .keys
                 .iter()
                 .map(|(id, key)| Key {
                     id,
                     api_key: key.as_str(),
                 })
                 .collect();
+            /// `unavailable` only when a provider is: the providers held
+            /// only in the secrets file while no key store answers this
+            /// start (design 0013, T2; PRF-7c).
             #[derive(Serialize)]
             struct Keys<'a> {
                 keys: &'a [Key<'a>],
+                #[serde(skip_serializing_if = "<[String]>::is_empty")]
+                unavailable: &'a [String],
             }
-            let keys = Keys { keys: &keys };
+            let keys = Keys {
+                keys: &keys,
+                unavailable: &answer.unavailable,
+            };
             let mut size = Counted(0);
             message::write_result(&mut size, id, &keys).ok()?;
             let mut payload = Zeroizing::new(Vec::with_capacity(size.0));
@@ -4733,12 +4745,34 @@ mod tests {
         let mut keys = std::collections::BTreeMap::new();
         keys.insert("alchemy".to_owned(), Zeroizing::new(key.clone()));
         keys.insert("a\u{1f}\"".to_owned(), Zeroizing::new("k\\".to_owned()));
-        let payload = rpc_reply(7, &RpcAnswer::Keys(keys)).unwrap();
+        let answer = crate::rpc_keys::Keys {
+            keys,
+            unavailable: Vec::new(),
+        };
+        let payload = rpc_reply(7, &RpcAnswer::Keys(answer)).unwrap();
         assert!(payload.len() > 6 * 1024);
         assert_eq!(payload.capacity(), payload.len());
         let reply: serde_json::Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(reply["result"]["keys"][1]["api_key"], key.as_str());
         assert_eq!(reply["result"]["keys"][0]["id"], "a\u{1f}\"");
+        assert!(reply["result"].get("unavailable").is_none(), "{reply}");
+        // The providers no key store opened this start, beside the rest.
+        let mut keys = std::collections::BTreeMap::new();
+        keys.insert("infura".to_owned(), Zeroizing::new("k".to_owned()));
+        let answer = crate::rpc_keys::Keys {
+            keys,
+            unavailable: vec!["alchemy".to_owned()],
+        };
+        let payload = rpc_reply(8, &RpcAnswer::Keys(answer)).unwrap();
+        assert_eq!(payload.capacity(), payload.len());
+        let reply: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(
+            reply["result"],
+            serde_json::json!({
+                "keys": [{ "id": "infura", "api_key": "k" }],
+                "unavailable": ["alchemy"],
+            })
+        );
     }
 
     /// #86: an error reply too large for a frame ended the core (exit 70)

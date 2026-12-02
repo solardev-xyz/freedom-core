@@ -32,13 +32,18 @@
 //!   binds the op and the item). No wrapping key crosses argv, stdin or
 //!   what main relays. The helper's copy is wiped before it exits.
 //! - **One call to the OS's key store,** then the answer, then exit. It
-//!   runs no program and reads or writes no file. On macOS it first lowers
-//!   its process limit to zero, so it can't start one either; how far it
-//!   confines itself beyond that is the qualification gate's (0013).
-//! - **No backend yet** (every OS but macOS until PRF-7, and `UserPresence`
-//!   on macOS until PRF-1c's spike): `{ ok: false, error: "unavailable",
-//!   reason: "unsupported" }`, after the form checks and with no OS call.
-//!   No backend is ever faked.
+//!   runs no program and reads or writes no file. First, before it reads
+//!   anything, it refuses child processes, so it can't start one either
+//!   (design 0013, T6): on macOS a process limit of zero; on Linux a seccomp
+//!   program that refuses only new processes (`execve`, `execveat`,
+//!   `fork`, `vfork`, a `clone` without `CLONE_THREAD`; `clone3` answers
+//!   `ENOSYS`), since the limit counts threads there and zbus starts some.
+//!   If that fails, the answer is `backend`/`confine`, with no OS call. How
+//!   far it confines itself beyond that is the qualification gate's (0013).
+//! - **No backend yet** (Windows until PRF-7e, and `UserPresence` until
+//!   PRF-1c's spike): `{ ok: false, error: "unavailable", reason:
+//!   "unsupported" }`, after the form checks and with no OS call. No
+//!   backend is ever faked.
 //!
 //! The exit status is 0 once an answer is written. Main reads the answer,
 //! not the status: no line is `backend` (0013, "The answer").
@@ -132,16 +137,22 @@ fn native_store() -> Option<(&'static dyn OsStore, Capabilities)> {
     {
         Some((&super::macos::Keychain, super::capabilities()))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        Some((
+            &super::secret_service::SecretServiceStore,
+            super::capabilities(),
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
 }
 
 /// On macOS, a process limit of zero: no fork or spawn succeeds from here
-/// on (the limit binds every process of the user but root's). Linux counts
-/// threads against the same limit, and Windows needs a job object: their
-/// backends (PRF-7) choose their own means.
+/// on (the limit binds every process of the user but root's). Windows
+/// needs a job object, which its backend brings (PRF-7e).
 #[cfg(target_os = "macos")]
 fn refuse_children() -> bool {
     use rustix::process::{Resource, Rlimit, setrlimit};
@@ -155,7 +166,17 @@ fn refuse_children() -> bool {
     .is_ok()
 }
 
-#[cfg(not(target_os = "macos"))]
+/// On Linux, a seccomp program that refuses new processes and nothing else
+/// (fc-service's `children_only`): `RLIMIT_NPROC` counts threads there,
+/// zbus and async-io start some, and the services' denylist would refuse
+/// the session bus's local socket. Installed on every thread, while this
+/// is the only one, before the request is read.
+#[cfg(target_os = "linux")]
+fn refuse_children() -> bool {
+    fc_service::confine::seccomp::refuse_children().is_ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn refuse_children() -> bool {
     true
 }
@@ -197,11 +218,8 @@ pub(super) fn answer<R: TryCryptoRng + ?Sized>(
             "unsupported",
         ));
     };
-    if let Some(spawned) = crate::testhooks::keystore_spawn_probe() {
-        return Some(Answer::failed(
-            backend("helper"),
-            if spawned { "spawned" } else { "no_spawn" },
-        ));
+    if let Some(probed) = crate::testhooks::keystore_spawn_probe() {
+        return Some(Answer::failed(backend("helper"), probed));
     }
     Some(match serve(&request, kind, blob.as_ref(), store, rng) {
         Ok(answer) => answer?,
