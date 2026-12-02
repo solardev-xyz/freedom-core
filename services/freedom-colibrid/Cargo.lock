@@ -208,6 +208,7 @@ version = "0.36.0"
 dependencies = [
  "libc",
  "windows-sys",
+ "zeroize",
 ]
 
 [[package]]
