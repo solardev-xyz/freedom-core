@@ -2415,6 +2415,7 @@ fn a_blockscout_page_carries_a_few_headers() {
 }
 
 /// The core's next message that isn't a returned credit.
+#[cfg(target_os = "linux")]
 fn next_message(core: &mut Core) -> Value {
     loop {
         match core.recv_wire() {
