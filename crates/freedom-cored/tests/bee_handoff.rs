@@ -866,16 +866,19 @@ fn the_sweep_takes_what_is_stale_and_spares_the_rest() {
     assert_eq!(written["result"]["status"], "installed", "{written}");
 }
 
-/// #570's review, round 2: a run id is no proof that the old hand-off's
-/// antd is gone. A main killed after its hand-off leaves its file, and its
-/// antd running, an orphan holding `antd.lock` (here this test holds it):
-/// a new main's write answers `lock_held` with nothing changed. With the
-/// lock let go, the file still younger than the hand-off's 70 s (an antd
-/// that read it and hasn't locked yet): still `lock_held`. Aged past it:
-/// stale, swept, and the write goes through. A held `antd.lock` alone is a
-/// lease too.
+/// #570's review, rounds 2 and 3: a run id is no proof that the old
+/// hand-off's antd is gone. A main killed after its hand-off leaves its
+/// file, and its antd running, an orphan holding `antd.lock` (here this
+/// test holds it): a new main's write answers `lock_held` with nothing
+/// changed, and so does a held `antd.lock` alone. With the lock let go and
+/// the file still younger than the hand-off's 70 s: still `lock_held`.
+/// Aged past it, the dead main's lease ends: the file is swept and the
+/// write goes through. That proves nothing about an orphan suspended
+/// before its lock, which no age can; such an orphan is safe by antd's own
+/// order (it reads `swarm.key` only under its lock and exits on a password
+/// that doesn't open it: design 0013, 5.4c, a check at each ant pin).
 #[test]
-fn a_killed_main_s_orphaned_antd_holds_writes_off() {
+fn an_orphaned_antd_holds_writes_off_and_a_dead_main_s_hand_off_ends() {
     let mut m = Main::new("secret-service");
     m.start(&[]);
     m.unlock();

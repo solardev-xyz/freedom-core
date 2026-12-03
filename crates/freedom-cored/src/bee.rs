@@ -29,10 +29,13 @@
 //!   is live until its `done` or main's removal, across core restarts. One
 //!   of another run is live while antd's own lock, `antd.lock` in the Bee
 //!   root, is held (an antd runs there: an orphan of a killed main too), or
-//!   while it is younger than the hand-off's deadline, 70 s (an orphan
-//!   that opened it and hasn't taken its lock yet: antd reads its password
-//!   file before it locks). A run id alone proves nothing. A held
-//!   `antd.lock` is a lease by itself, file or no file.
+//!   while it is younger than the hand-off's deadline, 70 s, which bounds
+//!   how long a dead main's hand-off holds writes off. A run id alone
+//!   proves nothing. A held `antd.lock` is a lease by itself, file or no
+//!   file. An orphan that read its password file and takes its lock only
+//!   after a newer identity write is no risk, whatever its age: antd
+//!   v0.5.77 reads `swarm.key` only under its lock, and exits on a password
+//!   that doesn't open it (design 0013, 5.4c, after #570's round 3).
 //! - **The sweep** removes what is stale (another run's hand-off past both,
 //!   and anything that is no hand-off), through the directory's handle,
 //!   following no link: first at each `bee_handoff`, whatever it answers,
@@ -229,11 +232,13 @@ struct Written {
 }
 
 /// How old another run's hand-off must be before it can be stale: the
-/// key-store class's deadline, the hand-off's own (design 0013, T5). antd
-/// reads `--password-file` before it takes `antd.lock` (v0.5.77:
-/// `apply_config_file`, then `acquire_instance_lock`), so a free lock
-/// alone doesn't prove an orphaned antd hasn't the file open; past this,
-/// one that has would hold its lock by now.
+/// key-store class's deadline, the hand-off's own (design 0013, T5). It
+/// bounds how long a dead main's hand-off holds identity writes off; it
+/// proves nothing about an orphaned antd, which no age can (one suspended
+/// between reading `--password-file` and taking `antd.lock`, or a clock
+/// jump). Such an orphan is safe by antd v0.5.77's own order: it reads
+/// `swarm.key` only under the lock, and exits when the password it read
+/// doesn't open it (design 0013, 5.4c).
 fn lease_age() -> Duration {
     Duration::from_millis(
         fc_protocol::methods::Deadline::KeyStore
@@ -314,9 +319,8 @@ impl Handoffs {
     ///   could be the current run's;
     /// - **another run's hand-off:** a lease while antd's lock is held
     ///   (`antd_held`: an antd runs on the Bee root, an orphan of a killed
-    ///   main included), and while it is younger than [`lease_age`] (an
-    ///   orphan that opened it and hasn't taken its lock yet); stale once
-    ///   both are past. One that can't be judged is a lease;
+    ///   main included), and while it is younger than [`lease_age`]; stale
+    ///   once both are past. One that can't be judged is a lease;
     /// - **anything else** (a name that is no hand-off, a hand-off name
     ///   that isn't a regular file): no lease.
     fn judge(dir: &Dir, name: &OsStr, run: Option<&str>, antd_held: bool) -> Judged {
