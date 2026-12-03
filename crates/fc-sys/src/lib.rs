@@ -54,7 +54,23 @@
 //!   the key store's `Unattended` backend in `freedom-cored`'s helper, and
 //!   [`dpapi::DpapiError`], their error codes sorted into a blob DPAPI
 //!   refuses and no security authority reachable (design 0013, "DPAPI's
-//!   blob").
+//!   blob");
+//! - [`sandbox`]: the services' second confinement step on Windows (design
+//!   0010, D4: a restricted token), not yet called (the plan's WSB-1a):
+//!   - [`sandbox::sid`]: SIDs, the well-known ones as static data, a
+//!     grant's SID G built from its sub-authorities, `IsValidSid` and
+//!     `ConvertSidToStringSidW`;
+//!   - [`sandbox::token`]: `OpenProcessToken` with the relaunch's access,
+//!     `GetTokenInformation` (user, owner, groups and the logon SID,
+//!     restricting SIDs, privileges, integrity level, elevation type,
+//!     session), `CreateRestrictedToken`, `SetTokenInformation` (integrity
+//!     level, default DACL, owner), `DuplicateTokenEx`, `SetThreadToken`,
+//!     `RevertToSelf`, `OpenThreadToken` and `IsTokenRestricted`;
+//!   - [`sandbox::acl`]: SDDL in and out, `GetNamedSecurityInfoW`,
+//!     `GetSecurityInfo`, `GetSecurityDescriptorDacl`,
+//!     `GetSecurityDescriptorSacl`, `SetEntriesInAclW`,
+//!     `SetNamedSecurityInfoW`, `SetSecurityInfo` and
+//!     `SetKernelObjectSecurity`, each allocation freed with `LocalFree`.
 //!
 //! On every other platform the crate holds only [`dpapi`]'s error map,
 //! which is pure: it builds everywhere, so its table test and
@@ -66,6 +82,8 @@ pub mod dpapi;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod sandbox;
 #[cfg(unix)]
 pub mod unix;
 #[cfg(windows)]
