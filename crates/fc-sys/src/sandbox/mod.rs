@@ -7,9 +7,10 @@
 //! - [`sid`]: SIDs as memory this crate owns, the well-known ones as static
 //!   data, a grant's SID G built from its sub-authorities (the plan's T6),
 //!   `IsValidSid` and `ConvertSidToStringSidW`.
-//! - [`token`]: this process's token opened with the relaunch's access, read
-//!   back (`GetTokenInformation`: user, groups, restricting SIDs,
-//!   privileges, integrity level, elevation type, session), restricted
+//! - [`token`]: this process's token opened with the relaunch's access or
+//!   less, read back (`GetTokenInformation`: user, groups, restricting SIDs,
+//!   privileges, integrity level, elevation type, session, default DACL,
+//!   impersonation level), restricted
 //!   (`CreateRestrictedToken`, T4's shape), adjusted (`SetTokenInformation`:
 //!   integrity level, default DACL, owner), duplicated (`DuplicateTokenEx`)
 //!   and impersonated (`SetThreadToken`, `RevertToSelf`, `OpenThreadToken`),
@@ -43,10 +44,10 @@
 //! handle table with each handle's type and name
 //! (`NtQueryInformationProcess`, `NtQueryObject`).
 //!
-//! **Nothing calls these yet:** the compatibility test (WSB-1c), then the
-//! relaunch (WSB-4), will. Like [`crate::dpapi`] before its user landed
-//! (#566), they are public functions in a public module, so none warns as
-//! unused.
+//! **Only the compatibility test calls these yet** (`fc-service`'s
+//! `tests/token_compat.rs`, WSB-1c); the relaunch (WSB-4) will. Like
+//! [`crate::dpapi`] before its user landed (#566), they are public functions
+//! in a public module, so none warns as unused.
 //!
 //! **Each FFI call** is one unsafe block with its `SAFETY` comment, behind a
 //! safe function. Every buffer a call fills is sized by the call itself and

@@ -967,6 +967,18 @@ pub fn handle_table(process: BorrowedHandle<'_>) -> io::Result<Vec<HandleEntry>>
     Err(win32_error(ERROR_INSUFFICIENT_BUFFER))
 }
 
+/// The handles open in this process, as [`handle_table`] reads them, from
+/// this process's own pseudo-handle: what a relaunched child checks at its
+/// revert point (the plan's H6), with no handle of its own to borrow.
+#[cfg(feature = "test-sandbox")]
+#[allow(unsafe_code)]
+pub fn own_handle_table() -> io::Result<Vec<HandleEntry>> {
+    // SAFETY: the pseudo-handle is valid for the process's whole life, is
+    // never closed, and outlives this borrow, which ends with the call.
+    let own = unsafe { BorrowedHandle::borrow_raw(current_process()) };
+    handle_table(own)
+}
+
 /// One `NtQueryInformationProcess(ProcessHandleInformation)` into `words`:
 /// `Ok(Ok(bytes))` for the bytes it wrote, `Ok(Err(bytes))` when `words`
 /// was short and the call asked for `bytes`.
@@ -1640,6 +1652,20 @@ mod tests {
         let job = kill_on_close_job();
         let table = handle_table(current_process_handle()).unwrap();
         assert!(table.len() > 1, "{table:?}");
+        // The same handles from this process's own read: this test's three
+        // among them, each once.
+        let own_read = own_handle_table().unwrap();
+        for value in [
+            own,
+            again.as_raw_handle().addr(),
+            job.as_handle().as_raw_handle().addr(),
+        ] {
+            assert_eq!(
+                own_read.iter().filter(|entry| entry.value == value).count(),
+                1,
+                "{value:#x} in {own_read:x?}"
+            );
+        }
         // Every value is a handle's: nonzero, a multiple of 4, and once
         // each. A count, an access mask or a type index read as a handle
         // would break one of these.
