@@ -13,11 +13,11 @@
 //! - [`process`]: an attribute list (`InitializeProcThreadAttributeList`,
 //!   `UpdateProcThreadAttribute`: the handle list, the job list, the
 //!   child-process policy; `DeleteProcThreadAttributeList` on drop); a
-//!   process created suspended under a token the caller made
-//!   (`CreateProcessAsUserW`), with owned process and thread handles; that
-//!   child resumed, waited for, read back and ended (`ResumeThread`,
-//!   `WaitForSingleObject`, `GetExitCodeProcess`, `IsProcessInJob`,
-//!   `TerminateProcess`); a handle's inheritance (`GetHandleInformation`,
+//!   process created suspended under a token the caller made, with no
+//!   console (`CreateProcessAsUserW`), with owned process and thread
+//!   handles; that child resumed, waited for, read back and ended
+//!   (`ResumeThread`, `WaitForSingleObject`, `GetExitCodeProcess`,
+//!   `IsProcessInJob`, `TerminateProcess`); a handle's inheritance (`GetHandleInformation`,
 //!   `SetHandleInformation`); an inherited handle value adopted
 //!   (`DuplicateHandle`); and a volume's file system and flags from a
 //!   handle (`GetVolumeInformationByHandleW`).

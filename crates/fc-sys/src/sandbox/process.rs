@@ -11,7 +11,8 @@
 //! - **The process** ([`spawn_suspended`]): `CreateProcessAsUserW` under a
 //!   primary token the caller made, with `CREATE_SUSPENDED |
 //!   EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT |
-//!   CREATE_NO_WINDOW`, the desktop given, the environment given (and no
+//!   DETACHED_PROCESS` (no console; `CREATION_FLAGS` says why not
+//!   `CREATE_NO_WINDOW`), the desktop given, the environment given (and no
 //!   other), and the attribute list. Each listed handle is inheritable only
 //!   while the call runs, then set back as it was, so no other handle of the
 //!   broker's crosses; another thread's process creation that inherits every
@@ -43,7 +44,7 @@ use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, DETACHED_PROCESS,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
@@ -321,9 +322,22 @@ fn same(one: BorrowedHandle<'_>, two: BorrowedHandle<'_>) -> bool {
     one.as_raw_handle() == two.as_raw_handle()
 }
 
-/// The flags [`spawn_suspended`] creates every process with.
+/// The flags [`spawn_suspended`] creates every process with: suspended,
+/// with the attribute list, the environment as UTF-16, and no console
+/// (`DETACHED_PROCESS`, as Chromium starts its sandboxed processes). Its
+/// standard handles are the ones passed (`STARTF_USESTDHANDLES`), which need
+/// no console.
+///
+/// Not `CREATE_NO_WINDOW` (the plan's T9): that gives a console program a
+/// console of its own, whose host (`conhost.exe`) the new process starts as
+/// it initializes, which `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED`
+/// refuses, so the process dies before `main` with `STATUS_DLL_INIT_FAILED`
+/// (`0xC0000142`). On windows-latest (WSB-1b's probe run 47056258328),
+/// `CREATE_NO_WINDOW` with the policy failed so on this process's desktop
+/// and a desktop of its own, with and without a job; without the policy, or
+/// with `DETACHED_PROCESS` instead, each started.
 const CREATION_FLAGS: u32 =
-    CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+    CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS;
 
 /// What [`spawn_suspended`] starts.
 #[derive(Debug, Clone, Copy)]
@@ -356,7 +370,7 @@ pub struct Spawn<'a> {
 
 /// Starts `spawn` suspended (`CreateProcessAsUserW`, with
 /// `CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT |
-/// CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW`) with `attributes`: its
+/// CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS`) with `attributes`: its
 /// main thread waits for [`Child::resume`]. Each handle `attributes` lists is
 /// inheritable while the call runs, then set back as it was.
 ///
