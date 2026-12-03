@@ -360,6 +360,7 @@ fn blocked(why: &str) -> Report {
         resolution: None,
         mitigations: BTreeMap::new(),
         memory_cap: None,
+        walk: None,
     }
 }
 
@@ -473,6 +474,7 @@ fn derive(policy: &Policy, grants: &Grants) -> Report {
         resolution: None,
         mitigations: BTreeMap::new(),
         memory_cap: None,
+        walk: None,
     }
 }
 

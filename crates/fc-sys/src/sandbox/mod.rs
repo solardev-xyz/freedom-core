@@ -37,17 +37,20 @@
 //!   (`DuplicateHandle`); and a volume's file system and flags from a
 //!   handle (`GetVolumeInformationByHandleW`).
 //!
+//!   The relaunched child's handle check (WSB-4) reads its own handle
+//!   table with each handle's type and name (`NtQueryInformationProcess`,
+//!   `NtQueryObject`) and file type (`GetFileType`).
+//! - [`random_bytes`]: `BCryptGenRandom`, for a random grant SID.
+//!
 //! Behind the `test-sandbox` feature, the calls only the compatibility
 //! test (WSB-1c) makes, to check what a sandboxed child can't reach:
 //! `OpenProcess`, `OpenDesktopW`, `OpenWindowStationW`, `GetModuleHandleW`,
-//! a named pipe with default security (`CreateNamedPipeW`), and a process's
-//! handle table with each handle's type and name
-//! (`NtQueryInformationProcess`, `NtQueryObject`).
+//! and a named pipe with default security (`CreateNamedPipeW`).
 //!
-//! **Only the compatibility test calls these yet** (`fc-service`'s
-//! `tests/token_compat.rs`, WSB-1c); the relaunch (WSB-4) will. Like
-//! [`crate::dpapi`] before its user landed (#566), they are public functions
-//! in a public module, so none warns as unused.
+//! **`fc-service`'s relaunch calls these** (`confine::relaunch`, WSB-4),
+//! and so does its compatibility test (`tests/token_compat.rs`, WSB-1c).
+//! No service opts into the relaunch yet; they are public functions in a
+//! public module, so none warns as unused.
 //!
 //! **Each FFI call** is one unsafe block with its `SAFETY` comment, behind a
 //! safe function. Every buffer a call fills is sized by the call itself and
@@ -187,6 +190,46 @@ fn current_process() -> windows_sys::Win32::Foundation::HANDLE {
     // SAFETY: GetCurrentProcess takes nothing, reads no memory of ours, and
     // returns a constant pseudo-handle that needs no closing.
     unsafe { GetCurrentProcess() }
+}
+
+/// An NTSTATUS failure as its Win32 code (`RtlNtStatusToDosError`), which
+/// std reads its kind from.
+#[allow(unsafe_code)]
+fn nt_error(status: windows_sys::Win32::Foundation::NTSTATUS) -> io::Error {
+    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    // SAFETY: RtlNtStatusToDosError takes a status by value and reads no
+    // memory of ours.
+    let code = unsafe { RtlNtStatusToDosError(status) };
+    win32_error(code)
+}
+
+/// Fills `buffer` with random bytes from the system's preferred generator
+/// (`BCryptGenRandom` with `BCRYPT_USE_SYSTEM_PREFERRED_RNG`): the relaunch's
+/// grant SID G for a process with no read-write grant (design 0010's
+/// 2026-12-03 amendment, T6), and its desktop's unique name.
+/// `ERROR_INVALID_PARAMETER` for a buffer past 4 GiB, with no call.
+#[allow(unsafe_code)]
+pub fn random_bytes(buffer: &mut [u8]) -> io::Result<()> {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
+    let length = u32::try_from(buffer.len()).map_err(|_| invalid_parameter())?;
+    // SAFETY: `buffer` is ours, `length` bytes long, borrowed mutably for the
+    // call, which writes at most that many bytes into it; the algorithm
+    // handle is NULL, as BCRYPT_USE_SYSTEM_PREFERRED_RNG requires. The call
+    // keeps no reference.
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr(),
+            length,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status < 0 {
+        return Err(nt_error(status));
+    }
+    Ok(())
 }
 
 /// `ERROR_INVALID_PARAMETER`: input refused before any call.

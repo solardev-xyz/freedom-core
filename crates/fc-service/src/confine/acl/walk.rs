@@ -20,6 +20,7 @@ use std::ops::ControlFlow;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsHandle as _, BorrowedHandle, OwnedHandle};
 use std::path::Path;
+use std::time::Instant;
 
 use fc_sys::sandbox::acl::{ObjectKind, SecurityDescriptor, info, set_kernel_object};
 use fc_sys::sandbox::process::volume_information;
@@ -278,6 +279,9 @@ impl Walker<'_> {
         if self.walked.stopped.is_some() {
             return ControlFlow::Break(());
         }
+        if self.past_deadline() {
+            return self.stop(Stop::Budget);
+        }
         self.entries += 1;
         if self.entries > self.options.max_entries {
             return self.stop(Stop::Entries);
@@ -529,6 +533,10 @@ impl Walker<'_> {
                 "an entry without G's entry: opening it to write its ACL: access denied".to_owned(),
             ),
             Ok(Plan::Write { sddl, dacl, label }) => {
+                if self.past_deadline() {
+                    self.walked.stopped = Some(Stop::Budget);
+                    return;
+                }
                 if self
                     .options
                     .stop_after
@@ -553,6 +561,13 @@ impl Walker<'_> {
             }
             Err(why) => self.refuse_because(why),
         }
+    }
+
+    /// Whether the walk's deadline has come.
+    fn past_deadline(&self) -> bool {
+        self.options
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
     fn reparse_point(&mut self) {

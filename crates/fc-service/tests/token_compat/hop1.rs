@@ -12,6 +12,11 @@
 //! with what it sees from outside; and forwards every line to hop 0 on
 //! stdout, `RUN <id> ...`. It creates no other process while a probe is
 //! being created, so no listed handle leaks into another child.
+//!
+//! The token, B's initial token, the window station and desktop of its own,
+//! J and the creation are the relaunch's own steps
+//! (`fc_service::confine::relaunch`, WSB-4), so what this test qualifies is
+//! what production starts.
 
 #![allow(
     clippy::print_stdout,
@@ -33,20 +38,19 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use fc_service::confine::relaunch::{self, Refusal};
 use fc_sys::dpapi;
 use fc_sys::sandbox::acl::{
     self, Acl, Dacl, Entry, Inheritance, Mode, ObjectKind, SecurityDescriptor, Update, info,
     inherit,
 };
 use fc_sys::sandbox::desktop::{self, Desktop, WindowStation};
-use fc_sys::sandbox::process::{
-    AttributeList, ChildProcesses, Spawn, create_named_pipe, set_inheritable, spawn_suspended,
-};
+use fc_sys::sandbox::process::{create_named_pipe, set_inheritable};
 use fc_sys::sandbox::sid::{
-    EVERYONE, LOW_INTEGRITY, MEDIUM_INTEGRITY, NULL, RESTRICTED, SYSTEM, Sid, USERS,
+    EVERYONE, LOW_INTEGRITY, MEDIUM_INTEGRITY, NULL, RESTRICTED, Sid, USERS,
 };
-use fc_sys::sandbox::token::{Duplicate, Group, Thread, Token, access, set_thread_token};
-use fc_sys::windows::{Job, Limits, file_id, flags, limit};
+use fc_sys::sandbox::token::{Group, Token};
+use fc_sys::windows::{Job, file_id, flags};
 use serde_json::json;
 
 use crate::common::{
@@ -146,34 +150,9 @@ fn own_sddl_of(path: &Path) -> String {
     }
 }
 
-/// Merges an entry granting `sid` `rights` into the DACL of the object
-/// `handle` is open on (a token, a window station), through
-/// `SetSecurityInfo`.
-fn grant_object(
-    handle: BorrowedHandle<'_>,
-    kind: ObjectKind,
-    sid: &Sid,
-    rights: u32,
-) -> io::Result<()> {
-    let current = SecurityDescriptor::of_handle(handle, kind, info::DACL)?;
-    let old = dacl_of(&current)?;
-    let merged = Acl::merged(
-        Some(old),
-        &[Entry {
-            sid,
-            access: rights,
-            mode: Mode::Grant,
-            inheritance: 0,
-        }],
-    )?;
-    acl::set_handle(
-        handle,
-        kind,
-        &Update {
-            dacl: Some((merged.as_acl(), Inheritance::Unchanged)),
-            ..Update::default()
-        },
-    )
+/// A relaunch step's refusal as an error naming its call, its code kept.
+fn refused(refusal: &Refusal) -> io::Error {
+    wrap(&refusal.error, refusal.call)
 }
 
 /// The lock on `path` as a fresh open sees it: `held`, `free` (taken and let
@@ -488,36 +467,8 @@ impl Hop1 {
     ) -> io::Result<Token> {
         let enabled: Vec<&Sid> = enabled.iter().collect();
         let restricting: Vec<&Sid> = restricting.iter().collect();
-        let token = context(
-            self.process.restrict(&enabled, &restricting),
-            "CreateRestrictedToken",
-        )?;
-        context(
-            token.set_integrity_level(level),
-            "the token's integrity level",
-        )?;
-        context(token.set_owner(&self.user), "the token's default owner")?;
-        let all = |sid| Entry {
-            sid,
-            access: mask::GENERIC_ALL,
-            mode: Mode::Grant,
-            inheritance: 0,
-        };
-        let dacl = Acl::merged(None, &[all(&self.user), all(&SYSTEM), all(g)])?;
-        context(
-            token.set_default_dacl(dacl.as_acl()),
-            "the token's default DACL",
-        )?;
-        context(
-            grant_object(
-                token.as_handle(),
-                ObjectKind::Kernel,
-                g,
-                access::QUERY | access::ADJUST_DEFAULT,
-            ),
-            "G on the token object",
-        )?;
-        Ok(token)
+        relaunch::restricted_token(&self.process, &self.user, &enabled, &restricting, level, g)
+            .map_err(|refusal| refused(&refusal))
     }
 
     fn execute(&mut self, index: usize, plan: &RunPlan) {
@@ -702,137 +653,120 @@ impl Hop1 {
         };
         let primary = self.token(enabled, restricting, start_level, g)?;
         let impersonation = if mech == Mech::B {
-            let initial = self.token(enabled, &self.every_sid(g), &MEDIUM_INTEGRITY, g)?;
-            let impersonation = context(
-                initial.duplicate(
-                    Duplicate::Impersonation,
-                    access::IMPERSONATE | access::QUERY | access::READ_CONTROL | access::WRITE_DAC,
-                ),
-                "the initial token's impersonation copy",
-            )?;
-            context(
-                grant_object(
-                    impersonation.as_handle(),
-                    ObjectKind::Kernel,
-                    g,
-                    access::QUERY | access::ADJUST_DEFAULT,
-                ),
-                "G on the impersonation token",
-            )?;
-            Some(impersonation)
+            // Every SID of hop 1's token and G restricting (`every_sid`), as
+            // the relaunch's initial token is made.
+            let enabled: Vec<&Sid> = enabled.iter().collect();
+            Some(
+                relaunch::initial_token(&self.process, &self.user, &enabled, &[g], g)
+                    .map_err(|refusal| refused(&refusal))?,
+            )
         } else {
             None
         };
 
-        // The desktop (T8): on a window station of its own, or on WinSta0.
-        let desktop_security = SecurityDescriptor::from_sddl(&format!(
-            "D:(A;;GA;;;SY)(A;;GA;;;{user})(A;;GA;;;{g_text})"
-        ))?;
+        // The desktop (T8): the relaunch's own, on the logon session's window
+        // station (with G merged in, G standing for W here), or one on WinSta0.
         let desktop_name = format!("fc-tc-{}-{index:02}", std::process::id());
-        let station = match plan.desk {
+        let (station, desktop, desktop_path) = match plan.desk {
             Desk::Own => {
-                let station = context(
-                    WindowStation::create(None, &desktop_security),
-                    "CreateWindowStationW",
-                )?;
-                // The logon session's window station may exist already, with
-                // the descriptor it was made with: G's entry is merged in.
-                context(
-                    grant_object(
-                        station.as_handle(),
-                        ObjectKind::Window,
-                        g,
-                        mask::GENERIC_ALL,
-                    ),
-                    "G on the window station",
-                )?;
-                station
+                let desk = relaunch::Desk::new(&desktop_name, &self.user, g, g, low, None)
+                    .map_err(|refusal| refused(&refusal))?;
+                (desk.station, desk.desktop, desk.path)
             }
             Desk::WinSta0 => {
-                let wanted = mask::WINSTA_CREATEDESKTOP | mask::WINSTA_READATTRIBUTES;
-                match WindowStation::open(
-                    OsStr::new("WinSta0"),
-                    wanted | mask::READ_CONTROL | mask::WRITE_DAC,
-                ) {
-                    Ok(station) => {
-                        // Both of the token's checks must pass: the normal
-                        // one through the user's SID (WinSta0 grants the
-                        // logon SID, deny-only in the token), the
-                        // restricting one through G.
-                        let before = SecurityDescriptor::of_handle(
-                            station.as_handle(),
-                            ObjectKind::Window,
-                            info::DACL,
-                        )
-                        .and_then(|descriptor| descriptor.to_sddl(info::DACL));
-                        let user_sid = self.user.clone();
-                        for sid in [&user_sid, g] {
-                            if let Err(error) = grant_object(
+                let desktop_security = SecurityDescriptor::from_sddl(&format!(
+                    "D:(A;;GA;;;SY)(A;;GA;;;{user})(A;;GA;;;{g_text})"
+                ))?;
+                let station = {
+                    let wanted = mask::WINSTA_CREATEDESKTOP | mask::WINSTA_READATTRIBUTES;
+                    match WindowStation::open(
+                        OsStr::new("WinSta0"),
+                        wanted | mask::READ_CONTROL | mask::WRITE_DAC,
+                    ) {
+                        Ok(station) => {
+                            // Both of the token's checks must pass: the normal
+                            // one through the user's SID (WinSta0 grants the
+                            // logon SID, deny-only in the token), the
+                            // restricting one through G.
+                            let before = SecurityDescriptor::of_handle(
                                 station.as_handle(),
                                 ObjectKind::Window,
-                                sid,
-                                mask::WINSTA_ALL | mask::READ_CONTROL,
-                            ) {
-                                self.note(
-                                    id,
-                                    &format!(
-                                        "{} not added to WinSta0: {}",
-                                        sid_text(sid),
-                                        code(&error)
-                                    ),
-                                );
+                                info::DACL,
+                            )
+                            .and_then(|descriptor| descriptor.to_sddl(info::DACL));
+                            let user_sid = self.user.clone();
+                            for sid in [&user_sid, g] {
+                                if let Err(error) = relaunch::grant(
+                                    station.as_handle(),
+                                    ObjectKind::Window,
+                                    &[sid],
+                                    mask::WINSTA_ALL | mask::READ_CONTROL,
+                                ) {
+                                    self.note(
+                                        id,
+                                        &format!(
+                                            "{} not added to WinSta0: {}",
+                                            sid_text(sid),
+                                            code(&error)
+                                        ),
+                                    );
+                                }
                             }
+                            let after = SecurityDescriptor::of_handle(
+                                station.as_handle(),
+                                ObjectKind::Window,
+                                info::DACL,
+                            )
+                            .and_then(|descriptor| descriptor.to_sddl(info::DACL));
+                            self.note(
+                                id,
+                                &format!(
+                                    "WinSta0 before: {} after: {}",
+                                    before.unwrap_or_else(|error| code(&error)),
+                                    after.unwrap_or_else(|error| code(&error))
+                                ),
+                            );
+                            station
                         }
-                        let after = SecurityDescriptor::of_handle(
-                            station.as_handle(),
+                        Err(error) => {
+                            self.note(
+                                id,
+                                &format!(
+                                    "WinSta0 without WRITE_DAC ({}): G not added",
+                                    code(&error)
+                                ),
+                            );
+                            context(
+                                WindowStation::open(OsStr::new("WinSta0"), wanted),
+                                "OpenWindowStationW(WinSta0)",
+                            )?
+                        }
+                    }
+                };
+                let entered = context(station.enter(), "SetProcessWindowStation")?;
+                let made = Desktop::create(&entered, OsStr::new(&desktop_name), &desktop_security);
+                context(entered.restore(), "SetProcessWindowStation back")?;
+                let desktop = context(made, "CreateDesktopW")?;
+                if low {
+                    // Chromium lowers its alternate desktop's label to the
+                    // target's level, which a Low process's start on it needs.
+                    let label = SecurityDescriptor::from_sddl("S:(ML;;NW;;;LW)")?;
+                    context(
+                        acl::set_handle(
+                            desktop.as_handle(),
                             ObjectKind::Window,
-                            info::DACL,
-                        )
-                        .and_then(|descriptor| descriptor.to_sddl(info::DACL));
-                        self.note(
-                            id,
-                            &format!(
-                                "WinSta0 before: {} after: {}",
-                                before.unwrap_or_else(|error| code(&error)),
-                                after.unwrap_or_else(|error| code(&error))
-                            ),
-                        );
-                        station
-                    }
-                    Err(error) => {
-                        self.note(
-                            id,
-                            &format!("WinSta0 without WRITE_DAC ({}): G not added", code(&error)),
-                        );
-                        context(
-                            WindowStation::open(OsStr::new("WinSta0"), wanted),
-                            "OpenWindowStationW(WinSta0)",
-                        )?
-                    }
+                            &Update {
+                                label: label.sacl()?,
+                                ..Update::default()
+                            },
+                        ),
+                        "the desktop's Low label",
+                    )?;
                 }
+                let desktop_path = station.desktop_path(&desktop)?;
+                (station, desktop, desktop_path)
             }
         };
-        let entered = context(station.enter(), "SetProcessWindowStation")?;
-        let made = Desktop::create(&entered, OsStr::new(&desktop_name), &desktop_security);
-        context(entered.restore(), "SetProcessWindowStation back")?;
-        let desktop = context(made, "CreateDesktopW")?;
-        if low {
-            // Chromium lowers its alternate desktop's label to the target's
-            // level, which a Low process's start on it needs.
-            let label = SecurityDescriptor::from_sddl("S:(ML;;NW;;;LW)")?;
-            context(
-                acl::set_handle(
-                    desktop.as_handle(),
-                    ObjectKind::Window,
-                    &Update {
-                        label: label.sacl()?,
-                        ..Update::default()
-                    },
-                ),
-                "the desktop's Low label",
-            )?;
-        }
-        let desktop_path = station.desktop_path(&desktop)?;
         self.note(id, &format!("desktop {}", desktop_path.to_string_lossy()));
 
         // The handles: stdio, and under A the lock files; one unlisted.
@@ -857,15 +791,7 @@ impl Hop1 {
             (None, None)
         };
         let unlisted = File::open(&unlisted_path)?;
-        let job = context(Job::new(), "the job")?;
-        context(
-            job.set_limits(Limits {
-                flags: limit::KILL_ON_JOB_CLOSE,
-                active_processes: 0,
-                job_memory: 0,
-            }),
-            "the job's limits",
-        )?;
+        let job = relaunch::kill_on_close_job().map_err(|refusal| refused(&refusal))?;
         let pipe_name = format!(
             r"\\.\pipe\fc-token-compat-{}-{index:02}",
             std::process::id()
@@ -996,39 +922,37 @@ impl Hop1 {
             .collect();
 
         let started = Instant::now();
+        // The relaunch's creation (T9): stdio, and under A the lock files,
+        // listed alone; J; the child-process policy; suspended; B's initial
+        // token on its main thread; resumed.
         let spawned = {
-            let mut listed: Vec<BorrowedHandle<'_>> = vec![
-                stdin_child.as_handle(),
-                stdout_child.as_handle(),
-                stderr_child.as_handle(),
-            ];
-            if let (Some(gate_lock), Some(gate_file)) = (&gate_lock, &gate_file) {
-                listed.push(gate_lock.as_handle());
-                listed.push(gate_file.as_handle());
-            }
-            match AttributeList::new(&listed, &[job.as_handle()], ChildProcesses::Restricted) {
-                Err(error) => Err(wrap(&error, "the attribute list")),
-                Ok(mut attributes) => {
-                    // Inheritable but not listed: only the list keeps it in.
-                    let marked = set_inheritable(unlisted.as_handle(), true);
-                    let spawned = spawn_suspended(
-                        &Spawn {
-                            token: &primary,
-                            program: &self.exe,
-                            args: &[],
-                            environment: &environment,
-                            current_dir: &data,
-                            desktop: &desktop_path,
-                            stdin: Some(stdin_child.as_handle()),
-                            stdout: Some(stdout_child.as_handle()),
-                            stderr: Some(stderr_child.as_handle()),
-                        },
-                        &mut attributes,
-                    );
-                    let _ = set_inheritable(unlisted.as_handle(), false);
-                    marked.and(context(spawned, "CreateProcessAsUserW"))
+            let extra: Vec<BorrowedHandle<'_>> = match (&gate_lock, &gate_file) {
+                (Some(gate_lock), Some(gate_file)) => {
+                    vec![gate_lock.as_handle(), gate_file.as_handle()]
                 }
-            }
+                _ => Vec::new(),
+            };
+            // Inheritable but not listed: only the list keeps it in.
+            let marked = set_inheritable(unlisted.as_handle(), true);
+            let started_child = relaunch::start(
+                &relaunch::Start {
+                    primary: &primary,
+                    initial: impersonation.as_ref(),
+                    program: &self.exe,
+                    args: &[],
+                    environment: &environment,
+                    current_dir: &data,
+                    desktop: &desktop_path,
+                    stdin: Some(stdin_child.as_handle()),
+                    stdout: Some(stdout_child.as_handle()),
+                    stderr: Some(stderr_child.as_handle()),
+                    extra: &extra,
+                    job: &job,
+                },
+                None,
+            );
+            let _ = set_inheritable(unlisted.as_handle(), false);
+            marked.and(started_child.map_err(|refusal| refused(&refusal)))
         };
         drop((stdin_child, stdout_child, stderr_child));
         let child = match spawned {
@@ -1042,16 +966,8 @@ impl Hop1 {
                 return json!({ "setup": null, "reached": false, "child_end": false, "exit": "none" });
             }
         };
-        if let Some(impersonation) = &impersonation {
-            let set = set_thread_token(Thread::Other(child.thread()), Some(impersonation));
-            let text = match set {
-                Ok(()) => "the initial token set on the main thread".to_owned(),
-                Err(error) => format!("SetThreadToken failed: {}", code(&error)),
-            };
-            self.note(id, &text);
-        }
-        if let Err(error) = child.resume() {
-            self.note(id, &format!("ResumeThread failed: {}", code(&error)));
+        if impersonation.is_some() {
+            self.note(id, "the initial token set on the main thread");
         }
 
         // The probe's stdout, line by line, and its stderr, kept and

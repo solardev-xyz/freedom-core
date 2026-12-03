@@ -62,8 +62,9 @@
 //!   refuses and no security authority reachable (design 0013, "DPAPI's
 //!   blob");
 //! - [`sandbox`]: the services' second confinement step on Windows (design
-//!   0010, D4: a restricted token), called so far only by `fc-service`'s
-//!   compatibility test (the plan's WSB-1a, WSB-1b and WSB-1c):
+//!   0010, D4: a restricted token), called by `fc-service`'s relaunch
+//!   (`confine::relaunch`, the plan's WSB-4) and its compatibility test (the
+//!   plan's WSB-1a, WSB-1b and WSB-1c):
 //!   - [`sandbox::sid`]: SIDs, the well-known ones as static data, a
 //!     grant's SID G built from its sub-authorities, `IsValidSid` and
 //!     `ConvertSidToStringSidW`;
@@ -94,11 +95,14 @@
 //!     `GetExitCodeProcess`, `IsProcessInJob` and `TerminateProcess` of the
 //!     child; `GetHandleInformation`, `SetHandleInformation`,
 //!     `DuplicateHandle` (an inherited value) and
-//!     `GetVolumeInformationByHandleW`; behind `test-sandbox`,
-//!     `OpenProcess`, `GetModuleHandleW`, `CreateNamedPipeW`,
-//!     `NtQueryInformationProcess` (`ProcessHandleInformation`, of a child
-//!     or of this process), `NtQueryObject`
-//!     (a handle's type and name) and `RtlNtStatusToDosError`.
+//!     `GetVolumeInformationByHandleW`; for the relaunched child's handle
+//!     check, `NtQueryInformationProcess` (`ProcessHandleInformation`, of
+//!     this process or of a child), `NtQueryObject` (a handle's type and
+//!     name), `GetFileType` and `RtlNtStatusToDosError`; behind
+//!     `test-sandbox`, `OpenProcess`, `GetModuleHandleW` and
+//!     `CreateNamedPipeW`;
+//!   - [`sandbox::random_bytes`]: `BCryptGenRandom`, for the relaunch's
+//!     random grant SID and its desktop's name.
 //!
 //! On every other platform the crate holds only [`dpapi`]'s error map,
 //! which is pure: it builds everywhere, so its table test and

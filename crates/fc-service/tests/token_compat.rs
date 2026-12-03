@@ -9,10 +9,13 @@
 //!
 //! - **Hop 0** is the CI process: the runner's own token, an elevated
 //!   administrator (logged). It starts hop 1, records every line, writes the
-//!   job summary, and fails for §2a's list alone: a run whose lines are
+//!   job summary, and fails for §2a's list: a run whose lines are
 //!   incomplete, C+ failing a local check, C− reading the canary or System32,
-//!   or K1 or K2 reachable under a candidate. Capability failures are the
-//!   result, not a failure.
+//!   or K1 or K2 reachable under a candidate. Since the relaunch (WSB-4) it
+//!   fails too when a chosen configuration stops qualifying for its process
+//!   kinds (S0-L for colibrid and `serve`, S1-L for ipfsd and radicled) or
+//!   B-S1's H5 fails. Any other capability failure is the result, not a
+//!   failure.
 //! - **Hop 1** stands in for a service started by a standard user's main: a
 //!   restricted copy of hop 0's token with no restricting SIDs, every group
 //!   deny-only but Everyone, Users and the logon SID, Medium, no privilege

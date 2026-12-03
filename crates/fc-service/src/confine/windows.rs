@@ -16,6 +16,11 @@
 //! Both are process-wide, so a thread started before them gets no way round
 //! them, and `confine` doesn't count threads here: Windows's loader starts
 //! worker threads of its own at process start. The report is [`super::job`]'s.
+//!
+//! Under the restricted token's relaunch ([`super::relaunch`]), the
+//! relaunched child confines itself through the relaunch's six steps, of
+//! which step 1 is the last before the report; a broker that falls back
+//! applies step 1 as here, and its report says why `files` isn't confined.
 
 use std::io;
 
@@ -24,8 +29,12 @@ use fc_sys::windows::{
     PREFER_SYSTEM32_IMAGES, PROHIBIT_DYNAMIC_CODE, limit,
 };
 
+use serde_json::json;
+
 use super::job::{self, JobOutcome, MitigationOutcome};
+use super::relaunch::{self, State};
 use super::{Invalid, Options, Policy, Report};
+use crate::log;
 
 /// Each mitigation, by its report name, with the flags set for it.
 const MITIGATIONS: [(&str, Mitigation, u32); 3] = [
@@ -47,19 +56,78 @@ const MITIGATIONS: [(&str, Mitigation, u32); 3] = [
 ];
 
 pub(super) fn confine(policy: &Policy, options: &Options) -> Result<Report, Invalid> {
+    match relaunch::state() {
+        // The relaunched child: the walk, the revert, the handle check, Low,
+        // then step 1 (design 0010's 2026-12-03 amendment).
+        Some(State::Child(relaunched)) => relaunch::confine_child(relaunched, policy, options),
+        // A broker that serves itself: step 1, and why the token isn't
+        // there (T12).
+        Some(State::Fallback(fallback)) => {
+            let (job, mitigations) = step1(policy, options)?;
+            Ok(job::fallen_back(
+                job::report(policy.network, policy.memory_cap, &job, &mitigations),
+                fallback.status,
+                &fallback.reason,
+            ))
+        }
+        None => {
+            let (job, mitigations) = step1(policy, options)?;
+            Ok(job::report(
+                policy.network,
+                policy.memory_cap,
+                &job,
+                &mitigations,
+            ))
+        }
+    }
+}
+
+/// Step 1 (the module's): the job, then each mitigation, and how each went.
+pub(super) fn step1(
+    policy: &Policy,
+    options: &Options,
+) -> Result<(JobOutcome, Vec<(&'static str, MitigationOutcome)>), Invalid> {
     let job = limit_to_one_process(limits(policy.memory_cap)?, options)?;
-    let mitigations: Vec<(&'static str, MitigationOutcome)> = MITIGATIONS
+    let mitigations = MITIGATIONS
         .into_iter()
         .map(|(name, mitigation, flags)| {
             (name, mitigate(mitigation, flags, options.mitigation_error))
         })
         .collect();
-    Ok(job::report(
-        policy.network,
-        policy.memory_cap,
-        &job,
-        &mitigations,
-    ))
+    Ok((job, mitigations))
+}
+
+/// A relaunch's broker's own step 1, once its child runs (T9; before, the
+/// job's one-process limit would refuse the child): one active process and
+/// no memory cap, which the service's own step 1 adds on a fallback, and
+/// the mitigations. The broker reports nothing, so what didn't take is
+/// only logged, and the broker goes on relaying.
+pub(super) fn broker_step1() {
+    match limit_to_one_process(
+        Limits {
+            flags: limit::ACTIVE_PROCESS,
+            active_processes: 1,
+            job_memory: 0,
+        },
+        &Options::default(),
+    ) {
+        Ok(JobOutcome::Limited { .. }) => {}
+        Ok(JobOutcome::Blocked(why)) => {
+            log::warn("the broker's own job was refused", json!({ "reason": why }))
+        }
+        Err(invalid) => log::error(
+            "the broker's own job doesn't read back",
+            json!({ "reason": invalid.to_string() }),
+        ),
+    }
+    for (name, mitigation, flags) in MITIGATIONS {
+        if let MitigationOutcome::Missing(why) = mitigate(mitigation, flags, None) {
+            log::warn(
+                "a mitigation of the broker's own is missing",
+                json!({ "mitigation": name, "reason": why }),
+            );
+        }
+    }
 }
 
 /// The job's limits: one active process, the service itself, and with

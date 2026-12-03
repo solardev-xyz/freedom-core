@@ -25,8 +25,12 @@
 //!   the handles and leaves the process alone: a broker holds a job with
 //!   `KILL_ON_JOB_CLOSE` for that.
 //! - **In the child:** an inherited handle value adopted as a handle of its
-//!   own ([`duplicate_inherited`]); and the volume a handle's file is on
-//!   ([`volume_information`]: whether it keeps ACLs).
+//!   own ([`duplicate_inherited`]); the volume a handle's file is on
+//!   ([`volume_information`]: whether it keeps ACLs, and its file system);
+//!   and at its revert point, its own handle table ([`own_handle_table`]),
+//!   each handle's type ([`object_type`]) and, for a file, its kind
+//!   ([`file_type`]): the handle check (design 0010's 2026-12-03 amendment,
+//!   "For WSB-4").
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
@@ -54,7 +58,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::BOOL;
 
 use super::token::Token;
-use super::{current_process, invalid_parameter, wide, win32, win32_error};
+use super::{current_process, invalid_parameter, nt_error, wide, win32, win32_error};
 
 /// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED` (WinBase.h): the process
 /// created may create no process of its own, a property of its token from
@@ -677,6 +681,59 @@ pub fn volume_information(file: BorrowedHandle<'_>) -> io::Result<Volume> {
     })
 }
 
+/// What [`file_type`] says a handle is open on (`GetFileType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileType {
+    /// `FILE_TYPE_DISK`: a file or directory on a disk volume, or a disk
+    /// volume or device itself.
+    Disk,
+    /// `FILE_TYPE_CHAR`: a character device, such as a console or `NUL`.
+    Char,
+    /// `FILE_TYPE_PIPE`: a pipe, or a socket.
+    Pipe,
+    /// `FILE_TYPE_UNKNOWN` (0), or a value this enum doesn't name: any
+    /// other device.
+    Other(u32),
+}
+
+/// What the handle `file` is open on (`GetFileType`), from the device type
+/// the I/O manager keeps for it, whatever access the handle has: the
+/// relaunched child's handle check (design 0010's 2026-12-03 amendment,
+/// "For WSB-4") counts a [`FileType::Disk`] handle as a disk file or
+/// directory. The call answers `FILE_TYPE_UNKNOWN` both for an unknown
+/// device and for a failure, so the thread's last error is cleared first
+/// (`SetLastError`) and read after: 0 is an unknown device, anything else
+/// the failure's code.
+///
+/// A synchronous file's pending I/O can hold the call: ask from a thread
+/// that can be left waiting.
+#[allow(unsafe_code)]
+pub fn file_type(file: BorrowedHandle<'_>) -> io::Result<FileType> {
+    use windows_sys::Win32::Foundation::SetLastError;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN, GetFileType,
+    };
+    // SAFETY: SetLastError takes a code by value and only sets the calling
+    // thread's last error.
+    unsafe { SetLastError(0) };
+    // SAFETY: the handle is open for its borrow; the call reads no memory of
+    // ours.
+    let kind = unsafe { GetFileType(file.as_raw_handle()) };
+    match kind {
+        FILE_TYPE_DISK => Ok(FileType::Disk),
+        FILE_TYPE_CHAR => Ok(FileType::Char),
+        FILE_TYPE_PIPE => Ok(FileType::Pipe),
+        FILE_TYPE_UNKNOWN => {
+            let error = io::Error::last_os_error();
+            match error.raw_os_error() {
+                None | Some(0) => Ok(FileType::Other(FILE_TYPE_UNKNOWN)),
+                Some(_) => Err(error),
+            }
+        }
+        other => Ok(FileType::Other(other)),
+    }
+}
+
 /// The command line `program` then `args` make, NUL-terminated, as
 /// `CommandLineToArgvW` and std's `args` read it back: the program's path in
 /// quotes (a path has no quote, and the first word's quotes take no
@@ -856,21 +913,8 @@ pub fn create_named_pipe(name: &OsStr) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(pipe) })
 }
 
-/// An NTSTATUS failure as its Win32 code (`RtlNtStatusToDosError`), which
-/// std reads its kind from.
-#[cfg(feature = "test-sandbox")]
-#[allow(unsafe_code)]
-fn nt_error(status: windows_sys::Win32::Foundation::NTSTATUS) -> io::Error {
-    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
-    // SAFETY: RtlNtStatusToDosError takes a status by value and reads no
-    // memory of ours.
-    let code = unsafe { RtlNtStatusToDosError(status) };
-    win32_error(code)
-}
-
 /// One handle a process holds, as [`handle_table`] reads it from the
 /// process's handle snapshot (`PROCESS_HANDLE_TABLE_ENTRY_INFO`).
-#[cfg(feature = "test-sandbox")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HandleEntry {
     /// Its value in that process (`HandleValue`).
@@ -887,14 +931,12 @@ pub struct HandleEntry {
 }
 
 /// [`HandleEntry::attributes`]' `OBJ_INHERIT`: the handle is inheritable.
-#[cfg(feature = "test-sandbox")]
 pub const OBJ_INHERIT: u32 = 0x2;
 
 /// `PROCESS_HANDLE_SNAPSHOT_INFORMATION`'s header (System Informer's phnt,
 /// `ntpsapi.h`; windows-sys has neither structure): the handle count, then a
 /// reserved word, each pointer-sized, then that many [`SnapshotEntry`]s. A
 /// layout mirror, read through `offset_of!` from the bytes the call wrote.
-#[cfg(feature = "test-sandbox")]
 #[repr(C)]
 struct SnapshotHeader {
     number_of_handles: usize,
@@ -903,7 +945,6 @@ struct SnapshotHeader {
 
 /// `PROCESS_HANDLE_TABLE_ENTRY_INFO` (phnt): one handle of the snapshot. A
 /// layout mirror, as [`SnapshotHeader`] is.
-#[cfg(feature = "test-sandbox")]
 #[repr(C)]
 struct SnapshotEntry {
     handle_value: usize,
@@ -916,7 +957,6 @@ struct SnapshotEntry {
 }
 
 // The mirrors' layout, field by field: pointer-sized words, then ULONGs.
-#[cfg(feature = "test-sandbox")]
 const _: () = {
     use std::mem::offset_of;
     let word = size_of::<usize>();
@@ -941,7 +981,6 @@ const _: () = {
 /// [`duplicate_inherited`] makes a value a handle to ask [`object_type`]
 /// and [`object_name`] about. `ERROR_INVALID_DATA` for a snapshot whose
 /// count runs past the bytes the call returned.
-#[cfg(feature = "test-sandbox")]
 pub fn handle_table(process: BorrowedHandle<'_>) -> io::Result<Vec<HandleEntry>> {
     let mut words = vec![0usize; 4096];
     // The table may grow between a short call and the next, so a few tries.
@@ -970,7 +1009,6 @@ pub fn handle_table(process: BorrowedHandle<'_>) -> io::Result<Vec<HandleEntry>>
 /// The handles open in this process, as [`handle_table`] reads them, from
 /// this process's own pseudo-handle: what a relaunched child checks at its
 /// revert point (the plan's H6), with no handle of its own to borrow.
-#[cfg(feature = "test-sandbox")]
 #[allow(unsafe_code)]
 pub fn own_handle_table() -> io::Result<Vec<HandleEntry>> {
     // SAFETY: the pseudo-handle is valid for the process's whole life, is
@@ -982,7 +1020,6 @@ pub fn own_handle_table() -> io::Result<Vec<HandleEntry>> {
 /// One `NtQueryInformationProcess(ProcessHandleInformation)` into `words`:
 /// `Ok(Ok(bytes))` for the bytes it wrote, `Ok(Err(bytes))` when `words`
 /// was short and the call asked for `bytes`.
-#[cfg(feature = "test-sandbox")]
 #[allow(unsafe_code)]
 fn snapshot_into(
     process: BorrowedHandle<'_>,
@@ -1022,7 +1059,6 @@ fn snapshot_into(
 /// The handles a snapshot's bytes hold: the header's count of entries, each
 /// read field by field at the mirrors' offsets. `ERROR_INVALID_DATA` for
 /// bytes too short for the header, or for the count's entries.
-#[cfg(feature = "test-sandbox")]
 fn parse_snapshot(bytes: &[u8]) -> io::Result<Vec<HandleEntry>> {
     use std::mem::offset_of;
     use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
@@ -1063,12 +1099,10 @@ fn parse_snapshot(bytes: &[u8]) -> io::Result<Vec<HandleEntry>> {
 
 /// UTF-16 units of text an [`ObjectInfo`] has room for: more than a
 /// `UNICODE_STRING` can hold (65,534 bytes), so no name is cut short.
-#[cfg(feature = "test-sandbox")]
 const OBJECT_TEXT_UNITS: usize = 32_768;
 
 /// What `NtQueryObject` fills: a structure whose first field is a
 /// `UNICODE_STRING`, then the text it points to, inside the same buffer.
-#[cfg(feature = "test-sandbox")]
 #[repr(C)]
 struct ObjectInfo<T> {
     head: T,
@@ -1077,7 +1111,6 @@ struct ObjectInfo<T> {
 
 /// A class of `NtQueryObject` whose structure starts with a
 /// `UNICODE_STRING`.
-#[cfg(feature = "test-sandbox")]
 trait ObjectClass: Default {
     const CLASS: windows_sys::Wdk::Foundation::OBJECT_INFORMATION_CLASS;
     fn string(&self) -> windows_sys::Win32::Foundation::UNICODE_STRING;
@@ -1085,7 +1118,6 @@ trait ObjectClass: Default {
 
 /// `ObjectNameInformation` (ntifs.h; windows-sys has its structure but not
 /// the class): the object's name.
-#[cfg(feature = "test-sandbox")]
 impl ObjectClass for windows_sys::Wdk::Foundation::OBJECT_NAME_INFORMATION {
     const CLASS: windows_sys::Wdk::Foundation::OBJECT_INFORMATION_CLASS = 1;
     fn string(&self) -> windows_sys::Win32::Foundation::UNICODE_STRING {
@@ -1097,7 +1129,6 @@ impl ObjectClass for windows_sys::Wdk::Foundation::OBJECT_NAME_INFORMATION {
 /// 22 reserved ULONGs, the size of the whole `OBJECT_TYPE_INFORMATION` the
 /// call writes. windows-sys keeps it in `Win32_System_WindowsProgramming`,
 /// which this crate doesn't enable.
-#[cfg(feature = "test-sandbox")]
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct TypeInformation {
@@ -1106,7 +1137,6 @@ struct TypeInformation {
 }
 
 /// `ObjectTypeInformation`: the object's type.
-#[cfg(feature = "test-sandbox")]
 impl ObjectClass for TypeInformation {
     const CLASS: windows_sys::Wdk::Foundation::OBJECT_INFORMATION_CLASS =
         windows_sys::Wdk::Foundation::ObjectTypeInformation;
@@ -1118,7 +1148,6 @@ impl ObjectClass for TypeInformation {
 /// The type of the object `handle` is open on (`NtQueryObject`,
 /// `ObjectTypeInformation`), such as `File`, `Key`, `Event` or `Desktop`:
 /// the plan's H6.
-#[cfg(feature = "test-sandbox")]
 pub fn object_type(handle: BorrowedHandle<'_>) -> io::Result<OsString> {
     query_object::<TypeInformation>(handle)
 }
@@ -1131,14 +1160,12 @@ pub fn object_type(handle: BorrowedHandle<'_>) -> io::Result<OsString> {
 /// lock, so it doesn't return while another thread's synchronous read or
 /// write on that file (such as a blocking read of a pipe) is pending: ask
 /// only about a disk file, or from a thread that can be left waiting.
-#[cfg(feature = "test-sandbox")]
 pub fn object_name(handle: BorrowedHandle<'_>) -> io::Result<OsString> {
     query_object::<windows_sys::Wdk::Foundation::OBJECT_NAME_INFORMATION>(handle)
 }
 
 /// One `NtQueryObject` of class `T` into a buffer of ours, and the text its
 /// string points to, read from that buffer.
-#[cfg(feature = "test-sandbox")]
 #[allow(unsafe_code)]
 fn query_object<T: ObjectClass>(handle: BorrowedHandle<'_>) -> io::Result<OsString> {
     use windows_sys::Wdk::Foundation::NtQueryObject;
@@ -1170,7 +1197,6 @@ fn query_object<T: ObjectClass>(handle: BorrowedHandle<'_>) -> io::Result<OsStri
 
 /// The text `info`'s string points to, read from `info.text` itself:
 /// `ERROR_INVALID_DATA` if it points anywhere else.
-#[cfg(feature = "test-sandbox")]
 fn text_in<T: ObjectClass>(info: &ObjectInfo<T>) -> io::Result<OsString> {
     use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
     let invalid = || win32_error(ERROR_INVALID_DATA);
