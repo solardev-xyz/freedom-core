@@ -238,7 +238,13 @@ publish job that runs no repository code.
        `parent_process` (0010, "Windows"), `files` and `ipc` `unavailable`,
        and each of `mitigations` `set`;
      - fc-service's confinement test on Windows: `cmd.exe` refused, inside a
-       job made as libuv makes one and with none.
+       job made as libuv makes one and with none;
+     - the restricted token's verdict (0010's Amendments, 2026-12-03): the
+       `token-compat verdict` line that fc-service's `token_compat` test
+       prints in the release commit's Windows CI (`test (windows-latest)` at
+       the bump PR's head), copied into the bump PR. A verdict that differs
+       from the amendment's, in the mechanism or in a process kind's
+       configuration, is a finding.
 
      The dry run's native macOS and Windows builds pass the workflow's smoke
      test.

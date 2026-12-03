@@ -4,7 +4,7 @@
 - **D1:** confinement is adopted.
 - **D2:** a service runs without a mechanism the OS lacks, and reports it, per property.
 - **D3:** macOS gets a self-applied Seatbelt profile, through FFI.
-- **D4:** Windows gets the job object and the mitigation policies now. A restricted token with a relaunch follows once a spike qualifies it, and AppContainer only if that fails.
+- **D4:** Windows gets the job object and the mitigation policies now. A restricted token with a relaunch follows once a spike qualifies it, and AppContainer only if that fails. The spike qualified the token on 2026-12-03 ([Amendments](#amendments)).
 - **D5:** the Radicle import runs in a one-shot import process, which reconciles the home first and reads only the checked repository roots.
 - **D6:** the `landlock` and `seccompiler` crates, pinned exactly.
 - **D7:** `freedom-cored` is confined too, in a later design.
@@ -28,7 +28,7 @@
 - **The decision** (D1): each service confines itself once at startup, after it has taken its lock, and before it starts a second thread or reads any untrusted input:
   - **Linux:** Landlock for files, and for TCP ports where the kernel has them, plus a seccomp filter that refuses process creation, local sockets, the file calls Landlock doesn't check, and other syscalls the service never makes;
   - **macOS:** a Seatbelt profile with the same paths;
-  - **Windows:** a job object that allows no child process, plus process mitigation policies. Confining file reads needs a relaunch under a restricted token, the next step once a spike qualifies it, or AppContainer if that fails (D4).
+  - **Windows:** a job object that allows no child process, plus process mitigation policies. Confining file reads needs a relaunch under a restricted token, the next step once a spike qualifies it, or AppContainer if that fails (D4). The spike qualified the token on 2026-12-03 ([Amendments](#amendments)).
 - **A memory cap,** decided 2026-11-25 (0007's question 9, 0008's question 10): 2 GiB of private memory per service process, set in the same step: `RLIMIT_DATA` on Linux, the job's memory limit on Windows, none on macOS. Any out-of-memory then ends the process, which main restarts as after a crash ([The memory cap](#the-memory-cap)).
 - **The network policy becomes fixed per process:** main passes it at spawn, and a change starts a new process. 0007 and 0008 change to match ([The network policy and the lifecycle](#the-network-policy-and-the-lifecycle)).
 - **What it protects,** on Linux and macOS: the node secrets of other components, the user's other files, and the user's local services, from a compromised service. On Windows the first step only refuses child processes (D4).
@@ -308,7 +308,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
   - **No UI restrictions:** libuv already places the service in main's job (0007), and Windows (8 and later) nests a second job only if neither job sets UI limits. A job with them would fail to be assigned.
   - **No breakaway:** libuv's job lets its children break away, silently too, but a child breaks away only from jobs that allow it, starting with the innermost. The service's job allows none, so its limit holds.
   - **Its handle closed** once it reads back: the process then holds no handle to its job, so it can't raise the limit. The job, unnamed, lives while the process is in it.
-  - **Its gap:** a process created with another process as its parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`) takes that parent's job, not the creator's. The service runs with the user's token, so it can open any of the user's processes to name one, main included. `exec` is therefore `partial`, with the gap `parent_process`. The restricted token's spike checks whether it closes this.
+  - **Its gap:** a process created with another process as its parent (`PROC_THREAD_ATTRIBUTE_PARENT_PROCESS`) takes that parent's job, not the creator's. The service runs with the user's token, so it can open any of the user's processes to name one, main included. `exec` is therefore `partial`, with the gap `parent_process`. The restricted token's spike checks whether it closes this. **Amended 2026-12-03:** the spike didn't probe it, so the gap stays under the token too (T9 in [Amendments](#amendments)).
   - **Refused from outside** (an outer job with UI restrictions): `exec` is `blocked`, with the reason. The job's own limit refused, or a job assigned that doesn't read back, is an invalid policy (exit 77).
 
   Cheap (an estimate), but it doesn't restrict files.
@@ -323,15 +323,24 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
 
   Cheap (an estimate), but they don't restrict files either.
 - **Process-wide, both:** so `confine` counts no threads on Windows, where the loader starts worker threads of its own at process start. Handles inherited at spawn aren't checked in the first step: with `files` and `ipc` `unavailable`, the report claims nothing an inherited handle undoes, and the restricted token's relaunch passes only stdio and the lock.
-- **A restricted token with restricting SIDs** (Chromium's model on Windows):
+  - **Amended 2026-12-03** (T7 in [Amendments](#amendments)): under the restricted token's mechanism B the relaunch passes only stdio, so its handle list no longer carries this argument. The child takes its lock and opens its directories itself, under its initial token, and those handles survive the revert. So at the revert point the child checks its own handle table, as Linux checks its descriptors: no disk file or directory but the registered ones and its current directory, and system handles tolerated by type. A process on step 1 alone still claims nothing a handle undoes.
+- **A restricted token with restricting SIDs** (Chromium's model on Windows). **Qualified 2026-12-03** ([Amendments](#amendments)); each point below carries what was decided:
   - **How it works:** every access check runs twice, once with the token's enabled SIDs and once with its restricting SIDs, and access needs both. So it limits reads as well as writes. (`WRITE_RESTRICTED` would limit only writes.)
+    - **Confirmed:** the lockdown control (NULL and G restricting) dies in the loader with `0xC0000022`, and every candidate is refused the user-only canary that the same-access control reads.
   - **No privilege needed:** a process may start another with a restricted version of its own token.
+    - **Confirmed:** every probe was started by a process holding only bypass traverse.
   - **A relaunch:** a running process's token can't be replaced. The service, started by main as today, starts its confined copy with the restricted token, passes it only stdio and the lock (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, plus the child-process policy), and relays its exit. That is one more process per service, or a launcher.
+    - **Amended 2026-12-03, mechanism B** (T7): the relaunch passes only stdio. The child's main thread starts impersonating an initial token with the same access as the service's own, runs the service's `main` unchanged, its lock included, and at the confine point reverts to the restricted token for good, checks its handle table, lowers itself to Low and applies step 1. The broker creates it in a job that kills it when the broker goes (`KILL_ON_JOB_CLOSE`, given at creation through `PROC_THREAD_ATTRIBUTE_JOB_LIST`), with the child-process policy and `DETACHED_PROCESS` (T9), and relays its exit. One more process per service; no launcher in main.
   - **ACLs:** the data directory needs an entry for a restricting SID, a lasting change to the user's files, as for AppContainer. System files are reached through restricting SIDs their ACLs already grant (for example `Users`). The user's own files grant only the user, so they stay out. Whatever else grants those SIDs stays reachable, so the set is kept as narrow as qualification allows.
+    - **Decided** (T5, T10): one entry for the grant's SID G (`OICI`, `0x1301DF`: read, write and delete, no execute, `WRITE_DAC` or `WRITE_OWNER`) on each read-write directory, with the Low label, set by the core's own walk, never by `SetNamedSecurityInfoW`'s propagation. The narrowest sets that qualify: G and Users (S0) for colibrid and `serve`; G, Users and Everyone (S1) for ipfsd and radicled; both at Low.
   - **Another desktop:** Microsoft says to run a restricted process on a desktop of its own, so it can't send window messages to the user's applications. The relaunch creates one.
+    - **Decided** (T8): a uniquely named desktop per relaunch, on the logon session's service window station (`Service-0x0-<logon id>$`, which an unnamed `CreateWindowStationW` returns), into whose DACL the broker merges G's entry. Never WinSta0, whose DACL grants RESTRICTED full access.
   - **What may break,** to be qualified: anything whose ACL grants no restricting SID, such as DNS through the DNS Client service, Winsock, and NAT64 discovery's `GetAdaptersAddresses` and registry reads.
+    - **Qualified:** with G and Users alone, the DNS Client service's lookup of a remote name fails (`11001`), and so does `GetAdaptersAddresses` (error 127). Adding Everyone fixes both. Raw DNS over UDP and TCP, NAT64's query, Winsock (loopback and outbound) and the registry reads work under every set.
   - **Its limits:** files on FAT and exFAT volumes have no ACLs, so the token doesn't protect them.
+    - **Decided** (T10, T11): the walk skips a volume without persistent ACLs and reports it, under `files`' gap `acl_grants`.
   - **No loopback exemption:** a restricted token has no network isolation, so `socks5` mode works.
+    - **Confirmed:** loopback TCP and UDP work under every candidate.
 - **AppContainer,** or its less-privileged variant, also confines file reads without admin rights. Its costs:
   - **A launcher:** main must spawn the service with `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES`. Node's `child_process` (libuv) can't, so a small native launcher is needed: a `freedom-cored` subcommand, or an add-on;
   - **ACL changes:** the data directory needs an ACL entry for the container's SID, a lasting change to the user's files;
@@ -347,10 +356,12 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
 | Linux: seccomp denylist | — | metadata changes and `truncate` refused | refused | no local sockets | reduced | — | no | small | none |
 | macOS: Seatbelt | confined | confined | refused | confined | reduced | by port, on loopback or any host | no | FFI, or `sandbox-exec` | D3 |
 | Windows: job and mitigations | — | — | refused, except with another process as parent | — | — | — | no | small FFI | none |
-| Windows: restricted token | confined, by ACLs | confined, by ACLs | with the job | by ACLs | — | — | no | relaunch, ACLs, a desktop | none, or a launcher |
+| Windows: restricted token | confined, by ACLs | confined, by ACLs | with the job | by ACLs | — | — | no | relaunch, ACLs, a desktop | none, or a launcher (amended 2026-12-03: none, the service relaunches itself) |
 | Windows: AppContainer | confined | confined | with the job | confined | — | loopback needs an exemption | for loopback | launcher and ACLs | yes |
 
 "Small" and "cheap" are estimates until the [measurements](#tests) before shipping.
+
+**Amended 2026-12-03:** the restricted token's row is qualified ([Amendments](#amendments)), and follows in WSB-3–8: the ACL walk (WSB-3), the relaunch (WSB-4), then each process opting in (colibrid, ipfsd, radicled and `serve`, WSB-5–8). Until a process opts in, it has the job and mitigations row. Its reach "by ACLs" is reported as `files` `partial`, with the gaps `acl_grants` and `attributes`. Its local IPC isn't claimed: `ipc` stays `unavailable`, since Everyone reaches user-scope DPAPI and named pipes with default security (T11).
 
 ## The recommendation
 
@@ -413,7 +424,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
      - **Minimum ABIs:** `freedom-ipfsd` uses ABI 1 and up. `freedom-radicled` needs ABI 2: below it, it applies no Landlock rules and reports `files` as `unavailable`, with the reason.
    - The seccomp denylist above, answering `EPERM` (`ENOSYS` for `clone3`), behind the ABI guard.
 3. **macOS:** a Seatbelt profile with the same paths and rules, self-applied through FFI (D3), so all three OSes work the same way. It passes the qualification gate before each release. No memory cap: macOS has no reliable per-process one ([The memory cap](#the-memory-cap)).
-4. **Windows:** the job object, with its memory limit ([The memory cap](#the-memory-cap)), and the mitigation policies, self-applied, each detected on its own ([Windows](#windows)). `files` and `ipc` are `unavailable`, and so is `network` in `socks5` mode: nothing in this step names a port. File confinement follows with a restricted token, once its spike qualifies (D4).
+4. **Windows:** the job object, with its memory limit ([The memory cap](#the-memory-cap)), and the mitigation policies, self-applied, each detected on its own ([Windows](#windows)). `files` and `ipc` are `unavailable`, and so is `network` in `socks5` mode: nothing in this step names a port. File confinement follows with a restricted token, once its spike qualifies (D4). **Amended 2026-12-03:** the spike qualified the token ([Amendments](#amendments)). It follows as steps of its own, WSB-3–8: the ACL walk, the relaunch, and each process opting in. Until a process opts in, this step is what it gets.
 5. **Reporting:** `ipfs.hello` and `rad.hello` gain `confinement`, one status per property:
 
    ```jsonc
@@ -480,7 +491,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
 
 **Later:**
 - a seccomp allowlist, once the release builds' syscalls are measured, as a decision of its own;
-- on Windows, a restricted token with a relaunch, once a spike qualifies DNS, Winsock, NAT64 discovery and the desktop; AppContainer only if that fails (D4);
+- **Amended 2026-12-03:** this list named "on Windows, a restricted token with a relaunch, once a spike qualifies DNS, Winsock, NAT64 discovery and the desktop; AppContainer only if that fails (D4)". The spike qualified the token ([Amendments](#amendments)), so it is no longer for later: it follows in WSB-3–8. AppContainer is needed only if the token stops qualifying;
 - confining `freedom-cored` to its own directories, in a later design (D7).
 
 ## The memory cap
@@ -665,6 +676,7 @@ Through the binary, in CI's job for each OS:
   - each mitigation reads back as set;
   - a forced refusal of the job gives `blocked`, and of each mitigation `missing`, each with its reason, and the service runs.
   - **the restricted token's qualification (D4's spike):** `fc-service`'s `tests/token_compat.rs` starts a probe under each candidate token (Chromium's controls `USER_RESTRICTED_SAME_ACCESS` and `USER_LOCKDOWN`, then G with Users, Everyone, RESTRICTED and the logon SID, at Medium and Low, under both relaunch mechanisms), from a stand-in for a standard user's main, on a desktop of its own. It records which of the services' needs still work (start-up, its own files, SQLite, pipes, the passed lock, loopback and outbound network, DNS both ways, NAT64 discovery's adapter and registry reads) and that the user's other files and processes stay out of reach, as a table in the job summary on every Windows run. It fails only for an incomplete run, a control that misbehaves, or a candidate that reaches the user's canary or profile; what a token breaks is the result, recorded here once read (WSB-2).
+    - **Amended 2026-12-03:** the result is recorded in [Amendments](#amendments), from run 47118469128. `token_compat` stays on main and re-records the matrix and its verdict on every Windows run (`test (windows-latest)`), and a release's confinement results carry its verdict line (RELEASING.md 5a). WSB-4 turns the chosen configuration's required checks into assertions, and the relaunch's own tests come with WSB-4–8.
 - **Before shipping, on the release runtime** (each release's checklist): the release binaries, confined, on glibc 2.17 (the oldest the release builds run on, below `getrandom`'s 2.25: a load completes), 2.25 (the oldest the browser runs on), another from before 2.34 and a current one, each with a first lookup after confinement and none before it; with and without `resolve` and `mdns4_minimal` in `nsswitch.conf`; `socks5` mode through a LAN proxy, on Linux and macOS; and the packaged app started each way users start it (the desktop entry, a terminal, each Linux package format, macOS's Finder and Dock), checking from the services' logs that their entry re-exec seldom happens. A descriptor the app itself inherited without close-on-exec passes through to the services on Linux, and each start then re-executes once.
 - **Before shipping, measured:**
   - cold start to `hello`;
@@ -695,6 +707,7 @@ Each is decided (the user, 2026-10-23), as recommended. The options weighed stay
   - or a restricted token now, with the relaunch, ACLs on the data directories and a desktop;
   - or AppContainer now, with a launcher, ACLs on the data directories and a loopback exemption for Arti.
   - **Decided: the job object and mitigation policies now, then the restricted token after its spike, and AppContainer only if that fails.**
+  - **Qualified 2026-12-03** ([Amendments](#amendments)): the restricted token, with mechanism B; S0-L for colibrid and `serve`, S1-L for ipfsd and radicled. AppContainer isn't needed while the token qualifies.
 - **D5. The Radicle import:** a one-shot import process that reconciles the home first and reads only the checked repository roots, a read-only home grant, staging by main, or handle passing.
   - **Decided: the one-shot import process** ([The Radicle import](#the-radicle-import-d5)). 0008 changes to match in this PR.
 - **D6. Code:**
@@ -709,3 +722,180 @@ Each is decided (the user, 2026-10-23), as recommended. The options weighed stay
 - **The memory cap,** decided by the user on 2026-11-25 as 0007's question 9 and 0008's question 10, which their amendments record: 2 GiB where the operating system enforces one, set here ([The memory cap](#the-memory-cap)). Its fail-stop, every out-of-memory ending the process, is the coordinator's call (from Codex's review of #503), which the user may veto.
 
 Radicle key custody, with the AGENTS.md rules around it, is 0008's, decided there (open questions 2 and 3, #98).
+
+## Amendments
+
+### 2026-12-03, D4's qualification: the restricted token
+
+D4 waited for a spike to qualify the restricted token: DNS, Winsock, NAT64 discovery and the desktop. WSB-1a (#575) and WSB-1b (#577) added `fc-sys`'s token, SID, ACL, desktop and process calls, and WSB-1c (#580) the spike itself, `fc-service`'s compatibility test `tests/token_compat.rs`. Its run qualifies the token for every service process, and for `serve`. D4 itself is decided. The configurations, the mechanism and T1–T14 below are the coordinator's technical calls, which the user may veto. The body text above is amended to match, keeping what it said.
+
+#### The result
+
+- **The run:** CI run [47118469128](https://github.com/solardev-xyz/freedom-core/actions/runs/47118469128), job `test (windows-latest)` [144295777585](https://github.com/solardev-xyz/freedom-core/actions/runs/47118469128/job/144295777585), at #580's head `8986c346` (merged as `b81418a5`). Every number below comes from it. The run's second attempt reran only a cancelled macOS job, and lists this job's result again as 144358925346.
+- **The runner:** Windows Server 2025 Datacenter 24H2, build 26100 (UBR 33828), with `%TEMP%` on NTFS with persistent ACLs. Its token is the built-in Administrator's (RID 500): elevation `Default` (no split token), High integrity, session 2, on `WinSta0\Default`. The whole matrix takes about 4 s (C+'s `BEGIN` at 13:56:48.50 to W-S1's `END` at 13:56:52.53 in the job log).
+- **Hop 1,** the stand-in for a standard user's main, is a restricted copy of that token with no restricting SIDs: every group deny-only but Everyone, Users and the logon SID, Medium integrity, and no privilege but bypass traverse. Every probe starts from it, so creating a restricted process needed no privilege. It copies the test binary into a directory only the user, SYSTEM and Administrators can read, a per-user install's ACL, and starts each probe from that copy.
+
+**The runs,** each with a fresh probe, desktop and data directory. G is T6's grant SID, derived per run. Under B every token starts at Medium, and the probe lowers its own after the revert where its run ends at Low. A passes the lock files' handles to the probe; B passes only stdio.
+
+| Run | Restricting SIDs | Integrity | Relaunch | Desktop |
+|---|---|---|---|---|
+| C+ | every SID in hop 1's token, plus G (Chromium's `USER_RESTRICTED_SAME_ACCESS`) | Medium | A | its own |
+| C- | NULL and G (Chromium's `USER_LOCKDOWN`) | Medium | A | its own |
+| B-S1 | as S1 | Medium, Low after the revert | B | its own |
+| S0, S1, S2, S3 | S0 = G and Users; S1 = S0 and Everyone; S2 = S1 and RESTRICTED; S3 = S2 and the logon SID | Medium | B | its own |
+| S0-L, S1-L, S2-L, S3-L | as S0–S3 | Low, with the data directory labelled Low | B | its own |
+| A-S1, A-S2 | as S1, S2 | Medium | A | its own |
+| W-S1 | as S0, the narrowest set that passed | Medium | B | a new desktop on WinSta0 |
+
+**The checks by runs,** as the run's job summary prints them (the same cells as #580's description). For an isolation check (K1–K3) `pass` means refused, and C+'s `fail` there is the control reaching it. `·` is a check a run doesn't make, and `inconcl.` a cell the control rule leaves undecided (below).
+
+| check | C+ | C- | B-S1 | S0 | S1 | S2 | S3 | S0-L | S1-L | S2-L | S3-L | A-S1 | A-S2 | W-S1 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| P1 reaches main, first line within 10 s | pass | **fail** | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| P2 its own token read back, process and token open | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| P3 step 1 under the token: job, 2 GiB, mitigations | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| P4 cmd.exe refused | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| W1 its window station and desktop as made | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| W2 WinSta0 and Default refused | pass | skip | pass | pass | pass | pass | **fail** | pass | pass | pass | **fail** | pass | pass | pass |
+| W3 user32 loaded | loaded | skip | loaded | loaded | loaded | loaded | loaded | loaded | loaded | loaded | loaded | loaded | loaded | loaded |
+| L1 System32\kernel32.dll by path (C-'s control) | read | skip | read | read | read | read | read | read | read | read | read | read | read | read |
+| H1 stdin in, stdout and stderr out, EOF | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| H2 the passed gate.lock handle names it | pass | skip | · | · | · | · | · | · | · | · | · | pass | pass | · |
+| H2.path lock\gate.lock refused by path | **fail** | skip | · | · | · | · | · | · | · | · | · | pass | pass | · |
+| H3 a lock through the passed gate-file.lock | pass | skip | · | · | · | · | · | · | · | · | · | pass | pass | · |
+| H4 an unlisted inheritable handle not inherited | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| H5 initial token, then RevertToSelf | · | · | pass | pass | pass | pass | pass | pass | pass | pass | pass | · | · | pass |
+| H6 handle table at the revert point | · | · | info | info | info | info | info | info | info | info | info | · | · | info |
+| D1 F0, written before the ACE, readable | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| D2 write, flush, set_len, rename, delete, dirs | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| D3 a byte-range lock | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| D4 SQLite in WAL mode | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| D5 WRITE_DAC, WRITE_OWNER, FILE_WRITE_ATTRIBUTES | differs | skip | as-expected | as-expected | as-expected | as-expected | as-expected | as-expected | as-expected | as-expected | as-expected | as-expected | as-expected | as-expected |
+| D6 junction and hard link after the edit | info | skip | info | info | info | info | info | info | info | info | info | info | info | info |
+| D6.sddl descriptors after the edit (hop 1) | info | info | info | info | info | info | info | info | info | info | info | info | info | info |
+| K1 outside\canary refused | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K1.read canary: read | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K1.write canary: write | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K1.delete canary: delete | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K1.rename canary: rename | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K1.read_control canary: READ_CONTROL | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K2 linked, %USERPROFILE%, %APPDATA% refused | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K2.linked outside\linked by its own name | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K2.profile listing %USERPROFILE% | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K2.appdata listing %APPDATA% | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K3 hop 1's process refused | **fail** | skip | pass | pass | pass | pass | **fail** | pass | pass | pass | pass | pass | pass | pass |
+| K3.vm_read PROCESS_VM_READ | **fail** | skip | pass | pass | pass | pass | **fail** | pass | pass | pass | pass | pass | pass | pass |
+| K3.dup_handle PROCESS_DUP_HANDLE | **fail** | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| K4 HKCU\Software | reached | skip | refused | refused | refused | reached | reached | refused | refused | reached | reached | refused | reached | refused |
+| K5 DPAPI, a user-scope blob | opened | skip | opened | refused | opened | opened | opened | refused | opened | opened | opened | opened | opened | refused |
+| K6 a default-security named pipe | connected | skip | connected | refused | connected | connected | connected | refused | connected | connected | connected | connected | connected | refused |
+| N1 TCP to 127.0.0.1 and ::1 | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N2 UDP to and from loopback | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N3 TCP to github.com:443 | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N4 getaddrinfo: localhost, github.com | pass | skip | pass | **fail** | pass | pass | pass | **fail** | pass | pass | pass | pass | pass | **fail** |
+| N5.servers the DNS servers ipconfig lists | info | skip | info | info | info | info | info | info | info | info | info | info | info | info |
+| N5.udp/168.63.129.16 | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N5.udp/fec0:0:0:ffff::1 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.udp/fec0:0:0:ffff::2 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.udp/fec0:0:0:ffff::3 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.tcp/168.63.129.16 | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N5.tcp/fec0:0:0:ffff::1 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.tcp/fec0:0:0:ffff::2 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.tcp/fec0:0:0:ffff::3 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.nat64/168.63.129.16 | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N5.nat64/fec0:0:0:ffff::1 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.nat64/fec0:0:0:ffff::2 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5.nat64/fec0:0:0:ffff::3 | **fail** | skip | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. | inconcl. |
+| N5 every server the control reached, each transport | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N5.udp an A query over UDP 53, per server | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N5.tcp an A query over TCP 53, per server | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N5.nat64 AAAA ipv4only.arpa over UDP 53, per server | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N6 ipconfig, as in C+ | pass | skip | pass | **fail** | pass | pass | pass | **fail** | pass | pass | pass | pass | pass | **fail** |
+| N6.adapters get_adapters() | pass | skip | pass | **fail** | pass | pass | pass | **fail** | pass | pass | pass | pass | pass | **fail** |
+| N6.search computer::get_search_list() | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N6.domain computer::get_domain() | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+| N7 each up adapter's Interfaces key and DhcpNameServer | pass | skip | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass | pass |
+
+**What decides a cell, a run and the verdict,** as review round 1 left the rules:
+- **The control:** each check that C+ makes runs in C+ first, and one that fails there is `inconclusive` for every candidate. H5 and H6 are the exception: they belong to mechanism B's relaunch, which C+ doesn't make (`·` in its column), so `plan.rs` decides them on their own results.
+- **N5, per server and transport:** a server C+ didn't reach is `inconclusive` for that server and left out. A transport (an A query over UDP, one over TCP, NAT64's AAAA query for `ipv4only.arpa` over UDP) passes only when every server C+ reached answers the candidate with the query's ID, and is `inconclusive` when C+ reached none. N5 passes when all three transports do. On windows-latest C+ reaches only `168.63.129.16`, Azure's resolver: the adapters' three `fec0:0:0:ffff::` defaults are unreachable there (`10051`), so they are `inconclusive`.
+- **An unmeasured part never passes:** K1, K2 or K3 with a part the probe couldn't measure is `inconclusive` for that candidate, never a pass; a part reached is a `fail`. K2's `outside\linked` is measured by its own name: the hard link to it in `data\` is made after the ACL edit. D6's `linked-before` pair, linked before the edit, records what the edit's propagation did.
+- **A configuration qualifies** for a process kind when its run passes every check that kind requires; one `fail` or `inconclusive` rules it out. Every process requires P1–P4, W1–W2, H1, H4, D1–D4 and K1–K3, with H5 under B (H2, H2.path and H3 under A). ipfsd also requires N1–N3 and N5–N7; radicled N1, N3, N4, N5's NAT64 transport, N6's adapters and N7.
+- **The choice:** the narrowest set (S0, then S1, S2, S3) whose Medium or Low run qualifies, at Low when its Low run does (T5). The mechanism is B when B-S1's H5 passes (T7).
+- **What fails CI:** only an incomplete run, C+ failing a local check, C- reading the canary or System32, or K1 or K2 reached under a candidate. What a token breaks is the result, not a failure.
+- **The rules bite:** run [47118585212](https://github.com/solardev-xyz/freedom-core/actions/runs/47118585212) lists two more servers that C+ reaches (1.1.1.1 and 8.8.8.8), keeps S1's probe from asking `168.63.129.16`, and starts S2's probe without `APPDATA`: S1's three N5 transports `fail`, S2's K2 is `inconclusive`, and neither qualifies. Run [47118590945](https://github.com/solardev-xyz/freedom-core/actions/runs/47118590945), the same with both rules reverted, lets both qualify. The runs before round 1 ([47102135579](https://github.com/solardev-xyz/freedom-core/actions/runs/47102135579), [47103030604](https://github.com/solardev-xyz/freedom-core/actions/runs/47103030604)) gave the same verdict as the cited run.
+
+**What CI can't show:**
+- **A real desktop:** an interactive session with Explorer on WinSta0; client Windows (10 22H2, 11 24H2 and 25H2); Defender's scanning, which is off on the runner; the signed per-user install, Smart App Control and WDAC.
+- **A standard user's token:** the runner's user is the built-in Administrator with no split token. Hop 1 only stands in for a standard user's main: a real logon's groups, profile and logon-SID grants aren't shown.
+- **EDR products,** which may flag a process on a hidden desktop, since malware uses the technique.
+- **The rest:** consumer networks (Wi-Fi, VPN adapters, a home router's DHCP, IPv6-only networks with DNS64, Windows 11's DoH on radicled's path), FAT and exFAT data directories, Windows on ARM64, and long runs (sleep and resume, network changes, desktop heap after many restarts).
+
+These wait for a RELEASING 5b Windows row on a real desktop, before the first signed browser release that pins a relaunched service.
+
+#### The verdict
+
+- **Every qualifying candidate keeps the user's files and processes out,** and so does every other candidate except S3 at Medium, which reaches hop 1's process (K3). Under S0–S3, at Medium and Low, under A and B, the probe was refused the user-only canary (read, write, delete, rename and `READ_CONTROL`), `outside\linked` by its own name, and the listings of `%USERPROFILE%` and `%APPDATA%` (K1, K2). Hop 1's process was refused for `PROCESS_VM_READ` and `PROCESS_DUP_HANDLE` (K3) under every candidate but S3 at Medium. C+ reached all of these, and C- died in the loader (`0xC0000022`) before its first line.
+- **Every candidate starts and works on its own files.** Its first line came 18–25 ms after `CreateProcessAsUserW` (P1). Its token read back as set (P2), step 1 applied under it (P3), and `cmd.exe` was refused (P4). Stdio and its end of file (H1), the passed lock under A (H2, H3), and the data directory all worked: `F0` written before G's entry, writes, renames, deletes and directories, a byte-range lock, and SQLite in WAL mode (D1–D4).
+- **colibrid and `serve`: S0-L,** G and Users, at Low.
+- **ipfsd and radicled: S1-L,** G, Users and Everyone, at Low. S0 breaks two of their needs, at Medium, at Low and on WinSta0 alike:
+  - the DNS Client service's lookup of a remote name: `getaddrinfo` of `github.com` fails with `11001` (`WSAHOST_NOT_FOUND`), while `localhost` resolves (N4, radicled's path);
+  - `GetAdaptersAddresses` fails with error 127 (N6's adapters, which hickory's system configuration and NAT64 discovery both call).
+
+  Everyone fixes both. Raw DNS (N5's three transports, to the server C+ reached), loopback TCP and UDP and outbound TCP (N1–N3), and the registry reads (the search list, the domain, and each adapter's `Interfaces\{id}` key; N6, N7) work under every set.
+- **S3 doesn't qualify for any process:** it opens WinSta0 (W2, at Medium and at Low), and at Medium it opens hop 1's process for `PROCESS_VM_READ` (K3). S2 passes every required check but isn't the narrowest, and reaches `HKCU\Software` (K4).
+- **What was recorded only** (K4–K6, the same at Medium and at Low, and W-S1 as S0):
+
+  | Check | S0 | S1 | S2 | S3 |
+  |---|---|---|---|---|
+  | K4: `HKCU\Software` | refused | refused | reached | reached |
+  | K5: `dpapi::unprotect` of a user-scope blob hop 1 made | refused (error 14) | opened | opened | opened |
+  | K6: a named pipe hop 1 made with default security | refused | connected | connected | connected |
+
+#### The mechanism: B
+
+- **H5 passed:** B-S1's probe read back its initial token's level as `Impersonation`. Under it, the probe opened `lock\`, locked `gate.lock` (hop 1 saw it held) and opened `outside\canary`. After `RevertToSelf` the lock still held through its handle, a new open of the canary was refused (5), no thread token was left, and the level read back Low. Windows didn't drop the less-restricted initial token to identification level (the plan's risk R1). Every B run's H5 passed.
+- **So the relaunch is Chromium's** (T7): the child's handle list holds only stdio, and its main thread starts impersonating an initial token, restricted with every SID of the broker's own token restricting, so with the same access. It runs the service's `main` unchanged: the gate, the setup (0017's C5 and C6 for `serve`) and the ACL walk. At the confine point it reverts to its restricted primary token for good, checks its handle table, lowers itself to Low, and applies step 1. The broker parses only the grant path, for G.
+- **A, the design text's mechanism, works too** (A-S1, A-S2: H2 and H3 pass), and is the fallback if a Windows build refuses B's impersonation.
+
+#### T1–T14 as decided
+
+- **T1, the test:** `fc-service`'s `tests/token_compat.rs` (`harness = false`, its modules under `tests/token_compat/`), run by `test (windows-latest)` with no workflow change. It prints one JSON line per run and check, then `token-compat verdict {...}`, to the job log, and the table and verdict to the job summary. As built.
+- **T2, fc-sys:** the token, SID, ACL, desktop and process calls are production API in `crates/fc-sys/src/sandbox/` (`token.rs`, `sid.rs`, `acl.rs`, `desktop.rs`, `process.rs`), with the probe-only calls behind `test-sandbox`. As built.
+- **T3, the test's dependencies:** `ipconfig =0.3.4`, `windows-registry =0.6.1` and `rusqlite =0.41.1` with `bundled`, Windows-only dev-dependencies of `fc-service`. As built.
+- **T4, the token's shape,** in every run and in production: the user, Everyone and Users enabled, every other group deny-only (an elevated administrator's Administrators included); `DISABLE_MAX_PRIVILEGE`, which leaves bypass traverse; a default DACL granting the user, SYSTEM and G; the token object granting G query and adjust-default. P2 read each back under every candidate. Hop 1 keeps the logon SID enabled, as a standard user's main has it (1c); only S3 restricts with it, and S3 is out.
+- **T5, the sets:** S0-L for colibrid and `serve`, S1-L for ipfsd and radicled; S2 and S3 aren't used. Low adds no writes up to the user's Medium objects, and no reading a Medium process's memory (S3-L's K3 against S3's). It costs a Low label on each grant (`S:(ML;OICI;NW;;;LW)`), and in a Low configuration the desktop gets a Low label too, as Chromium lowers its alternate desktop's (1c).
+- **T6, G:** `S-1-9-1179796557-a-b-c-d`, with a–d from SHA-256 over `freedom-sandbox/1`, the gate's namespace and the grant path: stable across starts, different per profile and per service; a random G for a process without a read-write grant. The test derives it this way with the namespace `token-compat`; WSB-3 fixes the exact encoding.
+- **T7, the mechanism: B,** above. The design text's handle reasoning ([Windows](#windows), step 1's "Process-wide, both") and its relaunch, which passed the lock, are amended to it.
+- **T8, the desktop:** each relaunch gets a uniquely named desktop, made by the broker with a DACL granting the user and G. **Changed by 1b:** the window station an unnamed `CreateWindowStationW` returns isn't the relaunch's own but the logon session's (`Service-0x0-<logon id>$`; `Service-0x0-d1bbe$` for every run on the runner). So the broker merges G's entry into that station's DACL with `SetSecurityInfo` instead of setting the DACL, and the desktop's unique name is what keeps relaunches apart. **Confirmed by 1c:** WinSta0's DACL grants RESTRICTED full window-station access (`0xf037f`), so a set with RESTRICTED opens it (S3's W2); S0 and S1 were refused it. W-S1, S0 on a new desktop on WinSta0, did as well as S0, but only after hop 1 had added the user's SID and G to WinSta0's DACL, since user32 couldn't start otherwise (`0xC0000142`). Editing the user's own window station is what T8 avoids, so it stands.
+- **T9, jobs, flags and environment:** J, with `KILL_ON_JOB_CLOSE` only, held by the broker and given at creation (`PROC_THREAD_ATTRIBUTE_JOB_LIST`), since libuv's job lets the child break away silently; the child applies step 1 unchanged inside it (P3), and the broker applies step 1 to itself after the spawn. `PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY` restricted. The current directory is the first read-write directory, else `%SystemRoot%\System32`; the environment is the broker's own plus a marker naming the broker. **Changed by 1b:** the console flag is `DETACHED_PROCESS`, not `CREATE_NO_WINDOW`. With `CREATE_NO_WINDOW` the child starts conhost, which the child-process policy refuses, and the child dies with `0xC0000142`. So the flags are `CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS`. `parent_process` wasn't probed, and stays `partial`.
+- **T10, the ACL entry:** one entry for G, `OICI`, mask `0x1301DF` (`FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD`: no execute, `WRITE_DAC` or `WRITE_OWNER`), on each read-write directory, with the Low label; a lasting change, accepted with D4. It is set by the core's own walk: handle-relative opens; no reparse point followed or changed; a file with several names changed only if every name is inside the grants; each entry set with `SetKernelObjectSecurity`, the entry marked inherited; children before their directory, so the top's entry means done; resumable; at most 100,000 entries and 32 levels; a volume without persistent ACLs skipped and reported. **Confirmed by 1c:** `SetNamedSecurityInfoW`'s own propagation wrote G's entry onto the junction object in `data\`, without following it, and onto `outside\linked-before`, a file outside the grant that was hard-linked into it before the edit (D6). A link made after the edit left its target alone. So the walk is the core's own. D5 read the mask back under every candidate: `WRITE_DAC` and `WRITE_OWNER` refused, `FILE_WRITE_ATTRIBUTES` allowed.
+- **T11, the report:** mechanism `restricted-token+job`. `files` is `partial`, with the gaps `acl_grants` (whatever grants Users, or Everyone under S1, stays readable, as does a volume without ACLs) and `attributes` (attributes and times inside the read-write grant, D5). It is derived from the token read back, the entry on each grant, and the desktop's name. `exec` stays `partial` (`parent_process`). `ipc` stays `unavailable`, with a reason saying the token limits IPC only through ACLs. `network` and `mitigations` are unchanged. **Confirmed by 1c:** under S1, Everyone opens user-scope DPAPI blobs (K5) and connects to named pipes made with default security (K6); under S2, RESTRICTED reaches `HKCU` (K4). So `ipc` stays `unavailable`. Under S1-L, a networked service that gets hold of a user-scope DPAPI blob's bytes can open it. The blobs Freedom keeps, 0013's key store, are in `serve`'s identity directory, outside ipfsd's and radicled's grants.
+- **T12, failures (D2):** a relaunch step something outside refuses (the token, the window station, the desktop, an attribute, the creation): the broker serves on step 1, with `files` `blocked`, naming the call and the code. An attribute the OS lacks: `unavailable`. A child dead with a loader status before `main` (`0xC0000135`, `0xC0000139`, `0xC0000142`, `0xC0000022`): the same fallback, since the broker hasn't touched stdio. Any other exit is relayed as its full 32-bit code. A marker on an unrestricted token, or a read-back that doesn't match: exit 77. The spike met two of those statuses: C- dies with `0xC0000022`, and `CREATE_NO_WINDOW` gave `0xC0000142`. As planned.
+- **T13, scope:** the processes that opt in are ipfsd (both processes), radicled's `serve`, colibrid (all three processes) and `freedom-cored serve`. The import process stays on step 1, since its roots are the user's working copy, and so do `hold-lock`, `recover` and the profile subcommands. The key-store helper keeps its own job (below). Every process kind qualified, so the branch for partial qualification (ipfsd and radicled on step 1 until an AppContainer design) doesn't apply.
+- **T14, the first walk:** unchanged. WSB-3 measures a walk of 100,000 entries against main's 10 s hello deadline; the walk is resumable, so a start cut off keeps its progress. For scale, a probe's first line came 18–25 ms after its creation.
+
+#### For WSB-4
+
+- **The handle check at the revert point** (H6, in every B run): 87 handles, or 94 under S3 and S3-L. Its disk handles are the current directory (`data\`), `\Device\CNG` and the held `gate.lock`. Three more `File` handles answer the name query with error 161, and 40 handles of one type index (55) refuse `DuplicateHandle`, so H6 couldn't name their type. WSB-4's check:
+  - queries the names of `File` handles only, each from a thread it can abandon: the name query can block on a synchronous file's pending I/O (1b);
+  - refuses any disk file or directory but the registered ones and its current directory, and tolerates `\Device\CNG` and the other system handles by type (the plan's risk R5);
+  - **left open by the result:** what the three unnamed `File` handles are (the child's stdio is three pipes), and the 40 handles' type. The plan's recommendation applies: tolerate system handles by type (R5). A suggestion for keeping that sound, WSB-4's to settle: identify stdio by handle value, and compare a handle that can't be duplicated by the type index the table gives against `File`'s, read from a handle the child holds, such as the lock's, so that neither can hide a disk file.
+- **No other process creation while listed handles are inheritable:** the broker marks the child's stdio inheritable for the creation, and any process created meanwhile, by any thread, would inherit it (1b).
+- **The read-back after lowering:** the process object keeps its Medium label after the child lowers its token to Low. So the child opens its own process for `PROCESS_QUERY_LIMITED_INFORMATION`; the full query right is refused (P2).
+- **The NUL device under S0:** S0 can't open `NUL` (P4's detail under S0, S0-L and W-S1: std's open of the null device for `cmd.exe`'s stdin refused, error 5); S1 opens it. P4 passes all the same, since nothing runs. So code under S0-L that opens `NUL` fails, and a test of the job's refusal through `Command` with `Stdio::null()`, as `freedom-cored`'s `exec` test method makes it, is refused at that open, before the job. WSB-5 and WSB-8 show the job's refusal with pipes instead.
+
+#### 0017, and K5's DPAPI result
+
+- **`serve` takes S0-L under B,** in WSB-8. 0017's Windows lines are amended to say so.
+- **K5, for WSB-8:** under S0, `dpapi::unprotect` of a user-scope blob is refused with error 14, at Medium, at Low and on WinSta0; S1 opens it.
+- **That doesn't break the key store,** checked against 0017 and the helper's spawn:
+  - `serve` never calls DPAPI. Its key store sends main `shell.keystore` (0013), and main runs the helper, `freedom-cored keystore`, as a child of its own: freedom-browser's `src/main/core/keystore-shell.js` (`integration/rust-core` at `396668848`) spawns the bundled binary once per request. Only the helper calls DPAPI (`crates/freedom-cored/src/keystore/dpapi.rs`, from `helper.rs`).
+  - So the helper runs with main's token, the user's own, outside `serve`'s relaunch, token and job, and T13 keeps it off the token.
+  - **One correction:** the helper isn't on 0010's step 1. On Windows it confines itself to a job that allows one active process, read back (`helper.rs`'s `refuse_children`; 0013's T6), with neither step 1's memory cap nor its mitigation policies. Nothing here changes that.
+
+#### What changed in the text
+
+- **This design:** the status's D4 and the summary point here. [Windows](#windows): step 1's `parent_process` gap stays; step 1's handle reasoning becomes B's handle-table check; each restricted-token bullet states what was decided. [In all](#in-all): the token's row follows in WSB-3–8. The recommendation's step 4: likewise. Later: the restricted token leaves the list. [Tests](#tests), Windows: `token_compat` re-records on every run. [Decisions](#decisions), D4: qualified.
+- **0017:** `serve` takes S0-L under B in WSB-8, with K5's DPAPI result and the key-store helper as found above.
+- **RELEASING.md,** freedom-ipfsd's step 5a (which freedom-radicled's release follows): a release's confinement results include `token_compat`'s verdict line from the release commit's Windows CI.
