@@ -471,7 +471,7 @@ fn protect(path: &Path, sddl: &str) {
     .unwrap();
 }
 
-fn fixture(user: &str) -> Fixture {
+fn new_fixture(user: &str) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     let locks = root.path().join("locks");
@@ -736,7 +736,7 @@ fn relaunched(cases: &mut Cases, user: &str) {
         ("relaunch-s1-no-job", "S1", false, true),
         ("relaunch-no-grant", "S0", true, false),
     ] {
-        let fixture = fixture(user);
+        let fixture = new_fixture(user);
         let mut command = toy_command(&fixture, grant, set);
         if case == "relaunch-s0-libuv-job" {
             command.env(CENSUS, "1");
@@ -762,7 +762,7 @@ fn relaunched(cases: &mut Cases, user: &str) {
 /// Exits 64, 71 and 77, and a fast fail, relayed whole.
 fn exit_codes(cases: &mut Cases, user: &str) {
     for (exit, expected) in [("64", 64), ("71", 71), ("77", 77), ("abort", FAST_FAIL)] {
-        let fixture = fixture(user);
+        let fixture = new_fixture(user);
         let mut command = toy_command(&fixture, false, "S0");
         command.env(EXIT, exit);
         let mut ran = run(command, Some(libuv_job()), End::Normal);
@@ -788,7 +788,7 @@ fn ended_from_outside(cases: &mut Cases, user: &str) {
         ("relaunch-broker-killed", End::KillBroker),
         ("relaunch-outer-job-closed", End::CloseOuter),
     ] {
-        let fixture = fixture(user);
+        let fixture = new_fixture(user);
         let mut ran = run(toy_command(&fixture, true, "S0"), Some(libuv_job()), end);
         let child = ran.pid;
         let checks = [
@@ -815,7 +815,7 @@ fn refusals(cases: &mut Cases, user: &str) {
         .collect();
     forced.push((Step::Attributes, 50, "unavailable"));
     for (step, code, status) in forced {
-        let fixture = fixture(user);
+        let fixture = new_fixture(user);
         // The random G is drawn only with no grant.
         let mut command = toy_command(&fixture, step != Step::Random, "S0");
         command.env(REFUSE, format!("{}:{code}", step.name()));
@@ -841,7 +841,7 @@ fn refusals(cases: &mut Cases, user: &str) {
         cases.record(&format!("relaunch-refused-{}-{code}", step.name()), &ran);
     }
     // A loader failure before the child's `main`.
-    let fixture = fixture(user);
+    let fixture = new_fixture(user);
     let mut command = toy_command(&fixture, true, "S0");
     command.env(LOADER, 0xC000_0135_u32.to_string());
     let mut ran = run(command, Some(libuv_job()), End::Normal);
@@ -866,7 +866,7 @@ fn refusals(cases: &mut Cases, user: &str) {
 /// on step 1, the reason naming the walk; the next start finishes the walk
 /// and reports the restricted token.
 fn unfinished_walk(cases: &mut Cases, user: &str) {
-    let fixture = fixture(user);
+    let fixture = new_fixture(user);
     let mut command = toy_command(&fixture, true, "S0");
     command.env(BUDGET_ZERO, "1");
     let mut first = run(command, Some(libuv_job()), End::Normal);
@@ -907,7 +907,7 @@ fn unfinished_walk(cases: &mut Cases, user: &str) {
 /// token, and a disk handle the child opened under the initial token and
 /// didn't register (a file in its grant, a directory outside it).
 fn refused_starts(cases: &mut Cases, user: &str) {
-    let fixture = fixture(user);
+    let fixture = new_fixture(user);
     let mut command = toy_command(&fixture, true, "S0");
     command.env(MARKER, "1;1;S0;S-1-9-1179796557-1-2-3-4;WinSta0\\Default");
     let mut ran = run(command, None, End::Normal);
@@ -918,7 +918,7 @@ fn refused_starts(cases: &mut Cases, user: &str) {
     ran.expect(&checks);
     cases.record("relaunch-marker-unrestricted", &ran);
     for held in ["file", "dir"] {
-        let fixture = fixture(user);
+        let fixture = new_fixture(user);
         let mut command = toy_command(&fixture, true, "S0");
         command.env(HOLD, held);
         let mut ran = run(command, Some(libuv_job()), End::Normal);
@@ -936,7 +936,7 @@ fn refused_starts(cases: &mut Cases, user: &str) {
 fn station(cases: &mut Cases, user: &str) {
     let mut lines = Vec::new();
     let relaunch = || {
-        let fixture = fixture(user);
+        let fixture = new_fixture(user);
         let ran = run(toy_command(&fixture, false, "S0"), None, End::Normal);
         ran.role() == Some("child") && ran.code == Some(0)
     };
