@@ -8,14 +8,16 @@
 //! - [`client`]: the core's [`fc_keystore::KeyStore`], which sends each call
 //!   to main as `shell.keystore`, so `serve` never calls a key store itself.
 //! - `macos`: the macOS Keychain's `Unattended` backend; `secret_service`:
-//!   the Linux Secret Service's (PRF-7c). Windows answers `unavailable`
-//!   (`reason: "unsupported"`) until its backend lands (PRF-7e): no backend
-//!   is ever faked.
+//!   the Linux Secret Service's (PRF-7c); `dpapi`: Windows' (PRF-7e), whose
+//!   blob the secrets file keeps. Any other OS answers `unavailable`
+//!   (`reason: "unsupported"`): no backend is ever faked.
 //!
 //! What both sides share is here: the ops, the answer's form, and what its
 //! seal binds.
 
 pub mod client;
+#[cfg(any(windows, test))]
+mod dpapi;
 pub mod helper;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -134,17 +136,19 @@ pub fn native() -> Option<Backend> {
         Some(Backend::MacosKeychain)
     } else if cfg!(target_os = "linux") {
         Some(Backend::SecretService)
+    } else if cfg!(windows) {
+        Some(Backend::Dpapi)
     } else {
         None
     }
 }
 
 /// What this OS offers: `Unattended` only, on macOS until the entitlement
-/// spike (PRF-1c) shows the core can carry `UserPresence`, and on Linux
-/// always, which has no OS binding to the user's presence; nothing on
-/// Windows yet (PRF-7e). Static, as [`native`]: a Linux host with no
-/// Secret Service offers it all the same, and learns otherwise from the
-/// first call's answer.
+/// spike (PRF-1c) shows the core can carry `UserPresence`; on Linux
+/// always, which has no OS binding to the user's presence; and on Windows
+/// (DPAPI, PRF-7e) unless Q13b adds Windows Hello. Static, as [`native`]:
+/// a Linux host with no Secret Service offers it all the same, and learns
+/// otherwise from the first call's answer.
 pub fn capabilities() -> Capabilities {
     match native() {
         Some(backend) => Capabilities {
@@ -608,6 +612,10 @@ mod tests {
         } else if cfg!(target_os = "linux") {
             assert_eq!(caps.backend, Some(Backend::SecretService));
             assert!(caps.offers(fc_keystore::Policy::Unattended));
+        } else if cfg!(windows) {
+            assert_eq!(caps.backend, Some(Backend::Dpapi));
+            assert!(caps.offers(fc_keystore::Policy::Unattended));
+            assert_eq!(native(), Some(Backend::Dpapi));
         } else {
             assert_eq!(caps, Capabilities::NONE);
         }

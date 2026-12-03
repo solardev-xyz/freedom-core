@@ -37,10 +37,16 @@
 //!   (design 0013, T6): on macOS a process limit of zero; on Linux a seccomp
 //!   program that refuses only new processes (`execve`, `execveat`,
 //!   `fork`, `vfork`, a `clone` without `CLONE_THREAD`; `clone3` answers
-//!   `ENOSYS`), since the limit counts threads there and zbus starts some.
-//!   If that fails, the answer is `backend`/`confine`, with no OS call. How
-//!   far it confines itself beyond that is the qualification gate's (0013).
-//! - **No backend yet** (Windows until PRF-7e, and `UserPresence` until
+//!   `ENOSYS`), since the limit counts threads there and zbus starts some;
+//!   on Windows a job that allows one active process, the helper itself
+//!   (fc-sys's `Job`, as 0010's services). If that fails, the answer is
+//!   `backend`/`confine`, with no OS call. How far it confines itself
+//!   beyond that is the qualification gate's (0013).
+//! - **The backends:** the macOS Keychain's (`macos`), the Linux Secret
+//!   Service's (`secret_service`, PRF-7c), and DPAPI's on Windows (`dpapi`,
+//!   PRF-7e: the blob in on stdin for `open`, out in `create`'s answer, and
+//!   no call for `forget`).
+//! - **No backend yet** (any other OS, and `UserPresence` until
 //!   PRF-1c's spike): `{ ok: false, error: "unavailable", reason:
 //!   "unsupported" }`, after the form checks and with no OS call. No
 //!   backend is ever faked.
@@ -102,7 +108,7 @@ struct Request {
 
 /// The subcommand: `args` are those after `keystore`.
 pub fn run(args: impl Iterator<Item = OsString>) -> Exit {
-    let answer = if refuse_children() {
+    let answer = if !crate::testhooks::keystore_confine_fails() && refuse_children() {
         let store = native_store();
         answer(args, &mut std::io::stdin().lock(), store, &mut OsRng)
     } else {
@@ -144,15 +150,20 @@ fn native_store() -> Option<(&'static dyn OsStore, Capabilities)> {
             super::capabilities(),
         ))
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        Some((&super::dpapi::NATIVE, super::capabilities()))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         None
     }
 }
 
 /// On macOS, a process limit of zero: no fork or spawn succeeds from here
-/// on (the limit binds every process of the user but root's). Windows
-/// needs a job object, which its backend brings (PRF-7e).
+/// on (the limit binds every process of the user but root's). Linux counts
+/// threads against the same limit, and Windows needs a job object: each
+/// has its own means, below.
 #[cfg(target_os = "macos")]
 fn refuse_children() -> bool {
     use rustix::process::{Resource, Rlimit, setrlimit};
@@ -176,7 +187,40 @@ fn refuse_children() -> bool {
     fc_service::confine::seccomp::refuse_children().is_ok()
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// On Windows, a job object that allows one active process, the helper
+/// itself, and no breakaway (fc-sys's `Job`, as 0010's services confine
+/// themselves; design 0013, T6), nested in any job the helper is in
+/// already: libuv puts each child of main in a job of its own, which
+/// allows breakaway, and an inner job that doesn't keeps its children in.
+/// Once assigned it must read back: the helper in it, and its immediate
+/// job allowing one process and no breakaway. The helper's one handle to
+/// it closes on return, so nothing here can change its limits; the job
+/// lives on while the helper is in it.
+#[cfg(windows)]
+fn refuse_children() -> bool {
+    use fc_sys::windows::{Job, Limits, limit, own_job_limits};
+    let one_process = Limits {
+        flags: limit::ACTIVE_PROCESS,
+        active_processes: 1,
+        job_memory: 0,
+    };
+    let Ok(job) = Job::new() else {
+        return false;
+    };
+    if job.set_limits(one_process).is_err() || job.assign_current_process().is_err() {
+        return false;
+    }
+    let breakaway = limit::BREAKAWAY_OK | limit::SILENT_BREAKAWAY_OK;
+    matches!(
+        (job.holds_current_process(), own_job_limits()),
+        (Ok(true), Ok(own))
+            if own.flags & limit::ACTIVE_PROCESS != 0
+                && own.active_processes == 1
+                && own.flags & breakaway == 0
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn refuse_children() -> bool {
     true
 }
