@@ -28,6 +28,14 @@
 //!   that fails before the commit, refuses the delete with the vault
 //!   intact; an install that fails after it is finished before anything
 //!   reads the vault again.
+//! - **On the Secret Service** (PRF-7c), where CI's step made a private
+//!   session bus with gnome-keyring ([`common::secret_service_bus`]): the
+//!   forgetting tests above and below run again with main's keychain the
+//!   real one, each request run through the real helper, whose answer main
+//!   relays, and each "killed after the OS acted" a helper that exits after
+//!   the store (`FREEDOM_CORED_TEST_KEYSTORE_EXIT_AFTER_STORE`) or whose
+//!   `forget` answer is dropped. What the keychain holds is then asked of
+//!   the Secret Service itself, for the items this test's requests named.
 //! - **The rest of the row:** `forget_backlog` with `forget` made to fail;
 //!   a record whose item was removed by hand, or whose backend this OS
 //!   doesn't have, dropped without an error; an entry naming no vault
@@ -67,6 +75,14 @@ const PASSWORD: &str = "testpass1";
 const BACKEND: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "macos-keychain");
 /// How long the core waits for main's answer to a `shell.keystore`, here.
 const DEADLINE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS", "1500");
+/// The same, with the real helper on the Secret Service: each run starts a
+/// process and a bus session.
+const REAL_DEADLINE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS", "5000");
+/// No key store on any OS, macOS's own Keychain included: the tests of no
+/// key store don't depend on which OS has one (PRF-7's C3).
+const NO_BACKEND: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "none");
+/// The Secret Service's `Unattended` on any OS, as Linux offers it.
+const SECRET_SERVICE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "secret-service");
 
 fn b64(text: &str) -> String {
     STANDARD.encode(text)
@@ -108,6 +124,9 @@ enum Fault {
     KilledAfterStore,
     /// `invalidated`: the item is there, but its key no longer opens.
     Invalidated,
+    /// `unavailable` (`no_service`): no Secret Service answers, so the
+    /// helper made no call (design 0013, T2).
+    NoService,
 }
 
 /// Main's keychain.
@@ -117,11 +136,66 @@ struct Keychain {
     faults: BTreeMap<&'static str, Fault>,
     /// Every op asked, in order.
     calls: Vec<String>,
+    /// The Secret Service on CI's private bus, through the real helper,
+    /// instead of `items` (PRF-7c).
+    real: bool,
+    /// With `real`, every item a request named: the items this test may
+    /// have made there.
+    seen: BTreeSet<String>,
+}
+
+thread_local! {
+    /// Set by the `_on_the_secret_service` tests for the test they run on
+    /// this thread ([`on_the_secret_service`]).
+    static REAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `test` with main's keychain the real Secret Service, where CI's step
+/// made a private bus with one ([`common::secret_service_bus`]); elsewhere
+/// returns at once.
+fn on_the_secret_service(test: fn()) {
+    if !common::secret_service_bus() {
+        return;
+    }
+    REAL.with(|real| real.set(true));
+    test();
 }
 
 impl Keychain {
     fn ids(&self) -> BTreeSet<String> {
+        if self.real {
+            return self
+                .seen
+                .iter()
+                .filter(|id| common::secret_service_holds(id))
+                .cloned()
+                .collect();
+        }
         self.items.keys().cloned().collect()
+    }
+
+    /// How many items the keychain holds.
+    fn len(&self) -> usize {
+        self.ids().len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.ids().is_empty()
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.ids().contains(id)
+    }
+
+    /// Every item removed, as by hand.
+    fn clear(&mut self) {
+        if self.real {
+            for id in &self.seen {
+                common::secret_service_remove(id);
+            }
+        } else {
+            self.items.clear();
+        }
     }
 
     /// Main's answer to one `shell.keystore` request, or none.
@@ -133,9 +207,44 @@ impl Keychain {
         self.calls.push(op.clone());
         let fault = self.faults.get(op.as_str()).copied();
         let timeout = json!({ "ok": false, "error": "unavailable", "reason": "timeout" });
+        if self.real {
+            self.seen.insert(item);
+            return match (op.as_str(), fault) {
+                (_, Some(Fault::Hold)) => None,
+                (_, Some(Fault::Invalidated)) => {
+                    Some(json!({ "ok": false, "error": "invalidated" }))
+                }
+                (_, Some(Fault::NoService)) => {
+                    Some(json!({ "ok": false, "error": "unavailable", "reason": "no_service" }))
+                }
+                // The helper exits after the store, with no answer.
+                ("create", Some(Fault::KilledAfterStore)) => {
+                    let exit = [("FREEDOM_CORED_TEST_KEYSTORE_EXIT_AFTER_STORE", "1")];
+                    assert_eq!(common::run_keystore_helper(params, &exit), None);
+                    Some(timeout)
+                }
+                // The helper forgot the item (or found it gone already, as
+                // a replace of an item removed by hand does); its answer is
+                // lost.
+                ("forget", Some(Fault::KilledAfterStore)) => {
+                    let forgot = common::run_keystore_helper(params, &[]);
+                    assert!(
+                        forgot == Some(json!({ "ok": true }))
+                            || forgot == Some(json!({ "ok": false, "error": "not_found" })),
+                        "{forgot:?}"
+                    );
+                    Some(timeout)
+                }
+                (_, Some(Fault::Timeout | Fault::KilledAfterStore)) => Some(timeout),
+                (_, None) => Some(common::run_keystore_helper(params, &[]).expect("an answer")),
+            };
+        }
         match (op.as_str(), fault) {
             (_, Some(Fault::Hold)) => None,
             (_, Some(Fault::Invalidated)) => Some(json!({ "ok": false, "error": "invalidated" })),
+            (_, Some(Fault::NoService)) => {
+                Some(json!({ "ok": false, "error": "unavailable", "reason": "no_service" }))
+            }
             ("create", Some(Fault::KilledAfterStore)) => {
                 let mut key = [0u8; 32];
                 getrandom::fill(&mut key).unwrap();
@@ -207,7 +316,10 @@ impl Main {
             _root: root,
             data,
             locks,
-            keychain: Keychain::default(),
+            keychain: Keychain {
+                real: REAL.with(std::cell::Cell::get),
+                ..Keychain::default()
+            },
             core: None,
             next_id: 10,
             events: Vec::new(),
@@ -217,9 +329,19 @@ impl Main {
 
     /// Starts a core with the backend hook and `env`, and says hello.
     fn start(&mut self, env: &[(&str, &str)]) {
-        let mut all = vec![BACKEND, DEADLINE];
+        let mut all = self.hooks();
         all.extend_from_slice(env);
         self.start_with(&all);
+    }
+
+    /// The backend hook and main's deadline; with the real Secret Service,
+    /// no hook (Linux's own backend) and a deadline the real helper fits.
+    fn hooks(&self) -> Vec<(&'static str, &'static str)> {
+        if self.keychain.real {
+            vec![REAL_DEADLINE]
+        } else {
+            vec![BACKEND, DEADLINE]
+        }
     }
 
     /// Starts a core with exactly `env`.
@@ -238,7 +360,7 @@ impl Main {
     /// code.
     fn start_killed(&mut self, env: &[(&str, &str)]) -> i32 {
         self.stop();
-        let mut all = vec![BACKEND, DEADLINE];
+        let mut all = self.hooks();
         all.extend_from_slice(env);
         let mut core = common::spawn_env("serve", &self.data, &self.locks, &[], &all);
         core.exit_code(Duration::from_secs(10))
@@ -518,7 +640,7 @@ fn enroll_unlock_export_and_disable() {
     );
     // Enrolling again puts the entry under the same key.
     assert_eq!(main.enroll()["result"], json!({}));
-    assert_eq!(main.keychain.items.len(), 1);
+    assert_eq!(main.keychain.len(), 1);
     // Disable: the entry goes, the key is forgotten.
     assert_eq!(
         main.call("quick_unlock.disable", json!({}))["result"],
@@ -526,7 +648,7 @@ fn enroll_unlock_export_and_disable() {
     );
     main.drained();
     assert!(!main.enrolled());
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
     assert_eq!(main.status()["enabled"], false);
     assert_eq!(
         error_code(&main.call("quick_unlock.unlock", json!({}))),
@@ -624,14 +746,11 @@ fn callers() {
 
 #[test]
 fn no_key_store() {
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let mut main = Main::new();
     main.start(&[]);
     main.import();
-    // Without the hook this OS has no backend: nothing is asked of main.
-    main.start_with(&[]);
+    // The hook leaves no backend, on any OS: nothing is asked of main.
+    main.start_with(&[NO_BACKEND]);
     assert_eq!(
         main.status(),
         json!({ "enabled": false, "policy": null, "available": false })
@@ -648,7 +767,7 @@ fn a_failed_open_deletes_nothing() {
     let mut main = enrolled();
     // The item gone from the keychain, as by hand: unlock fails, the entry
     // stays.
-    main.keychain.items.clear();
+    main.keychain.clear();
     let unlock = main.call("quick_unlock.unlock", json!({}));
     assert_eq!(error_code(&unlock), "key_store_unavailable", "{unlock}");
     assert_eq!(unlock["error"]["data"]["reason"], "not_found");
@@ -736,7 +855,7 @@ fn killed(
             .map(|sealed| sealed.item().hex())
             .collect();
         assert_eq!(records.len(), 1, "{:?}", main.file().items());
-        assert!(!main.keychain.items.contains_key(&records[0]));
+        assert!(!main.keychain.contains(&records[0]));
         assert!(main.keychain.calls.iter().any(|c| c == "forget"));
     }
     main.file_names_the_keychain();
@@ -841,7 +960,7 @@ fn an_enroll_killed_at_each_step() {
 fn a_replace_killed_at_each_step() {
     let replace = || {
         let mut main = enrolled_stopped();
-        main.keychain.items.clear();
+        main.keychain.clear();
         main
     };
     // The fault lasts until the restart, which clears it: the old key then
@@ -966,7 +1085,7 @@ fn a_vault_delete_refused_while_the_secrets_file_cant_change() {
     );
     main.no_delete_left();
     assert_eq!(main.keychain.calls, ["create"]);
-    assert_eq!(main.keychain.items.len(), 1);
+    assert_eq!(main.keychain.len(), 1);
     // The staged write fails, or the journal's after the claim: refused
     // the same way, nothing changed.
     std::fs::write(main.secrets_path(), &secrets).unwrap();
@@ -986,7 +1105,7 @@ fn a_vault_delete_refused_while_the_secrets_file_cant_change() {
         assert!(unlock["result"].is_object(), "{step}: {unlock}");
     }
     assert!(!main.keychain.calls.iter().any(|c| c == "forget"));
-    assert_eq!(main.keychain.items.len(), 1);
+    assert_eq!(main.keychain.len(), 1);
     // Once the file can change, the delete goes through.
     main.start(&[]);
     let deleted = main.call("vault.delete", password);
@@ -994,7 +1113,7 @@ fn a_vault_delete_refused_while_the_secrets_file_cant_change() {
     main.drained();
     assert!(!main.vault_path().exists());
     assert!(!main.enrolled());
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
     main.no_delete_left();
 }
 
@@ -1012,7 +1131,7 @@ fn a_vault_delete_whose_install_fails_after_its_commit() {
     main.drained();
     assert!(!main.vault_path().exists());
     assert!(!main.enrolled());
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
     main.no_delete_left();
     main.only_the_key_in_use();
 }
@@ -1031,7 +1150,7 @@ fn a_vault_delete_journals_own_flush() {
     main.drained();
     assert!(!main.vault_path().exists());
     assert!(!main.enrolled());
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
     main.no_delete_left();
     // Held, with a crash hook past the secrets file's install: it never
     // fires, as nothing is installed before the journal's name is durable.
@@ -1062,7 +1181,7 @@ fn a_vault_delete_journals_own_flush() {
                 !main.keychain.calls.iter().any(|c| c == "forget"),
                 "{label}"
             );
-            assert_eq!(main.keychain.items.len(), 1, "{label}");
+            assert_eq!(main.keychain.len(), 1, "{label}");
         };
         untouched(&main, "answered");
         // Nothing reads the vault the delete committed to remove.
@@ -1085,7 +1204,7 @@ fn a_vault_delete_journals_own_flush() {
             let unlock = main.call("vault.unlock", password.clone());
             assert!(unlock["result"].is_object(), "{unlock}");
             assert!(!main.keychain.calls.iter().any(|c| c == "forget"));
-            assert_eq!(main.keychain.items.len(), 1);
+            assert_eq!(main.keychain.len(), 1);
         } else {
             // A start with the flush still failing keeps the journal and
             // changes nothing; cleared, the next request's recovery
@@ -1098,7 +1217,7 @@ fn a_vault_delete_journals_own_flush() {
             main.drained();
             assert!(!main.vault_path().exists());
             assert!(!main.enrolled());
-            assert!(main.keychain.items.is_empty());
+            assert!(main.keychain.is_empty());
             main.no_delete_left();
             main.only_the_key_in_use();
         }
@@ -1147,7 +1266,7 @@ fn forget_backlog_with_forget_failing() {
     assert_eq!(main.enroll()["result"], json!({}));
     main.drained();
     main.only_the_key_in_use();
-    assert_eq!(main.keychain.items.len(), 1);
+    assert_eq!(main.keychain.len(), 1);
 }
 
 #[test]
@@ -1161,7 +1280,7 @@ fn records_gone_by_hand_or_foreign_are_dropped() {
     );
     assert_eq!(main.file().forget_list().len(), 1);
     main.stop();
-    main.keychain.items.clear();
+    main.keychain.clear();
     main.keychain.faults.clear();
     main.start(&[]);
     main.drained();
@@ -1170,11 +1289,17 @@ fn records_gone_by_hand_or_foreign_are_dropped() {
         Some("forget")
     );
     // A record of a backend this OS doesn't have: dropped at start, with no
-    // call.
+    // call. (The hook offers the Keychain's; on the Secret Service, Linux
+    // offers its own.)
     main.stop();
     let foreign = ItemId::parse("0123456789abcdef0123456789abcdef").unwrap();
+    let other = if main.keychain.real {
+        Backend::MacosKeychain
+    } else {
+        Backend::SecretService
+    };
     let file = SecretsFile::new()
-        .begin_create(Policy::Unattended, Backend::SecretService, foreign)
+        .begin_create(Policy::Unattended, other, foreign)
         .unwrap()
         .settle();
     assert_eq!(file.forget_list().len(), 1);
@@ -1195,7 +1320,7 @@ fn an_entry_naming_no_vault_is_removed_at_start() {
     main.drained();
     assert!(!main.enrolled());
     main.only_the_key_in_use();
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
     // Another vault in its place: off at once, removed at the next start.
     let mut main = enrolled();
     let imported = main.call(
@@ -1212,7 +1337,7 @@ fn an_entry_naming_no_vault_is_removed_at_start() {
     main.start(&[]);
     main.drained();
     assert!(!main.enrolled());
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
 }
 
 /// The start's settling write, killed before it and after it: the file
@@ -1243,13 +1368,13 @@ fn the_start_killed_before_and_after_its_settling_write() {
     for (state, make) in states {
         for hook in ["before-startup", "after-startup"] {
             let mut main = make();
-            assert_eq!(main.keychain.items.len(), 1, "{state}");
+            assert_eq!(main.keychain.len(), 1, "{state}");
             let before = main.file();
             assert!(before.forget_list().is_empty(), "{state}");
             let code = main.start_killed(&[("FREEDOM_CORED_TEST_SECRETS_CRASH", hook)]);
             assert_eq!(code, 99, "{state} {hook}");
             main.file_names_the_keychain();
-            assert_eq!(main.keychain.items.len(), 1, "{state} {hook}");
+            assert_eq!(main.keychain.len(), 1, "{state} {hook}");
             assert!(main.keychain.calls.iter().all(|c| c != "forget"));
             let file = main.file();
             if hook == "before-startup" {
@@ -1265,10 +1390,99 @@ fn the_start_killed_before_and_after_its_settling_write() {
             main.drained();
             main.only_the_key_in_use();
             assert!(main.file().items().is_empty(), "{state} {hook}");
-            assert!(main.keychain.items.is_empty(), "{state} {hook}");
+            assert!(main.keychain.is_empty(), "{state} {hook}");
             assert!(!main.enrolled());
         }
     }
+}
+
+/// The coordinator's call on PRF-7b's review (PRF-7c): a later start with
+/// no key store, for a profile enrolled in an earlier start that had one.
+/// The key's `open` is answered with a definitive `unavailable` (here
+/// `no_service`), which the start remembers: quick unlock reports itself
+/// unavailable, nothing more is asked of the key store, and nothing is
+/// deleted. The next start with the key store unlocks again.
+#[test]
+fn a_later_start_with_no_key_store_leaves_quick_unlock_unavailable() {
+    let mut main = enrolled_stopped();
+    let secrets = std::fs::read(main.secrets_path()).unwrap();
+    main.keychain.faults.insert("open", Fault::NoService);
+    main.keychain.faults.insert("create", Fault::NoService);
+    main.start(&[]);
+    let asked = main.keychain.calls.len();
+    // Offered until a call says otherwise.
+    assert_eq!(
+        main.status(),
+        json!({ "enabled": true, "policy": "unattended", "available": true })
+    );
+    let unlock = main.call("quick_unlock.unlock", json!({}));
+    assert_eq!(error_code(&unlock), "key_store_unavailable", "{unlock}");
+    assert_eq!(unlock["error"]["data"]["reason"], "no_service");
+    assert_eq!(main.keychain.calls[asked..], ["open"]);
+    assert_eq!(
+        main.status(),
+        json!({ "enabled": true, "policy": "unattended", "available": false })
+    );
+    // Remembered: refused with the reason, nothing asked.
+    let unlock = main.call("quick_unlock.unlock", json!({}));
+    assert_eq!(unlock["error"]["data"]["reason"], "no_service", "{unlock}");
+    let refused = main.enroll();
+    assert_eq!(error_code(&refused), "key_store_unavailable", "{refused}");
+    assert_eq!(refused["error"]["data"]["reason"], "no_service");
+    assert_eq!(main.keychain.calls[asked..], ["open"]);
+    assert_eq!(std::fs::read(main.secrets_path()).unwrap(), secrets);
+    assert!(main.enrolled());
+    // The next start has the key store.
+    main.keychain.faults.clear();
+    main.start(&[]);
+    let unlock = main.call("quick_unlock.unlock", json!({}));
+    assert!(unlock["result"]["addresses"].is_object(), "{unlock}");
+}
+
+// ----- The forgetting tests on the Secret Service (PRF-7c)
+//
+// PRF-1's forgetting tests again, main's keychain the Secret Service on
+// CI's private bus, each request through the real helper. Elsewhere each
+// returns at once.
+
+#[test]
+fn enroll_unlock_export_and_disable_on_the_secret_service() {
+    on_the_secret_service(enroll_unlock_export_and_disable);
+}
+
+#[test]
+fn an_enroll_killed_at_each_step_on_the_secret_service() {
+    on_the_secret_service(an_enroll_killed_at_each_step);
+}
+
+#[test]
+fn a_replace_killed_at_each_step_on_the_secret_service() {
+    on_the_secret_service(a_replace_killed_at_each_step);
+}
+
+#[test]
+fn a_disable_killed_at_each_step_on_the_secret_service() {
+    on_the_secret_service(a_disable_killed_at_each_step);
+}
+
+#[test]
+fn a_vault_delete_killed_at_each_step_on_the_secret_service() {
+    on_the_secret_service(a_vault_delete_killed_at_each_step);
+}
+
+#[test]
+fn forget_backlog_with_forget_failing_on_the_secret_service() {
+    on_the_secret_service(forget_backlog_with_forget_failing);
+}
+
+#[test]
+fn records_gone_by_hand_or_foreign_are_dropped_on_the_secret_service() {
+    on_the_secret_service(records_gone_by_hand_or_foreign_are_dropped);
+}
+
+#[test]
+fn the_start_killed_before_and_after_its_settling_write_on_the_secret_service() {
+    on_the_secret_service(the_start_killed_before_and_after_its_settling_write);
 }
 
 /// A malformed secrets file is never written over: nothing it names is
@@ -1566,7 +1780,7 @@ fn create_and_import_with_quick_unlock() {
         main.entries(),
         BTreeMap::from([("quick-unlock".to_owned(), digest)])
     );
-    assert_eq!(main.keychain.items.len(), 1);
+    assert_eq!(main.keychain.len(), 1);
     let unlocked = main.call("quick_unlock.unlock", json!({}));
     assert!(unlocked["result"].is_object(), "{unlocked}");
     assert!(main.verifies(NEW_PASSWORD));
@@ -1611,11 +1825,8 @@ fn create_and_import_with_quick_unlock() {
 
 #[test]
 fn quick_unlock_on_create_needs_a_key_store() {
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let mut main = Main::new();
-    main.start_with(&[]);
+    main.start_with(&[NO_BACKEND]);
     for (method, params) in [
         (
             "vault.create",
@@ -1641,6 +1852,141 @@ fn quick_unlock_on_create_needs_a_key_store() {
     assert!(main.keychain.calls.is_empty());
 }
 
+/// Design 0013, T2: where the OS has a backend but no Secret Service
+/// answers, quick unlock is `key_store_unavailable` (`no_service`), the
+/// create's `pending` item is dropped at once (no record), and the start
+/// remembers it: nothing more is asked, `available` turns false, and the
+/// vault isn't written for `quick_unlock: true`. The next start asks again.
+#[test]
+fn no_secret_service_refuses_quick_unlock_and_leaves_nothing_pending() {
+    let mut main = Main::new();
+    main.start(&[]);
+    main.import();
+    main.keychain.faults.insert("create", Fault::NoService);
+    main.start_with(&[SECRET_SERVICE, DEADLINE]);
+    assert_eq!(main.status()["available"], true);
+    for _ in 0..3 {
+        let refused = main.enroll();
+        assert_eq!(error_code(&refused), "key_store_unavailable", "{refused}");
+        assert_eq!(refused["error"]["data"]["reason"], "no_service");
+    }
+    assert_eq!(main.keychain.calls, ["create"], "asked again");
+    // The pending write, then the write that dropped it: an empty file.
+    assert_eq!(main.file(), SecretsFile::new());
+    assert_eq!(
+        main.status(),
+        json!({ "enabled": false, "policy": null, "available": false })
+    );
+    // `quick_unlock: true` on a create: refused before the vault, with the
+    // reason this start met.
+    std::fs::remove_file(main.vault_path()).unwrap();
+    main.start_with(&[SECRET_SERVICE, DEADLINE]);
+    let refused = main.call(
+        "vault.import",
+        json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON), "quick_unlock": true }),
+    );
+    assert_eq!(error_code(&refused), "key_store_unavailable", "{refused}");
+    assert_eq!(refused["error"]["data"]["reason"], "no_service");
+    assert!(!main.vault_path().exists());
+    assert_eq!(main.file(), SecretsFile::new());
+    let refused = main.call(
+        "vault.import",
+        json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON), "quick_unlock": true }),
+    );
+    assert_eq!(
+        refused["error"]["data"]["reason"], "no_service",
+        "{refused}"
+    );
+    assert_eq!(main.keychain.calls, ["create", "create"]);
+    // A Secret Service again at the next start: quick unlock works.
+    main.keychain.faults.clear();
+    main.import();
+    main.start_with(&[SECRET_SERVICE, DEADLINE]);
+    assert_eq!(main.enroll()["result"], json!({}));
+    assert!(main.enrolled());
+    assert!(main.file().forget_list().is_empty());
+}
+
+/// A call the test makes, and the core's answer, or none if it exited.
+type Op = fn(&mut Main) -> Option<Value>;
+
+/// The write that drops a `pending` item whose `create` met no Secret
+/// Service, killed on either side of it (Codex's round 1 on #564), for an
+/// enroll and for `vault.import` with `quick_unlock: true` over the vault
+/// in place. The core exits unanswered, the vault is as it was, byte for
+/// byte, and before the drop the `pending` item is still there, after it
+/// none. At the restart (still no Secret Service) the start settles a
+/// `pending` item left into `forget`, the drain forgets it (`not_found`:
+/// nothing was stored), the vault still unlocks with its password, and the
+/// request asked again is `key_store_unavailable` (`no_service`), the
+/// vault untouched and the secrets file empty.
+#[test]
+fn a_pending_drop_killed_at_each_step_keeps_the_vault() {
+    let import = |main: &mut Main| {
+        main.try_call(
+            "chrome",
+            "vault.import",
+            json!({
+                "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON),
+                "overwrite": true, "quick_unlock": true,
+            }),
+        )
+    };
+    let ops: [(&str, &str, Op); 2] = [
+        ("enroll", "pending", enroll_op),
+        ("import", "stage-pending", import),
+    ];
+    for (what, pending_step, op) in ops {
+        for side in ["before", "after"] {
+            let hook = format!("{side}-{pending_step}-dropped");
+            let mut main = with_vault();
+            let vault = std::fs::read(main.vault_path()).unwrap();
+            main.keychain.faults.insert("create", Fault::NoService);
+            main.start_with(&[
+                SECRET_SERVICE,
+                DEADLINE,
+                ("FREEDOM_CORED_TEST_SECRETS_CRASH", &hook),
+            ]);
+            assert!(op(&mut main).is_none(), "{hook}: answered");
+            assert_eq!(main.core().exit_code(Duration::from_secs(10)), 99);
+            main.core = None;
+            assert_eq!(main.keychain.calls, ["create"], "{hook}");
+            assert_eq!(std::fs::read(main.vault_path()).unwrap(), vault, "{hook}");
+            let left = main.file();
+            if side == "before" {
+                assert!(left.pending(Policy::Unattended).is_some(), "{hook}");
+            } else {
+                assert_eq!(left, SecretsFile::new(), "{hook}");
+            }
+            assert!(left.forget_list().is_empty(), "{hook}");
+            // The restart, still with no Secret Service.
+            main.start_with(&[SECRET_SERVICE, DEADLINE]);
+            main.drained();
+            assert_eq!(main.file(), SecretsFile::new(), "{hook}");
+            let forgets = main
+                .keychain
+                .calls
+                .iter()
+                .filter(|c| *c == "forget")
+                .count();
+            assert_eq!(forgets, usize::from(side == "before"), "{hook}");
+            assert_eq!(std::fs::read(main.vault_path()).unwrap(), vault, "{hook}");
+            let unlock = main.call("vault.unlock", json!({ "password_b64": b64(PASSWORD) }));
+            assert!(unlock["result"].is_object(), "{hook}: {unlock}");
+            let refused = op(&mut main).expect("answered after the restart");
+            assert_eq!(
+                error_code(&refused),
+                "key_store_unavailable",
+                "{what}: {refused}"
+            );
+            assert_eq!(refused["error"]["data"]["reason"], "no_service", "{what}");
+            assert_eq!(std::fs::read(main.vault_path()).unwrap(), vault, "{hook}");
+            assert_eq!(main.file(), SecretsFile::new(), "{hook}");
+            assert!(!main.enrolled(), "{hook}");
+        }
+    }
+}
+
 /// Design 0013, "The re-wrap": a password change keeps quick unlock, under
 /// the same key, bound to the new vault. Unlock works unlocked and locked,
 /// the old entry never opens the new vault, and enroll takes the new
@@ -1662,7 +2008,7 @@ fn a_password_change_rewraps_quick_unlock() {
     // One open, no new key: the entry is `quick-unlock`, bound to the new
     // vault.
     assert_eq!(&main.keychain.calls[calls..], ["open"]);
-    assert_eq!(main.keychain.items.len(), 1);
+    assert_eq!(main.keychain.len(), 1);
     let new_digest = main.vault_digest().unwrap();
     assert_ne!(new_digest, old_digest);
     assert_eq!(
@@ -1849,7 +2195,7 @@ fn a_password_change_killed_or_failed_at_each_step() {
 fn a_rewrap_over_a_dead_key_killed_at_each_step() {
     let gone = || {
         let mut main = enrolled_stopped();
-        main.keychain.items.clear();
+        main.keychain.clear();
         main
     };
     let invalidated = || {
@@ -1946,7 +2292,7 @@ fn the_credential_under_its_second_name() {
     );
     assert_eq!(enrolled["result"], json!({}), "{enrolled}");
     only_main(&main);
-    assert_eq!(main.keychain.items.len(), 1);
+    assert_eq!(main.keychain.len(), 1);
     // A change from it: staged as `quick-unlock`, and the old vault's
     // `quick-unlock.next` gone after the commit.
     let mut main = next();
@@ -1987,7 +2333,7 @@ fn the_credential_under_its_second_name() {
     );
     assert!(main.entries().is_empty());
     main.drained();
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
     // The vault delete: in its journal, and its key forgotten.
     let mut main = next();
     let deleted = main.call("vault.delete", json!({ "password_b64": b64(NEW_PASSWORD) }));
@@ -1995,7 +2341,7 @@ fn the_credential_under_its_second_name() {
     assert!(main.entries().is_empty());
     assert!(!main.vault_path().exists());
     main.drained();
-    assert!(main.keychain.items.is_empty());
+    assert!(main.keychain.is_empty());
     main.no_delete_left();
 }
 

@@ -16,21 +16,34 @@
 //!   a `user_presence` one. Anything else is `{ ok: false, error: "backend",
 //!   reason: "bad_request" }`, with no call to the OS.
 //! - **Stdin** is read to its end before any OS call, at most 1 KiB and one
-//!   byte more. Only a DPAPI `open` takes bytes there (0013, "DPAPI's
-//!   blob"), and no backend here is DPAPI yet: any byte is `bad_request`,
-//!   with no OS call.
+//!   byte more. Only an `open` on a backend that keeps a blob (DPAPI, 0013
+//!   "DPAPI's blob") takes bytes there: 1 to 1,024, the blob it opens. Every
+//!   other call takes none. Anything else (bytes with a `create` or a
+//!   `forget`, or on a backend that keeps no blob; no blob, or one of 1,025
+//!   bytes or more, on a blob backend's `open`) is `bad_request`, with no
+//!   OS call. The helper doesn't parse the blob: the OS checks it.
+//! - **A blob backend's `create`** hands back the new blob, which the
+//!   answer carries as `sealed` beside the key; the seal's associated data
+//!   binds its SHA-256, so a key relayed beside another blob doesn't open.
+//!   A backend that keeps the item answers with no blob. A backend that
+//!   answers otherwise is `backend`/`blob_form`.
 //! - **The key** is made here, from the OS's RNG, where it is kept, and
 //!   leaves only HPKE-sealed to `--reply-key` ([`super::associated_data`]
 //!   binds the op and the item). No wrapping key crosses argv, stdin or
 //!   what main relays. The helper's copy is wiped before it exits.
 //! - **One call to the OS's key store,** then the answer, then exit. It
-//!   runs no program and reads or writes no file. On macOS it first lowers
-//!   its process limit to zero, so it can't start one either; how far it
-//!   confines itself beyond that is the qualification gate's (0013).
-//! - **No backend yet** (every OS but macOS until PRF-7, and `UserPresence`
-//!   on macOS until PRF-1c's spike): `{ ok: false, error: "unavailable",
-//!   reason: "unsupported" }`, after the form checks and with no OS call.
-//!   No backend is ever faked.
+//!   runs no program and reads or writes no file. First, before it reads
+//!   anything, it refuses child processes, so it can't start one either
+//!   (design 0013, T6): on macOS a process limit of zero; on Linux a seccomp
+//!   program that refuses only new processes (`execve`, `execveat`,
+//!   `fork`, `vfork`, a `clone` without `CLONE_THREAD`; `clone3` answers
+//!   `ENOSYS`), since the limit counts threads there and zbus starts some.
+//!   If that fails, the answer is `backend`/`confine`, with no OS call. How
+//!   far it confines itself beyond that is the qualification gate's (0013).
+//! - **No backend yet** (Windows until PRF-7e, and `UserPresence` until
+//!   PRF-1c's spike): `{ ok: false, error: "unavailable", reason:
+//!   "unsupported" }`, after the form checks and with no OS call. No
+//!   backend is ever faked.
 //!
 //! The exit status is 0 once an answer is written. Main reads the answer,
 //! not the status: no line is `backend` (0013, "The answer").
@@ -40,7 +53,9 @@ use std::io::{Read, Write};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use fc_keystore::{BackendError, Capabilities, ItemId, KeyStoreError, Policy, Reason};
+use fc_keystore::{
+    Backend, BackendError, Blob, Capabilities, ItemId, KeyStoreError, Policy, Reason,
+};
 use rand_core::TryCryptoRng;
 use zeroize::Zeroizing;
 
@@ -54,10 +69,23 @@ const MAX_STDIN_BYTES: usize = fc_keystore::MAX_BLOB_BYTES + 1;
 
 /// One OS key store, as the helper calls it: the item is named by its id.
 /// Each failure is the answer to give.
+///
+/// A backend that keeps no item (one whose [`Backend::keeps_blob`] is true:
+/// DPAPI) hands back a blob from `create` for the secrets file to keep, and
+/// `open` gets that blob back; every other backend returns no blob and
+/// gets none. The helper checks both sides against the backend's kind.
 pub(super) trait OsStore {
-    /// Keeps `key` as a new item; an item already there is refused.
-    fn create(&self, policy: Policy, item: ItemId, key: &[u8; 32]) -> Result<(), Answer>;
-    fn open(&self, policy: Policy, item: ItemId) -> Result<Zeroizing<[u8; 32]>, Answer>;
+    /// Keeps `key` as a new item (an item already there is refused), or,
+    /// for a blob backend, seals it into the blob it returns.
+    fn create(&self, policy: Policy, item: ItemId, key: &[u8; 32]) -> Result<Option<Blob>, Answer>;
+    /// The item's key; a blob backend's from `blob`, the bytes stdin
+    /// carried.
+    fn open(
+        &self,
+        policy: Policy,
+        item: ItemId,
+        blob: Option<&Blob>,
+    ) -> Result<Zeroizing<[u8; 32]>, Answer>;
     /// Removes the item; a missing one is `not_found`.
     fn forget(&self, policy: Policy, item: ItemId) -> Result<(), Answer>;
 }
@@ -97,22 +125,34 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Exit {
     }
 }
 
-/// This OS's key store and what it offers; `None` where it has none yet.
+/// This OS's key store and what it offers; `None` where it has none yet,
+/// or where a test build's hook takes it away
+/// (`FREEDOM_CORED_TEST_KEYSTORE_BACKEND=none`). No hook ever gives the
+/// helper a backend.
 fn native_store() -> Option<(&'static dyn OsStore, Capabilities)> {
+    if crate::testhooks::keystore_helper_none() {
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         Some((&super::macos::Keychain, super::capabilities()))
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        Some((
+            &super::secret_service::SecretServiceStore,
+            super::capabilities(),
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         None
     }
 }
 
 /// On macOS, a process limit of zero: no fork or spawn succeeds from here
-/// on (the limit binds every process of the user but root's). Linux counts
-/// threads against the same limit, and Windows needs a job object: their
-/// backends (PRF-7) choose their own means.
+/// on (the limit binds every process of the user but root's). Windows
+/// needs a job object, which its backend brings (PRF-7e).
 #[cfg(target_os = "macos")]
 fn refuse_children() -> bool {
     use rustix::process::{Resource, Rlimit, setrlimit};
@@ -126,7 +166,17 @@ fn refuse_children() -> bool {
     .is_ok()
 }
 
-#[cfg(not(target_os = "macos"))]
+/// On Linux, a seccomp program that refuses new processes and nothing else
+/// (fc-service's `children_only`): `RLIMIT_NPROC` counts threads there,
+/// zbus and async-io start some, and the services' denylist would refuse
+/// the session bus's local socket. Installed on every thread, while this
+/// is the only one, before the request is read.
+#[cfg(target_os = "linux")]
+fn refuse_children() -> bool {
+    fc_service::confine::seccomp::refuse_children().is_ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn refuse_children() -> bool {
     true
 }
@@ -150,69 +200,84 @@ pub(super) fn answer<R: TryCryptoRng + ?Sized>(
     let request = parse(args);
     // Read before any OS call, whatever the request: bounded, so a stdin
     // that never ends is the deadline's.
-    let mut bytes = Vec::new();
+    let mut bytes = Zeroizing::new(Vec::new());
     let read = stdin.take(MAX_STDIN_BYTES as u64).read_to_end(&mut bytes);
-    let (Some(request), Ok(0)) = (request, read) else {
+    let (Some(request), Ok(_)) = (request, read) else {
         return Some(bad_request());
     };
-    let Some((store, offered)) = store else {
+    // The backend that serves this request's policy: without one, no call
+    // takes a blob.
+    let kind =
+        store.and_then(|(_, offered)| offered.backend.filter(|_| offered.offers(request.policy)));
+    let Ok(blob) = stdin_blob(request.op, kind, &bytes) else {
+        return Some(bad_request());
+    };
+    let (Some((store, _)), Some(kind)) = (store, kind) else {
         return Some(Answer::failed(
             super::unavailable("unsupported"),
             "unsupported",
         ));
     };
-    if !offered.offers(request.policy) {
-        return Some(Answer::failed(
-            super::unavailable("unsupported"),
-            "unsupported",
-        ));
+    if let Some(probed) = crate::testhooks::keystore_spawn_probe() {
+        return Some(Answer::failed(backend("helper"), probed));
     }
-    if let Some(spawned) = crate::testhooks::keystore_spawn_probe() {
-        return Some(Answer::failed(
-            backend("helper"),
-            if spawned { "spawned" } else { "no_spawn" },
-        ));
-    }
-    Some(match serve(&request, store, rng) {
+    Some(match serve(&request, kind, blob.as_ref(), store, rng) {
         Ok(answer) => answer?,
         Err(answer) => answer,
     })
 }
 
-/// The one OS call, and the seal.
+/// The blob stdin carried, for a request of `op` served by a backend of
+/// `kind` (`None`: none serves its policy): 1 to
+/// [`fc_keystore::MAX_BLOB_BYTES`] bytes for a blob backend's `open`, which
+/// needs them, and none for every other call. `Err` for anything else.
+fn stdin_blob(op: Op, kind: Option<Backend>, bytes: &[u8]) -> Result<Option<Blob>, ()> {
+    let takes_blob = op == Op::Open && kind.is_some_and(Backend::keeps_blob);
+    match (takes_blob, bytes.is_empty()) {
+        (false, true) => Ok(None),
+        (true, false) => Blob::new(bytes.to_vec()).map(Some).ok_or(()),
+        _ => Err(()),
+    }
+}
+
+/// The one OS call, and the seal. `kind` is the backend's, and `blob` what
+/// stdin carried ([`stdin_blob`]).
 fn serve<R: TryCryptoRng + ?Sized>(
     request: &Request,
+    kind: Backend,
+    blob: Option<&Blob>,
     store: &dyn OsStore,
     rng: &mut R,
 ) -> Result<Option<Answer>, Answer> {
-    let key = match request.op {
+    let (key, blob) = match request.op {
         Op::Create => {
             let mut key = Zeroizing::new([0u8; 32]);
             rng.try_fill_bytes(&mut key[..])
                 .map_err(|_| Answer::failed(backend("rng"), "rng"))?;
-            store.create(request.policy, request.item, &key)?;
+            let made = store.create(request.policy, request.item, &key)?;
             if crate::testhooks::keystore_exit_after_store() {
                 return Ok(None);
             }
-            key
+            // A blob exactly where the backend keeps one.
+            if made.is_some() != kind.keeps_blob() {
+                return Err(Answer::failed(backend("blob_form"), "blob_form"));
+            }
+            (key, made)
         }
-        Op::Open => store.open(request.policy, request.item)?,
+        Op::Open => (store.open(request.policy, request.item, blob)?, None),
         Op::Forget => {
             store.forget(request.policy, request.item)?;
             return Ok(Some(Answer::Done));
         }
     };
     let reply_key = request.reply_key.ok_or_else(bad_request)?;
-    let aad = associated_data(request.op, request.item, None);
+    let aad = associated_data(request.op, request.item, blob.as_ref());
     let sealed = fc_seal::seal_with(&reply_key, &key, LABEL, &aad, rng)
         .map_err(|_| Answer::failed(backend("seal"), "seal"))?;
     let mut sealed_key = [0u8; SEALED_KEY_BYTES];
     sealed_key[..fc_seal::ENC_LEN].copy_from_slice(&sealed.enc);
     sealed_key[fc_seal::ENC_LEN..].copy_from_slice(&sealed.ciphertext);
-    Ok(Some(Answer::Key {
-        sealed_key,
-        blob: None,
-    }))
+    Ok(Some(Answer::Key { sealed_key, blob }))
 }
 
 /// The request argv spells, in form; `None` for anything else.
@@ -272,17 +337,23 @@ mod tests {
     }
 
     impl OsStore for Memory {
-        fn create(&self, _: Policy, item: ItemId, key: &[u8; 32]) -> Result<(), Answer> {
+        fn create(&self, _: Policy, item: ItemId, key: &[u8; 32]) -> Result<Option<Blob>, Answer> {
             *self.calls.borrow_mut() += 1;
             let mut items = self.items.borrow_mut();
             if items.contains_key(&item) {
                 return Err(Answer::failed(backend("duplicate"), "duplicate"));
             }
             items.insert(item, *key);
-            Ok(())
+            Ok(None)
         }
 
-        fn open(&self, _: Policy, item: ItemId) -> Result<Zeroizing<[u8; 32]>, Answer> {
+        fn open(
+            &self,
+            _: Policy,
+            item: ItemId,
+            blob: Option<&Blob>,
+        ) -> Result<Zeroizing<[u8; 32]>, Answer> {
+            assert!(blob.is_none(), "a blob for a store that keeps the item");
             *self.calls.borrow_mut() += 1;
             self.items
                 .borrow()
@@ -711,5 +782,289 @@ mod tests {
             ("backend", Some("duplicate"))
         );
         assert_eq!(store.items.borrow().values().next(), Some(&first));
+    }
+
+    /// A stand-in for a backend that keeps no item (DPAPI's kind): `create`
+    /// hands back a blob of `size` bytes that "seals" the key, `open` takes
+    /// a blob and opens only one it made, for that item. Never in the
+    /// binary.
+    struct BlobStore {
+        size: usize,
+        /// Each item's blob and key.
+        made: RefCell<BTreeMap<ItemId, Made>>,
+        calls: RefCell<Vec<(&'static str, Option<usize>)>>,
+    }
+
+    type Made = (Vec<u8>, [u8; 32]);
+
+    impl BlobStore {
+        fn new(size: usize) -> BlobStore {
+            BlobStore {
+                size,
+                made: RefCell::default(),
+                calls: RefCell::default(),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.borrow().len()
+        }
+    }
+
+    impl OsStore for BlobStore {
+        fn create(&self, _: Policy, item: ItemId, key: &[u8; 32]) -> Result<Option<Blob>, Answer> {
+            self.calls.borrow_mut().push(("create", None));
+            let mut bytes = vec![0u8; self.size];
+            getrandom::fill(&mut bytes).unwrap();
+            self.made.borrow_mut().insert(item, (bytes.clone(), *key));
+            Ok(Blob::new(bytes))
+        }
+
+        fn open(
+            &self,
+            _: Policy,
+            item: ItemId,
+            blob: Option<&Blob>,
+        ) -> Result<Zeroizing<[u8; 32]>, Answer> {
+            self.calls
+                .borrow_mut()
+                .push(("open", blob.map(|b| b.as_bytes().len())));
+            match (self.made.borrow().get(&item), blob) {
+                (Some((made, key)), Some(blob)) if made.as_slice() == blob.as_bytes() => {
+                    Ok(Zeroizing::new(*key))
+                }
+                _ => Err(Answer::Failed {
+                    error: KeyStoreError::Invalidated,
+                    reason: None,
+                }),
+            }
+        }
+
+        fn forget(&self, _: Policy, _: ItemId) -> Result<(), Answer> {
+            self.calls.borrow_mut().push(("forget", None));
+            Ok(())
+        }
+    }
+
+    fn dpapi() -> Capabilities {
+        Capabilities {
+            backend: Some(fc_keystore::Backend::Dpapi),
+            unattended: true,
+            user_presence: false,
+        }
+    }
+
+    fn ask_with(store: &dyn OsStore, caps: Capabilities, list: &[&str], stdin: &[u8]) -> Answer {
+        answer(
+            args(list).into_iter(),
+            &mut &stdin[..],
+            Some((store, caps)),
+            &mut OsRng,
+        )
+        .unwrap()
+    }
+
+    fn create_args(reply: &str) -> Vec<&str> {
+        vec![
+            "--op",
+            "create",
+            "--policy",
+            "unattended",
+            "--item",
+            ITEM,
+            "--reply-key",
+            reply,
+        ]
+    }
+
+    fn open_args(reply: &str) -> Vec<&str> {
+        vec![
+            "--op",
+            "open",
+            "--policy",
+            "unattended",
+            "--item",
+            ITEM,
+            "--reply-key",
+            reply,
+        ]
+    }
+
+    /// A blob backend's stdin: 1 to 1,024 bytes for an `open`, none for a
+    /// `create` or a `forget`. Anything else is `bad_request` before any
+    /// OS call. (The helper reads decoded bytes: base64's form is the
+    /// core's and main's to check, on the text they relay.)
+    #[test]
+    fn a_blob_backend_takes_its_blob_on_stdin_for_an_open_only() {
+        let store = BlobStore::new(200);
+        let reply = STANDARD.encode(recipient(8).public_key());
+        let forget = ["--op", "forget", "--policy", "unattended", "--item", ITEM];
+        let refused = ("backend", Some("bad_request"));
+        let too_long = vec![7u8; fc_keystore::MAX_BLOB_BYTES + 1];
+        let far_too_long = vec![7u8; 8192];
+        // Bytes with a create or a forget.
+        for stdin in [&b"x"[..], &[1u8; 200][..]] {
+            assert_eq!(
+                code(&ask_with(&store, dpapi(), &create_args(&reply), stdin)),
+                refused
+            );
+            assert_eq!(code(&ask_with(&store, dpapi(), &forget, stdin)), refused);
+        }
+        // An open with its blob missing, of 1,025 bytes, or more.
+        for stdin in [&b""[..], &too_long[..], &far_too_long[..]] {
+            assert_eq!(
+                code(&ask_with(&store, dpapi(), &open_args(&reply), stdin)),
+                refused,
+                "{} bytes",
+                stdin.len()
+            );
+        }
+        assert_eq!(store.calls(), 0, "an OS call for a refused request");
+        // 1 and 1,024 bytes reach the OS, as the blob it opens.
+        for size in [1, fc_keystore::MAX_BLOB_BYTES] {
+            let answer = ask_with(&store, dpapi(), &open_args(&reply), &vec![3u8; size]);
+            assert_eq!(code(&answer), ("invalidated", None));
+            assert_eq!(store.calls.borrow().last(), Some(&("open", Some(size))));
+        }
+        // A forget with nothing on stdin reaches it too.
+        assert_eq!(ask_with(&store, dpapi(), &forget, b""), Answer::Done);
+        assert_eq!(store.calls(), 3);
+        // A policy no blob backend serves takes no blob: without one, it's
+        // `unsupported`; with one, `bad_request`.
+        let presence = [
+            "--op",
+            "open",
+            "--policy",
+            "user_presence",
+            "--item",
+            ITEM,
+            "--reply-key",
+            &reply,
+            "--reason",
+            "quick_unlock",
+        ];
+        assert_eq!(
+            code(&ask_with(&store, dpapi(), &presence, b"")),
+            ("unavailable", Some("unsupported"))
+        );
+        assert_eq!(code(&ask_with(&store, dpapi(), &presence, b"x")), refused);
+        // A backend that keeps the item takes no blob, not even on an open.
+        let keychain = Memory::default();
+        assert_eq!(code(&ask(&keychain, &open_args(&reply), b"x")), refused);
+        assert_eq!(store.calls(), 3);
+        assert_eq!(*keychain.calls.borrow(), 0);
+    }
+
+    /// A blob backend's `create` answers its blob beside the key; a 1 KiB
+    /// blob's answer fits in 4 KiB; and the blob read back on stdin opens
+    /// the key.
+    #[test]
+    fn a_blob_backends_create_answer_carries_its_blob_bound_to_the_key() {
+        use super::super::client::{Taken, take};
+        let item = ItemId::parse(ITEM).unwrap();
+        for size in [1, 300, fc_keystore::MAX_BLOB_BYTES] {
+            let store = BlobStore::new(size);
+            let pair = recipient(9);
+            let reply = STANDARD.encode(pair.public_key());
+            let created = ask_with(&store, dpapi(), &create_args(&reply), b"");
+            let text = created.text();
+            assert!(
+                text.len() < super::super::MAX_ANSWER_BYTES,
+                "{size}: {} bytes",
+                text.len()
+            );
+            let (made, key) = store.made.borrow().get(&item).cloned().unwrap();
+            let Answer::Key { blob, .. } = &created else {
+                panic!("not a key: {created:?}");
+            };
+            assert_eq!(blob.as_ref().map(Blob::as_bytes), Some(made.as_slice()));
+            // The answer as the core reads it: the key, and the blob.
+            let parsed = Answer::parse(text.as_bytes()).unwrap();
+            let Ok(Taken::Key(opened, Some(kept))) =
+                take(Op::Create, item, true, Some(pair), parsed)
+            else {
+                panic!("{size}: refused");
+            };
+            assert_eq!(opened.expose(), &key);
+            assert_eq!(kept.as_bytes(), made.as_slice());
+            // An open with the blob on stdin opens the key, its answer with
+            // no blob.
+            let pair = recipient(10);
+            let reply = STANDARD.encode(pair.public_key());
+            let opened = ask_with(&store, dpapi(), &open_args(&reply), &made);
+            let Ok(Taken::Key(again, None)) = take(
+                Op::Open,
+                item,
+                false,
+                Some(pair),
+                Answer::parse(opened.text().as_bytes()).unwrap(),
+            ) else {
+                panic!("{size}: the open refused");
+            };
+            assert_eq!(again.expose(), &key);
+        }
+    }
+
+    /// A create answer whose blob changed on the way doesn't open, even
+    /// under the request's own private half.
+    #[test]
+    fn a_create_answer_whose_blob_changed_on_the_way_doesnt_open() {
+        use super::super::client::take;
+        let item = ItemId::parse(ITEM).unwrap();
+        let store = BlobStore::new(256);
+        for change in 0..3 {
+            let pair = recipient(11);
+            let reply = STANDARD.encode(pair.public_key());
+            let created = ask_with(&store, dpapi(), &create_args(&reply), b"");
+            store.made.borrow_mut().clear();
+            let Answer::Key { sealed_key, blob } = created else {
+                panic!("not a key");
+            };
+            let mut bytes = blob.unwrap().as_bytes().to_vec();
+            match change {
+                0 => bytes[0] ^= 0x80,
+                1 => bytes.truncate(255),
+                _ => bytes.push(0),
+            }
+            let forged = Answer::Key {
+                sealed_key,
+                blob: Blob::new(bytes),
+            };
+            assert_eq!(
+                take(
+                    Op::Create,
+                    item,
+                    true,
+                    Some(pair),
+                    Answer::parse(forged.text().as_bytes()).unwrap()
+                )
+                .err(),
+                Some(backend("answer_seal")),
+                "change {change}"
+            );
+        }
+    }
+
+    /// A backend whose `create` answers the other kind of blob is
+    /// `blob_form`: a blob from one that keeps the item, none from one that
+    /// keeps a blob.
+    #[test]
+    fn a_create_with_the_wrong_kind_of_blob_is_blob_form() {
+        let reply = STANDARD.encode(recipient(12).public_key());
+        let keychain = Capabilities {
+            backend: Some(fc_keystore::Backend::MacosKeychain),
+            unattended: true,
+            user_presence: false,
+        };
+        let blob_store = BlobStore::new(64);
+        assert_eq!(
+            code(&ask_with(&blob_store, keychain, &create_args(&reply), b"")),
+            ("backend", Some("blob_form"))
+        );
+        let item_store = Memory::default();
+        assert_eq!(
+            code(&ask_with(&item_store, dpapi(), &create_args(&reply), b"")),
+            ("backend", Some("blob_form"))
+        );
     }
 }

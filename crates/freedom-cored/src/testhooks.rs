@@ -159,21 +159,29 @@
 //!   answers, as one killed there would (design 0013, "The failure
 //!   contract").
 //! - `FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE` set: the key-store helper,
-//!   once it has refused child processes and checked the request, tries to
-//!   start `/usr/bin/true` instead of calling the OS, and answers
-//!   `backend` with `reason` `spawned` or `no_spawn`.
+//!   once it has refused child processes and checked the request, starts a
+//!   thread, then tries to start `/usr/bin/true`, instead of calling the
+//!   OS, and answers `backend` with `reason` `no_thread` (the thread
+//!   failed), `spawned` or `no_spawn`.
 //! - `FREEDOM_CORED_TEST_KEYSTORE_BACKEND=macos-keychain`: the core's key
 //!   store offers the macOS Keychain's `Unattended` on any OS, as macOS
 //!   does, so a test playing main answers its `shell.keystore` requests
 //!   from a keychain of its own (design 0013, PRF-1c's forgetting tests).
-//!   The helper is unchanged: it still has no backend off macOS. `=none`:
-//!   the key store offers nothing, on any OS (macOS's own Keychain
-//!   included), as on Linux and Windows until PRF-7.
+//!   `=secret-service` and `=dpapi` offer that backend's `Unattended` the
+//!   same way, as Linux and Windows will (PRF-7c, PRF-7e): with `dpapi` an
+//!   `open` carries the key's blob, and a `create`'s answer must carry one.
+//!   The helper is unchanged by these: its backend stays this OS's own.
+//!   `=none`: the key store offers nothing, on any OS (macOS's own Keychain
+//!   included), and the helper has no backend either, so the tests of no
+//!   key store don't depend on which OS has one (PRF-7's C3).
 //! - `FREEDOM_CORED_TEST_SECRETS_CRASH` names a step of a secrets-file
 //!   change (`before-pending`, `after-pending`, `before-commit`,
 //!   `after-commit`, `before-remove`, `after-remove`, `before-forgotten`,
 //!   `after-forgotten`, and `before-startup`, `after-startup` for the start's
-//!   settling write), or of a journaled vault delete (`before-delete-stage`,
+//!   settling write; `before-<pending step>-dropped`,
+//!   `after-<pending step>-dropped` for the write that drops a `pending`
+//!   item whose `create` was answered with a definitive `unavailable`, such
+//!   as `after-rpc-set-pending-dropped`), or of a journaled vault delete (`before-delete-stage`,
 //!   `before-delete-journal`, `before-delete-journal-rename` (its temp file
 //!   written, the claim taken), `after-delete-journal`, `after-delete-secrets`,
 //!   `after-delete-vault`, `after-delete-done`), or of a re-wrap (design
@@ -480,33 +488,43 @@ pub fn keystore_exit_after_store() -> bool {
 }
 
 #[cfg(feature = "testhooks")]
-pub fn keystore_spawn_probe() -> Option<bool> {
+pub fn keystore_spawn_probe() -> Option<&'static str> {
     std::env::var_os("FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE")?;
-    Some(
-        std::process::Command::new("/usr/bin/true")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok(),
-    )
+    // A thread first: the backends need theirs (zbus's, on Linux).
+    let thread = std::thread::Builder::new().spawn(|| 7u8).map(|t| t.join());
+    if !matches!(thread, Ok(Ok(7))) {
+        return Some("no_thread");
+    }
+    let spawned = std::process::Command::new("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok();
+    Some(if spawned { "spawned" } else { "no_spawn" })
 }
 
 #[cfg(feature = "testhooks")]
 pub fn keystore_capabilities(native: fc_keystore::Capabilities) -> fc_keystore::Capabilities {
+    let unattended = |backend| fc_keystore::Capabilities {
+        backend: Some(backend),
+        unattended: true,
+        user_presence: false,
+    };
     match std::env::var("FREEDOM_CORED_TEST_KEYSTORE_BACKEND").as_deref() {
-        Ok("macos-keychain") => fc_keystore::Capabilities {
-            backend: Some(fc_keystore::Backend::MacosKeychain),
-            unattended: true,
-            user_presence: false,
-        },
-        Ok("none") => fc_keystore::Capabilities {
-            backend: None,
-            unattended: false,
-            user_presence: false,
-        },
+        Ok("macos-keychain") => unattended(fc_keystore::Backend::MacosKeychain),
+        Ok("secret-service") => unattended(fc_keystore::Backend::SecretService),
+        Ok("dpapi") => unattended(fc_keystore::Backend::Dpapi),
+        Ok("none") => fc_keystore::Capabilities::NONE,
         _ => native,
     }
+}
+
+/// `FREEDOM_CORED_TEST_KEYSTORE_BACKEND=none`: the helper has no backend
+/// either. Never the other way: no hook gives the helper one.
+#[cfg(feature = "testhooks")]
+pub fn keystore_helper_none() -> bool {
+    std::env::var("FREEDOM_CORED_TEST_KEYSTORE_BACKEND").is_ok_and(|v| v == "none")
 }
 
 #[cfg(feature = "testhooks")]
@@ -1354,13 +1372,18 @@ pub fn keystore_exit_after_store() -> bool {
 }
 
 #[cfg(not(feature = "testhooks"))]
-pub fn keystore_spawn_probe() -> Option<bool> {
+pub fn keystore_spawn_probe() -> Option<&'static str> {
     None
 }
 
 #[cfg(not(feature = "testhooks"))]
 pub fn keystore_capabilities(native: fc_keystore::Capabilities) -> fc_keystore::Capabilities {
     native
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn keystore_helper_none() -> bool {
+    false
 }
 
 #[cfg(not(feature = "testhooks"))]

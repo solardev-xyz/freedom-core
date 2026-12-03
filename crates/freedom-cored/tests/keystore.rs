@@ -2,20 +2,40 @@
 //! key store over `shell.keystore` (design 0013, PRF-1).
 //!
 //! - **The helper's contract, on every OS:** a request out of form, or any
-//!   byte on stdin, is `bad_request` with no OS call; an OS without a
-//!   backend answers `unsupported`; one line, within 4 KiB.
-//! - **The core, on every OS:** where this OS offers no backend (or no
+//!   byte on stdin, is `bad_request` with no OS call; with no backend
+//!   (`FREEDOM_CORED_TEST_KEYSTORE_BACKEND=none` takes macOS's away too, so
+//!   these don't depend on which OS has one) it answers `unsupported`; one
+//!   line, within 4 KiB. A blob backend's stdin (DPAPI's) is the helper's
+//!   unit tests', through a stand-in store.
+//! - **The core, on every OS:** where the key store offers no backend (or no
 //!   policy), nothing is asked of main. On macOS the test plays main: it
 //!   answers the core's `shell.keystore` with forged answers (no keychain
 //!   touched) for the refusals and the deadline.
-//! - **The macOS Keychain,** only where CI made a temporary keychain the
-//!   default (`FREEDOM_TEST_KEYCHAIN` names it, and the test checks that
-//!   `security default-keychain` is that file before touching anything):
-//!   create, open, replace and forget through the helper, `NotFound` after
-//!   forget, a helper killed after the store, children refused, and the
-//!   core end to end through the real helper with no wrapping key in argv,
-//!   stdin or what main relays. Elsewhere these tests return at once: they
-//!   never reach the login keychain.
+//! - **The OS's own key store,** only where CI made one for the job: on
+//!   macOS a temporary keychain made the default (`FREEDOM_TEST_KEYCHAIN`
+//!   names it, and the test checks that `security default-keychain` is that
+//!   file before touching anything); on Linux a private session bus with its
+//!   own gnome-keyring (`FREEDOM_TEST_SECRET_SERVICE` holds the bus's
+//!   address, and the test checks it is this process's session bus and not
+//!   the user's, [`common::secret_service_bus`]). Create, open, replace and
+//!   forget through the helper, a second create of an id refused
+//!   (`duplicate`: the Secret Service is searched before each create),
+//!   `NotFound` after forget, a helper killed after the store, children
+//!   refused, the core end to end through the real helper with no wrapping
+//!   key in argv, stdin or what main relays, and 0013's D7 test: all of it
+//!   after `serve` has confined itself. Elsewhere these tests return at
+//!   once: they never reach the login keychain or keyring.
+//! - **Linux, on every run:** the helper refuses child processes but starts
+//!   threads (its seccomp program), and with no Secret Service (no session
+//!   bus, a socket nothing listens on, a bus with no Secret Service, a
+//!   `unixexec:` address whose program the helper may not start) each call
+//!   is `unavailable`/`no_service`; through the core, every secret then
+//!   stays where it is. The plain test job has no bus: that is the
+//!   no-Secret-Service case.
+//! - **A locked collection whose prompt is dismissed** is `cancelled`, on a
+//!   private bus of its own (`FREEDOM_TEST_SECRET_SERVICE_LOCK`): headless
+//!   gnome-keyring dismisses every prompt at once, and its collection can't
+//!   be unlocked again.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -43,7 +63,21 @@ struct Run {
 /// Runs the helper as main does: argv, stdin the null device or `stdin`'s
 /// bytes, at most 4 KiB and one byte read, killed past `deadline`.
 fn helper(args: &[&str], stdin: Option<&[u8]>, env: &[(&str, &str)], deadline: Duration) -> Run {
+    helper_in(args, stdin, env, &[], deadline)
+}
+
+/// [`helper`], with the variables `removed` taken out of its environment.
+fn helper_in(
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    env: &[(&str, &str)],
+    removed: &[&str],
+    deadline: Duration,
+) -> Run {
     let mut command = Command::new(BIN);
+    for name in removed {
+        command.env_remove(name);
+    }
     command
         .arg("keystore")
         .args(args)
@@ -299,13 +333,19 @@ fn bytes_on_stdin_are_refused_before_any_os_call() {
             json!({ "ok": false, "error": "backend", "reason": "bad_request" })
         );
     }
-    // An empty pipe is no bytes: on an OS without a backend that reaches
-    // `unsupported`, so the refusal above came first.
-    if !cfg!(target_os = "macos") {
-        let run = helper(&create, Some(b""), &[], Duration::from_secs(60));
-        assert_eq!(answer(&run)["reason"], "unsupported");
+    // With no backend, the same; and an empty pipe is no bytes, which
+    // reaches `unsupported`, so the refusal came first.
+    for stdin in [&b"x"[..], &[7u8; 1025][..]] {
+        let run = helper(&create, Some(stdin), &[NO_BACKEND], Duration::from_secs(60));
+        assert_eq!(answer(&run)["reason"], "bad_request");
     }
+    let run = helper(&create, Some(b""), &[NO_BACKEND], Duration::from_secs(60));
+    assert_eq!(answer(&run)["reason"], "unsupported");
 }
+
+/// The test build's hook that leaves the helper, and the core's key store,
+/// no backend on any OS.
+const NO_BACKEND: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "none");
 
 #[test]
 fn oses_and_policies_without_a_backend_answer_unsupported() {
@@ -324,9 +364,6 @@ fn oses_and_policies_without_a_backend_answer_unsupported() {
     ];
     let unsupported = json!({ "ok": false, "error": "unavailable", "reason": "unsupported" });
     assert_eq!(answer(&ask(&presence)), unsupported);
-    if cfg!(target_os = "macos") {
-        return;
-    }
     for args in [
         vec![
             "--op",
@@ -350,7 +387,7 @@ fn oses_and_policies_without_a_backend_answer_unsupported() {
         ],
         vec!["--op", "forget", "--policy", "unattended", "--item", ITEM],
     ] {
-        let run = ask(&args);
+        let run = helper(&args, None, &[NO_BACKEND], Duration::from_secs(60));
         assert_eq!(answer(&run), unsupported, "{args:?}");
         assert_eq!(
             run.line.as_deref(),
@@ -399,27 +436,27 @@ fn respond(core: &mut common::Core, id: u64, result: Value) {
     core.send(&json!({ "type": "response", "id": id, "result": result }));
 }
 
-/// Where this OS has no backend, the core asks main nothing: a create is
-/// `unavailable`, and an open of a Keychain key `not_found`.
+/// Where the key store offers no backend, the core asks main nothing: a
+/// create is `unavailable`, and an open of a Keychain key `not_found`. On
+/// every OS: the hook takes this OS's backend away, as the runtime has none
+/// on a host without one.
 #[test]
 fn without_a_backend_the_core_asks_nothing() {
+    // UserPresence isn't offered on any OS yet.
     let (_root, mut core) = serve(&[]);
-    if cfg!(target_os = "macos") {
-        // UserPresence isn't offered yet.
-        call(
-            &mut core,
-            2,
-            json!({ "op": "create", "policy": "user_presence", "item": ITEM }),
-        );
-        let Next::Answer(result) = next(&mut core, 2) else {
-            panic!("asked main");
-        };
-        assert_eq!(
-            result,
-            json!({ "ok": false, "error": "unavailable", "reason": "unsupported" })
-        );
-        return;
-    }
+    call(
+        &mut core,
+        2,
+        json!({ "op": "create", "policy": "user_presence", "item": ITEM }),
+    );
+    let Next::Answer(result) = next(&mut core, 2) else {
+        panic!("asked main");
+    };
+    assert_eq!(
+        result,
+        json!({ "ok": false, "error": "unavailable", "reason": "unsupported" })
+    );
+    let (_root, mut core) = serve(&[NO_BACKEND]);
     call(
         &mut core,
         2,
@@ -452,9 +489,10 @@ fn without_a_backend_the_core_asks_nothing() {
     assert_eq!(result, json!({ "ok": true }));
 }
 
-/// On macOS the test plays main with forged answers: an answer sealed to
-/// another key, a long one, an error, and none within the deadline.
-#[cfg(target_os = "macos")]
+/// Where the OS offers a backend (macOS and Linux) the test plays main
+/// with forged answers: an answer sealed to another key, a long one, an
+/// error, and none within the deadline.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn the_core_refuses_answers_not_its_own_and_gives_up_in_time() {
     use base64::Engine as _;
@@ -557,7 +595,32 @@ fn the_core_refuses_answers_not_its_own_and_gives_up_in_time() {
     assert!(status.get("result").is_some(), "{status}");
 }
 
-// ----- The macOS Keychain, in CI's temporary keychain only
+// ----- The OS's own key store: CI's temporary keychain or private bus only
+
+/// Whether CI made this job's key store: a temporary keychain on macOS, a
+/// private bus with its own Secret Service on Linux. Each guard panics,
+/// before any key-store call, if it names one that isn't the one in use.
+fn real_key_store() -> bool {
+    temporary_keychain() || common::secret_service_bus()
+}
+
+/// Whether the job's key store holds Freedom's item `item`.
+fn in_real_key_store(item: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        in_temporary_keychain(item)
+    } else {
+        common::secret_service_holds(item)
+    }
+}
+
+/// This OS's backend, as the core names it.
+fn native_backend() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos-keychain"
+    } else {
+        "secret-service"
+    }
+}
 
 /// Whether CI made a temporary keychain the default. Panics, before any
 /// Keychain call, if it names one that isn't the default: then the login
@@ -778,15 +841,15 @@ fn forget(item: &str) -> Value {
 
 #[test]
 fn the_keychain_creates_opens_replaces_and_forgets() {
-    if !temporary_keychain() {
+    if !real_key_store() {
         return;
     }
     let first = fresh_item();
-    assert!(!in_temporary_keychain(&first));
+    assert!(!in_real_key_store(&first));
     let key = create(&first);
     assert!(
-        in_temporary_keychain(&first),
-        "the item is in the temporary keychain"
+        in_real_key_store(&first),
+        "the item is in the job's key store"
     );
     assert_eq!(open(&first).unwrap(), key, "a fresh helper opens it");
     // Each create makes a fresh key; a second create of the same id is
@@ -807,6 +870,10 @@ fn the_keychain_creates_opens_replaces_and_forgets() {
         json!({ "ok": false, "error": "backend", "reason": "duplicate" })
     );
     assert_eq!(open(&first).unwrap(), key);
+    if cfg!(target_os = "linux") {
+        // Searched before the create (0013, T7): still one item.
+        assert_eq!(common::secret_service_count(&first), 1);
+    }
     // A replace: a new key under a new id, then the old one forgotten.
     let second = fresh_item();
     let new_key = create(&second);
@@ -824,13 +891,13 @@ fn the_keychain_creates_opens_replaces_and_forgets() {
         open(&second),
         Err(json!({ "ok": false, "error": "not_found" }))
     );
-    assert!(!in_temporary_keychain(&first));
-    assert!(!in_temporary_keychain(&second));
+    assert!(!in_real_key_store(&first));
+    assert!(!in_real_key_store(&second));
 }
 
 #[test]
 fn stdin_bytes_leave_the_keychain_untouched() {
-    if !temporary_keychain() {
+    if !real_key_store() {
         return;
     }
     let item = fresh_item();
@@ -864,14 +931,15 @@ fn stdin_bytes_leave_the_keychain_untouched() {
 #[test]
 fn a_helper_killed_after_the_store_leaves_a_pending_item_to_forget() {
     use fc_keystore::{Backend, ItemId, Policy, SecretsFile};
-    if !temporary_keychain() {
+    if !real_key_store() {
         return;
     }
     let item = fresh_item();
     let id = ItemId::parse(&item).unwrap();
     let before = SecretsFile::new();
+    let backend = Backend::parse(native_backend()).unwrap();
     let pending = before
-        .begin_create(Policy::Unattended, Backend::MacosKeychain, id)
+        .begin_create(Policy::Unattended, backend, id)
         .unwrap();
     let (_, reply) = reply_key();
     let run = helper(
@@ -895,10 +963,7 @@ fn a_helper_killed_after_the_store_leaves_a_pending_item_to_forget() {
     // The item is in the keychain, and the file names it, uncommitted.
     assert!(open(&item).is_ok());
     assert_eq!(pending.key(Policy::Unattended), None);
-    assert_eq!(
-        pending.pending(Policy::Unattended),
-        Some((Backend::MacosKeychain, id))
-    );
+    assert_eq!(pending.pending(Policy::Unattended), Some((backend, id)));
     // The next open: pending into forget, then the forget.
     let settled = pending.settle();
     let records = settled.forget_list();
@@ -916,7 +981,7 @@ fn a_helper_killed_after_the_store_leaves_a_pending_item_to_forget() {
 
 #[test]
 fn the_helper_cant_start_a_program() {
-    if !temporary_keychain() {
+    if !real_key_store() {
         return;
     }
     let (_, reply) = reply_key();
@@ -946,7 +1011,7 @@ fn the_helper_cant_start_a_program() {
 /// wrapping key nowhere in the request, argv, stdin or the relayed answer.
 #[test]
 fn the_core_uses_the_keychain_through_main_and_the_helper() {
-    if !temporary_keychain() {
+    if !real_key_store() {
         return;
     }
     let (_root, mut core) = serve(&[]);
@@ -991,31 +1056,31 @@ fn the_core_uses_the_keychain_through_main_and_the_helper() {
     );
     assert_eq!(created["ok"], true, "{created}");
     assert_eq!(created["item"], item.as_str());
-    assert_eq!(created["backend"], "macos-keychain");
+    assert_eq!(created["backend"], native_backend());
     let key_hex = created["key"].as_str().unwrap().to_owned();
     let opened = run_one(
         &mut core,
         3,
-        json!({ "op": "open", "policy": "unattended", "item": item, "reason": "quick_unlock" }),
+        json!({ "op": "open", "policy": "unattended", "item": item, "reason": "quick_unlock", "backend": native_backend() }),
     );
     assert_eq!(opened["key"], key_hex.as_str());
     let forgot = run_one(
         &mut core,
         4,
-        json!({ "op": "forget", "policy": "unattended", "item": item }),
+        json!({ "op": "forget", "policy": "unattended", "item": item, "backend": native_backend() }),
     );
     assert_eq!(forgot, json!({ "ok": true }));
     let gone = run_one(
         &mut core,
         5,
-        json!({ "op": "open", "policy": "unattended", "item": item }),
+        json!({ "op": "open", "policy": "unattended", "item": item, "backend": native_backend() }),
     );
     assert_eq!(gone, json!({ "ok": false, "error": "not_found" }));
     // A forget of the missing item is done, as the trait says.
     let again = run_one(
         &mut core,
         6,
-        json!({ "op": "forget", "policy": "unattended", "item": item }),
+        json!({ "op": "forget", "policy": "unattended", "item": item, "backend": native_backend() }),
     );
     assert_eq!(again, json!({ "ok": true }));
     let key: Vec<u8> = (0..32)
@@ -1088,7 +1153,7 @@ fn main_call(
 #[test]
 fn quick_unlock_through_main_and_the_helper() {
     use base64::Engine as _;
-    if !temporary_keychain() {
+    if !real_key_store() {
         return;
     }
     let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
@@ -1118,7 +1183,7 @@ fn quick_unlock_through_main_and_the_helper() {
     assert_eq!(asked.len(), 1);
     let (op, item) = asked[0].clone();
     assert_eq!(op, "create");
-    assert!(in_temporary_keychain(&item));
+    assert!(in_real_key_store(&item));
     main_call(&mut core, 4, "chrome", "vault.lock", json!({}), &mut asked);
     let unlocked = main_call(
         &mut core,
@@ -1171,5 +1236,463 @@ fn quick_unlock_through_main_and_the_helper() {
         }
     }
     assert_eq!(asked.last().unwrap(), &("forget".to_owned(), item.clone()));
-    assert!(!in_temporary_keychain(&item));
+    assert!(!in_real_key_store(&item));
+}
+
+// ----- Linux: the helper's seccomp program, and no Secret Service
+
+/// The helper refuses child processes and still starts threads (design
+/// 0013, T6): its seccomp program refuses `fork`, `vfork`, exec and a
+/// process `clone`, and answers `clone3` `ENOSYS` so that threads fall back
+/// to `clone`. On every Linux run: the probe runs before any bus call.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_helper_refuses_children_and_starts_threads_on_linux() {
+    let (_, reply) = reply_key();
+    let run = helper(
+        &[
+            "--op",
+            "create",
+            "--policy",
+            "unattended",
+            "--item",
+            &fresh_item(),
+            "--reply-key",
+            &reply,
+        ],
+        None,
+        &[("FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE", "1")],
+        Duration::from_secs(60),
+    );
+    assert_eq!(
+        answer(&run),
+        json!({ "ok": false, "error": "backend", "reason": "no_spawn" })
+    );
+}
+
+/// A session bus's address with nothing behind it, in `dir`.
+#[cfg(target_os = "linux")]
+fn no_bus(dir: &Path) -> String {
+    format!("unix:path={}", dir.join("no-bus").display())
+}
+
+/// Each op, for a fresh item.
+#[cfg(target_os = "linux")]
+fn every_op() -> Vec<Vec<String>> {
+    let item = fresh_item();
+    let (_, reply) = reply_key();
+    let base = |op: &str| {
+        vec![
+            "--op".to_owned(),
+            op.to_owned(),
+            "--policy".to_owned(),
+            "unattended".to_owned(),
+            "--item".to_owned(),
+            item.clone(),
+        ]
+    };
+    let mut create = base("create");
+    create.extend(["--reply-key".to_owned(), reply.clone()]);
+    let mut open = base("open");
+    open.extend(["--reply-key".to_owned(), reply]);
+    vec![create, open, base("forget")]
+}
+
+/// No Secret Service is `unavailable`/`no_service`, the definitive answer
+/// (design 0013, T2), for every op: no session bus named and none at
+/// `$XDG_RUNTIME_DIR/bus`; a socket nothing listens on; a `unixexec:`
+/// address, whose program the helper's seccomp program won't start (the
+/// marker it would write never appears); and, where `dbus-daemon` is
+/// installed, a bus of the test's own with no Secret Service on it and
+/// nothing it may start for one.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_secret_service_is_no_service() {
+    let dir = tempfile::tempdir().unwrap();
+    let no_service = json!({ "ok": false, "error": "unavailable", "reason": "no_service" });
+    let runtime = dir.path().to_str().unwrap().to_owned();
+    let nowhere = no_bus(dir.path());
+    let marker = dir.path().join("ran");
+    let script = dir.path().join("bus.sh");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let unixexec = format!("unixexec:path={}", script.display());
+    for args in every_op() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let unset = helper_in(
+            &args,
+            None,
+            &[("XDG_RUNTIME_DIR", &runtime)],
+            &["DBUS_SESSION_BUS_ADDRESS"],
+            Duration::from_secs(60),
+        );
+        assert_eq!(answer(&unset), no_service, "{args:?}");
+        for address in [&nowhere, &unixexec] {
+            let run = helper(
+                &args,
+                None,
+                &[("DBUS_SESSION_BUS_ADDRESS", address)],
+                Duration::from_secs(60),
+            );
+            assert_eq!(answer(&run), no_service, "{address} {args:?}");
+        }
+    }
+    assert!(!marker.exists(), "the helper started the bus's program");
+    if let Some(bus) = PrivateBus::start(dir.path()) {
+        for args in every_op() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let run = helper(
+                &args,
+                None,
+                &[("DBUS_SESSION_BUS_ADDRESS", &bus.address)],
+                Duration::from_secs(60),
+            );
+            assert_eq!(answer(&run), no_service, "{args:?}");
+        }
+    }
+}
+
+/// A `dbus-daemon` of the test's own, with no service directory: a session
+/// bus with no Secret Service, and none it can start. `None` where
+/// `dbus-daemon` isn't installed.
+#[cfg(target_os = "linux")]
+struct PrivateBus {
+    child: std::process::Child,
+    address: String,
+}
+
+#[cfg(target_os = "linux")]
+impl PrivateBus {
+    fn start(dir: &Path) -> Option<PrivateBus> {
+        use std::io::BufRead;
+        let config = dir.join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \
+                 \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n\
+                 <busconfig><type>session</type><listen>unix:dir={}</listen>\
+                 <policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>\
+                 <allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let mut command = Command::new("dbus-daemon");
+        command
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = {
+            let _spawning = common::spawning();
+            command.spawn().ok()?
+        };
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let address = line.trim().to_owned();
+        assert!(address.starts_with("unix:"), "{address}");
+        Some(PrivateBus { child, address })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// With no Secret Service, the core end to end through the real helper:
+/// the first `create` (an RPC key's set) is `no_service`, so the key goes
+/// into `rpc-api-keys.json`, no `pending` item or record is left, and the
+/// start asks the key store nothing more (quick unlock refused with the
+/// reason, its status unavailable). Every secret stays where it is (design
+/// 0013, T2). On every Linux run.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_secret_service_through_the_core_keeps_each_secret_in_place() {
+    use base64::Engine as _;
+    let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    let (root, data, locks) = common::dirs();
+    let mut core = common::spawn_env(
+        "serve",
+        &data,
+        &locks,
+        &[],
+        &[("FREEDOM_CORED_TEST_METHODS", "1")],
+    );
+    core.store_moved = vec!["rpc_api_keys"];
+    core.hello();
+    let address = no_bus(root.path());
+    let env = [("DBUS_SESSION_BUS_ADDRESS", address.as_str())];
+    let mut asked = Vec::new();
+    let mut id = 1;
+    let mut call = |core: &mut common::Core, caller: &str, method: &str, params: Value| {
+        id += 1;
+        core.send(&json!({
+            "type": "request", "id": id, "method": method, "params": params,
+            "context": { "caller": caller },
+        }));
+        loop {
+            let message = core.recv();
+            if message["type"] == "request" && message["method"] == "shell.keystore" {
+                let params = &message["params"];
+                asked.push(params["op"].as_str().unwrap().to_owned());
+                let line = common::run_keystore_helper(params, &env).unwrap();
+                respond(core, message["id"].as_u64().unwrap(), line);
+            } else if message["type"] == "response" && message["id"] == id {
+                return message;
+            }
+        }
+    };
+    let set = call(
+        &mut core,
+        "chrome",
+        "secrets.set_rpc_api_key",
+        json!({ "id": "alchemy", "api_key": "k-1" }),
+    );
+    assert_eq!(
+        set["result"]["providers"],
+        json!([{ "id": "alchemy", "present": true }]),
+        "{set}"
+    );
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(core.grant_root.join("rpc-api-keys.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["alchemy"]["apiKey"], "k-1");
+    let keys = call(&mut core, "shell", "secrets.rpc_api_keys", json!({}));
+    assert_eq!(
+        keys["result"],
+        json!({ "keys": [{ "id": "alchemy", "api_key": "k-1" }] })
+    );
+    let imported = call(
+        &mut core,
+        "chrome",
+        "vault.import",
+        json!({ "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON) }),
+    );
+    assert!(imported["result"].is_object(), "{imported}");
+    let enrolled = call(
+        &mut core,
+        "shell",
+        "quick_unlock.enroll",
+        json!({ "password_b64": b64("testpass1") }),
+    );
+    assert_eq!(
+        enrolled["error"]["code"], "key_store_unavailable",
+        "{enrolled}"
+    );
+    assert_eq!(enrolled["error"]["data"]["reason"], "no_service");
+    let status = call(&mut core, "chrome", "quick_unlock.status", json!({}));
+    assert_eq!(status["result"]["available"], false, "{status}");
+    // One create asked, answered `no_service`; nothing after it.
+    assert_eq!(asked, ["create"]);
+    let secrets = match std::fs::read(data.join("secrets.json")) {
+        Ok(bytes) => fc_keystore::SecretsFile::parse(&bytes).unwrap(),
+        Err(_) => fc_keystore::SecretsFile::new(),
+    };
+    assert!(secrets.items().is_empty(), "{:?}", secrets.items());
+}
+
+#[cfg(target_os = "linux")]
+const ABANDON: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+// ----- The Secret Service's own cases, on CI's private bus
+
+/// Locks the private bus's default collection, with secret-service itself.
+#[cfg(target_os = "linux")]
+fn lock_default_collection() {
+    use secret_service::{EncryptionType, blocking::SecretService};
+    let service = SecretService::connect(EncryptionType::Plain).unwrap();
+    let collection = service.get_default_collection().unwrap();
+    collection.lock().unwrap();
+    assert!(collection.is_locked().unwrap());
+}
+
+/// A locked collection whose unlock prompt is dismissed is `cancelled`
+/// (design 0013): an `open` and a `forget` of an item in it, and a `create`
+/// (which unlocks the default collection first), each answer `cancelled`
+/// with nothing stored or removed; through the core, quick unlock is
+/// `key_store_cancelled` and its entry stays. gnome-keyring with no
+/// prompter, as CI runs it, dismisses each prompt at once. Only on a bus of
+/// its own (`FREEDOM_TEST_SECRET_SERVICE_LOCK`), since the collection
+/// can't be unlocked again without a prompt.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_locked_collection_whose_prompt_is_dismissed_is_cancelled() {
+    use base64::Engine as _;
+    if !common::secret_service_bus()
+        || std::env::var_os("FREEDOM_TEST_SECRET_SERVICE_LOCK").is_none()
+    {
+        return;
+    }
+    let b64 = |text: &str| base64::engine::general_purpose::STANDARD.encode(text);
+    let cancelled = json!({ "ok": false, "error": "cancelled", "reason": "dismissed" });
+    // Quick unlock enrolled while the collection is open.
+    let (_root, mut core) = serve(&[]);
+    let mut asked = Vec::new();
+    let imported = main_call(
+        &mut core,
+        2,
+        "chrome",
+        "vault.import",
+        json!({ "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON) }),
+        &mut asked,
+    );
+    assert!(imported["result"].is_object(), "{imported}");
+    let enrolled = main_call(
+        &mut core,
+        3,
+        "shell",
+        "quick_unlock.enroll",
+        json!({ "password_b64": b64("testpass1") }),
+        &mut asked,
+    );
+    assert_eq!(enrolled["result"], json!({}), "{enrolled}");
+    let enrolled_item = asked[0].1.clone();
+    let item = fresh_item();
+    let key = create(&item);
+    lock_default_collection();
+    // The helper: each op's prompt dismissed.
+    assert_eq!(open(&item), Err(cancelled.clone()));
+    assert_eq!(forget(&item), cancelled);
+    assert!(in_real_key_store(&item));
+    let other = fresh_item();
+    let (_, reply) = reply_key();
+    let made = answer(&ask(&[
+        "--op",
+        "create",
+        "--policy",
+        "unattended",
+        "--item",
+        &other,
+        "--reply-key",
+        &reply,
+    ]));
+    assert_eq!(made, cancelled);
+    assert!(!in_real_key_store(&other));
+    // The core: `key_store_cancelled`, and nothing deleted.
+    main_call(&mut core, 4, "chrome", "vault.lock", json!({}), &mut asked);
+    let unlock = main_call(
+        &mut core,
+        5,
+        "chrome",
+        "quick_unlock.unlock",
+        json!({}),
+        &mut asked,
+    );
+    assert_eq!(unlock["error"]["code"], "key_store_cancelled", "{unlock}");
+    let status = main_call(
+        &mut core,
+        6,
+        "chrome",
+        "quick_unlock.status",
+        json!({}),
+        &mut asked,
+    );
+    assert_eq!(status["result"]["enabled"], true, "{status}");
+    assert!(in_real_key_store(&enrolled_item));
+    assert_eq!(key.len(), 32);
+}
+
+/// 0013's D7 test: through the helper, the `Unattended` key is created,
+/// opened, replaced and forgotten after `serve` has confined itself, while
+/// the confined `serve` itself can't reach the session bus's socket (on
+/// Linux; its confinement refuses local sockets) nor start a program.
+#[test]
+fn the_key_store_works_after_serve_confines_itself() {
+    if !real_key_store() {
+        return;
+    }
+    let (_root, data, locks) = common::dirs();
+    let mut core = common::spawn_env(
+        "serve",
+        &data,
+        &locks,
+        &[],
+        &[("FREEDOM_CORED_TEST_METHODS", "1")],
+    );
+    let hello = core.hello();
+    let report = &hello["result"]["confinement"];
+    assert_eq!(report["exec"], "enforced", "{report}");
+    let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
+    if let Some(path) = bus
+        .strip_prefix("unix:path=")
+        .map(|rest| rest.split(',').next().unwrap())
+    {
+        let probe = core.call(2, "test.probe", json!({ "op": "unix", "path": path }));
+        assert_eq!(probe["result"]["ok"], false, "{probe}");
+    }
+    let probe = core.call(3, "test.probe", json!({ "op": "exec", "path": BIN }));
+    assert_eq!(probe["result"]["ok"], false, "{probe}");
+    let run_one = |core: &mut common::Core, id: u64, params: Value| -> Value {
+        call(core, id, params);
+        loop {
+            match next(core, id) {
+                Next::Asks(request, params) => {
+                    let line = common::run_keystore_helper(&params, &[]).unwrap();
+                    respond(core, request, line);
+                }
+                Next::Answer(result) => return result,
+            }
+        }
+    };
+    let first = fresh_item();
+    let created = run_one(
+        &mut core,
+        10,
+        json!({ "op": "create", "policy": "unattended", "item": first }),
+    );
+    assert_eq!(created["ok"], true, "{created}");
+    assert_eq!(created["backend"], native_backend());
+    let opened = run_one(
+        &mut core,
+        11,
+        json!({ "op": "open", "policy": "unattended", "item": first, "backend": native_backend() }),
+    );
+    assert_eq!(opened["key"], created["key"]);
+    // The replace: a new key under a new id, then the old one forgotten.
+    let second = fresh_item();
+    let replaced = run_one(
+        &mut core,
+        12,
+        json!({ "op": "create", "policy": "unattended", "item": second }),
+    );
+    assert_eq!(replaced["ok"], true, "{replaced}");
+    assert_ne!(replaced["key"], created["key"]);
+    let forgot = run_one(
+        &mut core,
+        13,
+        json!({ "op": "forget", "policy": "unattended", "item": first, "backend": native_backend() }),
+    );
+    assert_eq!(forgot, json!({ "ok": true }));
+    assert!(!in_real_key_store(&first));
+    let gone = run_one(
+        &mut core,
+        14,
+        json!({ "op": "open", "policy": "unattended", "item": first, "backend": native_backend() }),
+    );
+    assert_eq!(gone, json!({ "ok": false, "error": "not_found" }));
+    let opened = run_one(
+        &mut core,
+        15,
+        json!({ "op": "open", "policy": "unattended", "item": second, "backend": native_backend() }),
+    );
+    assert_eq!(opened["key"], replaced["key"]);
+    let forgot = run_one(
+        &mut core,
+        16,
+        json!({ "op": "forget", "policy": "unattended", "item": second, "backend": native_backend() }),
+    );
+    assert_eq!(forgot, json!({ "ok": true }));
+    assert!(!in_real_key_store(&second));
 }

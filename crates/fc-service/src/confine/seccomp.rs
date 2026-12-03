@@ -341,6 +341,70 @@ pub fn programs(
     Ok(programs)
 }
 
+/// The calls that start a process, refused with `EPERM` by
+/// [`children_only`]: exec, and the legacy forks where the architecture has
+/// them. `clone` has its own rule there.
+fn new_processes() -> Vec<i64> {
+    let mut calls = vec![libc::SYS_execve, libc::SYS_execveat];
+    #[cfg(target_arch = "x86_64")]
+    calls.extend([libc::SYS_fork, libc::SYS_vfork]);
+    calls
+}
+
+/// The programs that refuse new processes and nothing else (design 0013,
+/// "The helper's own limits", T6), in the order they are installed, for
+/// the key-store helper, which needs its threads and the session bus's
+/// local socket:
+/// 1. **`EPERM`** for `execve`, `execveat`, `fork` and `vfork` (on x86-64:
+///    AArch64's table has no `fork` or `vfork`), and a `clone` without
+///    `CLONE_THREAD`;
+/// 2. **`ENOSYS`** for `clone3`, whose flags a filter can't read, so the C
+///    library falls back to `clone`, which (1) checks: threads still start;
+/// 3. **on x86-64, the x32 guard**, as for the services.
+///
+/// Each program starts with its architecture check, which kills a call
+/// through another ABI. `RLIMIT_NPROC` can't do this on Linux: it counts
+/// threads, and zbus and async-io start some.
+pub fn children_only(arch: TargetArch) -> Result<Vec<BpfProgram>, String> {
+    let mut rules: BTreeMap<i64, Vec<SeccompRule>> = new_processes()
+        .into_iter()
+        .map(|nr| (nr, Vec::new()))
+        .collect();
+    rules.insert(
+        libc::SYS_clone,
+        vec![rule(vec![condition(
+            0,
+            SeccompCmpArgLen::Qword,
+            SeccompCmpOp::MaskedEq(libc::CLONE_THREAD as u64),
+            0,
+        )?])?],
+    );
+    let mut programs = vec![
+        compile(rules, SeccompAction::Errno(libc::EPERM as u32), arch)?,
+        enosys(arch)?,
+    ];
+    if matches!(arch, TargetArch::x86_64) {
+        programs.push(x32_guard());
+    }
+    Ok(programs)
+}
+
+/// Refuses every new process from here on, in every thread of this
+/// process ([`children_only`]), with `no_new_privs` set first: the
+/// key-store helper's one limit on Linux (design 0013, T6). `Err` says why
+/// nothing was installed (no seccomp here, or something outside refusing
+/// it), or where an installation stopped: the helper then makes no
+/// key-store call.
+pub fn refuse_children() -> Result<(), String> {
+    let arch = target().ok_or("no seccomp filter for this architecture")?;
+    let programs = children_only(arch)?;
+    rustix::thread::set_no_new_privs(true).map_err(|e| format!("no_new_privs: {e}"))?;
+    match install(&programs, None)? {
+        Installed::All => Ok(()),
+        Installed::Unavailable(why) | Installed::Blocked(why) => Err(why),
+    }
+}
+
 /// How installing the filters ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Installed {
@@ -978,6 +1042,96 @@ mod tests {
         let without = programs(Network::Offline, arch, false, false, false).unwrap();
         for mode in [0, 0o600, 0o700, 0o644] {
             assert_eq!(errno(fchmod(&without, mode)), Some(libc::EPERM), "{mode:o}");
+        }
+    }
+
+    /// The key-store helper's programs (design 0013, T6): exec, `fork`,
+    /// `vfork` and a process `clone` refused with `EPERM`; a thread's
+    /// `clone` allowed and `clone3` `ENOSYS`; every other call the services'
+    /// programs refuse (local sockets, `ptrace`, mounts…) allowed; other
+    /// ABIs killed.
+    #[test]
+    fn the_children_only_programs_refuse_processes_alone() {
+        let (arch, _, compat) = native();
+        let programs = children_only(arch).unwrap();
+        // By number from the kernel's tables, not from `new_processes`.
+        #[cfg(target_arch = "x86_64")]
+        let refused: &[(&str, i64)] = &[
+            ("fork", 57),
+            ("vfork", 58),
+            ("execve", 59),
+            ("execveat", 322),
+        ];
+        #[cfg(target_arch = "aarch64")]
+        let refused: &[(&str, i64)] = &[("execve", 221), ("execveat", 281)];
+        for (name, nr) in refused {
+            assert_eq!(
+                errno(verdict(&programs, &call(*nr, [0; 6]))),
+                Some(libc::EPERM),
+                "{name}"
+            );
+        }
+        let thread = (libc::CLONE_VM | libc::CLONE_THREAD | libc::CLONE_SIGHAND) as u64;
+        assert_eq!(
+            verdict(&programs, &call(libc::SYS_clone, [thread, 0, 0, 0, 0, 0])),
+            libc::SECCOMP_RET_ALLOW
+        );
+        for flags in [
+            libc::SIGCHLD as u64,
+            (libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD) as u64,
+            0,
+        ] {
+            assert_eq!(
+                errno(verdict(
+                    &programs,
+                    &call(libc::SYS_clone, [flags, 0, 0, 0, 0, 0])
+                )),
+                Some(libc::EPERM),
+                "{flags:#x}"
+            );
+        }
+        assert_eq!(
+            errno(verdict(&programs, &call(libc::SYS_clone3, [0; 6]))),
+            Some(libc::ENOSYS)
+        );
+        // What the bus needs, and what the services' programs refuse but
+        // this one leaves: it refuses processes, nothing else.
+        let unix = libc::AF_UNIX as u64;
+        let stream = libc::SOCK_STREAM as u64;
+        for (nr, args) in [
+            (libc::SYS_socket, [unix, stream, 0, 0, 0, 0]),
+            (
+                libc::SYS_socketpair,
+                [unix, libc::SOCK_DGRAM as u64, 0, 0, 0, 0],
+            ),
+            (libc::SYS_connect, [3, 0, 0, 0, 0, 0]),
+            (libc::SYS_sendmsg, [3, 0, 0, 0, 0, 0]),
+            (libc::SYS_recvmsg, [3, 0, 0, 0, 0, 0]),
+            (libc::SYS_ioctl, [3, 0x5401_dead, 0, 0, 0, 0]),
+            (libc::SYS_ptrace, [0; 6]),
+            (libc::SYS_mount, [0; 6]),
+            (libc::SYS_futex, [0; 6]),
+            (libc::SYS_epoll_pwait, [0; 6]),
+            (libc::SYS_getrandom, [0; 6]),
+        ] {
+            assert_eq!(
+                verdict(&programs, &call(nr, args)),
+                libc::SECCOMP_RET_ALLOW,
+                "nr {nr}"
+            );
+        }
+        let compat_call = Data {
+            nr: 11,
+            arch: compat,
+            args: [0; 6],
+        };
+        assert_eq!(
+            verdict(&programs, &compat_call),
+            libc::SECCOMP_RET_KILL_PROCESS
+        );
+        if matches!(arch, TargetArch::x86_64) {
+            let x32 = call(59 | i64::from(X32_SYSCALL_BIT), [0; 6]);
+            assert_eq!(verdict(&programs, &x32), libc::SECCOMP_RET_KILL_PROCESS);
         }
     }
 

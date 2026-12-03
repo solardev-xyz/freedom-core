@@ -7,9 +7,10 @@
 //!   exits.
 //! - [`client`]: the core's [`fc_keystore::KeyStore`], which sends each call
 //!   to main as `shell.keystore`, so `serve` never calls a key store itself.
-//! - `macos`: the macOS Keychain's `Unattended` backend, the only one so
-//!   far. Every other OS answers `unavailable` (`reason: "unsupported"`)
-//!   until its backend lands (PRF-7): no backend is ever faked.
+//! - `macos`: the macOS Keychain's `Unattended` backend; `secret_service`:
+//!   the Linux Secret Service's (PRF-7c). Windows answers `unavailable`
+//!   (`reason: "unsupported"`) until its backend lands (PRF-7e): no backend
+//!   is ever faked.
 //!
 //! What both sides share is here: the ops, the answer's form, and what its
 //! seal binds.
@@ -18,6 +19,8 @@ pub mod client;
 pub mod helper;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod secret_service;
 #[cfg(test)]
 mod vectors;
 
@@ -117,17 +120,31 @@ impl Op {
 }
 
 /// The backend this OS's helper calls; `None` where it has none yet.
+///
+/// Static per OS (design 0013, T2), never a probe: whether a key store
+/// answers at runtime (a Secret Service on the session bus, main's
+/// executor) is the answer to each call, which [`Secrets`] remembers for
+/// the rest of a start ([`definitive`]). So the forget file and the start's
+/// dropping of foreign `forget` records keep naming this OS's backend while
+/// none answers.
+///
+/// [`Secrets`]: crate::secrets::Secrets
 pub fn native() -> Option<Backend> {
     if cfg!(target_os = "macos") {
         Some(Backend::MacosKeychain)
+    } else if cfg!(target_os = "linux") {
+        Some(Backend::SecretService)
     } else {
         None
     }
 }
 
-/// What this OS offers: on macOS `Unattended` only, until the entitlement
-/// spike (PRF-1c) shows the core can carry `UserPresence`; nothing
-/// elsewhere yet.
+/// What this OS offers: `Unattended` only, on macOS until the entitlement
+/// spike (PRF-1c) shows the core can carry `UserPresence`, and on Linux
+/// always, which has no OS binding to the user's presence; nothing on
+/// Windows yet (PRF-7e). Static, as [`native`]: a Linux host with no
+/// Secret Service offers it all the same, and learns otherwise from the
+/// first call's answer.
 pub fn capabilities() -> Capabilities {
     match native() {
         Some(backend) => Capabilities {
@@ -313,18 +330,35 @@ pub fn unavailable(reason: &'static str) -> KeyStoreError {
 
 /// An `unavailable` answer's reason, as one of the helper's own or main's
 /// `timeout`: anything else, or none, is `helper`.
+///
+/// - `unsupported`: no backend here, or none for the policy.
+/// - `no_keychain`, `read_only`: the macOS Keychain's.
+/// - `no_service`: no Secret Service answers (no session bus, or none on
+///   it). A backend answers it only when it made no call that could have
+///   stored an item (PRF-7c).
+/// - `no_collection`, `disconnected`: the Secret Service has no default
+///   collection, or went away during the call (PRF-7c).
+/// - `no_authority`: DPAPI couldn't reach the security authority (0013,
+///   "DPAPI's blob"; PRF-7d's map).
+/// - `timeout`: main killed the helper past its deadline.
 fn known_unavailable(reason: Option<&str>) -> UnavailableReason {
     UnavailableReason::new(match reason {
         Some("unsupported") => "unsupported",
         Some("no_keychain") => "no_keychain",
         Some("read_only") => "read_only",
+        Some("no_service") => "no_service",
+        Some("no_collection") => "no_collection",
+        Some("disconnected") => "disconnected",
+        Some("no_authority") => "no_authority",
         Some("timeout") => "timeout",
         _ => "helper",
     })
 }
 
 /// A `backend` answer's reason, as one of the helper's own: anything else
-/// is `helper`.
+/// is `helper`. `blob_form`: a backend's `create` answered with a blob
+/// where it keeps none, or none where it keeps one (DPAPI's blob past
+/// 1 KiB, which `Blob` can't hold).
 fn known_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("bad_request") => "bad_request",
@@ -333,7 +367,29 @@ fn known_reason(reason: Option<&str>) -> &'static str {
         Some("status") => "status",
         Some("seal") => "seal",
         Some("confine") => "confine",
+        Some("blob_form") => "blob_form",
         _ => "helper",
+    }
+}
+
+/// The reason of a definitive `unavailable` (design 0013, T2): one that
+/// says no key store answers this start and that nothing can be in the OS,
+/// so the `pending` item of a `create` answered so is dropped with no
+/// `forget` record, and the start remembers it, whichever call it answered
+/// (an `open` of a key an earlier start committed too, PRF-7c, which
+/// deletes nothing). `no_service` (no Secret
+/// Service), `no_executor` (main has no `shell.keystore`) and
+/// `unsupported` (no backend for the policy). `timeout` isn't: a helper
+/// killed late may have stored the item, so its `pending` takes the forget
+/// path. Nor is any other.
+pub fn definitive(error: &KeyStoreError) -> Option<UnavailableReason> {
+    match error {
+        KeyStoreError::Unavailable(why)
+            if matches!(why.reason(), "no_service" | "no_executor" | "unsupported") =>
+        {
+            Some(*why)
+        }
+        _ => None,
     }
 }
 
@@ -494,12 +550,63 @@ mod tests {
         assert_eq!(backend.reason(), "helper");
     }
 
+    /// The reasons PRF-7's backends answer keep their names through the
+    /// core, and only `no_service`, `no_executor` and `unsupported` are
+    /// definitive (design 0013, T2).
+    #[test]
+    fn the_reasons_the_core_knows_and_which_are_definitive() {
+        for (reason, kept, is_definitive) in [
+            ("no_service", "no_service", true),
+            ("unsupported", "unsupported", true),
+            ("no_authority", "no_authority", false),
+            ("no_collection", "no_collection", false),
+            ("disconnected", "disconnected", false),
+            ("no_keychain", "no_keychain", false),
+            ("read_only", "read_only", false),
+            ("timeout", "timeout", false),
+            ("no_executor", "helper", false),
+            ("something_new", "helper", false),
+        ] {
+            let line = format!(r#"{{"ok":false,"error":"unavailable","reason":"{reason}"}}"#);
+            let Ok(Answer::Failed { error, .. }) = Answer::parse(line.as_bytes()) else {
+                panic!("refused: {line}");
+            };
+            assert_eq!(error, unavailable(kept), "{reason}");
+            assert_eq!(definitive(&error).is_some(), is_definitive, "{reason}");
+        }
+        // `no_executor` is the core's own (main answered `unknown_method`).
+        assert!(definitive(&unavailable("no_executor")).is_some());
+        for other in [
+            unavailable("closed"),
+            unavailable("helper"),
+            KeyStoreError::NotFound,
+            KeyStoreError::Cancelled,
+            KeyStoreError::Denied,
+            KeyStoreError::Invalidated,
+            KeyStoreError::Backend(fc_keystore::BackendError::new("status")),
+        ] {
+            assert_eq!(definitive(&other), None, "{other:?}");
+        }
+        let Ok(Answer::Failed { error, .. }) =
+            Answer::parse(br#"{"ok":false,"error":"backend","reason":"blob_form"}"#)
+        else {
+            panic!("refused");
+        };
+        assert_eq!(
+            error,
+            KeyStoreError::Backend(fc_keystore::BackendError::new("blob_form"))
+        );
+    }
+
     #[test]
     fn this_os_offers_only_what_its_backend_has() {
         let caps = capabilities();
         assert!(!caps.offers(fc_keystore::Policy::UserPresence));
         if cfg!(target_os = "macos") {
             assert_eq!(caps.backend, Some(Backend::MacosKeychain));
+            assert!(caps.offers(fc_keystore::Policy::Unattended));
+        } else if cfg!(target_os = "linux") {
+            assert_eq!(caps.backend, Some(Backend::SecretService));
             assert!(caps.offers(fc_keystore::Policy::Unattended));
         } else {
             assert_eq!(caps, Capabilities::NONE);
