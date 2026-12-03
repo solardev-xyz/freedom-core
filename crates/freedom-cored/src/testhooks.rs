@@ -154,9 +154,10 @@
 //! - `FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS` replaces how long the core
 //!   waits for main's answer to a `shell.keystore` request (design 0013:
 //!   main's 60 s or 10 s, and 5 s more).
-//! - `FREEDOM_CORED_TEST_BEE_HANDOFF_DEADLINE_MS` replaces
-//!   `nodes.bee_handoff`'s 70 s (design 0013, T5); its claim stays 2 s
-//!   before it, so a test reaches the claim time in seconds.
+//! - `FREEDOM_CORED_TEST_BEE_HANDOFF_DEADLINE_MS` replaces the 70 s of
+//!   `nodes.bee_handoff` and `nodes.adopt_bee_password` (design 0013, T5);
+//!   the claim stays 2 s before it, so a test reaches the claim time in
+//!   seconds.
 //! - `FREEDOM_CORED_TEST_SWEEP_DELAY_MS` stalls the hand-off sweep after
 //!   each entry it removes (design 0013, "The sweep"), so a few hundred
 //!   entries stand for a tree too large to remove within a write's 5 s.
@@ -215,7 +216,10 @@
 //!   `after-bee-rollback`), or of a hand-off (`bee-handoff-locked`, the Bee
 //!   lock just taken; `before-bee-settle`, `after-bee-settle`;
 //!   `before-bee-mint`, `after-bee-mint` and their `-pending`;
-//!   `before-bee-handoff-file`, `after-bee-handoff-file`): there the
+//!   `before-bee-handoff-file`, `after-bee-handoff-file`), or of an
+//!   adoption (PRF-7h: `bee-adopt-locked`, the Bee lock just taken;
+//!   `bee-adopt-checked`, the password checked and nothing written;
+//!   `before-bee-adopt`, `after-bee-adopt` and their `-pending`): there the
 //!   core exits at once with 99, as if killed,
 //!   the files as that step left them (design 0013, PRF-1: "a crash hook
 //!   before and after each write"). The vault's two steps are those of

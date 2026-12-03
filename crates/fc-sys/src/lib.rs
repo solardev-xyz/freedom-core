@@ -56,22 +56,37 @@
 //!   refuses and no security authority reachable (design 0013, "DPAPI's
 //!   blob");
 //! - [`sandbox`]: the services' second confinement step on Windows (design
-//!   0010, D4: a restricted token), not yet called (the plan's WSB-1b):
-//!   - in [`sandbox::desktop`]: `CreateWindowStationW`,
-//!     `GetProcessWindowStation` and `SetProcessWindowStation` (switched to
-//!     a window station and back), `CreateDesktopW`, each with a security
-//!     descriptor from SDDL (`ConvertStringSecurityDescriptorToSecurityDescriptorW`,
-//!     `LocalFree`), `GetUserObjectInformationW` (names) and
-//!     `GetThreadDesktop`, closed with `CloseWindowStation` and
-//!     `CloseDesktop`; behind `test-sandbox`, `OpenWindowStationW` and
-//!     `OpenDesktopW`;
-//!   - in [`sandbox::process`]: `InitializeProcThreadAttributeList`,
-//!     `UpdateProcThreadAttribute` (the handle list, the job list, the
-//!     child-process policy) and `DeleteProcThreadAttributeList`;
-//!     `CreateProcessAsUserW` (suspended), `ResumeThread`,
-//!     `WaitForSingleObject`, `GetExitCodeProcess`, `IsProcessInJob` and
-//!     `TerminateProcess` of the child; `GetHandleInformation`,
-//!     `SetHandleInformation`, `DuplicateHandle` (an inherited value) and
+//!   0010, D4: a restricted token), not yet called (the plan's WSB-1a and
+//!   WSB-1b):
+//!   - [`sandbox::sid`]: SIDs, the well-known ones as static data, a
+//!     grant's SID G built from its sub-authorities, `IsValidSid` and
+//!     `ConvertSidToStringSidW`;
+//!   - [`sandbox::token`]: `OpenProcessToken` with the relaunch's access,
+//!     `GetTokenInformation` (user, owner, groups and the logon SID,
+//!     restricting SIDs, privileges, integrity level, elevation type,
+//!     session), `CreateRestrictedToken`, `SetTokenInformation` (integrity
+//!     level, default DACL, owner), `DuplicateTokenEx`, `SetThreadToken`,
+//!     `RevertToSelf`, `OpenThreadToken` and `IsTokenRestricted`;
+//!   - [`sandbox::acl`]: SDDL in and out, `GetNamedSecurityInfoW`,
+//!     `GetSecurityInfo`, `GetSecurityDescriptorDacl`,
+//!     `GetSecurityDescriptorSacl`, `SetEntriesInAclW`,
+//!     `SetNamedSecurityInfoW`, `SetSecurityInfo` and
+//!     `SetKernelObjectSecurity`, each allocation freed with `LocalFree`;
+//!   - [`sandbox::desktop`]: a window station and a desktop on it,
+//!     `CreateWindowStationW`, `GetProcessWindowStation` and
+//!     `SetProcessWindowStation` (switched to it and back),
+//!     `CreateDesktopW`, each with an [`sandbox::acl::SecurityDescriptor`],
+//!     `GetUserObjectInformationW` (names) and `GetThreadDesktop`, closed
+//!     with `CloseWindowStation` and `CloseDesktop`; behind `test-sandbox`,
+//!     `OpenWindowStationW` and `OpenDesktopW`;
+//!   - [`sandbox::process`]: a process for the relaunch,
+//!     `InitializeProcThreadAttributeList`, `UpdateProcThreadAttribute`
+//!     (the handle list, the job list, the child-process policy) and
+//!     `DeleteProcThreadAttributeList`; `CreateProcessAsUserW` (suspended,
+//!     no console), `ResumeThread`, `WaitForSingleObject`,
+//!     `GetExitCodeProcess`, `IsProcessInJob` and `TerminateProcess` of the
+//!     child; `GetHandleInformation`, `SetHandleInformation`,
+//!     `DuplicateHandle` (an inherited value) and
 //!     `GetVolumeInformationByHandleW`; behind `test-sandbox`,
 //!     `OpenProcess`, `GetModuleHandleW`, `CreateNamedPipeW`,
 //!     `NtQueryInformationProcess` (`ProcessHandleTable`), `NtQueryObject`

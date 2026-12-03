@@ -31,78 +31,30 @@
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_HANDLE,
-    ERROR_INVALID_PARAMETER, GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, MAX_PATH,
-    SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, MAX_PATH, SetHandleInformation, WAIT_FAILED,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
 use windows_sys::Win32::System::JobObjects::IsProcessInJob;
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, DETACHED_PROCESS,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
-    GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
+    InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+    ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::core::BOOL;
 
-/// `Ok` for a Win32 call's nonzero `BOOL`, or the thread's last error, read
-/// right after the call.
-pub(super) fn win32(ok: BOOL) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-/// `handle` for a call that returns NULL on failure, or the thread's last
-/// error, read right after the call.
-pub(super) fn last_error_unless_null(handle: *mut c_void) -> io::Result<*mut c_void> {
-    if handle.is_null() {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(handle)
-    }
-}
-
-/// An `io::Error` carrying the Win32 code `code`, as `raw_os_error` reads it
-/// back.
-pub(super) fn win32_error(code: u32) -> io::Error {
-    io::Error::from_raw_os_error(code as i32)
-}
-
-/// `ERROR_INVALID_PARAMETER`: input refused before any call.
-pub(super) fn invalid_parameter() -> io::Error {
-    win32_error(ERROR_INVALID_PARAMETER)
-}
-
-/// `text` as the NUL-terminated UTF-16 a `W` call reads.
-/// `ERROR_INVALID_PARAMETER` for a NUL inside it, which would cut it short.
-pub(super) fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
-    let mut wide: Vec<u16> = text.encode_wide().collect();
-    if wide.contains(&0) {
-        return Err(invalid_parameter());
-    }
-    wide.push(0);
-    Ok(wide)
-}
-
-/// This process's pseudo-handle (`GetCurrentProcess`): valid for the
-/// process's life, and never closed.
-#[allow(unsafe_code)]
-fn current_process() -> HANDLE {
-    // SAFETY: GetCurrentProcess takes nothing, reads no memory of ours, and
-    // returns a constant pseudo-handle that needs no closing.
-    unsafe { GetCurrentProcess() }
-}
+use super::token::Token;
+use super::{current_process, invalid_parameter, wide, win32, win32_error};
 
 /// `PROCESS_CREATION_CHILD_PROCESS_RESTRICTED` (WinBase.h): the process
 /// created may create no process of its own, a property of its token from
@@ -342,10 +294,11 @@ const CREATION_FLAGS: u32 =
 /// What [`spawn_suspended`] starts.
 #[derive(Debug, Clone, Copy)]
 pub struct Spawn<'a> {
-    /// The primary token the process runs as, which the caller made, with
-    /// `TOKEN_QUERY`, `TOKEN_DUPLICATE` and `TOKEN_ASSIGN_PRIMARY`. A token
-    /// that is this process's own, or made from it, needs no privilege.
-    pub token: BorrowedHandle<'a>,
+    /// The primary token the process runs as, which the caller made
+    /// ([`Token::restrict`], or [`Token::duplicate`] as a primary token),
+    /// with `TOKEN_QUERY`, `TOKEN_DUPLICATE` and `TOKEN_ASSIGN_PRIMARY`. A
+    /// token made from this process's own needs no privilege.
+    pub token: &'a Token,
     /// The executable, also the command line's first word: its full path,
     /// so nothing is searched for.
     pub program: &'a Path,
@@ -375,9 +328,11 @@ pub struct Spawn<'a> {
 /// inheritable while the call runs, then set back as it was.
 ///
 /// `ERROR_INVALID_PARAMETER` for a standard handle the list doesn't name, a
-/// NUL inside any string, a quote in the program's path, or an environment
-/// name that is empty, holds `=` past its first character, or comes twice
-/// (in any case). Otherwise the call's own code.
+/// NUL in an argument or the environment, a quote in the program's path, or
+/// an environment name that is empty, holds `=` past its first character,
+/// or comes twice (in any case); `ERROR_INVALID_NAME` for a NUL in the
+/// program's path, the current directory or the desktop. Otherwise the
+/// call's own code.
 #[allow(unsafe_code)]
 pub fn spawn_suspended(spawn: &Spawn<'_>, attributes: &mut AttributeList<'_>) -> io::Result<Child> {
     let standard = [spawn.stdin, spawn.stdout, spawn.stderr];
@@ -426,7 +381,7 @@ pub fn spawn_suspended(spawn: &Spawn<'_>, attributes: &mut AttributeList<'_>) ->
     // NULL: default security, and handles that can't be inherited.
     let ok = unsafe {
         CreateProcessAsUserW(
-            spawn.token.as_raw_handle(),
+            spawn.token.as_handle().as_raw_handle(),
             application.as_ptr(),
             command_line.as_mut_ptr(),
             std::ptr::null(),
@@ -497,7 +452,6 @@ pub struct Child {
 impl Child {
     /// Its process handle, with every right.
     pub fn process(&self) -> BorrowedHandle<'_> {
-        use std::os::windows::io::AsHandle;
         self.process.as_handle()
     }
 
@@ -505,7 +459,6 @@ impl Child {
     /// [`Child::resume`] (for an initial token set on it first, the plan's
     /// mechanism B).
     pub fn thread(&self) -> BorrowedHandle<'_> {
-        use std::os::windows::io::AsHandle;
         self.thread.as_handle()
     }
 
@@ -829,6 +782,7 @@ fn environment_block(variables: &[(&OsStr, &OsStr)]) -> io::Result<Vec<u16>> {
 #[cfg(feature = "test-sandbox")]
 #[allow(unsafe_code)]
 pub fn open_process(id: u32, access: u32) -> io::Result<()> {
+    use super::last_error_unless_null;
     use windows_sys::Win32::System::Threading::OpenProcess;
     // SAFETY: OpenProcess takes integers and reads no memory of ours.
     let process = unsafe { OpenProcess(access, 0, id) };
@@ -1118,6 +1072,7 @@ mod tests {
     use crate::windows::{Job, Limits, file_id, limit};
     use std::io::{Read, Write};
     use std::os::windows::io::AsHandle;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
 
     /// Set in a child this test binary starts as itself: what [`child`] does.
     const CHILD: &str = "FC_SYS_SANDBOX_CHILD";
@@ -1137,44 +1092,17 @@ mod tests {
         "tab\tand\\\\ two",
     ];
 
-    /// This process's token as a primary token (`OpenProcessToken`, then
-    /// `DuplicateTokenEx`), for `CreateProcessAsUserW`: a test-only stand-in
-    /// for WSB-1a's token calls.
-    #[allow(unsafe_code)]
-    fn primary_token() -> OwnedHandle {
-        use windows_sys::Win32::Security::{
-            DuplicateTokenEx, SecurityImpersonation, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
-            TOKEN_QUERY, TokenPrimary,
-        };
-        use windows_sys::Win32::System::Threading::OpenProcessToken;
-        let process = current_process();
-        let mut token: HANDLE = std::ptr::null_mut();
-        // SAFETY: the process handle is this process's pseudo-handle;
-        // `token` is ours, which the call writes.
-        let ok =
-            unsafe { OpenProcessToken(process, TOKEN_DUPLICATE | TOKEN_QUERY, &raw mut token) };
-        win32(ok).unwrap();
-        // SAFETY: the call succeeded, so `token` is a handle it opened for
-        // this call alone.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        let mut primary: HANDLE = std::ptr::null_mut();
-        // SAFETY: the token is open, with TOKEN_DUPLICATE; the security
-        // attributes are NULL (the default, not inheritable); `primary` is
-        // ours, which the call writes.
-        let ok = unsafe {
-            DuplicateTokenEx(
-                token.as_raw_handle(),
-                TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY,
-                std::ptr::null(),
-                SecurityImpersonation,
-                TokenPrimary,
-                &raw mut primary,
+    /// This process's token as a primary token, for `CreateProcessAsUserW`
+    /// (WSB-1a's [`Token::process`], then [`Token::duplicate`]).
+    fn primary_token() -> Token {
+        use crate::sandbox::token::{Duplicate, access};
+        Token::process()
+            .unwrap()
+            .duplicate(
+                Duplicate::Primary,
+                access::QUERY | access::DUPLICATE | access::ASSIGN_PRIMARY,
             )
-        };
-        win32(ok).unwrap();
-        // SAFETY: the call succeeded, so `primary` is a handle it made for
-        // this call alone.
-        unsafe { OwnedHandle::from_raw_handle(primary) }
+            .unwrap()
     }
 
     /// A job that ends its processes when its handle closes: the broker's J.
@@ -1207,7 +1135,7 @@ mod tests {
 
     /// Starts this test binary, suspended, to run [`child`] alone.
     fn spawn_child(
-        token: &OwnedHandle,
+        token: &Token,
         variables: &[(OsString, OsString)],
         current_dir: &Path,
         desktop: &OsStr,
@@ -1226,7 +1154,7 @@ mod tests {
             .collect();
         spawn_suspended(
             &Spawn {
-                token: token.as_handle(),
+                token,
                 program: &program,
                 args: &args,
                 environment: &environment,

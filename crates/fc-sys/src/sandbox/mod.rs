@@ -1,23 +1,37 @@
 //! The Windows calls behind the services' second confinement step (design
-//! 0010, D4: a restricted token, Chromium's model). This is part 2 (the
-//! plan's WSB-1b): the window station and desktop a relaunched copy runs
-//! on, and the process creation that starts it with only the handles and
-//! the job it is given.
+//! 0010, D4: a restricted token, Chromium's model): the token, its SIDs and
+//! the security descriptors a relaunch writes (the plan's WSB-1a), and the
+//! window station, desktop and process it starts its confined copy on and
+//! with (WSB-1b).
 //!
+//! - [`sid`]: SIDs as memory this crate owns, the well-known ones as static
+//!   data, a grant's SID G built from its sub-authorities (the plan's T6),
+//!   `IsValidSid` and `ConvertSidToStringSidW`.
+//! - [`token`]: this process's token opened with the relaunch's access, read
+//!   back (`GetTokenInformation`: user, groups, restricting SIDs,
+//!   privileges, integrity level, elevation type, session), restricted
+//!   (`CreateRestrictedToken`, T4's shape), adjusted (`SetTokenInformation`:
+//!   integrity level, default DACL, owner), duplicated (`DuplicateTokenEx`)
+//!   and impersonated (`SetThreadToken`, `RevertToSelf`, `OpenThreadToken`),
+//!   and `IsTokenRestricted`.
+//! - [`acl`]: security descriptors in and out of SDDL, read from a path or a
+//!   handle, their DACL and SACL, ACLs merged (`SetEntriesInAclW`), and
+//!   written to a path (`SetNamedSecurityInfoW`) or a handle
+//!   (`SetSecurityInfo`, `SetKernelObjectSecurity`).
 //! - [`desktop`]: a window station (`CreateWindowStationW`) and a desktop
-//!   on it (`CreateDesktopW`), each made with a security descriptor from
-//!   SDDL and closed on drop; the process's window station switched to one
-//!   and back (`GetProcessWindowStation`, `SetProcessWindowStation`), as
+//!   on it (`CreateDesktopW`), each made with an [`acl::SecurityDescriptor`]
+//!   and closed on drop; the process's window station switched to one and
+//!   back (`GetProcessWindowStation`, `SetProcessWindowStation`), as
 //!   `CreateDesktopW` needs; and their names (`GetUserObjectInformationW`),
 //!   with the calling thread's desktop's (`GetThreadDesktop`).
 //! - [`process`]: an attribute list (`InitializeProcThreadAttributeList`,
 //!   `UpdateProcThreadAttribute`: the handle list, the job list, the
 //!   child-process policy; `DeleteProcThreadAttributeList` on drop); a
-//!   process created suspended under a token the caller made, with no
-//!   console (`CreateProcessAsUserW`), with owned process and thread
-//!   handles; that child resumed, waited for, read back and ended
-//!   (`ResumeThread`, `WaitForSingleObject`, `GetExitCodeProcess`,
-//!   `IsProcessInJob`, `TerminateProcess`); a handle's inheritance (`GetHandleInformation`,
+//!   process created suspended under a [`token::Token`], with no console
+//!   (`CreateProcessAsUserW`), with owned process and thread handles; that
+//!   child resumed, waited for, read back and ended (`ResumeThread`,
+//!   `WaitForSingleObject`, `GetExitCodeProcess`, `IsProcessInJob`,
+//!   `TerminateProcess`); a handle's inheritance (`GetHandleInformation`,
 //!   `SetHandleInformation`); an inherited handle value adopted
 //!   (`DuplicateHandle`); and a volume's file system and flags from a
 //!   handle (`GetVolumeInformationByHandleW`).
@@ -30,14 +44,172 @@
 //! (`NtQueryInformationProcess`, `NtQueryObject`).
 //!
 //! **Nothing calls these yet:** the compatibility test (WSB-1c), then the
-//! relaunch (WSB-4), will. They are public functions in a public module, so
-//! none warns as unused.
+//! relaunch (WSB-4), will. Like [`crate::dpapi`] before its user landed
+//! (#566), they are public functions in a public module, so none warns as
+//! unused.
 //!
 //! **Each FFI call** is one unsafe block with its `SAFETY` comment, behind a
-//! safe function. Every handle is owned by a type that closes it, and every
-//! buffer a call fills is ours, sized for the call. Every error is an
-//! `io::Error` that keeps Windows' own code (`raw_os_error`); an NTSTATUS
-//! is mapped to its Win32 code, as [`crate::windows`] does.
+//! safe function. Every buffer a call fills is sized by the call itself and
+//! owned by a type that frees it: [`Local`] for what a call allocates with
+//! `LocalAlloc`, a zeroed vector for `GetTokenInformation`'s, and every
+//! handle by a type that closes it. Every error is an `io::Error` that keeps
+//! Windows' own code (`raw_os_error`); an NTSTATUS is mapped to its Win32
+//! code, as [`crate::windows`] does.
 
+pub mod acl;
 pub mod desktop;
 pub mod process;
+pub mod sid;
+pub mod token;
+
+use std::ffi::{OsStr, c_void};
+use std::io;
+use std::os::windows::ffi::OsStrExt;
+
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, LocalFree, WIN32_ERROR,
+};
+use windows_sys::Win32::System::Memory::LocalSize;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::core::BOOL;
+
+/// Memory a call allocated with `LocalAlloc` and handed over: a security
+/// descriptor, an ACL or a string. Owned from the moment the call returns,
+/// on every path, and freed (`LocalFree`) once, on drop. NULL, which a
+/// failed call may leave, is never freed.
+struct Local(*mut c_void);
+
+impl Local {
+    /// Owns `memory`: NULL, or a buffer a call just allocated with
+    /// `LocalAlloc` and handed over, which nothing else owns or frees.
+    fn adopt(memory: *mut c_void) -> Local {
+        Local(memory)
+    }
+
+    fn as_ptr(&self) -> *mut c_void {
+        self.0
+    }
+
+    fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+
+    /// The allocation's size in bytes (`LocalSize`); 0 for NULL, or if it
+    /// can't tell.
+    #[allow(unsafe_code)]
+    fn size(&self) -> usize {
+        if self.0.is_null() {
+            return 0;
+        }
+        // SAFETY: `self.0` is a live, fixed local allocation this value owns
+        // (its pointer is its handle, as `LocalFree` takes it), not yet
+        // freed; LocalSize only reads its bookkeeping and keeps no
+        // reference.
+        unsafe { LocalSize(self.0) }
+    }
+
+    /// The NUL-terminated UTF-16 string the call wrote at the allocation's
+    /// start, read one unit at a time up to its NUL and never past the
+    /// allocation's own size. `ERROR_INVALID_DATA` for NULL, for no NUL
+    /// inside the allocation, or for text that isn't UTF-16.
+    #[allow(unsafe_code)]
+    fn wide_string(&self) -> io::Result<String> {
+        let units = self.size() / size_of::<u16>();
+        let start = self.0.cast::<u16>().cast_const();
+        let mut text = Vec::new();
+        for at in 0..units {
+            let unit = start.wrapping_add(at);
+            // SAFETY: `unit` is inside the allocation (`at` is below its
+            // size in UTF-16 units, LocalSize's), aligned for a u16
+            // (LocalAlloc's memory is aligned for any type) and initialized:
+            // the call wrote a NUL-terminated string from the start, and the
+            // loop ends at its first NUL, so it reads only that string.
+            let unit = unsafe { unit.read() };
+            if unit == 0 {
+                return String::from_utf16(&text).map_err(|_| win32_error(ERROR_INVALID_DATA));
+            }
+            text.push(unit);
+        }
+        Err(win32_error(ERROR_INVALID_DATA))
+    }
+}
+
+impl std::fmt::Debug for Local {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Local({:p})", self.0)
+    }
+}
+
+impl Drop for Local {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.0.is_null() {
+            return;
+        }
+        // SAFETY: `self.0` is the buffer a call allocated with LocalAlloc
+        // and handed over to this value alone, freed once, here; nothing
+        // borrowed from it outlives `self`.
+        unsafe { LocalFree(self.0) };
+    }
+}
+
+/// `Ok` for a Win32 call's nonzero `BOOL`, or the thread's last error, read
+/// right after the call.
+fn win32(ok: BOOL) -> io::Result<()> {
+    if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// `Ok` for a call that returns its Win32 code (`ERROR_SUCCESS`), or that
+/// code.
+fn status(code: WIN32_ERROR) -> io::Result<()> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(win32_error(code))
+    }
+}
+
+/// An `io::Error` carrying the Win32 code `code`, as `raw_os_error` reads
+/// it back.
+fn win32_error(code: WIN32_ERROR) -> io::Error {
+    io::Error::from_raw_os_error(code as i32)
+}
+
+/// This process's pseudo-handle (`GetCurrentProcess`): valid for the
+/// process's life, and never closed.
+#[allow(unsafe_code)]
+fn current_process() -> windows_sys::Win32::Foundation::HANDLE {
+    // SAFETY: GetCurrentProcess takes nothing, reads no memory of ours, and
+    // returns a constant pseudo-handle that needs no closing.
+    unsafe { GetCurrentProcess() }
+}
+
+/// `ERROR_INVALID_PARAMETER`: input refused before any call.
+fn invalid_parameter() -> io::Error {
+    win32_error(ERROR_INVALID_PARAMETER)
+}
+
+/// `handle` from a call that returns NULL on failure, or the thread's last
+/// error, read right after the call.
+fn last_error_unless_null(handle: *mut c_void) -> io::Result<*mut c_void> {
+    if handle.is_null() {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(handle)
+    }
+}
+
+/// `text` as the NUL-terminated UTF-16 a `W` call reads.
+/// `ERROR_INVALID_NAME` for a NUL inside it, which would cut it short.
+fn wide(text: &OsStr) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = text.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(win32_error(ERROR_INVALID_NAME));
+    }
+    wide.push(0);
+    Ok(wide)
+}

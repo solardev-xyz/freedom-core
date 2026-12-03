@@ -5,8 +5,8 @@
 //! keeps the clipboard and the atom table apart too (Chromium's alternate
 //! window station).
 //!
-//! - **Made** with a security descriptor from SDDL, and no inheritable
-//!   handle. [`WindowStation`] and [`Desktop`] close their handle on drop
+//! - **Made** with a [`SecurityDescriptor`] (WSB-1a's), which the caller
+//!   keeps (the object takes its own copy), and no inheritable handle. [`WindowStation`] and [`Desktop`] close their handle on drop
 //!   (`CloseWindowStation`, `CloseDesktop`). A child started on them keeps
 //!   them alive after that, until it exits.
 //! - **The desktop is made on the process's window station**
@@ -14,8 +14,9 @@
 //!   to the new one, and [`Entered`] switches it back, on drop or through
 //!   [`Entered::restore`]. Only one switch is held at a time: a process's
 //!   window station is the whole process's, so [`WindowStation::enter`]
-//!   waits for any other [`Entered`] to end first. Another thread's user32
-//!   calls during a switch still see the new window station.
+//!   waits for another thread's [`Entered`] to end first (and refuses a
+//!   second on the same thread). Another thread's user32 calls during a
+//!   switch still see the new window station.
 //! - **Names** are read back (`GetUserObjectInformationW`, `UOI_NAME`), and
 //!   a child's `lpDesktop` is [`WindowStation::desktop_path`]:
 //!   `station\desktop`. A child reads its own with
@@ -28,10 +29,6 @@
 //! - **A desktop's name** must be unique on its window station:
 //!   `CreateDesktopW` opens a desktop that already has the name, and its
 //!   security descriptor is then ignored too.
-//!
-//! The security descriptor is SDDL text here, converted with
-//! `ConvertStringSecurityDescriptorToSecurityDescriptorW` and freed with
-//! `LocalFree`; WSB-1a's descriptor type can replace it.
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -41,11 +38,8 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, BorrowedHandle};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use windows_sys::Win32::Foundation::{ERROR_BUSY, ERROR_INSUFFICIENT_BUFFER, HANDLE, LocalFree};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+use windows_sys::Win32::Foundation::{ERROR_BUSY, ERROR_INSUFFICIENT_BUFFER, HANDLE};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{READ_CONTROL, WRITE_DAC, WRITE_OWNER};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, CloseWindowStation, CreateDesktopW, CreateWindowStationW, DESKTOP_CREATEWINDOW,
@@ -54,7 +48,8 @@ use windows_sys::Win32::System::StationsAndDesktops::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
-use super::process::{invalid_parameter, last_error_unless_null, wide, win32, win32_error};
+use super::acl::SecurityDescriptor;
+use super::{invalid_parameter, last_error_unless_null, wide, win32, win32_error};
 
 /// `WINSTA_READATTRIBUTES` (winuser.h): read the window station's
 /// attributes. windows-sys keeps the `WINSTA_*` rights in
@@ -75,59 +70,13 @@ const STATION_ACCESS: u32 = WINSTA_CREATEDESKTOP | WINSTA_READATTRIBUTES | READ_
 const DESKTOP_ACCESS: u32 =
     DESKTOP_CREATEWINDOW | DESKTOP_READOBJECTS | READ_CONTROL | WRITE_DAC | WRITE_OWNER;
 
-/// A security descriptor made from SDDL
-/// (`ConvertStringSecurityDescriptorToSecurityDescriptorW`), owned from the
-/// moment the call returns and freed (`LocalFree`) once, on drop. NULL,
-/// which a failed call leaves, is never freed.
-struct Descriptor(PSECURITY_DESCRIPTOR);
-
-impl Descriptor {
-    /// `sddl` as a self-relative security descriptor. The call's own code
-    /// (such as `ERROR_INVALID_PARAMETER`) for text it can't read, and
-    /// `ERROR_INVALID_PARAMETER` for a NUL inside it.
-    #[allow(unsafe_code)]
-    fn from_sddl(sddl: &str) -> io::Result<Descriptor> {
-        let text = wide(OsStr::new(sddl))?;
-        let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
-        // SAFETY: `text` is NUL-terminated UTF-16 that lives for the call,
-        // which only reads it; `descriptor` is ours, borrowed mutably for the
-        // call, which writes into it the buffer it allocates (LocalAlloc),
-        // owned by the Descriptor below on every path; the size pointer may
-        // be NULL.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                text.as_ptr(),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                std::ptr::null_mut(),
-            )
-        };
-        let error = win32(ok);
-        let owned = Descriptor(descriptor);
-        error.map(|()| owned)
-    }
-
-    /// Security attributes with this descriptor and no inheritable handle,
-    /// valid while `self` lives.
-    fn attributes(&self) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: self.0,
-            bInheritHandle: 0,
-        }
-    }
-}
-
-impl Drop for Descriptor {
-    #[allow(unsafe_code)]
-    fn drop(&mut self) {
-        if self.0.is_null() {
-            return;
-        }
-        // SAFETY: `self.0` is the buffer the conversion allocated for this
-        // value alone, freed once, here; no pointer into it outlives `self`
-        // (the attributes that carry it are used only during a call).
-        unsafe { LocalFree(self.0) };
+/// Security attributes that carry `descriptor` and no inheritable handle,
+/// for a call made while `descriptor` lives.
+fn attributes(descriptor: &SecurityDescriptor) -> SECURITY_ATTRIBUTES {
+    SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.as_ptr(),
+        bInheritHandle: 0,
     }
 }
 
@@ -194,7 +143,7 @@ pub struct WindowStation(HWINSTA);
 
 impl WindowStation {
     /// A window station (`CreateWindowStationW`) with the security
-    /// descriptor `sddl`, no inheritable handle, and access to make desktops
+    /// descriptor `security`, no inheritable handle, and access to make desktops
     /// on it, read its name, and read and change its DACL.
     ///
     /// - `name` `None`: the logon session's window station, which Windows
@@ -202,19 +151,22 @@ impl WindowStation {
     /// - `name` `Some`: that window station, made now
     ///   (`CWF_CREATE_ONLY`: one that exists fails the call); only an
     ///   administrator may name one (`ERROR_ACCESS_DENIED` otherwise).
-    ///   `ERROR_INVALID_PARAMETER` for a backslash or a NUL in it.
+    ///   `ERROR_INVALID_PARAMETER` for an empty name or a backslash in it,
+    ///   `ERROR_INVALID_NAME` for a NUL.
     #[allow(unsafe_code)]
-    pub fn create(name: Option<&OsStr>, sddl: &str) -> io::Result<WindowStation> {
+    pub fn create(
+        name: Option<&OsStr>,
+        security: &SecurityDescriptor,
+    ) -> io::Result<WindowStation> {
         let name = name.map(object_name).transpose()?;
-        let descriptor = Descriptor::from_sddl(sddl)?;
-        let attributes = descriptor.attributes();
+        let attributes = attributes(security);
         let (name_ptr, flags) = match &name {
             Some(name) => (name.as_ptr(), CWF_CREATE_ONLY),
             None => (std::ptr::null(), 0),
         };
         // SAFETY: `name_ptr` is NULL or the NUL-terminated UTF-16 in `name`,
-        // and `attributes` points to `descriptor`'s security descriptor; all
-        // three live for the call, which only reads them and keeps no
+        // and `attributes` points to `security`'s descriptor, borrowed for
+        // the call; all three live for the call, which only reads them and keeps no
         // reference.
         let station =
             unsafe { CreateWindowStationW(name_ptr, flags, STATION_ACCESS, &raw const attributes) };
@@ -383,19 +335,23 @@ pub struct Desktop(HDESK);
 
 impl Desktop {
     /// The desktop `name` (`CreateDesktopW`) on the window station the
-    /// [`Entered`] switched this process to, with the security descriptor `sddl`, no
-    /// inheritable handle, and Chromium's access for its alternate desktop
+    /// [`Entered`] switched this process to, with the security descriptor
+    /// `security`, no inheritable handle, and Chromium's access for its alternate desktop
     /// (windows on it, its objects read, its DACL and owner read and
     /// changed). A desktop of that name that exists is opened instead (the
     /// module's notes), so the caller makes the name unique.
-    /// `ERROR_INVALID_PARAMETER` for a backslash or a NUL in `name`.
+    /// `ERROR_INVALID_PARAMETER` for an empty `name` or a backslash in it,
+    /// `ERROR_INVALID_NAME` for a NUL.
     #[allow(unsafe_code)]
-    pub fn create(_entered: &Entered<'_>, name: &OsStr, sddl: &str) -> io::Result<Desktop> {
+    pub fn create(
+        _entered: &Entered<'_>,
+        name: &OsStr,
+        security: &SecurityDescriptor,
+    ) -> io::Result<Desktop> {
         let name = object_name(name)?;
-        let descriptor = Descriptor::from_sddl(sddl)?;
-        let attributes = descriptor.attributes();
+        let attributes = attributes(security);
         // SAFETY: `name` is NUL-terminated UTF-16 and `attributes` points to
-        // `descriptor`'s security descriptor; both live for the call, which
+        // `security`'s descriptor, borrowed for the call; both live for the call, which
         // only reads them and keeps no reference. The device and mode are
         // NULL, as the call requires.
         let desktop = unsafe {
@@ -452,7 +408,7 @@ impl Drop for Desktop {
 
 /// A window station's or desktop's name as NUL-terminated UTF-16:
 /// `ERROR_INVALID_PARAMETER` for one that is empty or holds a backslash,
-/// which would name another object, or a NUL.
+/// which would name another object; `ERROR_INVALID_NAME` for a NUL.
 fn object_name(name: &OsStr) -> io::Result<Vec<u16>> {
     let wide = wide(name)?;
     if wide.len() < 2 || wide.contains(&u16::from(b'\\')) {
@@ -486,8 +442,8 @@ pub(super) mod tests {
 
     /// A protected DACL granting SYSTEM and this process's user every right,
     /// as the broker grants the user (and later G).
-    pub(in crate::sandbox) fn user_sddl() -> String {
-        format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", user_sid())
+    fn user_security() -> SecurityDescriptor {
+        SecurityDescriptor::from_sddl(&format!("D:P(A;;GA;;;SY)(A;;GA;;;{})", user_sid())).unwrap()
     }
 
     /// A window station and a desktop on it, both named `fc-sys-<pid>-<tag>`
@@ -500,9 +456,9 @@ pub(super) mod tests {
     pub(in crate::sandbox) fn station_and_desktop(tag: &str) -> (WindowStation, Desktop, OsString) {
         let mut log = std::io::stderr();
         let own = process_window_station_name().unwrap();
-        let sddl = user_sddl();
+        let security = user_security();
         let name = format!("fc-sys-{}-{tag}", std::process::id());
-        let mut station = WindowStation::create(None, &sddl).unwrap();
+        let mut station = WindowStation::create(None, &security).unwrap();
         let mut station_name = station.name().unwrap();
         writeln!(
             log,
@@ -510,7 +466,7 @@ pub(super) mod tests {
         )
         .unwrap();
         if station_name.eq_ignore_ascii_case(&own) {
-            station = WindowStation::create(Some(OsStr::new(&name)), &sddl).unwrap();
+            station = WindowStation::create(Some(OsStr::new(&name)), &security).unwrap();
             station_name = station.name().unwrap();
             assert_eq!(station_name, OsStr::new(&name));
         }
@@ -519,7 +475,7 @@ pub(super) mod tests {
 
         let entered = station.enter().unwrap();
         assert_eq!(process_window_station_name().unwrap(), station_name);
-        let desktop = Desktop::create(&entered, OsStr::new(&name), &sddl).unwrap();
+        let desktop = Desktop::create(&entered, OsStr::new(&name), &security).unwrap();
         entered.restore().unwrap();
         assert_eq!(process_window_station_name().unwrap(), own);
 
@@ -561,21 +517,17 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_name_with_a_backslash_or_nothing_is_refused() {
-        let invalid = Some(windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER as i32);
-        for name in ["", "a\\b", "a\0b"] {
-            let error = WindowStation::create(Some(OsStr::new(name)), "D:").unwrap_err();
-            assert_eq!(error.raw_os_error(), invalid, "{name:?}");
+    fn a_name_with_a_backslash_a_nul_or_nothing_is_refused() {
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER};
+        let security = SecurityDescriptor::from_sddl("D:").unwrap();
+        for (name, code) in [
+            ("", ERROR_INVALID_PARAMETER),
+            ("a\\b", ERROR_INVALID_PARAMETER),
+            ("a\0b", ERROR_INVALID_NAME),
+        ] {
+            let error = WindowStation::create(Some(OsStr::new(name)), &security).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(code as i32), "{name:?}");
         }
-    }
-
-    #[test]
-    fn sddl_windows_can_t_read_keeps_its_code() {
-        let error = WindowStation::create(None, "D:(nonsense)").unwrap_err();
-        assert!(
-            error.raw_os_error().is_some_and(|code| code != 0),
-            "{error}"
-        );
     }
 
     #[cfg(feature = "test-sandbox")]

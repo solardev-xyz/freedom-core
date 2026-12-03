@@ -287,6 +287,9 @@ pub const METHODS: &[Method] = &[
     // data: the secrets file isn't the vault, and nothing reconciles them.
     row("nodes.bee_handoff", SHELL, false, KEYSTORE),
     row("nodes.bee_handoff_done", SHELL, false, KEYSTORE),
+    // PRF-7h: #946's sealed password, or config.yaml's line, adopted into
+    // the secrets file. Main's own, as the hand-off.
+    row("nodes.adopt_bee_password", SHELL, false, KEYSTORE),
     row("keys.generate_mnemonic", CS, false, NOW),
     row("keys.validate_mnemonic", CS, false, NOW),
     row("keys.addresses", CS, false, NOW),
@@ -974,9 +977,9 @@ mod tests {
         );
     }
 
-    /// Design 0013, T5 (PRF-7g): the key-store class is 70 s, so main's
-    /// 60 s for the helper, its spawn and the relay fit inside; the Bee
-    /// methods off the vault queue carry it, and nothing else does yet.
+    /// Design 0013, T5 (PRF-7g, PRF-7h): the key-store class is 70 s, so
+    /// main's 60 s for the helper, its spawn and the relay fit inside; the
+    /// Bee methods off the vault queue carry it, and nothing else does yet.
     #[test]
     fn the_key_store_deadline_class() {
         assert_eq!(Deadline::KeyStore.default_ms(), Some(70_000));
@@ -991,6 +994,7 @@ mod tests {
             [
                 ("nodes.bee_handoff", Callers::Shell, false),
                 ("nodes.bee_handoff_done", Callers::Shell, false),
+                ("nodes.adopt_bee_password", Callers::Shell, false),
             ]
         );
     }
