@@ -46,6 +46,35 @@
 //!   unavailable ([`Keys::unavailable`]) rather than failing the request;
 //!   a set writes the file, which wins, and the next start with a key store
 //!   moves it over the entry.
+//! - **A dead key** (design 0013, "A dead key"): the `Unattended` key's
+//!   `open` answered `not_found` (its item gone: a profile copied to another
+//!   machine, a keyring reset) or `invalidated` (DPAPI refuses its blob).
+//!   Nothing remembers it: each request learns it from its own `open`.
+//!   - **The read** answers the keys the file holds and names each provider
+//!     held only in an entry as unavailable, as without a key store. The
+//!     migration leaves every key in the file, for a request that has a key
+//!     again. Nothing is deleted.
+//!   - **A set** replaces the key ([`Secrets::change_entries`]'s
+//!     `replace_dead`): the `pending` write, `create`, then the commit, which
+//!     drops the dead key's RPC-key entries (they can't be recovered), moves
+//!     the dead key into `forget` where its backend keeps items, and writes
+//!     the set's entry under the new key, with this start's migration if it
+//!     hasn't run. Its bound (and the migration's) counts only the entries
+//!     that survive the replace, so a set for a new provider over 16 dead
+//!     entries is taken; to tell, a set refused at the bound opens the key
+//!     when every entry under it is an RPC key's, and with a live key is
+//!     refused as before. Where another secret's entry is under the dead key too
+//!     (quick unlock's, Bee's), one key per policy means a new key can't
+//!     keep it, and only that secret's own path takes it down: the set then
+//!     writes the file, which wins, as without a key store, and the secrets
+//!     file isn't written.
+//!   - **A remove** deletes the provider's entry with no key-store call, its
+//!     key into `forget` if nothing else is under it; a remove that met the
+//!     dead key through the migration riding with it does the same.
+//! - **An entry refused** (`entry_refused`: the key opens, this entry
+//!   doesn't) isn't a dead key: the read names that provider unavailable
+//!   (unless the file has its key), and a set rewrites the entry under the
+//!   key that opened.
 //! - **An unreadable file** (not a regular file the user owns, over 1 MiB,
 //!   not JSON, or not an object) is renamed to `rpc-api-keys.json.unreadable`
 //!   and logged (`rpc-keys-unreadable`); if the rename fails, nothing writes
@@ -739,18 +768,20 @@ impl RpcKeys {
 
     /// This start's migration, once, if it hasn't run (see the module
     /// documentation). A failure leaves it to run again at the next
-    /// request.
-    fn migrate(&self, migrated: &mut bool, commit: &Commit<'_>) -> Result<(), Failure> {
+    /// request. `Ok(true)`: it met a dead key, which it doesn't replace (a
+    /// read deletes nothing), so every key stays in the file and the
+    /// migration waits for a request that has a key again.
+    fn migrate(&self, migrated: &mut bool, commit: &Commit<'_>) -> Result<bool, Failure> {
         if *migrated {
-            return Ok(());
+            return Ok(false);
         }
         if !self.key_store() {
             *migrated = true;
-            return Ok(());
+            return Ok(false);
         }
         let Some(mut file) = self.load(commit)? else {
             *migrated = true;
-            return Ok(());
+            return Ok(false);
         };
         let counted = file.counted();
         let gate = (|| commit.abandoned(), || commit.claim());
@@ -760,6 +791,7 @@ impl RpcKeys {
                 abandoned: &gate.0,
                 claim: &gate.1,
             },
+            None,
             |secrets| {
                 let mut change = Change::default();
                 let moved = migration(&counted, secrets, &mut change);
@@ -771,8 +803,9 @@ impl RpcKeys {
             // No key store answers this start: every key stays in the file.
             Err(_) if !self.key_store() => {
                 *migrated = true;
-                return Ok(());
+                return Ok(false);
             }
+            Err(error) if secrets::dead_key(&error) => return Ok(true),
             Err(error) => return Err(Failure::Secrets(error)),
         };
         // Not durable: every key stays in the file too, which wins.
@@ -783,7 +816,7 @@ impl RpcKeys {
             let _ = self.save(&file, false, commit)?;
         }
         *migrated = true;
-        Ok(())
+        Ok(false)
     }
 
     /// The providers with a key: the entries' names and the file's counted
@@ -805,16 +838,19 @@ impl RpcKeys {
     }
 
     /// Each provider's key, for main's own requests: from the file where it
-    /// counts one, from the entry otherwise. Where no key store answers,
-    /// the providers whose key only an entry holds are named unavailable.
+    /// counts one, from the entry otherwise. Where no key store answers, or
+    /// the key is dead, the providers whose key only an entry holds are
+    /// named unavailable; so is a provider whose entry alone is refused
+    /// (`entry_refused`). Nothing is deleted.
     pub fn keys(&self, commit: &Commit<'_>) -> Result<Keys, Failure> {
         let mut migrated = self.begin()?;
-        self.migrate(&mut migrated, commit)?;
+        let mut dead = self.migrate(&mut migrated, commit)?;
         let mut keys = BTreeMap::new();
-        if self.key_store() {
+        let mut refused = Vec::new();
+        if self.key_store() && !dead {
             match self.secrets.open_entries(PREFIX) {
                 Ok(entries) => {
-                    for (name, secret) in entries {
+                    for (name, secret) in entries.opened {
                         let (Some(id), Ok(key)) =
                             (provider_of(&name), std::str::from_utf8(secret.expose()))
                         else {
@@ -822,10 +858,13 @@ impl RpcKeys {
                         };
                         keys.insert(id.to_owned(), Zeroizing::new(key.to_owned()));
                     }
+                    refused = entries.refused;
                 }
                 // The key's `open` met no key store, which the start now
                 // remembers: the entries stay, named below.
                 Err(_) if !self.key_store() => {}
+                // The key is dead: the entries stay, named below.
+                Err(error) if secrets::dead_key(&error) => dead = true,
                 Err(error) => return Err(Failure::Secrets(error)),
             }
         }
@@ -834,14 +873,17 @@ impl RpcKeys {
                 keys.insert(counted.id, counted.key);
             }
         }
+        let unopened = if !self.key_store() || dead {
+            self.secrets.entry_names(PREFIX).map_err(Failure::Secrets)?
+        } else {
+            refused
+        };
         let mut unavailable = Vec::new();
-        if !self.key_store() {
-            for name in self.secrets.entry_names(PREFIX).map_err(Failure::Secrets)? {
-                if let Some(id) = provider_of(&name)
-                    && !keys.contains_key(id)
-                {
-                    unavailable.push(id.to_owned());
-                }
+        for name in unopened {
+            if let Some(id) = provider_of(&name)
+                && !keys.contains_key(id)
+            {
+                unavailable.push(id.to_owned());
             }
         }
         Ok(Keys { keys, unavailable })
@@ -875,6 +917,12 @@ impl RpcKeys {
             Op::Set { .. } => "rpc-set",
             Op::Remove { .. } => "rpc-remove",
         };
+        // A set replaces a dead key that only RPC-key entries are under; a
+        // remove never makes a key.
+        let replace_dead = match op {
+            Op::Set { .. } => Some(PREFIX),
+            Op::Remove { .. } => None,
+        };
         let gate = (|| commit.abandoned(), || commit.claim());
         let changed = self.secrets.change_entries(
             step,
@@ -882,6 +930,7 @@ impl RpcKeys {
                 abandoned: &gate.0,
                 claim: &gate.1,
             },
+            replace_dead,
             |secrets| {
                 let mut change = Change::default();
                 let moved = migration(&counted, secrets, &mut change);
@@ -927,6 +976,14 @@ impl RpcKeys {
                 *migrated = true;
                 return self.change_file(op, commit);
             }
+            // A dead key this change can't replace: a set's, with another
+            // secret's entry under it too (quick unlock's, Bee's), which
+            // only that secret's own path takes down; or a remove's, met by
+            // the migration riding with it. The change goes where it goes
+            // without a key store: a set into the file, which wins, and a
+            // remove of the entry with no key-store call. The migration
+            // waits for a request that has a key again.
+            Err(error) if secrets::dead_key(&error) => return self.change_file(op, commit),
             Err(error) => return Err(Failure::Secrets(error)),
         };
         *migrated = true;
@@ -969,7 +1026,8 @@ impl RpcKeys {
 }
 
 impl RpcKeys {
-    /// A set or a remove without a key store: the file alone.
+    /// A set or a remove without a key store, or over a dead key it can't
+    /// replace: the file alone, and a remove's entry with no key-store call.
     fn change_file(&self, op: &Op, commit: &Commit<'_>) -> Result<Done, Failure> {
         match op {
             Op::Set { id, key, at_ms } => {
@@ -1003,10 +1061,10 @@ impl RpcKeys {
     }
 
     /// The provider's entry `name` taken out of the secrets file where no
-    /// key store answers: a removal opens no key, so the key store isn't
-    /// asked, and the entry's key, if nothing else is under it, moves into
-    /// `forget` in the same write, for the drain of a start that has the
-    /// key store again. No entry: nothing written.
+    /// key store answers, or under a dead key: a removal opens no key, so
+    /// the key store isn't asked, and the entry's key, if nothing else is
+    /// under it, moves into `forget` in the same write, for the drain (of a
+    /// start that has the key store again). No entry: nothing written.
     fn remove_entry(&self, name: EntryName, commit: &Commit<'_>) -> Result<Done, Failure> {
         let gate = (|| commit.abandoned(), || commit.claim());
         let ((), done) = self
@@ -1017,10 +1075,11 @@ impl RpcKeys {
                     abandoned: &gate.0,
                     claim: &gate.1,
                 },
+                None,
                 |secrets| {
                     let mut change = Change::default();
                     if !new_entry(secrets, &name) {
-                        change.remove.push(name);
+                        change.remove.push(name.clone());
                     }
                     Ok((change, ()))
                 },
@@ -1035,7 +1094,9 @@ pub struct Keys {
     /// Each provider's key.
     pub keys: BTreeMap<String, Zeroizing<String>>,
     /// The providers whose key only a secrets-file entry holds, while no
-    /// key store answers this start: none opened, none deleted.
+    /// key store answers this start or the key is dead, and those whose
+    /// entry alone didn't open under a key that did (`entry_refused`): none
+    /// opened, none deleted.
     pub unavailable: Vec<String>,
 }
 

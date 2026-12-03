@@ -74,6 +74,19 @@
 //!   (`timeout`) keeps the forget path above: its helper may have stored
 //!   the item. The start's dropping of foreign records reads the store's
 //!   own, static capabilities, never what the start remembers.
+//! - **A dead key** (design 0013, "A dead key"): an `open` of a committed
+//!   key answered `not_found` (its item gone: a profile copied to another
+//!   machine, a keyring reset) or `invalidated` (DPAPI refuses the blob) is
+//!   nothing the start remembers, and deletes nothing by itself. Each
+//!   secret's own write replaces it: quick unlock's
+//!   ([`Secrets::write_entry`]) when only its entries are under it, and a
+//!   change to the entries outside quick unlock's
+//!   ([`Secrets::change_entries`]) when only entries it may drop are. Each
+//!   leaves another secret's entries under the dead key to that secret's
+//!   own path: one key per policy means a new key can't keep them.
+//!   [`Secrets::open_entries`] answers an entry that doesn't open under a
+//!   key that did (`entry_refused`) beside the rest: one changed entry
+//!   doesn't make its key dead.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender};
@@ -216,6 +229,32 @@ fn refused(refused: Refused) -> Error {
         Refused::EntryRefused => Error::EntryRefused,
         _ => Error::Internal,
     }
+}
+
+/// Whether `error` is a dead key's: an `open` of a committed key answered
+/// `not_found` (its item gone) or `invalidated` (it no longer opens), as
+/// opposed to a key store that didn't answer this time.
+pub fn dead_key(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::KeyStore(KeyStoreError::NotFound | KeyStoreError::Invalidated)
+    )
+}
+
+/// `file` without each entry under `policy`'s key: once the last leaves,
+/// the key's committed item moves into `forget` (dropped for DPAPI), and a
+/// `pending` item stays.
+fn without_entries_under(file: &SecretsFile, policy: Policy) -> Result<SecretsFile, Error> {
+    let names: Vec<EntryName> = file
+        .entry_names()
+        .filter(|name| file.entry_key(name) == Some(policy))
+        .cloned()
+        .collect();
+    let mut out = file.clone();
+    for name in names {
+        out = out.remove(&name).map_err(refused)?;
+    }
+    Ok(out)
 }
 
 impl Secrets {
@@ -1170,6 +1209,15 @@ impl Change {
     }
 }
 
+/// What [`Secrets::open_entries`] answers.
+#[derive(Default)]
+pub struct Opened {
+    /// Each entry that opened, with its secret.
+    pub opened: Vec<(EntryName, Secret)>,
+    /// Each entry that didn't open under a key that did (`entry_refused`).
+    pub refused: Vec<EntryName>,
+}
+
 impl Secrets {
     /// The entries' names whose name starts with `prefix`, from the file as
     /// it stands. No key is opened and the key store isn't asked.
@@ -1186,14 +1234,18 @@ impl Secrets {
     }
 
     /// Each entry whose name starts with `prefix`, bound to `{}`, opened
-    /// under its key (no reason: these are `Unattended`).
-    pub fn open_entries(&self, prefix: &str) -> Result<Vec<(EntryName, Secret)>, Error> {
+    /// under its key (no reason: these are `Unattended`). An entry that
+    /// doesn't open under a key that did (`entry_refused`: changed, or
+    /// sealed under another key) is named in [`Opened::refused`] beside the
+    /// rest, and nothing is deleted; a key that doesn't open fails the
+    /// call.
+    pub fn open_entries(&self, prefix: &str) -> Result<Opened, Error> {
         let file = {
             let _held = self.lock()?;
             self.load()?
         };
         let mut keys: Vec<(Policy, WrapKey)> = Vec::new();
-        let mut out = Vec::new();
+        let mut out = Opened::default();
         for name in file
             .entry_names()
             .filter(|n| n.as_str().starts_with(prefix))
@@ -1209,10 +1261,10 @@ impl Secrets {
                 .find(|(p, _)| *p == policy)
                 .map(|(_, k)| k)
                 .ok_or(Error::Internal)?;
-            let secret = file
-                .open(name, &Binding::empty(), key)
-                .map_err(|_| Error::EntryRefused)?;
-            out.push((name.clone(), secret));
+            match file.open(name, &Binding::empty(), key) {
+                Ok(secret) => out.opened.push((name.clone(), secret)),
+                Err(_) => out.refused.push(name.clone()),
+            }
         }
         Ok(out)
     }
@@ -1220,10 +1272,28 @@ impl Secrets {
     /// One change to entries outside quick unlock's, planned by `plan` from
     /// the file as it stands, under the file's lock: each put under the
     /// `Unattended` key (bound to `{}`, replacing an entry of the name), each
-    /// removal after the puts. Under the committed key if there is one, in
-    /// one write named `step`; otherwise a new key (the `pending` write
+    /// removal after the puts. Under the committed key if it opens, in one
+    /// write named `step`; otherwise a new key (the `pending` write
     /// `<step>-pending`, `create`, then the commit, which carries every put).
-    /// A plan with nothing to do writes nothing.
+    /// A plan with nothing to do writes nothing, and one with no put opens
+    /// no key.
+    ///
+    /// **A dead committed key** (`not_found`, `invalidated`; design 0013, "A
+    /// dead key") is replaced so only when `replace_dead` names a prefix
+    /// that every entry under it has (the caller's own, which can't be
+    /// recovered): the `pending` write keeps the dead key and its entries,
+    /// and the commit drops them, moving the dead key into `forget`
+    /// (dropped for DPAPI) in the same write as the new key and the puts. So
+    /// a crash leaves the old state with the dead key, or the new one.
+    /// Otherwise (no `replace_dead`, or another secret's entry under it,
+    /// which only that secret's own path takes down) the dead key's error is
+    /// answered, with nothing written. Where it may replace one, `plan` is
+    /// run twice: over the file, and over the file as the replace leaves it,
+    /// which is the plan taken once the key is known dead. So a bound counts
+    /// only the entries that survive the replace, and a plan with no put
+    /// whose replace has one (a set refused at the bound) opens the key, to
+    /// tell a dead key from a live one; with a live key it is answered as
+    /// before, with nothing written.
     ///
     /// The write that carries the change is the commit, claimed through
     /// `gate` (as enroll's); the `pending` write before a new key isn't, and
@@ -1233,13 +1303,64 @@ impl Secrets {
         &self,
         step: &str,
         gate: &Gate<'_>,
-        plan: impl FnOnce(&SecretsFile) -> Result<(Change, T), Error>,
+        replace_dead: Option<&str>,
+        plan: impl Fn(&SecretsFile) -> Result<(Change, T), Error>,
     ) -> Result<(T, Done), Error> {
         let policy = Policy::Unattended;
         let caps = self.capabilities();
         let _held = self.lock()?;
         let file = self.load()?;
-        let (change, planned) = plan(&file)?;
+        let live = plan(&file)?;
+        // The plan over the file as a dead key's replace leaves it (every
+        // entry under the key gone), when this change may replace one: every
+        // entry under the committed key is the caller's. Its bound counts
+        // only the entries that survive the replace.
+        let replaced = match replace_dead {
+            Some(prefix)
+                if file.key(policy).is_some()
+                    && file.entry_names().all(|name| {
+                        file.entry_key(name) != Some(policy) || name.as_str().starts_with(prefix)
+                    }) =>
+            {
+                Some(plan(&without_entries_under(&file, policy)?)?)
+            }
+            _ => None,
+        };
+        // The committed key is opened when a put needs it: the plan's own,
+        // or, where the plan has none (a set refused at the bound), the
+        // replace's, since only the `open` tells a dead key from a live one.
+        let needs_key = !live.0.put.is_empty()
+            || replaced
+                .as_ref()
+                .is_some_and(|(change, _)| !change.put.is_empty());
+        // The committed key, opened; `None`: a new key is made, over no
+        // committed key or a dead one this change replaces.
+        let mut dead = false;
+        let opened = match file.key(policy) {
+            Some(sealed) if needs_key => match self.open_key(&sealed, None) {
+                Ok(key) => Some(key),
+                Err(error) if dead_key(&error) && replaced.is_some() => {
+                    crate::log::warn(
+                        "the Unattended key is dead: a new key replaces it, and the entries under it go",
+                        serde_json::json!({
+                            "error": match error {
+                                Error::KeyStore(error) => error.code(),
+                                _ => "internal",
+                            },
+                            "step": step,
+                        }),
+                    );
+                    dead = true;
+                    None
+                }
+                Err(error) => return Err(error),
+            },
+            _ => None,
+        };
+        let (change, planned) = match replaced {
+            Some(replaced) if dead => replaced,
+            _ => live,
+        };
         if change.is_empty() {
             return Ok((planned, Done::Durable));
         }
@@ -1262,12 +1383,9 @@ impl Secrets {
             }
             Ok::<_, Error>(next)
         };
-        let put = match base.key(policy) {
+        let put = match opened {
             _ if change.put.is_empty() => base,
-            Some(sealed) => {
-                let key = self.open_key(&sealed, None)?;
-                puts(base, &key, 0)?
-            }
+            Some(key) => puts(base, &key, 0)?,
             None => {
                 if !caps.offers(policy) {
                     return Err(self
@@ -1300,7 +1418,10 @@ impl Secrets {
                     binding: Binding::empty(),
                     secret,
                 };
-                let committed = pending
+                // A dead key's entries (none under no committed key) leave
+                // in the commit, and the dead key with them, into
+                // `forget`: they can't be re-wrapped.
+                let committed = without_entries_under(&pending, policy)?
                     .commit(&sealed, &key, None, Some(first), &mut OsRng)
                     .map_err(refused)?;
                 puts(committed, &key, 1)?
@@ -1499,7 +1620,7 @@ mod tests {
     /// One entry put, as an RPC-key set plans it.
     fn set(secrets: &Secrets, n: usize) -> Result<(), Error> {
         secrets
-            .change_entries("rpc-set", &OPEN, |_| {
+            .change_entries("rpc-set", &OPEN, Some("rpc-api-key."), |_| {
                 let mut change = Change::default();
                 change
                     .put
@@ -1736,7 +1857,10 @@ mod tests {
         let store = Fake::offering(true, None);
         let secrets = Secrets::new(dir.path().to_owned(), store.clone());
         assert_eq!(set(&secrets, 0), Ok(()));
-        assert_eq!(secrets.open_entries("rpc-api-key.").unwrap().len(), 1);
+        assert_eq!(
+            secrets.open_entries("rpc-api-key.").unwrap().opened.len(),
+            1
+        );
         let no_service = KeyStoreError::Unavailable(UnavailableReason::new("no_service"));
         *store.fails.lock().unwrap() = Some(no_service);
         assert_eq!(

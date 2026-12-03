@@ -78,8 +78,13 @@ struct Keychain {
     /// How main answers an `open`, instead of from the keychain: a later
     /// start with no key store, for a key an earlier one committed.
     open_fault: Option<CreateFault>,
+    /// Items whose `open` answers `invalidated` (DPAPI refusing a blob):
+    /// each stays in the keychain, and a `forget` of it succeeds.
+    invalidated: BTreeSet<String>,
     /// Every op asked, in order.
     calls: Vec<String>,
+    /// The item of every `forget` asked, in order.
+    forgotten: Vec<String>,
 }
 
 impl Keychain {
@@ -94,6 +99,9 @@ impl Keychain {
             assert!(params.get("sealed").is_none(), "{params}");
         }
         self.calls.push(op.clone());
+        if op == "forget" {
+            self.forgotten.push(item.clone());
+        }
         let fault = match op.as_str() {
             "create" => &self.create_fault,
             "open" => &self.open_fault,
@@ -118,6 +126,9 @@ impl Keychain {
                 } else {
                     sealed(params, "create", &item, &key)
                 }
+            }
+            "open" if self.invalidated.contains(&item) => {
+                json!({ "ok": false, "error": "invalidated" })
             }
             "open" => match self.items.get(&item) {
                 Some(key) => {
@@ -1382,4 +1393,541 @@ fn a_remove_with_no_key_store_deletes_the_entry() {
     assert!(main.remove("alchemy")["result"].is_object());
     assert!(main.entries().is_empty());
     assert!(main.status().is_empty());
+}
+
+/// How the profile's committed `Unattended` key is dead (design 0013, "A
+/// dead key").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Death {
+    /// Its item is gone from the keychain (a profile copied to another
+    /// machine, a keyring reset): its `open` and its `forget` answer
+    /// `not_found`.
+    NotFound,
+    /// Its item is there, but its `open` answers `invalidated` (DPAPI
+    /// refusing the blob); a `forget` of it succeeds.
+    Invalidated,
+}
+
+/// Each way a key dies, with the backends it is tried in: `not_found`
+/// where the OS keeps items, and `invalidated` in DPAPI, where it happens
+/// and the dead key leaves no record, and in the Secret Service, where its
+/// item still needs its `forget`.
+const DEATHS: [(Death, &str); 4] = [
+    (Death::NotFound, "macos-keychain"),
+    (Death::NotFound, "secret-service"),
+    (Death::Invalidated, "dpapi"),
+    (Death::Invalidated, "secret-service"),
+];
+
+impl Main {
+    /// The committed `Unattended` key's item.
+    fn key_item(&self) -> Option<String> {
+        self.secrets()
+            .key(fc_keystore::Policy::Unattended)
+            .map(|sealed| sealed.item().hex())
+    }
+
+    /// Makes the committed `Unattended` key dead in main's keychain,
+    /// `death`'s way: its item.
+    fn kill_key(&mut self, death: Death) -> String {
+        let item = self.key_item().expect("a committed key");
+        match death {
+            Death::NotFound => {
+                self.keychain.items.remove(&item);
+                self.keychain.blobs.remove(&item);
+            }
+            Death::Invalidated => {
+                self.keychain.invalidated.insert(item.clone());
+            }
+        }
+        item
+    }
+
+    /// Serves the core until the secrets file holds no `forget` record.
+    fn drained(&mut self) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !self.secrets().forget_list().is_empty() {
+            assert!(Instant::now() < until, "records left");
+            self.serve_one(Duration::from_millis(100)).unwrap();
+        }
+    }
+
+    fn secrets_bytes(&self) -> Vec<u8> {
+        std::fs::read(self.data.join("secrets.json")).unwrap()
+    }
+
+    /// The ops asked since `asked` calls.
+    fn asked_since(&self, asked: usize) -> Vec<String> {
+        self.keychain.calls[asked..].to_vec()
+    }
+}
+
+fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(id, key)| ((*id).into(), (*key).into()))
+        .collect()
+}
+
+fn names(ids: &[&str]) -> BTreeSet<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+fn list(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+/// Design 0013, "A dead key": the profile's `Unattended` key is dead, its
+/// item gone (`not_found`) or refused (`invalidated`), on every OS through
+/// the test's key store.
+/// - **The read** answers the keys `rpc-api-keys.json` holds and names the
+///   providers held only in an entry as unavailable, with one `open` each
+///   time (nothing remembers the dead key), and deletes nothing: the
+///   migration leaves the file's keys where they are.
+/// - **A set** replaces the key: `open`, then `create`; the commit drops
+///   the dead key's RPC-key entries (`infura`'s is lost: it can't be
+///   recovered), writes the set's entry under the new key, carries this
+///   start's migration (`drpc` moves; `Bad Id` can't, and stays), and moves
+///   the dead key into `forget`, which the drain forgets (no record and no
+///   call for DPAPI).
+/// - Every key the file held is still answered, and the new key answers the
+///   next read and the next start.
+#[test]
+fn a_dead_key_reads_the_file_and_a_set_replaces_it() {
+    for (death, backend) in DEATHS {
+        let what = format!("{death:?} in {backend}");
+        let mut main = Main::with_backend(backend);
+        main.start(&[]);
+        assert!(main.set("alchemy", "k-a")["result"].is_object());
+        assert!(main.set("infura", "k-i")["result"].is_object());
+        let dead = main.kill_key(death);
+        // A key the secrets file can hold, and one it can't.
+        let text = reference_text(&[("drpc", "k-d"), ("Bad Id", "k-bad")]);
+        std::fs::write(main.file_path(), &text).unwrap();
+        main.start(&[]);
+        let secrets = main.secrets_bytes();
+        let from_file = map(&[("drpc", "k-d"), ("Bad Id", "k-bad")]);
+        for _ in 0..2 {
+            let asked = main.keychain.calls.len();
+            assert_eq!(
+                main.keys_and_unavailable(),
+                (from_file.clone(), list(&["alchemy", "infura"])),
+                "{what}"
+            );
+            assert_eq!(main.asked_since(asked), ["open"], "{what}");
+        }
+        assert_eq!(main.secrets_bytes(), secrets, "{what}: written");
+        assert_eq!(
+            std::fs::read_to_string(main.file_path()).unwrap(),
+            text,
+            "{what}"
+        );
+        assert_eq!(
+            main.status(),
+            ["Bad Id", "alchemy", "drpc", "infura"],
+            "{what}"
+        );
+        let asked = main.keychain.calls.len();
+        let reply = main.set("alchemy", "k-a2");
+        assert!(reply["result"].is_object(), "{what}: {reply}");
+        assert!(reply["result"].get("durable").is_none(), "{what}: {reply}");
+        assert_eq!(main.asked_since(asked)[..2], ["open", "create"], "{what}");
+        let new = main.key_item().unwrap();
+        assert_ne!(new, dead, "{what}");
+        assert_eq!(main.entries(), names(&["alchemy", "drpc"]), "{what}");
+        let left = main.file().unwrap();
+        let left: Vec<&String> = left.as_object().unwrap().keys().collect();
+        assert_eq!(left, ["Bad Id"], "{what}");
+        main.drained();
+        let forgotten = if backend == "dpapi" {
+            Vec::new()
+        } else {
+            vec![dead.clone()]
+        };
+        assert_eq!(main.keychain.forgotten, forgotten, "{what}");
+        assert_eq!(
+            main.keychain.items.contains_key(&dead),
+            backend == "dpapi" && death == Death::Invalidated,
+            "{what}"
+        );
+        assert_eq!(main.secrets().items().len(), 1, "{what}: only the new key");
+        let expected = map(&[("alchemy", "k-a2"), ("drpc", "k-d"), ("Bad Id", "k-bad")]);
+        assert_eq!(main.keys(), expected, "{what}");
+        assert_eq!(main.status(), ["Bad Id", "alchemy", "drpc"], "{what}");
+        main.start(&[]);
+        assert_eq!(main.keys(), expected, "{what}: after a restart");
+        assert_eq!(main.key_item(), Some(new), "{what}");
+    }
+}
+
+/// A remove under a dead key deletes the provider's entry with no
+/// key-store call; once the dead key's last entry is gone, its `forget`
+/// record (none for DPAPI) is drained. A remove that is the start's first
+/// request while the file holds a key to move carries the migration, whose
+/// `open` meets the dead key: the entry is then removed the same way, and
+/// the file's key stays, answered, until a start with a key moves it.
+#[test]
+fn a_remove_under_a_dead_key_asks_nothing_and_loses_nothing() {
+    for (death, backend) in DEATHS {
+        let what = format!("{death:?} in {backend}");
+        let mut main = Main::with_backend(backend);
+        main.start(&[]);
+        for (id, key) in [("alchemy", "k-a"), ("infura", "k-i"), ("drpc", "k-d")] {
+            assert!(main.set(id, key)["result"].is_object());
+        }
+        let dead = main.kill_key(death);
+        main.start(&[]);
+        let asked = main.keychain.calls.len();
+        let reply = main.remove("alchemy");
+        assert!(reply["result"].is_object(), "{what}: {reply}");
+        assert!(reply["result"].get("durable").is_none(), "{what}: {reply}");
+        assert!(main.asked_since(asked).is_empty(), "{what}: asked");
+        assert_eq!(main.entries(), names(&["drpc", "infura"]), "{what}");
+        assert_eq!(main.key_item().as_ref(), Some(&dead), "{what}");
+        assert!(main.secrets().forget_list().is_empty(), "{what}");
+        // The migration rides with the start's first request.
+        let text = reference_text(&[("etherscan", "k-e")]);
+        std::fs::write(main.file_path(), &text).unwrap();
+        main.start(&[]);
+        let asked = main.keychain.calls.len();
+        assert!(main.remove("infura")["result"].is_object(), "{what}");
+        assert_eq!(main.asked_since(asked), ["open"], "{what}");
+        assert_eq!(main.entries(), names(&["drpc"]), "{what}");
+        assert_eq!(
+            std::fs::read_to_string(main.file_path()).unwrap(),
+            text,
+            "{what}"
+        );
+        assert_eq!(
+            main.keys_and_unavailable(),
+            (map(&[("etherscan", "k-e")]), list(&["drpc"])),
+            "{what}"
+        );
+        // The dead key's last entry: its `forget` record, drained.
+        assert!(main.remove("drpc")["result"].is_object(), "{what}");
+        main.drained();
+        assert!(main.entries().is_empty(), "{what}");
+        assert!(main.secrets().items().is_empty(), "{what}");
+        let forgotten = if backend == "dpapi" {
+            Vec::new()
+        } else {
+            vec![dead.clone()]
+        };
+        assert_eq!(main.keychain.forgotten, forgotten, "{what}");
+        // No key left: the next read's migration makes one, and the file's
+        // key moves into it.
+        assert_eq!(main.keys(), map(&[("etherscan", "k-e")]), "{what}");
+        assert!(main.file().is_none(), "{what}");
+        assert_eq!(main.entries(), names(&["etherscan"]), "{what}");
+    }
+}
+
+/// A set's replace of a dead key killed at each step: before its `pending`
+/// write, after it, after `create` (before the commit), and after the
+/// commit. The `pending` write keeps the dead key and its entries; the
+/// commit drops them and holds the dead key's `forget` record (none for
+/// DPAPI). After a restart: the old state, the dead key with its entries
+/// (and a set then replaces it), or the new key with the set's entry; in
+/// both, no `pending` item and no record left, and the dead key's item
+/// forgotten only once it was replaced.
+#[test]
+fn a_replace_of_a_dead_key_killed_at_each_step() {
+    for (death, backend) in DEATHS {
+        for hook in [
+            "before-rpc-set-pending",
+            "after-rpc-set-pending",
+            "before-rpc-set",
+            "after-rpc-set",
+        ] {
+            let what = format!("{death:?} in {backend}, {hook}");
+            let dpapi = backend == "dpapi";
+            let mut main = Main::with_backend(backend);
+            main.start(&[]);
+            assert!(main.set("alchemy", "k-a")["result"].is_object());
+            assert!(main.set("infura", "k-i")["result"].is_object());
+            let dead = main.kill_key(death);
+            main.start(&[("FREEDOM_CORED_TEST_SECRETS_CRASH", hook)]);
+            let set = json!({ "id": "alchemy", "api_key": "k-new" });
+            assert!(
+                main.try_call("chrome", "secrets.set_rpc_api_key", set)
+                    .is_none(),
+                "{what}: answered"
+            );
+            // What the kill left.
+            let left = main.secrets();
+            let records: Vec<String> = left
+                .forget_list()
+                .iter()
+                .map(|sealed| sealed.item().hex())
+                .collect();
+            if hook == "after-rpc-set" {
+                assert_ne!(main.key_item().as_ref(), Some(&dead), "{what}");
+                assert_eq!(main.entries(), names(&["alchemy"]), "{what}");
+                let expected = if dpapi {
+                    Vec::new()
+                } else {
+                    vec![dead.clone()]
+                };
+                assert_eq!(records, expected, "{what}: the dead key's record");
+            } else {
+                assert_eq!(main.key_item().as_ref(), Some(&dead), "{what}");
+                assert_eq!(main.entries(), names(&["alchemy", "infura"]), "{what}");
+                assert!(records.is_empty(), "{what}");
+                assert_eq!(
+                    left.pending(fc_keystore::Policy::Unattended).is_some(),
+                    hook != "before-rpc-set-pending",
+                    "{what}"
+                );
+            }
+            main.start(&[]);
+            main.drained();
+            let settled = main.secrets();
+            assert_eq!(
+                settled.pending(fc_keystore::Policy::Unattended),
+                None,
+                "{what}"
+            );
+            assert!(settled.forget_list().is_empty(), "{what}");
+            assert_eq!(settled.items().len(), 1, "{what}: one key in use");
+            if hook == "after-rpc-set" {
+                assert_eq!(main.keys(), map(&[("alchemy", "k-new")]), "{what}");
+                let expected = if dpapi {
+                    Vec::new()
+                } else {
+                    vec![dead.clone()]
+                };
+                assert_eq!(main.keychain.forgotten, expected, "{what}");
+            } else {
+                assert_eq!(main.key_item().as_ref(), Some(&dead), "{what}");
+                assert_eq!(
+                    main.keys_and_unavailable(),
+                    (BTreeMap::new(), list(&["alchemy", "infura"])),
+                    "{what}"
+                );
+                // The `pending` item settled and forgotten (none for DPAPI);
+                // never the dead key's.
+                let pending = usize::from(!dpapi && hook != "before-rpc-set-pending");
+                assert_eq!(main.keychain.forgotten.len(), pending, "{what}");
+                assert!(!main.keychain.forgotten.contains(&dead), "{what}");
+                // And the replace goes through now.
+                assert!(main.set("alchemy", "k-new")["result"].is_object());
+                assert_ne!(main.key_item().as_ref(), Some(&dead), "{what}");
+                assert_eq!(main.keys(), map(&[("alchemy", "k-new")]), "{what}");
+            }
+        }
+    }
+}
+
+/// `entry_refused` (the key opens, one entry doesn't: changed by a byte)
+/// isn't a dead key: the read answers the rest and names that provider
+/// unavailable, deleting nothing; a set rewrites its entry under the key
+/// that opened, with no `create` and no `forget` record.
+#[test]
+fn an_entry_refused_is_unavailable_and_a_set_rewrites_it_under_the_same_key() {
+    for backend in ["secret-service", "dpapi"] {
+        let mut main = Main::with_backend(backend);
+        main.start(&[]);
+        assert!(main.set("alchemy", "k-a")["result"].is_object());
+        assert!(main.set("infura", "k-i")["result"].is_object());
+        let item = main.key_item().unwrap();
+        let text = String::from_utf8(main.secrets_bytes()).unwrap();
+        let parsed: Value = serde_json::from_str(&text).unwrap();
+        let ciphertext = parsed["entries"]["rpc-api-key.alchemy"]["ciphertext"]
+            .as_str()
+            .unwrap();
+        let mut bytes = STANDARD.decode(ciphertext).unwrap();
+        bytes[0] ^= 1;
+        let changed = text.replacen(ciphertext, &STANDARD.encode(&bytes), 1);
+        assert_ne!(changed, text);
+        std::fs::write(main.data.join("secrets.json"), &changed).unwrap();
+        main.start(&[]);
+        let asked = main.keychain.calls.len();
+        for _ in 0..2 {
+            assert_eq!(
+                main.keys_and_unavailable(),
+                (map(&[("infura", "k-i")]), list(&["alchemy"])),
+                "{backend}"
+            );
+        }
+        assert_eq!(main.asked_since(asked), ["open", "open"], "{backend}");
+        assert_eq!(main.secrets_bytes(), changed.as_bytes(), "{backend}");
+        assert_eq!(main.status(), ["alchemy", "infura"], "{backend}");
+        let asked = main.keychain.calls.len();
+        assert!(main.set("alchemy", "k-a2")["result"].is_object());
+        assert_eq!(main.asked_since(asked), ["open"], "{backend}: a new key");
+        assert_eq!(main.key_item(), Some(item), "{backend}");
+        assert!(main.secrets().forget_list().is_empty(), "{backend}");
+        assert_eq!(
+            main.keys(),
+            map(&[("alchemy", "k-a2"), ("infura", "k-i")]),
+            "{backend}"
+        );
+    }
+}
+
+/// Another secret's entry under the dead key too: quick unlock's (enrolled
+/// there), or Bee's (`bee-keystore-password`, bound as PRF-7g binds one,
+/// put under the same key). One key per policy means a new key can't keep
+/// it, and only its own path takes it down (a Quick Setup credential only
+/// by an explicit disable or a vault delete). So a set leaves the key and
+/// that entry as they are and writes `rpc-api-keys.json`, which wins, as
+/// with no key store: the secrets file isn't written and no key is made.
+/// The read answers the file and names the rest unavailable; a remove still
+/// deletes its entry with no call. Once quick unlock's own disable takes
+/// its entry off, the next set replaces the key, and the next start's
+/// migration moves the file's key into it.
+#[test]
+fn quick_unlocks_or_bees_entry_under_a_dead_key_stays_and_a_set_writes_the_file() {
+    for (death, backend) in [
+        (Death::NotFound, "macos-keychain"),
+        (Death::Invalidated, "dpapi"),
+    ] {
+        for other in ["quick-unlock", "bee-keystore-password"] {
+            let what = format!("{death:?} in {backend}, {other}");
+            let mut main = Main::with_backend(backend);
+            main.start(&[]);
+            assert!(main.set("alchemy", "k-a")["result"].is_object());
+            assert!(main.set("infura", "k-i")["result"].is_object());
+            if other == "quick-unlock" {
+                let imported = main.call(
+                    "chrome",
+                    "vault.import",
+                    json!({ "password_b64": STANDARD.encode("testpass1"), "mnemonic_b64": STANDARD.encode(ABANDON), "overwrite": true }),
+                );
+                assert!(imported["result"].is_object(), "{imported}");
+                let enrolled = main.call(
+                    "shell",
+                    "quick_unlock.enroll",
+                    json!({ "password_b64": STANDARD.encode("testpass1") }),
+                );
+                assert!(enrolled["result"].is_object(), "{enrolled}");
+            } else {
+                let item = main.key_item().unwrap();
+                let mut bytes = *main.keychain.items.get(&item).unwrap();
+                let key = fc_keystore::WrapKey::take(&mut bytes);
+                let put = fc_keystore::Put {
+                    name: fc_keystore::EntryName::new(other).unwrap(),
+                    binding: fc_keystore::Binding::new([("keystore_sha256", "none")]).unwrap(),
+                    secret: b"bee-password",
+                };
+                let file = main
+                    .secrets()
+                    .put(fc_keystore::Policy::Unattended, &key, put, &mut OsRng)
+                    .unwrap();
+                std::fs::write(main.data.join("secrets.json"), file.text()).unwrap();
+            }
+            let dead = main.kill_key(death);
+            main.start(&[]);
+            let secrets = main.secrets_bytes();
+            assert_eq!(
+                main.keys_and_unavailable(),
+                (BTreeMap::new(), list(&["alchemy", "infura"])),
+                "{what}"
+            );
+            let asked = main.keychain.calls.len();
+            let reply = main.set("alchemy", "k-a2");
+            assert!(reply["result"].is_object(), "{what}: {reply}");
+            assert_eq!(main.asked_since(asked), ["open"], "{what}: a new key");
+            assert_eq!(main.secrets_bytes(), secrets, "{what}: written");
+            assert_eq!(main.file().unwrap()["alchemy"]["apiKey"], "k-a2", "{what}");
+            assert_eq!(
+                main.keys_and_unavailable(),
+                (map(&[("alchemy", "k-a2")]), list(&["infura"])),
+                "{what}"
+            );
+            let asked = main.keychain.calls.len();
+            assert!(main.remove("infura")["result"].is_object(), "{what}");
+            assert!(main.asked_since(asked).is_empty(), "{what}: asked");
+            assert_eq!(main.entries(), names(&["alchemy"]), "{what}");
+            assert_eq!(main.key_item().as_ref(), Some(&dead), "{what}");
+            assert!(
+                main.secrets().entry_names().any(|n| n.as_str() == other),
+                "{what}"
+            );
+            assert!(main.secrets().forget_list().is_empty(), "{what}");
+            if other != "quick-unlock" {
+                continue;
+            }
+            // Quick unlock's own path: enabled until its disable.
+            let status = main.call("chrome", "quick_unlock.status", json!({}));
+            assert_eq!(status["result"]["enabled"], true, "{what}: {status}");
+            let disabled = main.call("chrome", "quick_unlock.disable", json!({}));
+            assert!(disabled["result"].is_object(), "{what}: {disabled}");
+            let asked = main.keychain.calls.len();
+            assert!(main.set("infura", "k-i2")["result"].is_object(), "{what}");
+            assert_eq!(main.asked_since(asked)[..2], ["open", "create"], "{what}");
+            assert_ne!(main.key_item().as_ref(), Some(&dead), "{what}");
+            // `alchemy`'s dead entry went with the key; its key, set into
+            // the file, stays there and wins.
+            assert_eq!(main.entries(), names(&["infura"]), "{what}");
+            assert_eq!(main.file().unwrap()["alchemy"]["apiKey"], "k-a2", "{what}");
+            main.drained();
+            let expected = map(&[("alchemy", "k-a2"), ("infura", "k-i2")]);
+            assert_eq!(main.keys(), expected, "{what}");
+            // The next start's migration moves it under the new key.
+            main.start(&[]);
+            assert_eq!(main.keys(), expected, "{what}");
+            assert!(main.file().is_none(), "{what}");
+            assert_eq!(main.entries(), names(&["alchemy", "infura"]), "{what}");
+        }
+    }
+}
+
+/// The bound under a dead key (Codex's round 1 on #573): it counts only the
+/// entries that survive the replace. With 16 RPC-key entries, a set for a
+/// provider not among them:
+/// - **under the live key** is refused (`rpc-keys-bound`) with nothing
+///   written, as before; it opens the key once, to tell it from a dead one;
+/// - **under the dead key** replaces it: the 16 dead entries go, and the
+///   new key holds the set's entry and the key this start's migration moves
+///   from the file (`drpc`; `Bad Id` can't move, and stays). The migration's
+///   own bound counts the same way: over the dead key it would skip `drpc`.
+#[test]
+fn a_set_for_a_new_provider_over_a_full_bound_of_dead_entries_replaces_the_key() {
+    for (death, backend) in [
+        (Death::NotFound, "secret-service"),
+        (Death::Invalidated, "dpapi"),
+    ] {
+        let what = format!("{death:?} in {backend}");
+        let mut main = Main::with_backend(backend);
+        main.start(&[]);
+        for i in 0..16 {
+            let reply = main.set(&format!("p{i:02}"), &format!("k{i}"));
+            assert!(reply["result"].is_object(), "{what}: {reply}");
+        }
+        // Live: refused, nothing written, one `open`.
+        let secrets = main.secrets_bytes();
+        let asked = main.keychain.calls.len();
+        let reply = main.set("alchemy", "k-a");
+        assert_eq!(code(&reply), "invalid_argument", "{what}: {reply}");
+        assert_eq!(reply["error"]["data"]["rule"], "rpc-keys-bound", "{what}");
+        assert_eq!(main.asked_since(asked), ["open"], "{what}");
+        assert_eq!(main.secrets_bytes(), secrets, "{what}");
+        // A replace at the bound is still taken under the live key.
+        assert!(main.set("p03", "k3-new")["result"].is_object(), "{what}");
+        assert_eq!(main.entries().len(), 16, "{what}");
+        // Dead, with keys in the file for the start's migration.
+        let dead = main.kill_key(death);
+        std::fs::write(
+            main.file_path(),
+            reference_text(&[("drpc", "k-d"), ("Bad Id", "k-bad")]),
+        )
+        .unwrap();
+        main.start(&[]);
+        let asked = main.keychain.calls.len();
+        let reply = main.set("alchemy", "k-a");
+        assert!(reply["result"].is_object(), "{what}: {reply}");
+        assert_eq!(main.asked_since(asked)[..2], ["open", "create"], "{what}");
+        assert_ne!(main.key_item().as_ref(), Some(&dead), "{what}");
+        assert_eq!(main.entries(), names(&["alchemy", "drpc"]), "{what}");
+        let left = main.file().unwrap();
+        let left: Vec<&String> = left.as_object().unwrap().keys().collect();
+        assert_eq!(left, ["Bad Id"], "{what}");
+        main.drained();
+        assert_eq!(main.secrets().items().len(), 1, "{what}: only the new key");
+        let expected = map(&[("alchemy", "k-a"), ("drpc", "k-d"), ("Bad Id", "k-bad")]);
+        assert_eq!(main.keys(), expected, "{what}");
+        main.start(&[]);
+        assert_eq!(main.keys(), expected, "{what}: after a restart");
+    }
 }

@@ -3913,7 +3913,8 @@ impl std::io::Write for Counted {
 /// with `durable: false` when a set's or a remove's change isn't durable;
 /// `secrets.rpc_api_keys`'s `{ keys: [{ id, api_key }], unavailable? }`
 /// (`unavailable`: the providers held only in the secrets file while no key
-/// store answers, PRF-7c), written straight
+/// store answers, PRF-7c, or under a dead key, and those whose entry alone
+/// is refused), written straight
 /// into the zeroized payload. That payload's size is counted first, by the
 /// same writer, so its buffer is allocated once, exactly, and never grows
 /// (a grown buffer would leave the keys in the allocation it freed).
@@ -3959,7 +3960,8 @@ fn rpc_reply(id: u64, answer: &RpcAnswer) -> Option<Zeroizing<Vec<u8>>> {
                 .collect();
             /// `unavailable` only when a provider is: the providers held
             /// only in the secrets file while no key store answers this
-            /// start (design 0013, T2; PRF-7c).
+            /// start (design 0013, T2; PRF-7c) or under a dead key, and
+            /// those whose entry alone is refused (0013, "A dead key").
             #[derive(Serialize)]
             struct Keys<'a> {
                 keys: &'a [Key<'a>],

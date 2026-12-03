@@ -747,6 +747,16 @@ fn unavailable(reply: &Value, reason: &str, what: &str) {
     assert_eq!(reply["error"]["data"]["reason"], reason, "{what}: {reply}");
 }
 
+/// `secrets.rpc_api_keys` answering no key, and `alchemy`, held only in its
+/// entry, unavailable (design 0013, "A dead key").
+fn no_key_readable(reply: &Value, what: &str) {
+    assert_eq!(
+        reply["result"],
+        json!({ "keys": [], "unavailable": ["alchemy"] }),
+        "{what}: {reply}"
+    );
+}
+
 /// The blob in no argv main ran, in any spelling.
 fn blob_in_no_argv(main: &Main, blob: &[u8]) {
     for ran in &main.ran {
@@ -848,8 +858,9 @@ fn a_leftover_pending_dpapi_id_is_dropped_at_the_next_start_with_no_call() {
 /// is refused at the open, deletes nothing (the secrets file stays byte for
 /// byte), and each secret takes its fallback path: quick unlock answers
 /// `key_store_unavailable` (`invalidated`) and the password unlocks the
-/// vault; the RPC keys' read answers the same, the providers stay listed,
-/// and nothing is deleted.
+/// vault; the RPC keys' read answers no key and names the provider
+/// unavailable (design 0013, "A dead key"), the providers stay listed, and
+/// nothing is deleted.
 #[test]
 fn a_blob_dpapi_refuses_is_invalidated_and_deletes_nothing() {
     let mut main = Main::new();
@@ -898,7 +909,7 @@ fn a_blob_dpapi_refuses_is_invalidated_and_deletes_nothing() {
         main.start();
         let from = main.ran.len();
         unavailable(&main.quick_unlock(), "invalidated", &case);
-        unavailable(&main.keys_reply(), "invalidated", &case);
+        no_key_readable(&main.keys_reply(), &case);
         assert_eq!(main.providers(), ["alchemy"], "{case}");
         main.password_unlocks();
         main.serve_for(Duration::from_millis(300));
@@ -1058,10 +1069,11 @@ fn the_dpapi_key_works_after_serve_confines_itself() {
 
 /// Codex's point on PRF-7d: DPAPI could open a corrupted blob to 32 wrong
 /// bytes, which pass the helper's size check. Such a key opens no entry
-/// under it, and the core treats it as dead: quick unlock and the RPC keys'
-/// read answer `key_store_unavailable` (`entry_refused`, which 0013's T8
-/// counts with `invalidated` as a dead credential), nothing is deleted, the
-/// password unlocks the vault, and the right key opens everything again.
+/// under it: quick unlock answers `key_store_unavailable` (`entry_refused`,
+/// which 0013's T8 counts with `invalidated` as a dead credential), and the
+/// RPC keys' read names each provider whose entry is refused unavailable
+/// (design 0013, "A dead key"). Nothing is deleted, the password unlocks
+/// the vault, and the right key opens everything again.
 /// On every OS, DPAPI played by the test.
 #[test]
 fn a_key_that_opens_to_32_wrong_bytes_deletes_nothing() {
@@ -1074,7 +1086,7 @@ fn a_key_that_opens_to_32_wrong_bytes_deletes_nothing() {
     main.stand.as_mut().unwrap().wrong_key = true;
     main.start();
     unavailable(&main.quick_unlock(), "entry_refused", "quick unlock");
-    unavailable(&main.keys_reply(), "entry_refused", "the RPC keys");
+    no_key_readable(&main.keys_reply(), "the RPC keys");
     assert_eq!(main.providers(), ["alchemy"]);
     main.password_unlocks();
     assert_eq!(main.secrets_text(), good, "nothing deleted");
