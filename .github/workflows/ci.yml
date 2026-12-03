@@ -169,6 +169,9 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo clippy --locked -p fc-sys -p fc-service -p fc-store --all-targets --all-features -- -D warnings
+      # freedom-cored's Windows code: the key-store helper (design 0013) and
+      # the profile checks, as the release builds them and with every test.
+      - run: cargo clippy --locked -p freedom-cored --all-targets --all-features -- -D warnings
 
   release-targets-linux:
     # The Release workflow builds freedom-cored for musl, where the `libc`

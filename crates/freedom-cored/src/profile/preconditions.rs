@@ -1042,7 +1042,9 @@ enum Seen {
     Dir,
     /// A link, a reparse point, or a special file.
     Other,
-    /// On another device than the root's: a mount point.
+    /// On another device than the root's: a mount point. Only Unix's
+    /// `classify_at` compares devices, so Windows never makes one.
+    #[cfg_attr(not(unix), allow(dead_code))]
     Mount,
 }
 

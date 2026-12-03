@@ -166,9 +166,14 @@
 //!   contract").
 //! - `FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE` set: the key-store helper,
 //!   once it has refused child processes and checked the request, starts a
-//!   thread, then tries to start `/usr/bin/true`, instead of calling the
-//!   OS, and answers `backend` with `reason` `no_thread` (the thread
-//!   failed), `spawned` or `no_spawn`.
+//!   thread, then tries to start `/usr/bin/true` (on Windows its own
+//!   binary, as a helper with no request), instead of calling the OS, and
+//!   answers `backend` with `reason` `no_thread` (the thread failed),
+//!   `no_exe` (Windows named no binary), `spawned` or `no_spawn`.
+//! - `FREEDOM_CORED_TEST_KEYSTORE_CONFINE_FAILS` set: the key-store helper
+//!   takes its refusal of child processes as failed, without trying it,
+//!   and answers `backend`/`confine` with no OS call, as when the OS
+//!   refuses it (design 0013, T6).
 //! - `FREEDOM_CORED_TEST_KEYSTORE_BACKEND=macos-keychain`: the core's key
 //!   store offers the macOS Keychain's `Unattended` on any OS, as macOS
 //!   does, so a test playing main answers its `shell.keystore` requests
@@ -522,13 +527,31 @@ pub fn keystore_spawn_probe() -> Option<&'static str> {
     if !matches!(thread, Ok(Ok(7))) {
         return Some("no_thread");
     }
-    let spawned = std::process::Command::new("/usr/bin/true")
+    // A program that is there: Unix's `true`, and on Windows this binary,
+    // as a helper with no request (it answers `bad_request` at once).
+    let mut probe = if cfg!(windows) {
+        let Ok(own) = std::env::current_exe() else {
+            return Some("no_exe");
+        };
+        let mut own = std::process::Command::new(own);
+        own.arg("keystore")
+            .env_remove("FREEDOM_CORED_TEST_KEYSTORE_SPAWN_PROBE");
+        own
+    } else {
+        std::process::Command::new("/usr/bin/true")
+    };
+    let spawned = probe
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .is_ok();
     Some(if spawned { "spawned" } else { "no_spawn" })
+}
+
+#[cfg(feature = "testhooks")]
+pub fn keystore_confine_fails() -> bool {
+    std::env::var_os("FREEDOM_CORED_TEST_KEYSTORE_CONFINE_FAILS").is_some()
 }
 
 #[cfg(feature = "testhooks")]
@@ -1409,6 +1432,11 @@ pub fn keystore_exit_after_store() -> bool {
 #[cfg(not(feature = "testhooks"))]
 pub fn keystore_spawn_probe() -> Option<&'static str> {
     None
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn keystore_confine_fails() -> bool {
+    false
 }
 
 #[cfg(not(feature = "testhooks"))]
