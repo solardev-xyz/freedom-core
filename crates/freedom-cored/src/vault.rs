@@ -113,9 +113,9 @@ pub enum Out {
     },
     /// A job for the worker, with its ID.
     Job(u64, Job),
-    /// Request `id`'s `nodes.bee_handoff` (design 0013, 5.4c), for the Bee
-    /// thread, off the vault's worker: its reply, or none once the loop
-    /// answered it ([`Vault::bee_done`]).
+    /// Request `id`'s `nodes.bee_handoff` or `nodes.adopt_bee_password`
+    /// (design 0013, 5.4c), for the Bee thread, off the vault's worker: its
+    /// reply, or none once the loop answered it ([`Vault::bee_done`]).
     BeeJob(u64, crate::bee::Job),
     /// One of the core's own chain reads (design 0012, "Phone jobs"), for
     /// the chain thread.
@@ -750,21 +750,22 @@ pub struct Vault {
     /// hand-off directory once the hello names the Freedom root, and the
     /// secrets file.
     bee: crate::bee::Bee,
-    /// The `nodes.bee_handoff` requests on the Bee thread, by request ID.
+    /// The `nodes.bee_handoff` and `nodes.adopt_bee_password` requests on
+    /// the Bee thread, by request ID.
     bee_jobs: std::collections::BTreeMap<u64, BeeRunning>,
 }
 
-/// A `nodes.bee_handoff` on the Bee thread: its deadline (the key-store
-/// class's), who wins between its claim and the loop's answer, and whether
-/// the loop answered it.
+/// A `nodes.bee_handoff` or `nodes.adopt_bee_password` on the Bee thread:
+/// its deadline (the key-store class's), who wins between its claim and the
+/// loop's answer, and whether the loop answered it.
 struct BeeRunning {
     deadline: Instant,
     control: Arc<JobControl>,
     answered: bool,
 }
 
-/// At most this many `nodes.bee_handoff` requests wait on the Bee thread;
-/// past it, `busy`.
+/// At most this many Bee requests (`nodes.bee_handoff`,
+/// `nodes.adopt_bee_password`) wait on the Bee thread; past it, `busy`.
 const MAX_BEE_JOBS: usize = 8;
 
 #[derive(Deserialize)]
@@ -776,6 +777,25 @@ struct BeeHandoffParams {
 #[derive(Deserialize)]
 struct BeeDoneParams {
     handoff: String,
+}
+
+/// `nodes.adopt_bee_password`'s members (design 0013, API): a member that
+/// is there counts, even `null`, so exactly one form can be told apart.
+#[derive(Deserialize)]
+struct AdoptParams<'a> {
+    data_dir: String,
+    #[serde(borrow, default, deserialize_with = "present_raw")]
+    record: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present_raw")]
+    password_b64: Option<&'a RawValue>,
+    #[serde(borrow, default, deserialize_with = "present_raw")]
+    from_config: Option<&'a RawValue>,
+}
+
+/// A member's raw JSON when it is there, `null` included (with
+/// `#[serde(default)]`, a missing one is `None`).
+fn present_raw<'de, D: Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
+    <&'de RawValue>::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -1682,6 +1702,7 @@ impl Vault {
                 | "nodes.seal_radicle_key"
                 | "nodes.bee_handoff"
                 | "nodes.bee_handoff_done"
+                | "nodes.adopt_bee_password"
                 | "keys.generate_mnemonic"
                 | "keys.validate_mnemonic"
                 | "keys.addresses"
@@ -1748,6 +1769,13 @@ impl Vault {
                 Err(error) => Err(error),
             },
             "nodes.bee_handoff_done" => self.bee_handoff_done(id, raw),
+            "nodes.adopt_bee_password" => match self.adopt_bee_password(id, raw) {
+                Ok(job) => {
+                    out.push(Out::BeeJob(id, job));
+                    return out;
+                }
+                Err(error) => Err(error),
+            },
             // A Ledger key's goes on to the device lane, authorized (design
             // 0016, L4); a vault key's signs now.
             _ if crate::signing::METHODS.contains(&method) => {
@@ -2228,34 +2256,7 @@ impl Vault {
                 "nodes.bee_handoff's directory isn't serve's --node-root",
             ));
         }
-        if self.bee_jobs.contains_key(&id) {
-            return Err(invalid());
-        }
-        if self.bee_jobs.len() >= MAX_BEE_JOBS {
-            return Err(ErrorBody::new(
-                ErrorCode::Busy,
-                "Too many hand-offs waiting",
-            ));
-        }
-        let ms = crate::testhooks::bee_handoff_deadline_ms(
-            fc_protocol::methods::Deadline::KeyStore
-                .default_ms()
-                .unwrap_or(70_000),
-        );
-        let deadline = Instant::now() + Duration::from_millis(ms);
-        // The claim leaves the reply time to go before the deadline.
-        let claim_by = deadline
-            .checked_sub(crate::bee::CLAIM_MARGIN)
-            .unwrap_or(deadline);
-        let control = JobControl::new(claim_by);
-        self.bee_jobs.insert(
-            id,
-            BeeRunning {
-                deadline,
-                control: Arc::clone(&control),
-                answered: false,
-            },
-        );
+        let (claim_by, control) = self.bee_job(id)?;
         let bee = self.bee.clone();
         let dir = self.dir.clone();
         let request = crate::bee::HandoffRequest {
@@ -2269,6 +2270,102 @@ impl Vault {
             let claim = || control.commit();
             let result = crate::bee::handoff(&bee, &dir, &request, claim_by, &claim);
             bee_reply(id, result)
+        }))
+    }
+
+    /// Request `id` on the Bee thread, under the key-store class's 70 s
+    /// (design 0013, T5): its claim time, 2 s before its deadline so the
+    /// reply goes in time, and its control, kept until [`Vault::bee_done`].
+    /// [`Vault::tick`] answers `deadline` once past, and [`Vault::cancel`] a
+    /// cancel, unless its job claimed its answer first. At most
+    /// [`MAX_BEE_JOBS`] wait; past it, `busy`.
+    fn bee_job(&mut self, id: u64) -> Result<(Instant, Arc<JobControl>), ErrorBody> {
+        if self.bee_jobs.contains_key(&id) {
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidArgument,
+                "Invalid parameters",
+            ));
+        }
+        if self.bee_jobs.len() >= MAX_BEE_JOBS {
+            return Err(ErrorBody::new(
+                ErrorCode::Busy,
+                "Too many Bee requests waiting",
+            ));
+        }
+        let ms = crate::testhooks::bee_handoff_deadline_ms(
+            fc_protocol::methods::Deadline::KeyStore
+                .default_ms()
+                .unwrap_or(70_000),
+        );
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        let claim_by = deadline
+            .checked_sub(crate::bee::CLAIM_MARGIN)
+            .unwrap_or(deadline);
+        let control = JobControl::new(claim_by);
+        self.bee_jobs.insert(
+            id,
+            BeeRunning {
+                deadline,
+                control: Arc::clone(&control),
+                answered: false,
+            },
+        );
+        Ok((claim_by, control))
+    }
+
+    /// `nodes.adopt_bee_password` (design 0013, "#946's seal, read by the
+    /// core"), admitted: `data_dir` as for `nodes.bee_handoff`, and exactly
+    /// one form, `{ record, password_b64 }` (a string, and a password of one
+    /// or more bytes of UTF-8 in 0001's convention for secret fields) or
+    /// `{ from_config: true }`; anything else, both together included, is
+    /// `invalid_argument`. Its job ([`crate::bee::adopt`]) runs on the Bee
+    /// thread, under the key-store class, as a hand-off's does.
+    fn adopt_bee_password(
+        &mut self,
+        id: u64,
+        raw: Option<&str>,
+    ) -> Result<crate::bee::Job, ErrorBody> {
+        let invalid = || ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters");
+        let p = params::<AdoptParams>(raw)?;
+        let data_dir = PathBuf::from(p.data_dir);
+        if !journal::normalized_absolute(&data_dir) {
+            return Err(invalid());
+        }
+        let form = match (p.record, p.password_b64, p.from_config) {
+            (Some(record), Some(password), None) => {
+                let record: String = serde_json::from_str(record.get()).map_err(|_| invalid())?;
+                let password = secret(password)?;
+                if password.as_bytes().is_empty() || password.as_str().is_err() {
+                    return Err(invalid());
+                }
+                crate::bee::AdoptForm::Seal { record, password }
+            }
+            (None, None, Some(flag))
+                if serde_json::from_str::<bool>(flag.get()).is_ok_and(|f| f) =>
+            {
+                crate::bee::AdoptForm::Config
+            }
+            _ => return Err(invalid()),
+        };
+        if !self.node_roots.admit_bee(&data_dir) {
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidArgument,
+                "nodes.adopt_bee_password's directory isn't serve's --node-root",
+            ));
+        }
+        let (claim_by, control) = self.bee_job(id)?;
+        let bee = self.bee.clone();
+        let dir = self.dir.clone();
+        let request = crate::bee::AdoptRequest { data_dir, form };
+        Ok(Box::new(move || {
+            if control.abandoned() {
+                return None;
+            }
+            let abandoned = || control.abandoned();
+            let claim = || control.commit();
+            let result = crate::bee::adopt(&bee, &dir, &request, claim_by, (&abandoned, &claim));
+            drop(request);
+            adopt_reply(id, result)
         }))
     }
 
@@ -3561,6 +3658,25 @@ fn bee_reply(
         Err(HandoffError::Storage(kind)) => OpError::Storage(kind).body(false),
         Err(HandoffError::PendingRecovery) => OpError::Storage("pending_recovery").body(false),
         Err(HandoffError::Deadline) => deadline_exceeded(),
+    };
+    Some(error_payload(id, &error))
+}
+
+/// An adoption's reply (design 0013, API, as amended for PRF-7h): `{}`, the
+/// keystore's entry written or already there; `not_found` with
+/// `data.reason` when nothing was adopted; or its error. None once the loop
+/// answered the request.
+fn adopt_reply(id: u64, result: Result<(), crate::bee::AdoptError>) -> Option<Zeroizing<Vec<u8>>> {
+    use crate::bee::AdoptError;
+    let error = match result {
+        Ok(()) => return json_result(id, &serde_json::json!({})),
+        Err(AdoptError::Abandoned) => return None,
+        Err(AdoptError::Refused(refusal)) => ErrorBody::new(ErrorCode::NotFound, refusal.message())
+            .with_data(serde_json::json!({ "reason": refusal.reason() })),
+        Err(AdoptError::Secrets(error)) => secrets_body(error),
+        Err(AdoptError::Storage(kind)) => OpError::Storage(kind).body(false),
+        Err(AdoptError::PendingRecovery) => OpError::Storage("pending_recovery").body(false),
+        Err(AdoptError::Deadline) => deadline_exceeded(),
     };
     Some(error_payload(id, &error))
 }

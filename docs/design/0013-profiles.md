@@ -864,9 +864,9 @@ The password never enters main's heap or argv on this path. Only an adoption fro
 
 ### Keystore-less starts
 
-**Today main mints a password when the node has no `swarm.key`** (`ant-manager.js`), antd makes its keystore under it, and #946 seals it with `keystoreSha256: null`. With the core (T4):
-- **`bee_handoff` with no keystore and no entry** mints one as `nodes.rs` does (32 random bytes, in hex), keeps it as the entry bound to `null`, and writes the hand-off. That creates the `Unattended` key if the profile has none.
-- **An entry bound to `null` serves only while there is no keystore.** Once antd has made one, its digest doesn't match, and the start asks for the re-injection. `write_identity` then replaces the entry with one bound to the keystore it writes. That is #946's rule: a null seal beside a keystore is a broken pair.
+**Today main mints a password when the node has no `swarm.key`** (`ant-manager.js`) and #946 seals it with `keystoreSha256: null`. antd v0.5.77 makes no keystore under it: with no `swarm.key` it keeps its own identity and ignores the password (PRF-7i's entry in [Amendments](#amendments)). With the core (T4):
+- **`bee_handoff` with no keystore and no entry** mints one as `nodes.rs` does (32 random bytes, in hex), keeps it as the entry bound to `none`, and writes the hand-off. That creates the `Unattended` key if the profile has none.
+- **An entry bound to `none` serves only while there is no keystore.** antd makes none of its own, so it serves until an identity write installs one, and `write_identity` replaces the entry with one bound to the keystore it writes. A keystore that appears any other way (a Bee node's, or one copied in) doesn't match, and the start asks for the re-injection. That is #946's rule: a null seal beside a keystore is a broken pair.
 - **Adoption takes a null digest only when there is no keystore,** with no scrypt run, as #946 does. A null-digest seal `bee_handoff` finds beside no keystore is left as it is: with no keystore any password serves, and the next identity write removes the seal.
 
 ### Where the core has no key store
@@ -885,9 +885,11 @@ The password never enters main's heap or argv on this path. Only an adoption fro
 3. **The core checks:**
    - a record is parsed exactly as `readSeal` does: version 2, a string ciphertext, a digest of 64 lowercase hex or null; anything else is not a seal. The one difference: fc-json refuses JSON nested deeper than 512 levels, which `JSON.parse` reads, so such a record is not a seal for the core (`bee-seal.json`'s `deviation: json-depth` case);
    - a record's digest must equal the SHA-256 of `swarm.key` as the core reads it now, or be null where there is no keystore;
-   - where there is a keystore, one scrypt run with the password must open it to its own `address`. Where there is none, no scrypt runs, and the entry is bound to `null` ([Keystore-less starts](#keystore-less-starts)), for a line as for a record;
+   - where there is a keystore, one scrypt run with the password must open it to its own `address`. Where there is none, no scrypt runs, and the entry is bound to `none` ([Keystore-less starts](#keystore-less-starts)), for a line as for a record;
    - `swarm.key` must still be the file checked when the entry is written.
-4. **Then it writes the entry,** bound to the keystore's digest, or to `null`. It leaves the seal in place, for SEC-3f-era builds. The next identity write removes the seal, which #946 treats as a broken pair anyway. After an adoption from a line, main's `config.yaml` write in the same start leaves the line out.
+4. **Then it writes the entry,** bound to the keystore's digest, or to `none`. It leaves the seal in place, for SEC-3f-era builds. The next identity write removes the seal, which #946 treats as a broken pair anyway. After an adoption from a line, main's `config.yaml` write in the same start leaves the line out.
+
+What the core answers when the keystore already has its entry, or when nothing is adopted, and where no key store answers, are PRF-7h's calls ([Amendments](#amendments)).
 
 - **A seal main can't open** (a reset keychain, a copied profile) takes #946's path: "Swarm key needs re-injecting: unlock your vault". The re-injection is a core write as above, and its identity check is #946's: the keystore's `address` must be the vault's derived Swarm address.
 
@@ -905,10 +907,10 @@ The password never enters main's heap or argv on this path. Only an adoption fro
 ### AGENTS.md rules 3 and 4
 
 In AGENTS.md since PRF-7i, rule 3's Bee exception reads:
-> Bee's node keystore, which `nodes.write_identity` writes for the Bee node main runs (0001, "Multi-file writes"), in the format the JS reference writes, mode `0600` on Unix (on Windows it inherits its containing directory's ACL; 0001 describes the default profile's guarantee and the limit for alternate roots). Its password is kept in the profile's secrets file under the OS key store (design 0013, 5.4c), and is released to antd at each start only as a one-use `0600` file in the hand-off directory under the profile's Freedom root, which the core removes at `nodes.bee_handoff_done`, once the node has answered or exited. Where no key store keeps it (the core has none that answers, or its key-store key is dead), it stays as [freedom-browser#946](https://github.com/solardev-xyz/freedom-browser/issues/946) keeps it: sealed by main with Electron's keyring where there is one, or in the node's `config.yaml` (0001, K-3).
+> Bee's node keystore, which `nodes.write_identity` writes for the Bee node main runs (0001, "Multi-file writes"), in the format the JS reference writes, mode `0600` on Unix (on Windows it inherits its containing directory's ACL; 0001 describes the default profile's guarantee and the limit for alternate roots). Its password is kept in the profile's secrets file under the OS key store (design 0013, 5.4c), and is released to antd at each start only as a one-use `0600` file in the hand-off directory under the profile's Freedom root, which the core removes at `nodes.bee_handoff_done`, once the node has answered or exited. Where no key store keeps it (the core has none that answers, its key-store key is dead, or its forget backlog is full), the core writes it into the node's `config.yaml` (0001, K-3), and where the core has no key store at all main keeps [freedom-browser#946](https://github.com/solardev-xyz/freedom-browser/issues/946)'s path: it seals the password with Electron's keyring where there is one, and removes the line once the seal is verified.
 
 Rule 4's exception reads:
-> Never store a secret next to the thing it protects. The one exception is Bee's keystore password in `config.yaml`, beside `keys/swarm.key`, where no OS key store keeps it: the core has none that answers (or its key-store key is dead) and Electron has no keyring to seal it with (design 0013, 5.4c; [freedom-browser#946](https://github.com/solardev-xyz/freedom-browser/issues/946)). No new code may add another.
+> Never store a secret next to the thing it protects. The one exception is Bee's keystore password in `config.yaml`, beside `keys/swarm.key`, where no OS key store keeps it (the core's doesn't answer, its key is dead, or its forget backlog is full) and main hasn't sealed it with Electron's keyring (design 0013, 5.4c; [freedom-browser#946](https://github.com/solardev-xyz/freedom-browser/issues/946)). No new code may add another.
 
 Rule 4 gains: "OS key-store items hold wrapping keys only, one per profile and policy, never shared between profiles."
 
@@ -1006,7 +1008,7 @@ Rule 4 gains: "OS key-store items hold wrapping keys only, one per profile and p
 | `nodes.write_identity` | 0001's: chrome, shell | Bee's form gains `run`, main's run id, optional: with it, the core sweeps stale hand-offs in the pass that looks for a lease. Where a key store answers it writes the entry and a `config.yaml` without the line; in both forms it removes #946's seal ([The identity write](#the-identity-write)). It waits at most 5 s for the Bee lock, any live hand-off's lease and antd's own lock, then answers `lock_held` with nothing changed, as it does when its bounded pass can't finish or the hand-off directory isn't the one it checked |
 | `nodes.bee_handoff` | shell | `{ data_dir, run }` → `{ handoff }`, the hand-off file's path; `not_found` when the keystore has no entry; `run` is main's, in the intent journal's form; the key-store deadline class, 70 s; holds the Bee lock for the whole call; sweeps other runs' hand-offs whatever it answers; its answer starts a lease that holds Bee identity writes off until `done` ([At each Ant start](#at-each-ant-start)) |
 | `nodes.bee_handoff_done` | shell | `{ handoff }` → `{}`; a file already gone is success; ends the hand-off's lease; main sends one that failed again to the next core; the key-store deadline class |
-| `nodes.adopt_bee_password` | shell | `{ data_dir, record, password_b64 }` for a seal, `record` the seal file's text; or `{ data_dir, from_config: true }` for a `password:` line the core reads itself → `{}`. `password_b64` is 0001's convention for secret fields; the key-store deadline class; holds the Bee lock for the whole call ([#946's seal](#946s-seal-read-by-the-core)) |
+| `nodes.adopt_bee_password` | shell | `{ data_dir, record, password_b64 }` for a seal, `record` the seal file's text; or `{ data_dir, from_config: true }` for a `password:` line the core reads itself → `{}`, also when the keystore already has an entry that opens (nothing written). `password_b64` is 0001's convention for secret fields; exactly one form, or `invalid_argument`; the key-store deadline class; holds the Bee lock for the whole call ([#946's seal](#946s-seal-read-by-the-core)). Nothing adopted answers `not_found` with `data.reason`: `not_a_seal`, `no_line`, `line_form`, `other_keystore`, `wrong_password`, `keystore_changed` or `too_long`; also `key_store_*`, and `storage` (`no_root`, `pending_recovery`) (PRF-7h's calls, [Amendments](#amendments)) |
 
 New request errors: `not_moved` (with `data.store`: `vault_meta`, `intents`, `payments`, `safe_pending` or `rpc_api_keys`), as 0012's, `key_store_unavailable` (with `data.reason`: `timeout`, `forget_backlog`, from PRF-7b `no_service`, from PRF-7c the Secret Service's `no_collection` and `disconnected`, and from PRF-7d's DPAPI map `no_authority`, …), `key_store_cancelled`. A helper whose blob doesn't fit the form answers `backend` with `blob_form`.
 
@@ -1270,6 +1272,25 @@ Done in PRF-7i: AGENTS.md rules 3 and 4 as in [5.4c](#agentsmd-rules-3-and-4), a
 
 Where another secret's entry shares the dead key, the set writes `rpc-api-keys.json` instead (the author's call within the coordinator's). One commit can't keep that entry under a new key, and only its own path may take it down.
 
+**2026-12-03, PRF-7h's calls ([#946's seal, read by the core](#946s-seal-read-by-the-core)):** the author's calls where the text was silent, within the coordinator's, which the user may veto.
+- **Nothing adopted is `not_found`,** as `bee_handoff` answers a keystore with no entry, with `data.reason`, and nothing is written:
+  - `not_a_seal`: the record isn't one as `readSeal` reads it, or is nested past fc-json's 512 levels (the `json-depth` deviation);
+  - `no_line`: no `config.yaml`, no `password` key in it, or a null one;
+  - `line_form`: a line fc-bee keeps as it stands (`readConfigPassword`'s `raw`), which Ant reads and main keeps; the fixture's 12 lines that serde_yaml decodes and the reference doesn't are among them;
+  - `other_keystore`: the record's digest isn't `swarm.key`'s as read now (a null one beside a keystore, a digest beside none);
+  - `wrong_password`: one scrypt run doesn't open `swarm.key` to its own `address` (a keystore that declares none included, as `keystoreOpensWith` reads it);
+  - `keystore_changed`: `swarm.key` changed between its check and the entry's commit;
+  - `too_long`: past an entry's 1 KiB.
+
+  `invalid_argument` is kept for the request's form: both forms or neither, a `null` member, `from_config` other than `true`, a password that is empty, not base64 or not UTF-8, or a `data_dir` that isn't the hello's Bee root.
+- **Already adopted:** where the keystore as it is now has an entry that opens (the names settled as a hand-off settles them), the answer is `{}`, with nothing written and no scrypt, whatever was offered. Main then drops the line, and the entry serves. An entry that doesn't open answers its error (a dead key's `key_store_unavailable` with `not_found` or `invalidated`, or `entry_refused`).
+- **One name after the write:** when it is written, no name is bound to the keystore on disk, so whatever either name holds is for a keystore that isn't there. The adopted password goes in as `bee-keystore-password`, and `.next` leaves in the same write, as a re-injection replaces both.
+- **The check before the write** (step 3's last): `swarm.key` is read again through the Bee root's handle inside the secrets write, right before its rename, and compared by digest, or absence. Changed, the commit isn't claimed.
+- **Where no key store answers:** with none this start (none on this OS, or a definitive `unavailable` remembered), the answer is `key_store_unavailable` before anything is checked, as `bee_handoff` answers; a definitive `unavailable` from the adoption's own `create` is answered the same, its `pending` item dropped (T2). Main takes #946's path (T12).
+- **A dead `Unattended` key** answers its error with nothing written. The line stays where an identity write left it (PRF-7g's write keeps the line under a dead key), for Ant to read. Replacing the key would drop every other secret's entry under it ([Backends](#backends-and-dependencies), "A dead key").
+- **Missing pieces:** a Bee root that is missing answers `storage` (`no_root`), since nothing is inferred from a missing credential (0001); a committed Bee write not yet installed answers `storage` (`pending_recovery`), as a hand-off does.
+- **The reads:** `config.yaml` through the Bee root's handle, following no link, at most a node file's 1 MiB (a file that isn't regular, or is larger, is `storage`), decoded as main reads it (`toString('utf-8')`: U+FFFD for each invalid sequence). The scrypt run is fc-keys' v3 reader, which takes the form Freedom writes (scrypt with r 8, p 1 and n at most 2^18, AES-128-CTR), while the reference's ethers reads every form. A keystore in another form isn't adopted (`wrong_password`), and its line stays.
+
 **2026-12-03, PRF-7g's deviations, and PRF-7i:** what PRF-7g's code does where this text said otherwise or nothing, recorded as the coordinator's calls (the user may veto):
 - **The keystore-less binding is `"none"`,** not `null` ([5.4c](#54c-bees-keystore-password-q16)): fc-keystore's binding values are 1 to 128 printable characters.
 - **One Bee lock per core,** not one per Bee data directory by its canonical path: a core serves one profile, so one Bee root (`serve`'s `--node-root bee=`).
@@ -1277,7 +1298,8 @@ Where another secret's entry shares the dead key, the set writes `rpc-api-keys.j
 - **`nodes.bee_handoff` with no key store** answers `key_store_unavailable` (the definitive reason, or `unsupported`) whatever the secrets file holds, which puts main on #946's path.
 - **`nodes.bee_handoff` during a committed Bee write not yet installed** answers `storage` with `pending_recovery`: settling the names then would take the write's `.next` off.
 - **A hand-off made but not answered when the core is killed** leaves its file, whose path main never learns. A core restarted under the same main finds it its run's own, a lease with no `done` to come, so Bee identity writes answer `lock_held` for the rest of main's run (a hand-off isn't affected). The next main's run finds it another run's: a lease while antd's lock is held or the file is younger than 70 s, then swept. A kill in that window is rare, and costs a retry after a restart, not a wrong password.
-- **PRF-7i:** AGENTS.md rules 3 and 4 now read as [5.4c](#agentsmd-rules-3-and-4) has them, with one addition to its proposal: a dead key-store key keeps the line too. 0001's Bee lines point to 5.4c.
+- **PRF-7i:** AGENTS.md rules 3 and 4 now read as [5.4c](#agentsmd-rules-3-and-4) has them, with two additions to its proposal: the line also stays where the key-store key is dead or its forget backlog is full (`secrets::bee::keeps_line`), and in the interval before main seals it on #946's path. 0001's Bee lines point to 5.4c.
+- **ant makes no keystore:** antd v0.5.77 never writes `keys/swarm.key`. With none, it keeps its own `identity.json` and `signing.key` and ignores the password (its `main.rs`:466–481), so [Keystore-less starts](#keystore-less-starts)' entry bound to `none` keeps serving until an identity write installs a keystore. The earlier text said antd makes its keystore under the minted password, which Bee did.
 
 ## Options weighed
 

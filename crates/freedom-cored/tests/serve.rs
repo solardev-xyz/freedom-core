@@ -877,6 +877,7 @@ fn only_protocol_2_is_spoken() {
         "nodes.seal_radicle_key",
         "nodes.bee_handoff",
         "nodes.bee_handoff_done",
+        "nodes.adopt_bee_password",
         "keys.generate_mnemonic",
         "keys.validate_mnemonic",
         "keys.addresses",

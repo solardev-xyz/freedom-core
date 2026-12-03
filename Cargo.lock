@@ -1045,6 +1045,7 @@ dependencies = [
  "core-foundation",
  "ed25519-dalek",
  "fc-approval",
+ "fc-bee",
  "fc-chain",
  "fc-dweb",
  "fc-eip1193",
