@@ -678,7 +678,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fc-approval"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-evm",
  "fc-json",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "fc-bee"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-json",
  "sha2",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "fc-chain"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-colibri",
  "fc-dweb",
@@ -721,14 +721,14 @@ dependencies = [
 
 [[package]]
 name = "fc-colibri"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-json",
 ]
 
 [[package]]
 name = "fc-dweb"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "base64",
  "cap",
@@ -748,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "fc-eip1193"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-approval",
  "fc-dweb",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "fc-evm"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-json",
  "fc-keys",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "fc-ipfs"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -784,14 +784,14 @@ dependencies = [
 
 [[package]]
 name = "fc-json"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "fc-keys"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "aes",
  "base64",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "fc-keystore"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "fc-ledger"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-evm",
  "fc-keys",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "fc-naming"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "blake2",
  "ens-normalize",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "fc-profile"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-json",
  "fc-keystore",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "fc-protocol"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "base64",
  "hex",
@@ -883,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "fc-safe"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-evm",
  "fc-naming",
@@ -894,7 +894,7 @@ dependencies = [
 
 [[package]]
 name = "fc-seal"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "aes-gcm",
  "hex",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "fc-service"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-protocol",
  "fc-sys",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "fc-store"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-json",
  "fc-sys",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "fc-swarm"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "base64",
  "fc-evm",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "fc-swarm-provider"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "base64",
  "fc-evm",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "fc-sys"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "libc",
  "windows-sys",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "fc-vault"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "fc-wallet-state"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "fc-evm",
  "fc-json",
@@ -1039,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "freedom-cored"
-version = "0.36.0"
+version = "0.37.0"
 dependencies = [
  "base64",
  "core-foundation",
