@@ -1436,14 +1436,15 @@ mod tests {
         assert_eq!(reported(&output, "listed"), "same true");
         let unlisted_seen = reported(&output, "unlisted");
         // The property: the unlisted value doesn't name that file in the
-        // child. `absent` is any refusal of DuplicateHandle: usually
-        // ERROR_INVALID_HANDLE (6), but the value can name an object of the
-        // child's own that can't be duplicated (ERROR_NOT_SUPPORTED, 50,
-        // seen on main's run 47095338956). `other` is a handle of the child's
-        // own that took the same value, which still isn't that file. Only
-        // `present` fails.
+        // child. `absent 6` (ERROR_INVALID_HANDLE): no such handle.
+        // `absent 50` (ERROR_NOT_SUPPORTED): the value names an object of the
+        // child's own that can't be duplicated (seen on main's run
+        // 47095338956), which an inherited file never is. `other`: a handle
+        // of the child's own took the same value, which still isn't that
+        // file. Any other refusal (resources, quota) proves nothing, and
+        // fails, as `present` does.
         assert!(
-            unlisted_seen.starts_with("absent ") || unlisted_seen == "other",
+            ["absent 6", "absent 50", "other"].contains(&unlisted_seen.as_str()),
             "the unlisted handle: {unlisted_seen}"
         );
         assert_eq!(
