@@ -33,6 +33,7 @@
 //! `ConvertStringSecurityDescriptorToSecurityDescriptorW` and freed with
 //! `LocalFree`; WSB-1a's descriptor type can replace it.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::marker::PhantomData;
@@ -40,7 +41,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsHandle, BorrowedHandle};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_BUSY, ERROR_INSUFFICIENT_BUFFER, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -251,11 +252,16 @@ impl WindowStation {
     /// Switches this process to this window station
     /// (`SetProcessWindowStation`), after reading the one it had
     /// (`GetProcessWindowStation`), until the [`Entered`] it returns ends.
-    /// Waits for any other [`Entered`] in this process to end first.
+    /// Waits for another thread's [`Entered`] to end first; `ERROR_BUSY` if
+    /// this thread holds one, which would never end while it waits.
     pub fn enter(&self) -> io::Result<Entered<'_>> {
+        if ENTERED_HERE.get() {
+            return Err(win32_error(ERROR_BUSY));
+        }
         let lock = STATION.lock().unwrap_or_else(PoisonError::into_inner);
         let previous = own_window_station()?;
         set_process_window_station(self.0)?;
+        ENTERED_HERE.set(true);
         Ok(Entered {
             previous,
             restored: false,
@@ -279,7 +285,8 @@ impl Drop for WindowStation {
     fn drop(&mut self) {
         // SAFETY: `self.0` is the window station handle this value opened
         // and owns, closed once, here. While an `Entered` borrows `self`,
-        // this can't run, so it is never the process's window station.
+        // this can't run, so the process is never switched to this handle
+        // when it closes.
         unsafe { CloseWindowStation(self.0) };
     }
 }
@@ -287,6 +294,12 @@ impl Drop for WindowStation {
 /// Held by an [`Entered`]: one window-station switch at a time in this
 /// process.
 static STATION: Mutex<()> = Mutex::new(());
+
+thread_local! {
+    /// Whether this thread holds an [`Entered`] (which, holding a mutex
+    /// guard, never leaves its thread).
+    static ENTERED_HERE: Cell<bool> = const { Cell::new(false) };
+}
 
 /// This process switched to a [`WindowStation`] by
 /// [`WindowStation::enter`], until this ends: on drop, or through
@@ -318,6 +331,7 @@ impl Drop for Entered<'_> {
         if !self.restored {
             let _ = set_process_window_station(self.previous);
         }
+        ENTERED_HERE.set(false);
     }
 }
 
@@ -523,13 +537,16 @@ pub(super) mod tests {
         let own = process_window_station_name().unwrap();
         let (station, desktop, path) = station_and_desktop("names");
         writeln!(std::io::stderr(), "made {path:?}").unwrap();
-        // Dropping the switch without `restore` switches back too.
+        // Dropping the switch without `restore` switches back too. A second
+        // switch on the same thread meanwhile is refused, not waited for.
         {
             let _entered = station.enter().unwrap();
             assert_eq!(
                 process_window_station_name().unwrap(),
                 station.name().unwrap()
             );
+            let nested = station.enter().unwrap_err();
+            assert_eq!(nested.raw_os_error(), Some(ERROR_BUSY as i32));
         }
         assert_eq!(process_window_station_name().unwrap(), own);
         drop(desktop);
