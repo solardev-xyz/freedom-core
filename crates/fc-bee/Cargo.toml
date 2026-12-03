@@ -1,0 +1,23 @@
+[package]
+name = "fc-bee"
+description = "Bee's keystore password as freedom-browser#946 keeps it (design 0013, 5.4c): config.yaml's password: line as Ant's serde_yaml reads it, and the seal record's form and keystore binding"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+# No package that isn't already in the tree.
+[dependencies]
+# The seal record as readSeal's JSON.parse reads it: doubles, duplicate keys,
+# escapes and a byte-order mark as V8 takes them. A workspace logic crate.
+fc-json = { path = "../fc-json" }
+# The keystore binding: the SHA-256 of keys/swarm.key's bytes. Already in the
+# tree (fc-store, fc-profile and others build it the same way).
+sha2 = { version = "0.11", default-features = false }
+# A decoded password is wiped on drop (AGENTS rule 3). Already in the daemon
+# and freedom-mobile-ffi (rule 7).
+zeroize = "1.8"

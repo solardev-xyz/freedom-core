@@ -1,0 +1,5286 @@
+{
+  "meta": {
+    "freedomBrowserCommit": "9d4ea62516034731dea082c6d81765e355f1182f",
+    "nodeVersion": "v24.15.0",
+    "generator": "vectors/generator/generate.js",
+    "files": {
+      "src/main/swarm/ant-keystore-password.js": "f9ec2d36b65acfeb235f31bca0d461c4f9a3c1a3",
+      "src/main/swarm/ant-config-password.js": "c3b793395e7dc456a47f8e186d5b7fa9bc01063f",
+      "src/main/swarm/__fixtures__/ant-config-password.serde-yaml.json": "244b13e46bf061ab385aa8041cabeec59117bef8"
+    }
+  },
+  "description": "Design 0013's 5.4c (PRF-7f): #946's seal records and config.yaml's `password:` line, which the core reads as migration input, from the stores reference's own ant-keystore-password.js (readSeal, sealPassword, unsealPassword, keystoreDigestOf) and ant-config-password.js (readConfigPassword) with its serde_yaml fixture.",
+  "safe_storage": "Electron's safeStorage stands in as the reference's own tests stub it (ant-keystore-password.test.js, `fakeSafeStorage`): `isAsyncEncryptionAvailable()` answers true (false in a run with `storage.available: false`; a run with `storage.missing` has no safeStorage at all); `encryptStringAsync(text)` gives the ASCII bytes of a prefix (`v11` unless the run says another) followed by the UTF-8 bytes of `text` in lowercase hex; `decryptStringAsync(bytes)` opens bytes of the form `v1[012](hex pairs)*` to `{ result: the UTF-8 text of the pairs, shouldReEncrypt }` (true only in a `rotated` run) and throws `Error while decrypting the ciphertext` for any other, as a seal under another key does. The prefix is the one part Chromium's OSCrypt ciphertext the reference reads (`v10`: Linux's fixed fallback key, and the keyed one on macOS and Windows; `v11`: the Secret Service's or KWallet's; `v12`: the Secret Portal's); the rest is opaque to it, and the core never opens a ciphertext: main does, and sends the password.",
+  "formats": {
+    "keystores": "`fixtures/bee-keystores.json`'s keystores by `id`: `text`, keys/swarm.key's bytes as UTF-8, `sha256`, `keystoreDigestOf` over a data directory holding it (the SHA-256 of those bytes, lowercase hex), and the `password` that opens it. A world `none` has no keys/swarm.key.",
+    "seals": "What `sealPassword(dataDir, password)` writes under keys/: `keystore` (an id, or null for none), the `password` sealed, the safeStorage `prefix` and the `platform`; `sealed`, its answer, and `record`, the text of keys/keystore-password.sealed after it (null where it wrote none).",
+    "records": "A seal file: `text`, as main reads it (`buffer.toString('utf-8')`), or, where the bytes aren't UTF-8, its bytes in `hex` too, which Node decodes with U+FFFD for each invalid sequence; `from`, the seal its members come from. `read_seal`: readSeal's reading of the bytes, `ciphertext` (the base64 decoded, in hex) and `keystore_sha256` (lowercase hex, or null for a seal made with no keystore), or its `error`. `binds`: the worlds (`none` or a keystore id) whose keys/swarm.key the record's digest names: those where unsealPassword gets past its check that the seal belongs to the keystore. `unseal`: unsealPassword(dataDir) over the file, in each world, on each platform: `password` (the string it answers, or null), or `refused`, the message of the cause of its KeystorePasswordUnavailableError (code ANT_KEYSTORE_PASSWORD_UNAVAILABLE, message \"Swarm key needs re-injecting: unlock your vault\"; null for none). Where the core reads it otherwise, `deviation` names the row and `core` is its reading (null: not a seal).",
+    "runs": "unsealPassword(dataDir) in worlds a seal file alone doesn't make: `keystore` (an id, or null), `seal` (a record's id, or null for no file), `storage` (the stub's changes: `missing`, no safeStorage; `available: false`; `rotated`, the keychain asks for the password again, sealed under `reseal_prefix`; `on_decrypt`, keys/swarm.key replaced by another keystore, or removed (null), when the keychain is first asked). On each platform: the `verdict` (as `records`), how many times the keychain was asked to open a ciphertext (`decrypts`), and the seal file's text after it (`record_after`, null when gone).",
+    "config_password": "readConfigPassword(text): `none` (no password key, or a null one), `value` (the decoded password) or `raw` (a line it doesn't decode, which main keeps exactly as it is for Ant to read; `line` is that line). `cases`: every case of the fixture, in its order, with its own members (`text`; `serdeYaml`, what Ant v0.5.77's BeeConfig makes of the text through serde_yaml: `value`, `none` or `error`; `written`, where the text is what Freedom writes for that password) and the reference's `decoded`. `extra`: texts of the generator's own, for branches the fixture doesn't reach, with `decoded` alone (no serde_yaml verdict)."
+  },
+  "keystores": [
+    {
+      "id": "ascii",
+      "text": "{\"address\":\"6fac4d18c912343bf86fa7049364dd4e424ab9c0\",\"id\":\"04b9f2ce-b679-44a6-9bbc-42d166d05a49\",\"version\":3,\"Crypto\":{\"cipher\":\"aes-128-ctr\",\"cipherparams\":{\"iv\":\"96d7c61259e14c17a8ca72cf63dd9a49\"},\"ciphertext\":\"514170727ecd14659846c5280167d48bc2713a5884d4bd0bd02cdda93fa323b5\",\"kdf\":\"scrypt\",\"kdfparams\":{\"salt\":\"f11296e22f56583db47b36a929fa915dddee9467b827bf60153ecf58d1081f9e\",\"n\":131072,\"dklen\":32,\"p\":1,\"r\":8},\"mac\":\"ff828c7ed7ce9fd27504222681fd1484af688df80286378a69d49a8097a19607\"}}",
+      "sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6",
+      "password": "testpass"
+    },
+    {
+      "id": "unicode-nfc",
+      "text": "{\"address\":\"f785bd075874b8423d3583728a981399f31e95aa\",\"id\":\"89acbf3a-8f8d-49a1-8b51-a9b86d329aeb\",\"version\":3,\"Crypto\":{\"cipher\":\"aes-128-ctr\",\"cipherparams\":{\"iv\":\"7aaad0d38847d9116ae68c5fad8927b8\"},\"ciphertext\":\"f56f94e288d470d059b4ba4cc64ceb9f4d350bbc61a046c6f2276a3252044860\",\"kdf\":\"scrypt\",\"kdfparams\":{\"salt\":\"4121f44b610c0e5f64a8504ba15ccbce5fe4dc91f9610a02f850b4f26919f7b4\",\"n\":131072,\"dklen\":32,\"p\":1,\"r\":8},\"mac\":\"002bdd0a8ad7b45f8e29347c93ddc5838fdcf8044991691bc1d4d52ec4485c37\"}}",
+      "sha256": "78e1a2eb1f4a084676414cade6b543d33694061ba06102a57ff20be577ee519a",
+      "password": "Café-🔐-password"
+    }
+  ],
+  "seals": [
+    {
+      "id": "sealed-ascii",
+      "keystore": "ascii",
+      "password": "testpass",
+      "prefix": "v11",
+      "platform": "linux",
+      "sealed": true,
+      "record": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+    },
+    {
+      "id": "sealed-unicode-nfc",
+      "keystore": "unicode-nfc",
+      "password": "Café-🔐-password",
+      "prefix": "v11",
+      "platform": "linux",
+      "sealed": true,
+      "record": "{\"version\":2,\"ciphertext\":\"djExNDM2MTY2YzNhOTJkZjA5Zjk0OTAyZDcwNjE3MzczNzc2ZjcyNjQ=\",\"keystoreSha256\":\"78e1a2eb1f4a084676414cade6b543d33694061ba06102a57ff20be577ee519a\"}"
+    },
+    {
+      "id": "sealed-none",
+      "keystore": null,
+      "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "prefix": "v11",
+      "platform": "linux",
+      "sealed": true,
+      "record": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+    },
+    {
+      "id": "sealed-v12",
+      "keystore": "ascii",
+      "password": "testpass",
+      "prefix": "v12",
+      "platform": "linux",
+      "sealed": true,
+      "record": "{\"version\":2,\"ciphertext\":\"djEyNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+    },
+    {
+      "id": "sealed-v10-darwin",
+      "keystore": "ascii",
+      "password": "testpass",
+      "prefix": "v10",
+      "platform": "darwin",
+      "sealed": true,
+      "record": "{\"version\":2,\"ciphertext\":\"djEwNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+    },
+    {
+      "id": "sealed-v10-win32",
+      "keystore": "unicode-nfc",
+      "password": "Café-🔐-password",
+      "prefix": "v10",
+      "platform": "win32",
+      "sealed": true,
+      "record": "{\"version\":2,\"ciphertext\":\"djEwNDM2MTY2YzNhOTJkZjA5Zjk0OTAyZDcwNjE3MzczNzc2ZjcyNjQ=\",\"keystoreSha256\":\"78e1a2eb1f4a084676414cade6b543d33694061ba06102a57ff20be577ee519a\"}"
+    },
+    {
+      "id": "unsealed-v10-linux",
+      "keystore": "ascii",
+      "password": "testpass",
+      "prefix": "v10",
+      "platform": "linux",
+      "sealed": false,
+      "record": null
+    }
+  ],
+  "records": [
+    {
+      "id": "sealed-ascii",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "sealed-unicode-nfc",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNDM2MTY2YzNhOTJkZjA5Zjk0OTAyZDcwNjE3MzczNzc2ZjcyNjQ=\",\"keystoreSha256\":\"78e1a2eb1f4a084676414cade6b543d33694061ba06102a57ff20be577ee519a\"}",
+      "from": "sealed-unicode-nfc",
+      "read_seal": {
+        "ciphertext": "7631313433363136366333613932646630396639343930326437303631373337333737366637323634",
+        "keystore_sha256": "78e1a2eb1f4a084676414cade6b543d33694061ba06102a57ff20be577ee519a"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "password": "Café-🔐-password"
+          },
+          "darwin": {
+            "password": "Café-🔐-password"
+          },
+          "win32": {
+            "password": "Café-🔐-password"
+          }
+        }
+      },
+      "binds": [
+        "unicode-nfc"
+      ]
+    },
+    {
+      "id": "sealed-none",
+      "text": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}",
+      "from": "sealed-none",
+      "read_seal": {
+        "ciphertext": "7631313330333133323333333433353336333733383339363136323633363436353636333033313332333333343335333633373338333936313632363336343635363633303331333233333334333533363337333833393631363236333634363536363330333133323333333433353336333733383339363136323633363436353636",
+        "keystore_sha256": null
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "darwin": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "win32": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "none"
+      ]
+    },
+    {
+      "id": "sealed-v12",
+      "text": "{\"version\":2,\"ciphertext\":\"djEyNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-v12",
+      "read_seal": {
+        "ciphertext": "76313237343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "sealed-v10-darwin",
+      "text": "{\"version\":2,\"ciphertext\":\"djEwNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-v10-darwin",
+      "read_seal": {
+        "ciphertext": "76313037343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "pretty",
+      "text": "{\n  \"version\": 2,\n  \"ciphertext\": \"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\n  \"keystoreSha256\": \"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"\n}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "trailing-newline",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}\n",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "surrounding-whitespace",
+      "text": " \t\r\n{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}\r\n \t",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "reordered",
+      "text": "{\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\",\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"version\":2}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "extra-member",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\",\"note\":{\"a\":[1,null]}}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "duplicate-version-last-2",
+      "text": "{\"version\":1,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\",\"version\":2}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "duplicate-digest-last-valid",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"F9C699CD23E6821B72D7F0E85558C12C6375DB36AE261C09FCC49D8D47C2E6F6\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "version-2.0",
+      "text": "{\"version\":2.0,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "version-2e0",
+      "text": "{\"version\":2e0,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "version-20E-1",
+      "text": "{\"version\":20E-1,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "version-2.0000000000000001",
+      "text": "{\"version\":2.0000000000000001,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "version-1.9999999999999999",
+      "text": "{\"version\":1.9999999999999999,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "escaped-key",
+      "text": "{\"\\u0076ersion\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystore\\u0053ha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "escaped-digest",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"\\u00669\\u0063699\\u0063\\u006423\\u00656821\\u006272\\u00647\\u00660\\u006585558\\u006312\\u00636375\\u0064\\u006236\\u0061\\u0065261\\u006309\\u0066\\u0063\\u006349\\u00648\\u006447\\u00632\\u00656\\u00666\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "null-digest-spaced",
+      "text": "{ \"version\" : 2 , \"ciphertext\" : \"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\" , \"keystoreSha256\" : null }",
+      "from": "sealed-none",
+      "read_seal": {
+        "ciphertext": "7631313330333133323333333433353336333733383339363136323633363436353636333033313332333333343335333633373338333936313632363336343635363633303331333233333334333533363337333833393631363236333634363536363330333133323333333433353336333733383339363136323633363436353636",
+        "keystore_sha256": null
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "darwin": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "win32": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "none"
+      ]
+    },
+    {
+      "id": "ciphertext-empty",
+      "text": "{\"version\":2,\"ciphertext\":\"\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "Error while decrypting the ciphertext"
+          },
+          "win32": {
+            "refused": "Error while decrypting the ciphertext"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "ciphertext-empty-password",
+      "text": "{\"version\":2,\"ciphertext\":\"djEx\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "763131",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "empty password"
+          },
+          "darwin": {
+            "refused": "empty password"
+          },
+          "win32": {
+            "refused": "empty password"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "ciphertext-undecryptable",
+      "text": "{\"version\":2,\"ciphertext\":\"djExeno=\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "7631317a7a",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "Error while decrypting the ciphertext"
+          },
+          "darwin": {
+            "refused": "Error while decrypting the ciphertext"
+          },
+          "win32": {
+            "refused": "Error while decrypting the ciphertext"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "ciphertext-not-base64",
+      "text": "{\"version\":2,\"ciphertext\":\"!!!\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "Error while decrypting the ciphertext"
+          },
+          "win32": {
+            "refused": "Error while decrypting the ciphertext"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "ciphertext-unpadded",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "ciphertext-lone-surrogate",
+      "text": "{\"version\":2,\"ciphertext\":\"\\ud800\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "Error while decrypting the ciphertext"
+          },
+          "win32": {
+            "refused": "Error while decrypting the ciphertext"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not sealed with a keyring key"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "ciphertext-invalid-utf8",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==��(��\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "hex": "7b2276657273696f6e223a322c2263697068657274657874223a22646a45784e7a51324e54637a4e7a51334d4459784e7a4d334d773d3dffc328e282f09f92222c226b657973746f7265536861323536223a2266396336393963643233653638323162373264376630653835353538633132633633373564623336616532363163303966636334396438643437633265366636227d",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ]
+    },
+    {
+      "id": "empty",
+      "text": "",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "whitespace",
+      "text": " \n",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "not-json",
+      "text": "not a seal",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "bare-base64",
+      "text": "djExNzQ2NTczNzQ3MDYxNzM3Mw==",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "byte-order-mark",
+      "text": "﻿{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "hex": "efbbbf7b2276657273696f6e223a322c2263697068657274657874223a22646a45784e7a51324e54637a4e7a51334d4459784e7a4d334d773d3d222c226b657973746f7265536861323536223a2266396336393963643233653638323162373264376630653835353538633132633633373564623336616532363163303966636334396438643437633265366636227d",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "truncated",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "trailing-text",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}x",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "two-records",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "invalid-utf8-between-tokens",
+      "text": "{\"version\":2,�\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "hex": "7b2276657273696f6e223a322cff2263697068657274657874223a22646a45784e7a51324e54637a4e7a51334d4459784e7a4d334d773d3d222c226b657973746f7265536861323536223a2266396336393963643233653638323162373264376630653835353538633132633633373564623336616532363163303966636334396438643437633265366636227d",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "json-null",
+      "text": "null",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "json-number-2",
+      "text": "2",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "json-string",
+      "text": "\"{\\\"version\\\":2,\\\"ciphertext\\\":\\\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\\\",\\\"keystoreSha256\\\":\\\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\\\"}\"",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "json-true",
+      "text": "true",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "json-array",
+      "text": "[{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}]",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-missing",
+      "text": "{\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-1",
+      "text": "{\"version\":1,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-3",
+      "text": "{\"version\":3,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-string",
+      "text": "{\"version\":\"2\",\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-null",
+      "text": "{\"version\":null,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-true",
+      "text": "{\"version\":true,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-2.5",
+      "text": "{\"version\":2.5,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-negative",
+      "text": "{\"version\":-2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-array",
+      "text": "{\"version\":[2],\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "duplicate-version-last-1",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\",\"version\":1}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "version-in-prototype",
+      "text": "{\"__proto__\":{\"version\":2},\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "ciphertext-missing",
+      "text": "{\"version\":2,\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "ciphertext-number",
+      "text": "{\"version\":2,\"ciphertext\":7,\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "ciphertext-null",
+      "text": "{\"version\":2,\"ciphertext\":null,\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "ciphertext-array",
+      "text": "{\"version\":2,\"ciphertext\":[\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\"],\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "ciphertext-object",
+      "text": "{\"version\":2,\"ciphertext\":{\"base64\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\"},\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-missing",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-uppercase",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"F9C699CD23E6821B72D7F0E85558C12C6375DB36AE261C09FCC49D8D47C2E6F6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-one-uppercase",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"F9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-63",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-65",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f60\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-0x",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"0xf9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-trailing-newline",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\\n\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-leading-space",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\" 9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-non-hex",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6g\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-empty",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-number",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":0}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-false",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":false}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-array",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":[\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"]}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-string-null",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"null\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "digest-base64",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"+caZzSPmghty1/DoVVjBLGN12zauJhwJ/MSdjUfC5vY=\"}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "error": "not a seal record"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "not a seal record"
+          },
+          "darwin": {
+            "refused": "not a seal record"
+          },
+          "win32": {
+            "refused": "not a seal record"
+          }
+        }
+      },
+      "binds": []
+    },
+    {
+      "id": "deep-extra-member",
+      "text": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\",\"deep\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}",
+      "from": "sealed-ascii",
+      "read_seal": {
+        "ciphertext": "76313137343635373337343730363137333733",
+        "keystore_sha256": "f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6"
+      },
+      "unseal": {
+        "none": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        },
+        "ascii": {
+          "linux": {
+            "password": "testpass"
+          },
+          "darwin": {
+            "password": "testpass"
+          },
+          "win32": {
+            "password": "testpass"
+          }
+        },
+        "unicode-nfc": {
+          "linux": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "darwin": {
+            "refused": "the seal belongs to another keystore"
+          },
+          "win32": {
+            "refused": "the seal belongs to another keystore"
+          }
+        }
+      },
+      "binds": [
+        "ascii"
+      ],
+      "deviation": "json-depth",
+      "core": null
+    }
+  ],
+  "runs": [
+    {
+      "id": "no-seal",
+      "keystore": "ascii",
+      "seal": null,
+      "storage": {},
+      "results": {
+        "linux": {
+          "verdict": {
+            "password": null
+          },
+          "decrypts": 0,
+          "record_after": null
+        },
+        "darwin": {
+          "verdict": {
+            "password": null
+          },
+          "decrypts": 0,
+          "record_after": null
+        },
+        "win32": {
+          "verdict": {
+            "password": null
+          },
+          "decrypts": 0,
+          "record_after": null
+        }
+      }
+    },
+    {
+      "id": "no-seal-no-keystore",
+      "keystore": null,
+      "seal": null,
+      "storage": {},
+      "results": {
+        "linux": {
+          "verdict": {
+            "password": null
+          },
+          "decrypts": 0,
+          "record_after": null
+        },
+        "darwin": {
+          "verdict": {
+            "password": null
+          },
+          "decrypts": 0,
+          "record_after": null
+        },
+        "win32": {
+          "verdict": {
+            "password": null
+          },
+          "decrypts": 0,
+          "record_after": null
+        }
+      }
+    },
+    {
+      "id": "no-safe-storage",
+      "keystore": "ascii",
+      "seal": "sealed-ascii",
+      "storage": {
+        "missing": true
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "darwin": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "win32": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        }
+      }
+    },
+    {
+      "id": "no-safe-storage-not-a-seal",
+      "keystore": "ascii",
+      "seal": "not-json",
+      "storage": {
+        "missing": true
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "not a seal"
+        },
+        "darwin": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "not a seal"
+        },
+        "win32": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "not a seal"
+        }
+      }
+    },
+    {
+      "id": "no-keyring",
+      "keystore": "ascii",
+      "seal": "sealed-ascii",
+      "storage": {
+        "available": false
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "darwin": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "win32": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        }
+      }
+    },
+    {
+      "id": "no-keyring-no-keystore",
+      "keystore": null,
+      "seal": "sealed-none",
+      "storage": {
+        "available": false
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        },
+        "darwin": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        },
+        "win32": {
+          "verdict": {
+            "refused": null
+          },
+          "decrypts": 0,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        }
+      }
+    },
+    {
+      "id": "rotated",
+      "keystore": "ascii",
+      "seal": "sealed-ascii",
+      "storage": {
+        "rotated": true,
+        "reseal_prefix": "v12"
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "password": "testpass"
+          },
+          "decrypts": 2,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djEyNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "darwin": {
+          "verdict": {
+            "password": "testpass"
+          },
+          "decrypts": 2,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djEyNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "win32": {
+          "verdict": {
+            "password": "testpass"
+          },
+          "decrypts": 2,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djEyNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        }
+      }
+    },
+    {
+      "id": "rotated-no-keystore",
+      "keystore": null,
+      "seal": "sealed-none",
+      "storage": {
+        "rotated": true,
+        "reseal_prefix": "v12"
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "decrypts": 2,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djEyMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        },
+        "darwin": {
+          "verdict": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "decrypts": 2,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djEyMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        },
+        "win32": {
+          "verdict": {
+            "password": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "decrypts": 2,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djEyMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        }
+      }
+    },
+    {
+      "id": "keystore-replaced-while-opening",
+      "keystore": "ascii",
+      "seal": "sealed-ascii",
+      "storage": {
+        "on_decrypt": "unicode-nfc"
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "darwin": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "win32": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        }
+      }
+    },
+    {
+      "id": "keystore-removed-while-opening",
+      "keystore": "ascii",
+      "seal": "sealed-ascii",
+      "storage": {
+        "on_decrypt": null
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "darwin": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        },
+        "win32": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExNzQ2NTczNzQ3MDYxNzM3Mw==\",\"keystoreSha256\":\"f9c699cd23e6821b72d7f0e85558c12c6375db36ae261c09fcc49d8d47c2e6f6\"}"
+        }
+      }
+    },
+    {
+      "id": "keystore-appears-while-opening",
+      "keystore": null,
+      "seal": "sealed-none",
+      "storage": {
+        "on_decrypt": "ascii"
+      },
+      "results": {
+        "linux": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        },
+        "darwin": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        },
+        "win32": {
+          "verdict": {
+            "refused": "keys/swarm.key changed after its password was checked"
+          },
+          "decrypts": 1,
+          "record_after": "{\"version\":2,\"ciphertext\":\"djExMzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjYzMDMxMzIzMzM0MzUzNjM3MzgzOTYxNjI2MzY0NjU2NjMwMzEzMjMzMzQzNTM2MzczODM5NjE2MjYzNjQ2NTY2MzAzMTMyMzMzNDM1MzYzNzM4Mzk2MTYyNjM2NDY1NjY=\",\"keystoreSha256\":null}"
+        }
+      }
+    }
+  ],
+  "config_password": {
+    "fixture": {
+      "path": "src/main/swarm/__fixtures__/ant-config-password.serde-yaml.json",
+      "about": "How Ant reads the password key of a config.yaml: serde_yaml::from_str into BeeConfig (freedom-hq/ant v0.5.77, crates/antd/src/config.rs, copied as is), run in a throwaway Rust binary. ant-config-password.test.js checks readConfigPassword against these verdicts.",
+      "serdeYaml": "0.9.34+deprecated",
+      "unsafeLibyaml": "0.2.11"
+    },
+    "cases": [
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 0a1b2c\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "0a1b2c"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "0a1b2c"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: abababababababababababababababababababababababababababababababab\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "abababababababababababababababababababababababababababababababab"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "abababababababababababababababababababababababababababababababab"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: plain value with spaces\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "plain value with spaces"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "plain value with spaces"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword:   padded   \ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "padded"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "padded"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: value # comment\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "value"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "value"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: value\t# tab comment\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "value"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "value"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: hash#inside\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "hash#inside"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "hash#inside"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: -dash-start\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "-dash-start"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "-dash-start"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: ?q\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "?q"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "?q"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: :colon\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": ":colon"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": ":colon"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: keep-me\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "keep-me"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "keep-me"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: a.b_c+d=e/f\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "a.b_c+d=e/f"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "a.b_c+d=e/f"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 12345\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "12345"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "12345"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 0123\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "0123"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "0123"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: true\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "true"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "true"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: false\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "false"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "false"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: yes\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "yes"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "yes"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: no\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "no"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "no"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: on\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "on"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "on"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 1e5\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "1e5"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "1e5"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 1.5\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "1.5"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "1.5"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 0x1F\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "0x1F"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "0x1F"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: .inf\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": ".inf"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": ".inf"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: .nan\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": ".nan"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": ".nan"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 1_000\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "1_000"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "1_000"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 0o17\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "0o17"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "0o17"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 1111111111111111111111111111111111111111111111111111111111111111\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 9999999999999999999999999999999999999999e11111111111111111111111\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "9999999999999999999999999999999999999999e11111111111111111111111"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "9999999999999999999999999999999999999999e11111111111111111111111"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword:\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "none"
+        },
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: ~\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "none"
+        },
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: null\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "none"
+        },
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: Null\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "none"
+        },
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: NULL\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "none"
+        },
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: # only a comment\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "none"
+        },
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"double\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "double"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "double"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"quoted\" # trailing comment\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "quoted"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "quoted"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"a#b\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "a#b"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "a#b"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"with space # and hash\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "with space # and hash"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "with space # and hash"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\\" \\\\ \\t \\n \\x41 \\u00e9 \\U0001F600 \\/ \\e \\N \\_\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "\" \\ \t \n A é 😀 / \u001b   "
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "\" \\ \t \n A é 😀 / \u001b   "
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"tab\\tquote\\\"back\\\\slash\\u00e9\"  # note\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "tab\tquote\"back\\slashé"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "tab\tquote\"back\\slashé"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\0\\a\\b\\v\\f\\r\\L\\P\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "\u0000\u0007\b\u000b\f\r  "
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "\u0000\u0007\b\u000b\f\r  "
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"null\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "null"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "null"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"12345\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "12345"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "12345"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"true\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "true"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "true"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": ""
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"\""
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"bad \\q escape\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "found unknown escape character at line 2 column 16, while parsing a quoted scalar at line 2 column 11"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"bad \\q escape\""
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"surrogate \\ud800\"\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "found invalid Unicode character escape code at line 2 column 24, while parsing a quoted scalar at line 2 column 11"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"surrogate \\ud800\""
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"unterminated\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "found unexpected end of stream at line 4 column 1, while scanning a quoted scalar at line 2 column 11"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"unterminated"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"abc\"#no-space\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "abc"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"abc\"#no-space"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"abc\" trailing\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "did not find expected key at line 2 column 17, while parsing a block mapping"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"abc\" trailing"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'single'\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "single"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "single"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'it''s'\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "it's"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "it's"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'single # not a comment'\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "single # not a comment"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "single # not a comment"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'no \\n escapes'\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "no \\n escapes"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "no \\n escapes"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: ''\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": ""
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: ''"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'unterminated\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "found unexpected end of stream at line 4 column 1, while scanning a quoted scalar at line 2 column 11"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: 'unterminated"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'x'#y\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "x"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: 'x'#y"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: !!str tagged\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "tagged"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: !!str tagged"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: !!str 12345\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "12345"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: !!str 12345"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: &anchor value\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "value"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: &anchor value"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: *alias\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "unknown anchor at line 2 column 11"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: *alias"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: |\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": ""
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: |"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: >\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": ""
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: >"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: [a, b]\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "password: invalid type: sequence, expected a string at line 2 column 11"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: [a, b]"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: {a: b}\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "password: invalid type: map, expected a string at line 2 column 11"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: {a: b}"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: a: b\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "mapping values are not allowed in this context at line 2 column 12"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: a: b"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword : spaced-key\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "spaced-key"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "spaced-key"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\n\"password\": quoted-key\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "quoted-key"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "\"password\": quoted-key"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\n'password': single-quoted-key\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "single-quoted-key"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "'password': single-quoted-key"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: a b\ndata-dir: /x\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "could not find expected ':' at line 4 column 1, while scanning a simple key at line 3 column 1"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: a b"
+        }
+      },
+      {
+        "text": "password: first\n  second\n",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "first second"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: first"
+        }
+      },
+      {
+        "text": "password: one\npassword: two\n",
+        "serdeYaml": {
+          "kind": "error",
+          "message": "duplicate field `password`"
+        },
+        "decoded": {
+          "kind": "raw",
+          "line": "password: one"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\n",
+        "serdeYaml": {
+          "kind": "none"
+        },
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: abababababababababababababababababababababababababababababababab\ndata-dir: /x\n",
+        "written": "abababababababababababababababababababababababababababababababab",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "abababababababababababababababababababababababababababababababab"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "abababababababababababababababababababababababababababababababab"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: keep-me\ndata-dir: /x\n",
+        "written": "keep-me",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "keep-me"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "keep-me"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"with space\"\ndata-dir: /x\n",
+        "written": "with space",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "with space"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "with space"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"null\"\ndata-dir: /x\n",
+        "written": "null",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "null"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "null"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"#hash\"\ndata-dir: /x\n",
+        "written": "#hash",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "#hash"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "#hash"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"-dash\"\ndata-dir: /x\n",
+        "written": "-dash",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "-dash"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "-dash"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"quote\\\"in\"\ndata-dir: /x\n",
+        "written": "quote\"in",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "quote\"in"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "quote\"in"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"back\\\\slash\"\ndata-dir: /x\n",
+        "written": "back\\slash",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "back\\slash"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "back\\slash"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"line\\Lsep\"\ndata-dir: /x\n",
+        "written": "line sep",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "line sep"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "line sep"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"tab\\there\"\ndata-dir: /x\n",
+        "written": "tab\there",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "tab\there"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "tab\there"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"é ünï\"\ndata-dir: /x\n",
+        "written": "é ünï",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "é ünï"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "é ünï"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: 12345\ndata-dir: /x\n",
+        "written": "12345",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "12345"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "12345"
+        }
+      },
+      {
+        "text": "api-addr: 127.0.0.1:1633\npassword: true\ndata-dir: /x\n",
+        "written": "true",
+        "serdeYaml": {
+          "kind": "value",
+          "value": "true"
+        },
+        "decoded": {
+          "kind": "value",
+          "value": "true"
+        }
+      }
+    ],
+    "extra": [
+      {
+        "id": "empty-text",
+        "text": "",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "id": "crlf",
+        "text": "api-addr: 127.0.0.1:1633\r\npassword: crlf-value\r\ndata-dir: /x\r\n",
+        "decoded": {
+          "kind": "value",
+          "value": "crlf-value"
+        }
+      },
+      {
+        "id": "crlf-quoted",
+        "text": "password: \"quoted\" # c\r\ndata-dir: /x\r\n",
+        "decoded": {
+          "kind": "value",
+          "value": "quoted"
+        }
+      },
+      {
+        "id": "crlf-continued",
+        "text": "password: first\r\n  second\r\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: first"
+        }
+      },
+      {
+        "id": "lone-cr-in-value",
+        "text": "password: a\rb\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a\rb"
+        }
+      },
+      {
+        "id": "lone-cr-mapping",
+        "text": "password: a\rb: c\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: a\rb: c"
+        }
+      },
+      {
+        "id": "cr-only-file",
+        "text": "api-addr: 127.0.0.1:1633\rpassword: cr\rdata-dir: /x\r",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "id": "eof-lone-cr",
+        "text": "password: value\r",
+        "decoded": {
+          "kind": "value",
+          "value": "value\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-null",
+        "text": "password: null\r",
+        "decoded": {
+          "kind": "value",
+          "value": "null\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-empty",
+        "text": "password:\r",
+        "decoded": {
+          "kind": "raw",
+          "line": "password:\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-quoted",
+        "text": "password: \"quoted\"\r",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"quoted\"\r"
+        }
+      },
+      {
+        "id": "eof-lone-cr-after-lines",
+        "text": "api-addr: 127.0.0.1:1633\npassword: value\r",
+        "decoded": {
+          "kind": "value",
+          "value": "value\r"
+        }
+      },
+      {
+        "id": "eof-crlf",
+        "text": "password: value\r\n",
+        "decoded": {
+          "kind": "value",
+          "value": "value"
+        }
+      },
+      {
+        "id": "eof-crlf-null",
+        "text": "password: null\r\n",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "id": "no-final-newline",
+        "text": "password: last",
+        "decoded": {
+          "kind": "value",
+          "value": "last"
+        }
+      },
+      {
+        "id": "last-line",
+        "text": "api-addr: 127.0.0.1:1633\npassword: last\n",
+        "decoded": {
+          "kind": "value",
+          "value": "last"
+        }
+      },
+      {
+        "id": "tab-after-colon",
+        "text": "api-addr: 127.0.0.1:1633\npassword:\tvalue\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "value"
+        }
+      },
+      {
+        "id": "tab-before-colon",
+        "text": "api-addr: 127.0.0.1:1633\npassword\t: value\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "value"
+        }
+      },
+      {
+        "id": "no-space-after-colon",
+        "text": "api-addr: 127.0.0.1:1633\npassword:x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password:x"
+        }
+      },
+      {
+        "id": "no-space-quoted",
+        "text": "api-addr: 127.0.0.1:1633\npassword:\"x\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password:\"x\""
+        }
+      },
+      {
+        "id": "indented-key",
+        "text": "api-addr: 127.0.0.1:1633\n  password: indented\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "id": "longer-key",
+        "text": "api-addr: 127.0.0.1:1633\npasswords: other\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "id": "single-quoted-key-only",
+        "text": "api-addr: 127.0.0.1:1633\n'password': only\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "'password': only"
+        }
+      },
+      {
+        "id": "quoted-key-then-plain",
+        "text": "password: one\n\"password\": two\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: one"
+        }
+      },
+      {
+        "id": "next-line-comment",
+        "text": "password: v\n  # a comment\n",
+        "decoded": {
+          "kind": "value",
+          "value": "v"
+        }
+      },
+      {
+        "id": "next-line-blank-indented",
+        "text": "password: v\n   \n",
+        "decoded": {
+          "kind": "value",
+          "value": "v"
+        }
+      },
+      {
+        "id": "next-line-tab",
+        "text": "password: v\n\tmore\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: v"
+        }
+      },
+      {
+        "id": "next-line-nbsp",
+        "text": "password: v\n  x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "v"
+        }
+      },
+      {
+        "id": "next-line-bom",
+        "text": "password: v\n ﻿x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "v"
+        }
+      },
+      {
+        "id": "next-line-nel",
+        "text": "password: v\n x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: v"
+        }
+      },
+      {
+        "id": "next-line-ideographic-space",
+        "text": "password: v\n 　x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "v"
+        }
+      },
+      {
+        "id": "next-line-unindented",
+        "text": "password: v\nnext: key\n",
+        "decoded": {
+          "kind": "value",
+          "value": "v"
+        }
+      },
+      {
+        "id": "nel-in-line",
+        "text": "api-addr: 127.0.0.1:1633\npassword: ab\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: ab"
+        }
+      },
+      {
+        "id": "ps-in-line",
+        "text": "api-addr: 127.0.0.1:1633\npassword: a b\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: a b"
+        }
+      },
+      {
+        "id": "plain-dash",
+        "text": "api-addr: 127.0.0.1:1633\npassword: -\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: -"
+        }
+      },
+      {
+        "id": "plain-dash-space",
+        "text": "api-addr: 127.0.0.1:1633\npassword: - x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: - x"
+        }
+      },
+      {
+        "id": "plain-question",
+        "text": "api-addr: 127.0.0.1:1633\npassword: ?\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: ?"
+        }
+      },
+      {
+        "id": "plain-colon",
+        "text": "api-addr: 127.0.0.1:1633\npassword: :\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: :"
+        }
+      },
+      {
+        "id": "plain-colon-tab",
+        "text": "api-addr: 127.0.0.1:1633\npassword: :\tx\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: :\tx"
+        }
+      },
+      {
+        "id": "plain-trailing-colon",
+        "text": "api-addr: 127.0.0.1:1633\npassword: x:\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: x:"
+        }
+      },
+      {
+        "id": "plain-colon-inside",
+        "text": "api-addr: 127.0.0.1:1633\npassword: a:b\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a:b"
+        }
+      },
+      {
+        "id": "plain-colon-tab-inside",
+        "text": "api-addr: 127.0.0.1:1633\npassword: a:\tb\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: a:\tb"
+        }
+      },
+      {
+        "id": "plain-comment-tab",
+        "text": "api-addr: 127.0.0.1:1633\npassword: a\t#b\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a"
+        }
+      },
+      {
+        "id": "plain-empty-comment",
+        "text": "api-addr: 127.0.0.1:1633\npassword: a #\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a"
+        }
+      },
+      {
+        "id": "plain-hash-then-comment",
+        "text": "api-addr: 127.0.0.1:1633\npassword: a#b c #d\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a#b c"
+        }
+      },
+      {
+        "id": "plain-percent",
+        "text": "api-addr: 127.0.0.1:1633\npassword: %x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: %x"
+        }
+      },
+      {
+        "id": "plain-at",
+        "text": "api-addr: 127.0.0.1:1633\npassword: @x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: @x"
+        }
+      },
+      {
+        "id": "plain-backtick",
+        "text": "api-addr: 127.0.0.1:1633\npassword: `x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: `x"
+        }
+      },
+      {
+        "id": "plain-comma",
+        "text": "api-addr: 127.0.0.1:1633\npassword: ,x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: ,x"
+        }
+      },
+      {
+        "id": "plain-bang",
+        "text": "api-addr: 127.0.0.1:1633\npassword: !x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: !x"
+        }
+      },
+      {
+        "id": "plain-tilde-word",
+        "text": "api-addr: 127.0.0.1:1633\npassword: ~x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "~x"
+        }
+      },
+      {
+        "id": "plain-null-comment",
+        "text": "api-addr: 127.0.0.1:1633\npassword: null # c\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "id": "plain-tilde-comment",
+        "text": "api-addr: 127.0.0.1:1633\npassword: ~ # c\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "none"
+        }
+      },
+      {
+        "id": "plain-mixed-null",
+        "text": "api-addr: 127.0.0.1:1633\npassword: NuLL\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "NuLL"
+        }
+      },
+      {
+        "id": "plain-nbsp-end",
+        "text": "api-addr: 127.0.0.1:1633\npassword: x \ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "x "
+        }
+      },
+      {
+        "id": "plain-nbsp-start",
+        "text": "api-addr: 127.0.0.1:1633\npassword:  x\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": " x"
+        }
+      },
+      {
+        "id": "plain-astral",
+        "text": "api-addr: 127.0.0.1:1633\npassword: 🔐key\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "🔐key"
+        }
+      },
+      {
+        "id": "double-astral",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"🔐\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "🔐"
+        }
+      },
+      {
+        "id": "double-uppercase-hex",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\u00E9\\x4A\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "éJ"
+        }
+      },
+      {
+        "id": "double-max-code-point",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\U0010FFFF\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "􏿿"
+        }
+      },
+      {
+        "id": "double-past-max",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\U00110000\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"\\U00110000\""
+        }
+      },
+      {
+        "id": "double-surrogate-pair",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\uD83D\\uDE00\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"\\uD83D\\uDE00\""
+        }
+      },
+      {
+        "id": "double-short-hex",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\x4\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"\\x4\""
+        }
+      },
+      {
+        "id": "double-non-hex",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"\\x4g\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"\\x4g\""
+        }
+      },
+      {
+        "id": "double-escaped-tab",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"a\\\tb\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a\tb"
+        }
+      },
+      {
+        "id": "double-escaped-space",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"a\\ b\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a b"
+        }
+      },
+      {
+        "id": "double-backslash-at-end",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"abc\\\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"abc\\"
+        }
+      },
+      {
+        "id": "double-escaped-quote-at-end",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"abc\\\"\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"abc\\\""
+        }
+      },
+      {
+        "id": "double-trailer-cr",
+        "text": "password: \"x\" #c\rd\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: \"x\" #c\rd"
+        }
+      },
+      {
+        "id": "double-trailer-tab",
+        "text": "api-addr: 127.0.0.1:1633\npassword: \"x\"\t\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "x"
+        }
+      },
+      {
+        "id": "single-doubled-only",
+        "text": "api-addr: 127.0.0.1:1633\npassword: ''''\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "'"
+        }
+      },
+      {
+        "id": "single-doubled-at-end",
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'a''\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: 'a''"
+        }
+      },
+      {
+        "id": "single-trailer-text",
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'a' b\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "raw",
+          "line": "password: 'a' b"
+        }
+      },
+      {
+        "id": "single-trailer-comment",
+        "text": "api-addr: 127.0.0.1:1633\npassword: 'a'\t#c\ndata-dir: /x\n",
+        "decoded": {
+          "kind": "value",
+          "value": "a"
+        }
+      }
+    ]
+  }
+}
