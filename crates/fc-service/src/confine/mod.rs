@@ -80,7 +80,7 @@ mod windows;
 
 pub use dir::{Identity, OpenDir};
 pub use relaunch::{
-    LOADER_STATUSES, MARKER, RelaunchOptions, SidSet, Step, WALK_BUDGET, WALK_TAG, relaunch,
+    Flaw, LOADER_STATUSES, MARKER, RelaunchOptions, SidSet, Step, WALK_BUDGET, WALK_TAG, relaunch,
     relaunch_with,
 };
 

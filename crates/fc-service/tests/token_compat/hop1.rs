@@ -653,11 +653,10 @@ impl Hop1 {
         };
         let primary = self.token(enabled, restricting, start_level, g)?;
         let impersonation = if mech == Mech::B {
-            // Every SID of hop 1's token and G restricting (`every_sid`), as
-            // the relaunch's initial token is made.
-            let enabled: Vec<&Sid> = enabled.iter().collect();
+            // Hop 1's own access, restricted with every SID of its token and
+            // G (`every_sid`), as the relaunch's initial token is made.
             Some(
-                relaunch::initial_token(&self.process, &self.user, &enabled, &[g], g)
+                relaunch::initial_token(&self.process, &self.user, &[g], g)
                     .map_err(|refusal| refused(&refusal))?,
             )
         } else {

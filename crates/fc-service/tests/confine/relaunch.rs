@@ -75,6 +75,18 @@ const PARENT: &str = "FC_TOY_PARENT";
 /// Print every handle at the relaunch's return, with its type and, for a
 /// file, its name, to stderr.
 const CENSUS: &str = "FC_TOY_CENSUS";
+/// A file whose DACL grants the logon SID alone, which setup reads under
+/// the initial token (the source's same access) and the confined process
+/// can't.
+const LOGON: &str = "FC_TOY_LOGON";
+/// The broker's flawed token (`confine::Flaw`), by name.
+const FLAW: &str = "FC_TOY_FLAW";
+
+/// `FILE_TRAVERSE`, `FILE_READ_ATTRIBUTES`, and the current directory's own
+/// handle's rights (traverse and synchronize).
+const FILE_TRAVERSE: u32 = 0x0020;
+const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+const CURRENT_DIRECTORY: u32 = 0x0010_0020;
 
 /// The toy's gate namespace, in which G is derived.
 const NAMESPACE: &str = "toy";
@@ -137,6 +149,10 @@ pub fn toy() {
     // The relaunched child, or the broker serving on step 1. The handles
     // that crossed, read before the service opens anything.
     let crossed_handles = relaunched.then(crossed);
+    // Setup under the initial token: a file only the logon SID is granted.
+    let logon_setup = relaunched
+        .then(|| var(LOGON).map(|path| fs::read(path).is_ok()))
+        .flatten();
     let gate = match (&data, var(LOCKS)) {
         (Some(data), Some(locks)) => {
             Some(gate::acquire(data, Path::new(&locks), NAMESPACE, gate::CONTENTION_RETRY).unwrap())
@@ -186,6 +202,16 @@ pub fn toy() {
     }
     if relaunched {
         checks(&report, data.as_deref());
+        if let (Some(read), Some(path)) = (logon_setup, var(LOGON)) {
+            check(
+                "setup read a file granted to the logon SID alone, under the initial token",
+                read,
+            );
+            check(
+                "once confined, that file is refused",
+                fs::read(path).is_err(),
+            );
+        }
     }
     drop(unregistered);
     println!("PID {}", std::process::id());
@@ -212,9 +238,16 @@ fn relaunch_options() -> RelaunchOptions {
             .unwrap();
         (step, code.parse().unwrap())
     });
+    let flaw = var(FLAW).map(|name| {
+        confine::Flaw::ALL
+            .into_iter()
+            .find(|flaw| flaw.name() == name)
+            .unwrap()
+    });
     RelaunchOptions {
         refuse,
         loader_status: var(LOADER).map(|status| status.parse().unwrap()),
+        flaw,
     }
 }
 
@@ -252,8 +285,59 @@ fn hold(data: Option<&Path>) -> Option<File> {
                 .open(var(OUTSIDE)?)
                 .unwrap(),
         ),
+        // Low-access handles: a file in the grant for its attributes alone,
+        // an outside file with no access asked, an outside directory for
+        // traversal alone (each with `SYNCHRONIZE` and
+        // `FILE_READ_ATTRIBUTES`, which `CreateFileW` adds).
+        Some("attributes-file") => Some(
+            OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .open(data?.join("a"))
+                .unwrap(),
+        ),
+        Some("no-access-outside") => Some(
+            OpenOptions::new()
+                .access_mode(0)
+                .open(Path::new(&var(OUTSIDE)?).join("canary"))
+                .unwrap(),
+        ),
+        Some("traverse-dir") => Some(
+            OpenOptions::new()
+                .access_mode(FILE_TRAVERSE)
+                .custom_flags(flags::BACKUP_SEMANTICS)
+                .open(var(OUTSIDE)?)
+                .unwrap(),
+        ),
+        // The current directory's own handle twice: a duplicate, with its
+        // rights and its name.
+        Some("cwd-twin") => Some(current_directory_handle()),
+        // A handle with the current directory's rights on another
+        // directory: the current directory's own handle when it was
+        // `outside`, kept, before the current directory went back.
+        Some("old-cwd") => {
+            std::env::set_current_dir(var(OUTSIDE)?).unwrap();
+            let old = current_directory_handle();
+            std::env::set_current_dir(data?).unwrap();
+            Some(old)
+        }
         _ => None,
     }
+}
+
+/// A duplicate of the current directory's own handle: the one file handle
+/// with its rights exactly.
+fn current_directory_handle() -> File {
+    let table = own_handle_table().unwrap();
+    let entry = table
+        .iter()
+        .find(|entry| {
+            entry.granted_access == CURRENT_DIRECTORY
+                && duplicate_inherited(entry.value).is_ok_and(|handle| {
+                    object_type(handle.as_handle()).is_ok_and(|kind| kind == "File")
+                })
+        })
+        .expect("the current directory's own handle");
+    File::from(duplicate_inherited(entry.value).unwrap())
 }
 
 /// This process's standard handles' values.
@@ -484,6 +568,16 @@ fn new_fixture(user: &str) -> Fixture {
     let canary = outside.join("canary");
     fs::write(&canary, b"canary").unwrap();
     protect(&canary, &format!("D:P(A;;FA;;;{user})"));
+    let logon = Token::open_process(access::QUERY)
+        .unwrap()
+        .logon_sid()
+        .unwrap()
+        .expect("a logon SID")
+        .to_string_sid()
+        .unwrap();
+    let logon_only = outside.join("logon-only");
+    fs::write(&logon_only, b"logon").unwrap();
+    protect(&logon_only, &format!("D:P(A;;FA;;;{logon})"));
     let g = GrantSid::of_path(NAMESPACE, &data);
     let medium = outside.join("medium");
     fs::write(&medium, b"medium").unwrap();
@@ -510,6 +604,7 @@ fn toy_command(fixture: &Fixture, grant: bool, set: &str) -> Command {
         .env(PARENT, std::process::id().to_string())
         .env(LOCKS, &fixture.locks)
         .env(OUTSIDE, &fixture.outside)
+        .env(LOGON, fixture.outside.join("logon-only"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -904,12 +999,15 @@ fn unfinished_walk(cases: &mut Cases, user: &str) {
 }
 
 /// Starts the relaunch refuses with exit 77: a marker on an unrestricted
-/// token, and a disk handle the child opened under the initial token and
-/// didn't register (a file in its grant, a directory outside it).
+/// token; a disk handle the child opened under the initial token and didn't
+/// register (a file in its grant, a directory outside it, each also with
+/// low access, the current directory's own handle twice, and a handle with
+/// its rights on another directory); and each token the broker builds
+/// wrong on purpose.
 fn refused_starts(cases: &mut Cases, user: &str) {
     let fixture = new_fixture(user);
     let mut command = toy_command(&fixture, true, "S0");
-    command.env(MARKER, "1;1;S0;S-1-9-1179796557-1-2-3-4;WinSta0\\Default");
+    command.env(MARKER, "1;1;S0;S-1-9-1179796557-1-2-3-4;;WinSta0\\Default");
     let mut ran = run(command, None, End::Normal);
     let checks = [
         ("it never confined itself", ran.report().is_none()),
@@ -917,7 +1015,15 @@ fn refused_starts(cases: &mut Cases, user: &str) {
     ];
     ran.expect(&checks);
     cases.record("relaunch-marker-unrestricted", &ran);
-    for held in ["file", "dir"] {
+    for held in [
+        "file",
+        "dir",
+        "attributes-file",
+        "no-access-outside",
+        "traverse-dir",
+        "cwd-twin",
+        "old-cwd",
+    ] {
         let fixture = new_fixture(user);
         let mut command = toy_command(&fixture, true, "S0");
         command.env(HOLD, held);
@@ -928,6 +1034,19 @@ fn refused_starts(cases: &mut Cases, user: &str) {
         ];
         ran.expect(&checks);
         cases.record(&format!("relaunch-unregistered-{held}"), &ran);
+    }
+    // A token built wrong on purpose: the child's read-back refuses it.
+    for flaw in confine::Flaw::ALL {
+        let fixture = new_fixture(user);
+        let mut command = toy_command(&fixture, true, "S0");
+        command.env(FLAW, flaw.name());
+        let mut ran = run(command, Some(libuv_job()), End::Normal);
+        let checks = [
+            ("the read-back refused it", ran.report().is_none()),
+            ("its exit 77 is relayed", ran.code == Some(77)),
+        ];
+        ran.expect(&checks);
+        cases.record(&format!("relaunch-flaw-{}", flaw.name()), &ran);
     }
 }
 

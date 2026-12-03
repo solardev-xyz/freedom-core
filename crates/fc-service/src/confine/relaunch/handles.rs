@@ -4,13 +4,16 @@
 //! Linux's descriptor check refuses; it names the handle's value and kind,
 //! never a path.
 
+use std::ffi::{OsStr, OsString};
+use std::fs::OpenOptions;
 use std::io;
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsHandle as _, AsRawHandle as _, BorrowedHandle, OwnedHandle};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use fc_sys::sandbox::process::{
-    FileType, HandleEntry, OBJ_INHERIT, duplicate_inherited, file_type, object_type,
+    FileType, HandleEntry, OBJ_INHERIT, duplicate_inherited, file_type, object_name, object_type,
     own_handle_table, volume_information,
 };
 
@@ -18,17 +21,17 @@ use crate::confine::Invalid;
 
 /// `FILE_TRAVERSE`.
 const FILE_TRAVERSE: u32 = 0x0020;
-/// `FILE_READ_ATTRIBUTES`.
-const FILE_READ_ATTRIBUTES: u32 = 0x0080;
 /// `SYNCHRONIZE`.
 const SYNCHRONIZE: u32 = 0x0010_0000;
 
-/// What a disk handle may grant and pass unregistered: the current
-/// directory's handle's rights (traverse and synchronize), and reading
-/// attributes. Through them nothing is read or written: traversal is
-/// bypassed anyway (`SeChangeNotifyPrivilege`), and an open relative to the
-/// handle is checked against what it opens.
-const HARMLESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+/// The rights of the current directory's own handle, which the process's
+/// start opens (`RtlSetCurrentDirectory_U`: traverse and synchronize alone,
+/// `0x100020` on windows-latest): no `CreateFileW` handle has them exactly,
+/// since it adds `FILE_READ_ATTRIBUTES` to every open.
+const CURRENT_DIRECTORY: u32 = FILE_TRAVERSE | SYNCHRONIZE;
+
+/// `FILE_FLAG_BACKUP_SEMANTICS`: a directory opens.
+const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 
 /// How long one file handle's kind may take to read: a synchronous file's
 /// pending I/O can hold the query (1b).
@@ -96,32 +99,85 @@ pub(super) fn check(registered: &[i32]) -> Result<(), Invalid> {
     if count == 0 {
         return Ok(());
     }
+    // The current directory, opened now (it isn't in the table read
+    // above): its name is how the current directory's own handle is told
+    // from every other disk handle. None, and that handle is refused too.
+    let current = OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(".")
+        .ok()
+        .map(OwnedHandle::from);
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
         .name("handle check".to_owned())
         .spawn(move || {
+            let name = current
+                .as_ref()
+                .and_then(|current| object_name(current.as_handle()).ok());
+            if send.send(Answer::Current(name)).is_err() {
+                return;
+            }
             for (entry, handle) in candidates {
                 let kind = disk(handle.as_handle());
-                if send.send((entry, kind)).is_err() {
+                // A disk handle's name, which only the current directory's
+                // own may share.
+                let name = kind.and_then(|_| object_name(handle.as_handle()).ok());
+                if send.send(Answer::Handle(entry, kind, name)).is_err() {
                     return;
                 }
             }
         })
         .map_err(|_| Invalid::Rules("the handle check's thread didn't start".to_owned()))?;
+    let unanswered = || Invalid::Unreadable("kind of a file handle (the query didn't return)");
+    let current = match receive.recv_timeout(QUERY_LIMIT) {
+        Ok(Answer::Current(name)) => name,
+        _ => return Err(unanswered()),
+    };
+    let mut current_seen = false;
     for _ in 0..count {
-        let (entry, kind) = receive
-            .recv_timeout(QUERY_LIMIT)
-            .map_err(|_| Invalid::Unreadable("kind of a file handle (the query didn't return)"))?;
-        if let Some(kind) = kind
-            && entry.granted_access & !HARMLESS != 0
-        {
-            return Err(Invalid::Descriptor {
-                fd: value(entry.value),
-                kind,
-            });
+        let Ok(Answer::Handle(entry, kind, name)) = receive.recv_timeout(QUERY_LIMIT) else {
+            return Err(unanswered());
+        };
+        let Some(kind) = kind else {
+            continue;
+        };
+        // The current directory's own handle, once: its rights, and the
+        // current directory's name. Every other unregistered disk handle is
+        // refused, whatever it grants.
+        let is_current = !current_seen
+            && entry.granted_access == CURRENT_DIRECTORY
+            && same_name(name.as_deref(), current.as_deref());
+        if is_current {
+            current_seen = true;
+            continue;
         }
+        return Err(Invalid::Descriptor {
+            fd: value(entry.value),
+            kind,
+        });
     }
     Ok(())
+}
+
+/// What the check's thread says, in order: the current directory's name,
+/// then each candidate's kind (`None`: not a disk file's) and, for a disk
+/// handle, its name.
+enum Answer {
+    Current(Option<OsString>),
+    Handle(HandleEntry, Option<&'static str>, Option<OsString>),
+}
+
+/// Whether two object names (`\Device\HarddiskVolume3\...`) name the same
+/// path: equal but for ASCII case and a trailing backslash. Either missing
+/// is no match.
+fn same_name(one: Option<&OsStr>, two: Option<&OsStr>) -> bool {
+    let (Some(one), Some(two)) = (one, two) else {
+        return false;
+    };
+    let trim = |name: &OsStr| name.to_string_lossy().trim_end_matches('\\').to_owned();
+    let (one, two) = (trim(one), trim(two));
+    !one.is_empty() && one.eq_ignore_ascii_case(&two)
 }
 
 /// This process's standard handles' values, those it has.

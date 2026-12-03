@@ -21,7 +21,8 @@ use fc_sys::sandbox::token::{self, Duplicate, Thread, Token, access};
 use fc_sys::windows::{Job, Limits, limit};
 use serde_json::json;
 
-use super::{Fallback, MARKER, Marker, RelaunchOptions, SidSet, Step, fallback_for};
+use super::shape::State;
+use super::{Fallback, Flaw, MARKER, Marker, RelaunchOptions, SidSet, Step, fallback_for};
 use crate::confine::Status;
 use crate::confine::acl::GrantSid;
 use crate::exit::Exit;
@@ -30,6 +31,9 @@ use crate::log;
 /// `GENERIC_ALL`: what the token's default DACL, the desktop and the window
 /// station grant (as the compatibility test granted them).
 const GENERIC_ALL: u32 = 0x1000_0000;
+
+/// `ERROR_INVALID_DATA`: the broker's own token lacks what T4 keeps.
+const ERROR_INVALID_DATA: i32 = 13;
 
 /// The exit code a child that never ran is ended with, after a refusal past
 /// its creation.
@@ -185,33 +189,61 @@ pub fn restricted_token(
     Ok(token)
 }
 
-/// B's initial token (T7): restricted with every SID of `process` (its user,
-/// and each group but the integrity label) and `extra`, so it opens what
-/// `process` opens; `enabled` kept and every other group deny-only; Medium;
-/// T4's default DACL and object entries for `user` and `own`. Returned as an
-/// impersonation token, whose object grants them the same, for the main
-/// thread of the process started with it.
+/// B's initial token (T7), the same access as `process`'s own, as Chromium's
+/// initial token: no group made deny-only, so each keeps the state
+/// `process` gives it (enabled, deny-only or disabled), and restricted with
+/// every SID of `process` (its user, and each group but the integrity label)
+/// and `extra`, so the restricting check passes wherever the normal one
+/// does; Medium; T4's default DACL and object entries for `user` and `own`.
+/// Returned as an impersonation token, whose object grants them the same,
+/// for the main thread of the process started with it.
 pub fn initial_token(
     process: &Token,
     user: &Sid,
-    enabled: &[&Sid],
     extra: &[&Sid],
     own: &Sid,
+) -> Result<Token, Refusal> {
+    initial_token_with(process, user, extra, own, None)
+}
+
+/// [`initial_token`], or with one of the test seam's flaws.
+fn initial_token_with(
+    process: &Token,
+    user: &Sid,
+    extra: &[&Sid],
+    own: &Sid,
+    flaw: Option<Flaw>,
 ) -> Result<Token, Refusal> {
     let groups = process
         .groups()
         .map_err(at("GetTokenInformation (its groups)"))?;
+    let sources: Vec<Sid> = groups
+        .into_iter()
+        .filter(|group| !group.integrity())
+        .map(|group| group.sid)
+        .collect();
+    // Every group named enabled, so `CreateRestrictedToken` disables none.
+    let enabled: Vec<&Sid> = match flaw {
+        Some(Flaw::InitialDenyOnly) => vec![&EVERYONE, &USERS],
+        _ => sources.iter().collect(),
+    };
     let mut every: Vec<Sid> = vec![user.clone()];
-    every.extend(
-        groups
-            .into_iter()
-            .filter(|group| !group.integrity())
-            .map(|group| group.sid),
-    );
+    every.extend(sources.iter().cloned());
     every.extend(extra.iter().copied().cloned());
+    if flaw == Some(Flaw::InitialNarrow) {
+        every = vec![user.clone()];
+        every.extend(extra.iter().copied().cloned());
+    }
     let every = dedupe(every);
     let restricting: Vec<&Sid> = every.iter().collect();
-    let primary = restricted_token(process, user, enabled, &restricting, &MEDIUM_INTEGRITY, own)?;
+    let primary = restricted_token(
+        process,
+        user,
+        &enabled,
+        &restricting,
+        &MEDIUM_INTEGRITY,
+        own,
+    )?;
     let impersonation = primary
         .duplicate(
             Duplicate::Impersonation,
@@ -226,6 +258,32 @@ pub fn initial_token(
     )
     .map_err(at("SetSecurityInfo (the initial token's object)"))?;
     Ok(impersonation)
+}
+
+/// The groups of `process` that aren't enabled, each with its state, for
+/// the marker; refused unless Everyone and Users are enabled in it, as T4's
+/// shape keeps them.
+fn source_groups(process: &Token) -> Result<Vec<(State, Vec<u8>)>, Refusal> {
+    let groups = process
+        .groups()
+        .map_err(at("GetTokenInformation (its groups)"))?;
+    for wanted in [&EVERYONE, &USERS] {
+        let enabled = groups
+            .iter()
+            .any(|group| group.sid == *wanted && State::of(group.attributes) == State::Enabled);
+        if !enabled {
+            return Err(Refusal {
+                call: "T4's shape: Everyone and Users enabled in the broker's token",
+                error: io::Error::from_raw_os_error(ERROR_INVALID_DATA),
+            });
+        }
+    }
+    Ok(groups
+        .iter()
+        .filter(|group| !group.integrity())
+        .map(|group| (State::of(group.attributes), group.sid.bytes()))
+        .filter(|(state, _)| *state != State::Enabled)
+        .collect())
 }
 
 /// Merges an entry granting each of `sids` `rights` into the DACL of the
@@ -492,19 +550,31 @@ fn launch(
     };
     let own_sid = own.sid();
     let station = station_sid().map_err(at("IsValidSid (W)"))?;
+    let not_enabled = source_groups(&process)?;
     let restricting = restricting_sids(&grants, own, set, &station);
     let restricting: Vec<&Sid> = restricting.iter().collect();
-    let enabled = [&EVERYONE, &USERS];
+    let kept = [&EVERYONE, &USERS];
+    let enabled: &[&Sid] = if options.flaw == Some(Flaw::PrimaryUsersDenyOnly) {
+        &kept[..1]
+    } else {
+        &kept
+    };
     let primary = restricted_token(
         &process,
         &user,
-        &enabled,
+        enabled,
         &restricting,
         &MEDIUM_INTEGRITY,
         &own_sid,
     )?;
     forced(refuse, Step::InitialToken)?;
-    let initial = initial_token(&process, &user, &enabled, &[&own_sid, &station], &own_sid)?;
+    let initial = initial_token_with(
+        &process,
+        &user,
+        &[&own_sid, &station],
+        &own_sid,
+        options.flaw,
+    )?;
     let mut name = [0u8; 4];
     fc_sys::sandbox::random_bytes(&mut name).map_err(at("BCryptGenRandom (the desktop's name)"))?;
     let name = format!(
@@ -520,6 +590,7 @@ fn launch(
         broker: std::process::id(),
         set,
         own,
+        not_enabled,
         desktop: desk.path.to_string_lossy().into_owned(),
     };
     let environment = environment(&marker.text());

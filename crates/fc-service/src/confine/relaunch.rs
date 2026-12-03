@@ -84,10 +84,13 @@
 //! - **a disk file or directory** it didn't register
 //!   ([`super::Policy::descriptors`], the gate's lock and held directories,
 //!   whose handle values `Gate::descriptors` and `OpenDir::descriptor` give
-//!   on Windows), unless the handle grants no more than the current
-//!   directory's does (traverse, synchronize, and reading attributes),
-//!   through which nothing is read or written. Its standard handles are
-//!   known by value and pass. A file handle is a disk file's when
+//!   on Windows), whatever it grants, but for the current directory's own
+//!   handle: one handle, with exactly the rights the process's start opens
+//!   it with (traverse and synchronize, which no `CreateFileW` handle has,
+//!   since it adds reading attributes), whose name is the current
+//!   directory's, as the child opens `.` just before the check and asks
+//!   both handles' names. Its standard handles are known by value and pass.
+//!   A file handle is a disk file's when
 //!   `GetFileType` says disk or a file system other than the pipes' and
 //!   mailslots' answers for its volume; devices such as `\Device\CNG`, and
 //!   pipes, pass by type. Each is asked from a thread that can be left
@@ -135,6 +138,9 @@ mod broker;
 pub(super) mod child;
 #[cfg(windows)]
 mod handles;
+// Checked on every OS; read on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod shape;
 
 #[cfg(windows)]
 #[doc(hidden)]
@@ -250,6 +256,38 @@ impl Step {
     }
 }
 
+/// A token the broker builds wrong, on purpose: the test seam that shows
+/// the child's read-back refuses it (exit 77). Each breaks one invariant.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flaw {
+    /// B's initial token with only Everyone and Users enabled, every other
+    /// group deny-only: not the source's access.
+    InitialDenyOnly,
+    /// B's initial token restricted with its user, G and W alone, not with
+    /// every SID of the source.
+    InitialNarrow,
+    /// The primary token with Users deny-only.
+    PrimaryUsersDenyOnly,
+}
+
+impl Flaw {
+    pub const ALL: [Flaw; 3] = [
+        Flaw::InitialDenyOnly,
+        Flaw::InitialNarrow,
+        Flaw::PrimaryUsersDenyOnly,
+    ];
+
+    /// Its name, for a test's environment.
+    pub fn name(self) -> &'static str {
+        match self {
+            Flaw::InitialDenyOnly => "initial-deny-only",
+            Flaw::InitialNarrow => "initial-narrow",
+            Flaw::PrimaryUsersDenyOnly => "primary-users-deny-only",
+        }
+    }
+}
+
 /// Test seams for D2 (T12). Production passes the default.
 #[doc(hidden)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -262,6 +300,9 @@ pub struct RelaunchOptions {
     /// In the child: exit at once with this status, as a loader failure
     /// before `main` would (`0xC0000142`, say).
     pub loader_status: Option<u32>,
+    /// In the broker: build a token with this flaw, which the child's
+    /// read-back must refuse.
+    pub flaw: Option<Flaw>,
 }
 
 /// The marker's name: the broker sets it in its child's environment.
@@ -360,31 +401,46 @@ pub(super) struct Fallback {
     pub(super) reason: String,
 }
 
-/// The marker's text: `1;<broker's pid>;<set>;<the process's G>;<its
-/// station>\<its desktop>`.
+/// The marker's text: `1;<broker's pid>;<set>;<the process's G>;<the
+/// source token's groups that aren't enabled>;<its station>\<its desktop>`.
+/// Each group not enabled is its state's letter (`d` deny-only, `x`
+/// disabled) and its SID's bytes in lowercase hex, the groups separated by
+/// commas; none, an empty field. The child checks B's initial token against
+/// them: every other group of the source is enabled.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Marker {
     broker: u32,
     set: SidSet,
     own: GrantSid,
+    not_enabled: Vec<(shape::State, Vec<u8>)>,
     desktop: String,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Marker {
     fn text(&self) -> String {
+        let not_enabled: Vec<String> = self
+            .not_enabled
+            .iter()
+            .filter_map(|(state, sid)| {
+                let letter = state.letter()?;
+                let hex: String = sid.iter().map(|byte| format!("{byte:02x}")).collect();
+                Some(format!("{letter}{hex}"))
+            })
+            .collect();
         format!(
-            "1;{};{};{};{}",
+            "1;{};{};{};{};{}",
             self.broker,
             self.set.name(),
             self.own,
+            not_enabled.join(","),
             self.desktop
         )
     }
 
     fn parse(text: &str) -> Option<Marker> {
-        let mut fields = text.splitn(5, ';');
+        let mut fields = text.splitn(6, ';');
         if fields.next()? != "1" {
             return None;
         }
@@ -395,6 +451,17 @@ impl Marker {
         let broker = broker.parse().ok()?;
         let set = SidSet::parse(fields.next()?)?;
         let own = GrantSid::parse(fields.next()?)?;
+        let not_enabled = match fields.next()? {
+            "" => Vec::new(),
+            list => list
+                .split(',')
+                .map(|group| {
+                    let mut chars = group.chars();
+                    let state = shape::State::from_letter(chars.next()?)?;
+                    Some((state, unhex(chars.as_str())?))
+                })
+                .collect::<Option<Vec<_>>>()?,
+        };
         let desktop = fields.next()?;
         if desktop.is_empty() {
             return None;
@@ -403,9 +470,27 @@ impl Marker {
             broker,
             set,
             own,
+            not_enabled,
             desktop: desktop.to_owned(),
         })
     }
+}
+
+/// Lowercase hex as bytes: `None` for anything else, or nothing.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if text.is_empty() || !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| Some((digit(pair[0])? << 4) | digit(pair[1])?))
+        .collect()
 }
 
 /// The child's exit status for a walk that stopped unfinished: [`WALK_TAG`],
@@ -474,11 +559,28 @@ mod tests {
             broker: 4242,
             set: SidSet::S1,
             own: g(),
+            not_enabled: vec![
+                (
+                    shape::State::DenyOnly,
+                    vec![1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 0x20, 2, 0, 0],
+                ),
+                (
+                    shape::State::Disabled,
+                    vec![1, 1, 0, 0, 0, 0, 0, 5, 0xAB, 0, 0, 0],
+                ),
+            ],
             desktop: r"Service-0x0-d1bbe$\freedom-4242-0a0b0c0d".to_owned(),
         };
         let text = marker.text();
         assert!(text.starts_with("1;4242;S1;S-1-9-1179796557-"));
-        assert_eq!(Marker::parse(&text), Some(marker));
+        assert!(text.contains(";d01020000000000052000000020020000,x0101000000000005ab000000;"));
+        assert_eq!(Marker::parse(&text), Some(marker.clone()));
+        let none = Marker {
+            not_enabled: Vec::new(),
+            ..marker
+        };
+        assert!(none.text().contains(";;Service-0x0-"));
+        assert_eq!(Marker::parse(&none.text()), Some(none));
     }
 
     #[test]
@@ -487,6 +589,10 @@ mod tests {
             broker: 1,
             set: SidSet::S0,
             own: g(),
+            not_enabled: vec![(
+                shape::State::DenyOnly,
+                vec![1, 1, 0, 0, 0, 0, 0, 5, 7, 0, 0, 0],
+            )],
             desktop: r"a\b".to_owned(),
         }
         .text();
@@ -499,6 +605,11 @@ mod tests {
             good.replacen("S0", "S2", 1),
             good.replacen("S-1-9-1179796557-", "S-1-9-1-", 1),
             good.replace(r"a\b", ""),
+            good.replacen(";d0101", ";e0101", 1),
+            good.replacen(";d0101", ";d0g01", 1),
+            good.replacen(";d0101", ";d010", 1),
+            good.replacen(";d0101", ";D0101", 1),
+            format!("1;1;S0;{};d;a\\b", g()),
             "1;1;S0".to_owned(),
         ] {
             assert_eq!(Marker::parse(&bad), None, "{bad}");

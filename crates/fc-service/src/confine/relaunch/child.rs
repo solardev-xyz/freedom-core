@@ -10,19 +10,23 @@ use std::time::Instant;
 use fc_sys::sandbox::desktop::{process_window_station_name, thread_desktop_name};
 use fc_sys::sandbox::sid::{EVERYONE, LOW_INTEGRITY, MEDIUM_INTEGRITY, SYSTEM, Sid, USERS};
 use fc_sys::sandbox::token::{
-    self, CHANGE_NOTIFY_PRIVILEGE, ImpersonationLevel, Token, access, ace,
+    self, CHANGE_NOTIFY_PRIVILEGE, ImpersonationLevel, Token, access, ace, group,
 };
 use serde_json::json;
 
 use super::broker::{restricting_sids, station_sid};
+use super::shape::{self, Facts, Known, Want};
 use super::{Marker, RelaunchOptions, SidSet, WALK_BUDGET, handles, walk_status};
 use crate::confine::acl::{self, Grant, GrantSid, WalkOptions, Walked};
 use crate::confine::{Invalid, Options, Policy, Report, job};
 use crate::exit::Exit;
 use crate::log;
 
-/// `GENERIC_ALL`, as T4's default DACL grants it.
-const GENERIC_ALL: u32 = 0x1000_0000;
+// The pure checks' constants are Windows' own.
+const _: () = assert!(shape::ENABLED == group::ENABLED);
+const _: () = assert!(shape::DENY_ONLY == group::USE_FOR_DENY_ONLY);
+const _: () = assert!(shape::CHANGE_NOTIFY == CHANGE_NOTIFY_PRIVILEGE);
+const _: () = assert!(shape::ALLOWED == ace::ALLOWED);
 
 /// A relaunched process, as its read-back found it.
 #[derive(Debug)]
@@ -95,10 +99,8 @@ fn read_back(
         .ok_or("the relaunch marker doesn't parse")?;
     let token =
         Token::open_process(access::QUERY).map_err(|error| because("opening its token", &error))?;
-    let restricted = token
-        .is_restricted()
-        .map_err(|error| because("IsTokenRestricted", &error))?;
-    if !restricted {
+    let primary = facts(&token)?;
+    if !primary.restricted {
         return Err("a relaunch marker on an unrestricted token".to_owned());
     }
     if marker.set != set {
@@ -119,7 +121,15 @@ fn read_back(
     let station = station_sid().map_err(|error| because("W", &error))?;
     let sids: Vec<GrantSid> = grants.iter().map(|(_, g)| *g).collect();
     let restricting = restricting_sids(&sids, own, set, &station);
-    shape(&token, &restricting, &MEDIUM_INTEGRITY, own)?;
+    // Its primary token: T4's shape for the set, at Medium until it lowers
+    // itself.
+    shape::primary(
+        &primary,
+        &want(&restricting, &MEDIUM_INTEGRITY, own),
+        &known(),
+    )?;
+    // B's initial token, on its main thread: impersonation, and the source's
+    // same access.
     let thread = Token::thread(access::QUERY)
         .map_err(|error| because("OpenThreadToken", &error))?
         .ok_or("its main thread impersonates no initial token")?;
@@ -131,6 +141,15 @@ fn read_back(
             "its initial token is at {level:?}, not impersonation"
         ));
     }
+    shape::initial(
+        &facts(&thread)?,
+        &primary,
+        &marker.not_enabled,
+        &[own.sid().bytes(), station.bytes()],
+        &MEDIUM_INTEGRITY.bytes(),
+        &own.sid().bytes(),
+        &known(),
+    )?;
     let desktop = desktop_path().map_err(|error| because("its desktop's name", &error))?;
     if desktop.to_str() != Some(marker.desktop.as_str()) {
         return Err("its desktop isn't the one its broker made".to_owned());
@@ -154,85 +173,67 @@ fn desktop_path() -> io::Result<OsString> {
     Ok(path)
 }
 
-/// Whether `token` has T4's shape for `restricting` at `level`, with `own`
-/// as its process's G: restricted with those SIDs exactly; at that level; no
-/// privilege but bypass traverse; every group but Everyone and Users
-/// deny-only; and a default DACL of the user, SYSTEM and `own` alone.
-fn shape(token: &Token, restricting: &[Sid], level: &Sid, own: GrantSid) -> Result<(), String> {
-    let mut got: Vec<Vec<u8>> = token
-        .restricted_sids()
-        .map_err(read("its restricting SIDs"))?
-        .iter()
-        .map(|group| group.sid.bytes())
-        .collect();
-    got.sort();
-    got.dedup();
-    let mut wanted: Vec<Vec<u8>> = restricting.iter().map(Sid::bytes).collect();
-    wanted.sort();
-    wanted.dedup();
-    if got != wanted {
-        return Err("its restricting SIDs aren't the set it asks for".to_owned());
+/// What `token` reads back as, for [`shape`]'s checks.
+fn facts(token: &Token) -> Result<Facts, String> {
+    Ok(Facts {
+        user: token.user().map_err(read("its user"))?.bytes(),
+        groups: token
+            .groups()
+            .map_err(read("its groups"))?
+            .into_iter()
+            .filter(|group| !group.integrity())
+            .map(|group| (group.sid.bytes(), group.attributes))
+            .collect(),
+        restricted: token.is_restricted().map_err(read("IsTokenRestricted"))?,
+        restricting: token
+            .restricted_sids()
+            .map_err(read("its restricting SIDs"))?
+            .into_iter()
+            .map(|group| group.sid.bytes())
+            .collect(),
+        privileges: token
+            .privileges()
+            .map_err(read("its privileges"))?
+            .into_iter()
+            .map(|privilege| privilege.luid)
+            .collect(),
+        level: token
+            .integrity_level()
+            .map_err(read("its integrity level"))?
+            .bytes(),
+        default_dacl: token
+            .default_dacl()
+            .map_err(read("its default DACL"))?
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .map(|entry| (entry.kind, entry.mask, entry.sid.map(|sid| sid.bytes())))
+                    .collect()
+            }),
+    })
+}
+
+/// The well-known SIDs the checks name.
+fn known() -> Known {
+    Known {
+        everyone: EVERYONE.bytes(),
+        users: USERS.bytes(),
+        system: SYSTEM.bytes(),
     }
-    let found = token
-        .integrity_level()
-        .map_err(read("its integrity level"))?;
-    if found != *level {
-        return Err(format!(
-            "its integrity level is {}, not {}",
-            sid_text(&found),
-            sid_text(level)
-        ));
+}
+
+/// T4's shape for `restricting` at `level`, with `own` its process's G.
+fn want(restricting: &[Sid], level: &Sid, own: GrantSid) -> Want {
+    Want {
+        restricting: restricting.iter().map(Sid::bytes).collect(),
+        level: level.bytes(),
+        own: own.sid().bytes(),
     }
-    if token
-        .privileges()
-        .map_err(read("its privileges"))?
-        .iter()
-        .any(|privilege| privilege.luid != CHANGE_NOTIFY_PRIVILEGE)
-    {
-        return Err("it holds a privilege beyond bypass traverse".to_owned());
-    }
-    for group in token.groups().map_err(read("its groups"))? {
-        if group.integrity() || group.sid == EVERYONE || group.sid == USERS {
-            continue;
-        }
-        if !group.deny_only() {
-            return Err(format!(
-                "its group {} isn't deny-only",
-                sid_text(&group.sid)
-            ));
-        }
-    }
-    let user = token.user().map_err(read("its user"))?;
-    let entries = token
-        .default_dacl()
-        .map_err(read("its default DACL"))?
-        .ok_or("it has no default DACL")?;
-    let mut got: Vec<Vec<u8>> = Vec::with_capacity(entries.len());
-    for entry in &entries {
-        match &entry.sid {
-            Some(sid) if entry.kind == ace::ALLOWED && entry.mask == GENERIC_ALL => {
-                got.push(sid.bytes());
-            }
-            _ => return Err("its default DACL holds an entry T4's doesn't".to_owned()),
-        }
-    }
-    got.sort();
-    let mut wanted = vec![user.bytes(), SYSTEM.bytes(), own.sid().bytes()];
-    wanted.sort();
-    if got != wanted {
-        return Err("its default DACL isn't the user, SYSTEM and its G".to_owned());
-    }
-    Ok(())
 }
 
 /// An error reading `what` of a token, as a reason.
 fn read(what: &'static str) -> impl FnOnce(io::Error) -> String {
     move |error| because(what, &error)
-}
-
-/// A SID as Windows prints it, or its debug form.
-fn sid_text(sid: &Sid) -> String {
-    sid.to_string_sid().unwrap_or_else(|_| format!("{sid:?}"))
 }
 
 /// The confinement point of a relaunched process (the module's six steps).
@@ -325,11 +326,10 @@ fn lower(relaunched: &Relaunched) -> Result<(), Invalid> {
     drop(token);
     let token = Token::open_process(access::QUERY)
         .map_err(|error| Invalid::Rules(because("opening its token again", &error)))?;
-    shape(
-        &token,
-        &relaunched.restricting,
-        &LOW_INTEGRITY,
-        relaunched.own,
+    shape::primary(
+        &facts(&token).map_err(Invalid::Rules)?,
+        &want(&relaunched.restricting, &LOW_INTEGRITY, relaunched.own),
+        &known(),
     )
     .map_err(Invalid::Rules)?;
     let desktop =
