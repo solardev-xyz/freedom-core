@@ -12,14 +12,16 @@
 //!    deepest first, through the handle it is held by, then each grant's
 //!    directory: its entry means the grant is done.
 //!
-//! Every entry is opened pinned (`open_at_pinned`, no `FILE_SHARE_DELETE`),
-//! and the grant's directory too: while the walk holds a handle to it, no
-//! other open may ask for `DELETE`, so it can't be renamed out of the grant,
-//! moved, deleted or replaced at its name. A directory's handle is held while
+//! Every entry is opened pinned (`open_at_pinned`: no `FILE_SHARE_DELETE`,
+//! and with `FILE_READ_DATA`, without which Windows doesn't count an open's
+//! sharing), and the grant's directory too: while the walk holds a handle to
+//! it, no other open may ask for `DELETE`, so it can't be renamed out of the
+//! grant, moved, deleted or replaced at its name. A directory's handle is held while
 //! everything below it is walked and until its own write, so the directories
 //! on the walk's path stay where they are; a pending directory's until pass
 //! 3 writes it. An open that meets a handle another process holds with
-//! `DELETE` fails, and the entry is refused, for the next walk.
+//! `DELETE`, or without sharing reading, fails, and the entry is refused,
+//! for the next walk.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -704,12 +706,13 @@ fn open(parent: BorrowedHandle<'_>, name: &OsStr) -> Opened {
     }
 }
 
-/// A grant's directory, by its path as given, with `access`, pinned: a
-/// reparse point there is opened itself, never followed (the names before it
-/// are resolved as any path is).
+/// A grant's directory, by its path as given, with `access`, pinned (with
+/// `FILE_LIST_DIRECTORY`, as `open_at_pinned` adds it, so Windows counts its
+/// sharing): a reparse point there is opened itself, never followed (the
+/// names before it are resolved as any path is).
 fn open_top(path: &Path, access: u32) -> io::Result<OwnedHandle> {
     let file = OpenOptions::new()
-        .access_mode(access | win::access::ATTRIBUTES)
+        .access_mode(access | win::access::ATTRIBUTES | win::access::LIST)
         .share_mode(SHARE_NO_DELETE)
         .custom_flags(win::flags::BACKUP_SEMANTICS | win::flags::OPEN_REPARSE_POINT)
         .open(path)?;

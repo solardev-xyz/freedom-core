@@ -724,17 +724,24 @@ pub fn open_at(parent: BorrowedHandle<'_>, name: &OsStr, how: OpenAt) -> io::Res
 /// [`open_at`], sharing reading and writing but not deletion (no
 /// `FILE_SHARE_DELETE`): while the handle is open, no other open may ask for
 /// `DELETE`, which a rename, a move and a deletion all need, so what it is
-/// open on stays at its name and can't be replaced there. An open that
-/// meets a handle already open with `DELETE` fails
-/// (`ERROR_SHARING_VIOLATION`). The ACL walk of the restricted token's
-/// grants holds each directory on its path this way (design 0010, D4; the
-/// plan's WSB-3).
+/// open on stays at its name and can't be replaced there. It adds
+/// `FILE_READ_DATA` (a directory's `FILE_LIST_DIRECTORY`) to `how.access`:
+/// Windows counts an open's sharing only when it asks for data or `DELETE`
+/// access, so a handle without either would pin nothing (seen on
+/// windows-latest). An open that meets a handle already open with `DELETE`,
+/// or one that doesn't share reading, fails (`ERROR_SHARING_VIOLATION`).
+/// The ACL walk of the restricted token's grants holds each directory on its
+/// path this way (design 0010, D4; the plan's WSB-3).
 pub fn open_at_pinned(
     parent: BorrowedHandle<'_>,
     name: &OsStr,
     how: OpenAt,
 ) -> io::Result<OwnedHandle> {
     let mut wide = plain_component(name)?;
+    let how = OpenAt {
+        access: how.access | access::READ_DATA,
+        ..how
+    };
     nt_create(parent, &mut wide, how, SHARE_NO_DELETE)
 }
 

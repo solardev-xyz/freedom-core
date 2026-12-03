@@ -92,7 +92,9 @@
 //!   reparse point opened as itself. A reparse point (a junction, a symlink,
 //!   any other) is left as it is and never entered.
 //! - **Held where it is:** every entry, the grant's directory included, is
-//!   opened without sharing deletion (`fc_sys`'s `open_at_pinned`), so while
+//!   opened without sharing deletion, and with read access, without which
+//!   Windows doesn't count an open's sharing (`fc_sys`'s `open_at_pinned`;
+//!   seen on windows-latest), so while
 //!   the walk holds it no other process can rename it out of the grant, move
 //!   it, delete it or put another in its place: each of those needs
 //!   `DELETE`, which no open may ask for meanwhile. A directory is held from
@@ -102,8 +104,8 @@
 //!   same handle. A file with several names is opened again by its names in
 //!   pass 2, through directories held that way, and refused as changed
 //!   unless it and the directory that holds it are the ones it met. An open
-//!   that meets a handle another process holds with `DELETE` is refused,
-//!   for the next walk.
+//!   that meets a handle another process holds with `DELETE`, or without
+//!   sharing reading, is refused, for the next walk.
 //! - **A file with several names** is changed only when every name is inside
 //!   the grants. As main's own walk counts them (0010, "The recommendation",
 //!   step 2): its names are counted as the walk meets them, each directory's
