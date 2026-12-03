@@ -931,38 +931,76 @@ fn refused_starts(cases: &mut Cases, user: &str) {
     }
 }
 
-/// Relaunches with random Gs: the window station's DACL grows by nothing
-/// after the first, which gave it W.
+/// Relaunches with random Gs: the window station's DACL grows by nothing.
+/// The logon session's station lives while a process uses it, so one
+/// relaunched toy is held running while it is read, before and after four
+/// more: it grants W, no G, and the same entries.
 fn station(cases: &mut Cases, user: &str) {
-    let mut lines = Vec::new();
     let relaunch = || {
         let fixture = new_fixture(user);
         let ran = run(toy_command(&fixture, false, "S0"), None, End::Normal);
         ran.role() == Some("child") && ran.code == Some(0)
     };
-    let first = relaunch();
+    let fixture = new_fixture(user);
+    let mut held = toy_command(&fixture, false, "S0").spawn().unwrap();
+    let mut stdin = held.stdin.take().unwrap();
+    let stdout = held.stdout.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if send.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let deadline = Instant::now() + WATCHDOG;
+    let mut ready = false;
+    while let Ok(line) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if line == "READY" {
+            ready = true;
+            break;
+        }
+    }
     let before = station_dacl(user);
     let mut each = true;
     for _ in 0..4 {
         each &= relaunch();
     }
     let after = station_dacl(user);
-    lines.push(format!("STATION before {before}"));
-    lines.push(format!("STATION after {after}"));
+    let _ = writeln!(stdin, "ping");
+    let _ = writeln!(stdin, "end");
+    drop(stdin);
+    if !ready {
+        let _ = held.kill();
+    }
+    let held_exit = held.wait().ok().and_then(|status| status.code());
+    let freedom_sids = |sddl: &str| sddl.matches("S-1-9-1179796557-").count();
     let mut ran = Ran {
-        lines,
+        lines: vec![
+            format!("STATION before {before}"),
+            format!("STATION after {after}"),
+        ],
         code: None,
         pid: None,
     };
     let checks = [
-        ("every relaunch ran", first && each),
+        (
+            "a relaunched toy held running",
+            ready && held_exit == Some(0),
+        ),
+        ("four more relaunches ran", each),
         (
             "the station grants W",
             before.contains("S-1-9-1179796557-1)"),
         ),
         (
-            "its DACL didn't grow over four relaunches with random Gs",
-            before.matches('(').count() == after.matches('(').count(),
+            "and no G, the held toy's random one included",
+            freedom_sids(&before) == 1 && freedom_sids(&after) == 1,
+        ),
+        (
+            "its DACL is the same after four relaunches with random Gs",
+            before == after,
         ),
     ];
     ran.expect(&checks);
