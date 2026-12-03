@@ -259,11 +259,12 @@ impl fmt::Debug for Sid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [a0, a1, a2, a3, a4, a5] = self.authority();
         let authority = u64::from_be_bytes([0, 0, a0, a1, a2, a3, a4, a5]);
-        // Windows prints an authority past 32 bits in hex.
+        // Windows prints an authority past 32 bits in hex: upper case, no
+        // leading zeros (seen on windows-latest).
         if authority >> 32 == 0 {
             write!(f, "S-1-{authority}")?;
         } else {
-            write!(f, "S-1-{authority:#014X}")?;
+            write!(f, "S-1-{authority:#X}")?;
         }
         for sub_authority in self.sub_authorities() {
             write!(f, "-{sub_authority}")?;
@@ -360,17 +361,16 @@ mod tests {
         );
     }
 
-    /// An authority past 32 bits prints in hex, in Windows' print and the
-    /// debug form alike (whose digits' case Windows doesn't promise).
+    /// An authority past 32 bits prints in hex, upper case with no leading
+    /// zeros, in Windows' print and the debug form alike.
     #[test]
     fn a_wide_authority_prints_in_hex() {
         let sid = Sid::new([0, 1, 0, 0, 0, 0xAB], &[3]).unwrap();
-        let printed = sid.to_string_sid().unwrap();
-        assert!(
-            printed.eq_ignore_ascii_case("S-1-0x0100000000AB-3"),
-            "{printed}"
-        );
-        assert_eq!(format!("{sid:?}"), "S-1-0x0100000000AB-3");
+        assert_eq!(sid.to_string_sid().unwrap(), "S-1-0x1000000AB-3");
+        assert_eq!(format!("{sid:?}"), "S-1-0x1000000AB-3");
+        let widest = Sid::new([0xFF; 6], &[]).unwrap();
+        assert_eq!(widest.to_string_sid().unwrap(), "S-1-0xFFFFFFFFFFFF");
+        assert_eq!(format!("{widest:?}"), "S-1-0xFFFFFFFFFFFF");
     }
 
     /// An invalid SID is `ERROR_INVALID_SID`: refused by `IsValidSid` (a

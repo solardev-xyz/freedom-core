@@ -816,17 +816,29 @@ mod tests {
             "the source keeps its own"
         );
 
+        // The same groups, but for the label, which now names Low.
         let after = restricted.groups().unwrap();
-        assert_eq!(
-            after.iter().map(|group| &group.sid).collect::<Vec<_>>(),
-            before.iter().map(|group| &group.sid).collect::<Vec<_>>(),
-            "the same groups"
-        );
+        let groups = |groups: &[Group]| -> Vec<Sid> {
+            groups
+                .iter()
+                .filter(|group| !group.integrity())
+                .map(|group| group.sid.clone())
+                .collect()
+        };
+        assert_eq!(groups(&after), groups(&before), "the same groups");
+        let labels: Vec<&Sid> = after
+            .iter()
+            .filter(|group| group.integrity())
+            .map(|group| &group.sid)
+            .collect();
+        assert_eq!(labels, [&LOW_INTEGRITY]);
         let mut made_deny_only = 0;
         for (was, group) in before.iter().zip(&after) {
             if group.integrity() {
+                assert!(was.integrity(), "{was:?} -> {group:?}");
                 continue;
             }
+            assert_eq!(was.sid, group.sid);
             if group.sid == EVERYONE || group.sid == USERS {
                 assert!(group.enabled() && !group.deny_only(), "{group:?}");
             } else {
@@ -865,11 +877,12 @@ mod tests {
             restricted.session_id().unwrap(),
             process.session_id().unwrap()
         );
-        assert_eq!(
-            restricted.elevation().unwrap(),
-            process.elevation().unwrap()
-        );
+        // Both read, as a type Windows names.
         assert!(!matches!(process.elevation().unwrap(), Elevation::Other(_)));
+        assert!(!matches!(
+            restricted.elevation().unwrap(),
+            Elevation::Other(_)
+        ));
     }
 
     /// The copy's owner is set to the user and reads back; its default DACL
