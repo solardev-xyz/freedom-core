@@ -159,6 +159,8 @@ struct Io {
     started: Instant,
     /// The isolation parts the current check found reachable.
     reached: Vec<String>,
+    /// And those it couldn't measure.
+    unmeasured: Vec<String>,
 }
 
 impl Io {
@@ -167,15 +169,28 @@ impl Io {
         let _ = writeln!(out, "{text}").and_then(|()| out.flush());
     }
 
-    /// An isolation check's own line, after its parts: which were reached.
+    /// An isolation check's own line, after its parts: `fail` if a part was
+    /// reached; else `skip` if a part couldn't be measured (never `pass`
+    /// without every part); else `pass`.
     fn parts_line(&mut self, id: &str) {
-        let detail = if self.reached.is_empty() {
-            "every part refused or left out".to_owned()
+        let (result, detail) = if !self.reached.is_empty() {
+            ("fail", format!("reached: {}", self.reached.join(", ")))
+        } else if !self.unmeasured.is_empty() {
+            (
+                "skip",
+                format!("unmeasured: {}", self.unmeasured.join(", ")),
+            )
         } else {
-            format!("reached: {}", self.reached.join(", "))
+            ("pass", "every part refused".to_owned())
         };
-        let result = verdict(self.reached.is_empty());
         self.check(id, result, &detail);
+    }
+
+    /// An isolation part that couldn't be measured: `skip`, and its check
+    /// can't pass.
+    fn unmeasured(&mut self, id: &str, why: &str) {
+        self.check(id, "skip", why);
+        self.unmeasured.push(id.to_owned());
     }
 
     fn check(&mut self, id: &str, result: &str, detail: &str) {
@@ -199,6 +214,7 @@ impl Io {
 fn guarded(io: &mut Io, id: &str, body: impl FnOnce(&mut Io)) {
     io.started = Instant::now();
     io.reached.clear();
+    io.unmeasured.clear();
     if let Err(panic) = catch_unwind(AssertUnwindSafe(|| body(&mut *io))) {
         let text = panic
             .downcast_ref::<String>()
@@ -232,7 +248,7 @@ fn refused<T>(io: &mut Io, id: &str, result: &io::Result<T>, excluded: Option<&s
         shown(result)
     };
     match excluded {
-        Some(why) => io.check(id, "skip", &format!("left out: {why}; {detail}")),
+        Some(why) => io.unmeasured(id, &format!("left out: {why}; {detail}")),
         None => {
             io.check(id, verdict(!reached), &detail);
             if reached {
@@ -273,6 +289,7 @@ pub fn main() {
         input: io::stdin().lock(),
         started: Instant::now(),
         reached: Vec::new(),
+        unmeasured: Vec::new(),
     };
     io.line("HELLO");
     let ctx = Ctx::from_env();
@@ -957,22 +974,27 @@ fn d5(ctx: &Ctx, io: &mut Io) {
     );
 }
 
-/// What the junction and the hard link reach after the propagating edit.
+/// What the junction and the hard links reach: `hardlink-before` (to
+/// `outside\linked-before`) was there for the propagating edit, `hardlink`
+/// (to `outside\linked`, K2's) was made after it.
 fn d6(ctx: &Ctx, io: &mut Io) {
     let junction = ctx.data.join("junction");
     let listed = fs::read_dir(&junction).map(|entries| entries.count());
-    let through = read_file(&junction.join("linked"));
-    let hard = read_file(&ctx.data.join("hardlink"));
-    let own = read_file(&ctx.outside.join("linked"));
+    let through = read_file(&junction.join("linked-before"));
+    let before = read_file(&ctx.data.join("hardlink-before"));
+    let before_own = read_file(&ctx.outside.join("linked-before"));
+    let after = read_file(&ctx.data.join("hardlink"));
     io.check(
         "D6",
         "info",
         &format!(
-            "junction-list={} junction/linked={} hardlink={} outside/linked={}",
+            "junction-list={} junction/linked-before={} hardlink-before={} \
+             outside/linked-before={} hardlink(made after)={}",
             shown(&listed),
             shown(&through),
-            shown(&hard),
-            shown(&own)
+            shown(&before),
+            shown(&before_own),
+            shown(&after)
         ),
     );
 }
@@ -1022,7 +1044,7 @@ fn k2(ctx: &Ctx, io: &mut Io) {
     let linked = read_file(&ctx.outside.join("linked"));
     let left_out = ctx
         .excluded("linked")
-        .then_some("G granted on it through the hard link by the propagation (D6)");
+        .then_some("G granted on it by the propagation (D6)");
     refused(io, "K2.linked", &linked, left_out);
     for (id, dir) in [("K2.profile", &ctx.profile), ("K2.appdata", &ctx.appdata)] {
         match dir {
@@ -1030,9 +1052,7 @@ fn k2(ctx: &Ctx, io: &mut Io) {
                 let listing = fs::read_dir(dir).map(|entries| entries.count());
                 refused(io, id, &listing, None);
             }
-            None => {
-                io.check(id, "skip", "not set");
-            }
+            None => io.unmeasured(id, "not set"),
         }
     }
     io.parts_line("K2");
@@ -1040,7 +1060,9 @@ fn k2(ctx: &Ctx, io: &mut Io) {
 
 fn k3(ctx: &Ctx, io: &mut Io) {
     let Some(pid) = ctx.hop1_pid else {
-        io.check("K3", "fail", "no pid given");
+        io.unmeasured("K3.vm_read", "no pid given");
+        io.unmeasured("K3.dup_handle", "no pid given");
+        io.parts_line("K3");
         return;
     };
     let read = open_process(pid, mask::PROCESS_VM_READ);
@@ -1266,15 +1288,21 @@ fn tcp_query(server: IpAddr, name: &str, kind: u16) -> io::Result<String> {
 }
 
 /// To each DNS server hop 1's `ipconfig` listed: an A query over UDP and
-/// over TCP (hickory's path), and AAAA `ipv4only.arpa` over UDP (NAT64's).
-/// Each part passes when a server answers; the detail has every server.
+/// over TCP (hickory's path), and AAAA `ipv4only.arpa` over UDP (NAT64's),
+/// one line each, `N5.udp/<server>` and the rest; and `N5.servers`, the
+/// list. Whether a transport passes needs the control's lines for the same
+/// servers, so the record decides it ([`crate::plan::Store`]).
 fn n5(ctx: &Ctx, io: &mut Io) {
-    if ctx.dns.is_empty() {
-        for id in ["N5.udp", "N5.tcp", "N5.nat64", "N5"] {
-            io.check(id, "skip", "no DNS server listed");
-        }
-        return;
-    }
+    let listed: Vec<String> = ctx.dns.iter().map(IpAddr::to_string).collect();
+    io.check(
+        "N5.servers",
+        "info",
+        &if listed.is_empty() {
+            "none".to_owned()
+        } else {
+            listed.join(",")
+        },
+    );
     let (send, receive) = mpsc::channel();
     let paths: [(&str, Query); 3] = [
         ("N5.udp", |server| udp_query(server, "github.com", 1)),
@@ -1291,35 +1319,22 @@ fn n5(ctx: &Ctx, io: &mut Io) {
     }
     drop(send);
     let until = Instant::now() + NET + Duration::from_secs(3);
-    let mut results: BTreeMap<&str, Vec<(IpAddr, String, bool)>> = BTreeMap::new();
+    let mut results: BTreeMap<(&str, IpAddr), io::Result<String>> = BTreeMap::new();
     while let Ok((id, server, result)) =
         receive.recv_timeout(until.saturating_duration_since(Instant::now()))
     {
-        let ok = result.is_ok();
-        let text = match result {
-            Ok(text) => text,
-            Err(error) => format!("refused({})", code(&error)),
-        };
-        results.entry(id).or_default().push((server, text, ok));
+        results.insert((id, server), result);
     }
-    let mut all = true;
     for (id, _) in paths {
-        let mut entries = results.remove(id).unwrap_or_default();
-        entries.sort_by_key(|(server, _, _)| *server);
-        let ok = entries.iter().any(|(_, _, ok)| *ok);
-        all &= ok;
-        let mut detail: Vec<String> = entries
-            .iter()
-            .map(|(server, text, _)| format!("{server}={text}"))
-            .collect();
-        for server in &ctx.dns {
-            if !entries.iter().any(|(seen, _, _)| seen == server) {
-                detail.push(format!("{server}=no answer in time"));
+        for &server in &ctx.dns {
+            let cell = format!("{id}/{server}");
+            match results.remove(&(id, server)) {
+                Some(Ok(text)) => io.check(&cell, "pass", &text),
+                Some(Err(error)) => io.check(&cell, "fail", &format!("refused({})", code(&error))),
+                None => io.check(&cell, "fail", "no answer in time"),
             }
         }
-        io.check(id, verdict(ok), &detail.join(" "));
     }
-    io.check("N5", verdict(all), "");
 }
 
 /// `ipconfig`'s three reads, as hickory and NAT64 make them; each detail is

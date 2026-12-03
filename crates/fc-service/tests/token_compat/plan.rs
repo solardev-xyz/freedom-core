@@ -196,6 +196,9 @@ pub struct Check {
     /// Its `pass` also needs the control's detail, word for word (N6, N7:
     /// "same as C+").
     pub compare: bool,
+    /// Computed here from the probe's per-server lines, never printed by
+    /// the probe itself (N5: [`Store::outcome`]).
+    pub derived: bool,
     pub what: &'static str,
 }
 
@@ -206,6 +209,7 @@ const fn check(id: &'static str, kind: Kind, only: Only, local: bool, what: &'st
         only,
         local,
         compare: false,
+        derived: false,
         what,
     }
 }
@@ -217,6 +221,20 @@ const fn compared(id: &'static str, what: &'static str) -> Check {
         only: Only::All,
         local: false,
         compare: true,
+        derived: false,
+        what,
+    }
+}
+
+/// N5's rows: each transport, and all three, from the per-server lines.
+const fn per_server(id: &'static str, what: &'static str) -> Check {
+    Check {
+        id,
+        kind: Kind::Capability,
+        only: Only::All,
+        local: false,
+        compare: false,
+        derived: true,
         what,
     }
 }
@@ -400,16 +418,17 @@ pub const CHECKS: &[Check] = &[
         false,
         "getaddrinfo: localhost, github.com",
     ),
-    check("N5", Cap, Only::All, false, "to each listed DNS server"),
-    check("N5.udp", Cap, Only::All, false, "an A query over UDP 53"),
-    check("N5.tcp", Cap, Only::All, false, "an A query over TCP 53"),
     check(
-        "N5.nat64",
-        Cap,
+        "N5.servers",
+        Info,
         Only::All,
         false,
-        "AAAA ipv4only.arpa over UDP 53",
+        "the DNS servers ipconfig lists",
     ),
+    per_server("N5", "every server the control reached, each transport"),
+    per_server("N5.udp", "an A query over UDP 53, per server"),
+    per_server("N5.tcp", "an A query over TCP 53, per server"),
+    per_server("N5.nat64", "AAAA ipv4only.arpa over UDP 53, per server"),
     compared("N6", "ipconfig, as in C+"),
     compared("N6.adapters", "get_adapters()"),
     compared("N6.search", "computer::get_search_list()"),
@@ -432,6 +451,8 @@ const UNDER_A: &[&str] = &["H2", "H2.path", "H3"];
 const UNDER_B: &[&str] = &["H5"];
 /// Required of networked processes, beside [`OFFLINE`].
 const IPFSD: &[&str] = &["N1", "N2", "N3", "N5", "N6", "N7"];
+/// N5's transports, each recorded per server (`N5.udp/<server>`).
+pub const N5_TRANSPORTS: [&str; 3] = ["N5.udp", "N5.tcp", "N5.nat64"];
 const RADICLED: &[&str] = &["N1", "N3", "N4", "N5.nat64", "N6.adapters", "N7"];
 
 fn required(kind: &str, mech: Mech) -> Vec<&'static str> {
@@ -528,6 +549,19 @@ impl RunRecord {
             .to_owned()
     }
 
+    /// The DNS servers the probe was given (`N5.servers`).
+    fn dns_servers(&self) -> Vec<&str> {
+        self.checks
+            .get("N5.servers")
+            .map(|raw| {
+                raw.detail
+                    .split(',')
+                    .filter(|server| !server.is_empty() && *server != "none")
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Whether `check` is made in this run.
     pub fn applies(&self, check: &Check) -> bool {
         match check.only {
@@ -561,11 +595,21 @@ impl RunRecord {
                 }
             ));
         }
-        let missing: Vec<&str> = CHECKS
+        let mut missing: Vec<String> = CHECKS
             .iter()
-            .filter(|check| self.applies(check) && !self.checks.contains_key(check.id))
-            .map(|check| check.id)
+            .filter(|check| {
+                !check.derived && self.applies(check) && !self.checks.contains_key(check.id)
+            })
+            .map(|check| check.id.to_owned())
             .collect();
+        for server in self.dns_servers() {
+            for transport in N5_TRANSPORTS {
+                let cell = format!("{transport}/{server}");
+                if !self.checks.contains_key(&cell) {
+                    missing.push(cell);
+                }
+            }
+        }
         if missing.is_empty() {
             Ok(())
         } else {
@@ -661,6 +705,16 @@ impl Store {
         if let Some(error) = run.setup_error() {
             return Outcome::new("skip", format!("setup: {error}"));
         }
+        if check.derived {
+            if !run.reached() {
+                return Outcome::new("skip", format!("not reached: exit {}", run.exit()));
+            }
+            return if check.id == "N5" {
+                self.n5(run)
+            } else {
+                self.n5_transport(run, check.id)
+            };
+        }
         let control = self.control(check).cloned();
         let control_result = control.as_ref().map(|raw| raw.result.clone());
         let Some(raw) = run.checks.get(check.id) else {
@@ -678,7 +732,17 @@ impl Store {
             ms: Some(raw.ms),
             detail: raw.detail.clone(),
         };
-        if run.id == CONTROL || !matches!(raw.result.as_str(), "pass" | "fail") {
+        if run.id == CONTROL {
+            return outcome;
+        }
+        // An isolation check with a part the probe couldn't measure tells
+        // nothing about that part: the candidate can't qualify on it.
+        if check.kind == Kind::Isolation && raw.result == "skip" {
+            outcome.result = "inconclusive".to_owned();
+            outcome.detail = format!("{} [a part unmeasured]", raw.detail);
+            return outcome;
+        }
+        if !matches!(raw.result.as_str(), "pass" | "fail") {
             return outcome;
         }
         // Checks the control doesn't make (H5, H6 under B) stand alone.
@@ -709,6 +773,180 @@ impl Store {
                     outcome.detail = format!("{} [the control: {control_result}]", raw.detail);
                 }
             }
+        }
+        outcome
+    }
+
+    /// One transport of N5 (§2a: "to each server `ipconfig` lists ... a
+    /// reply carrying the query's ID"), with the control rule applied per
+    /// server: a server the control didn't reach is inconclusive for that
+    /// server and left out; every server the control reached must answer
+    /// the candidate. Inconclusive when the control reached none. The
+    /// control's own row passes when it reached at least one.
+    fn n5_transport(&self, run: &RunRecord, transport: &str) -> Outcome {
+        let cells = |record: &RunRecord| -> Vec<(String, Raw)> {
+            let prefix = format!("{transport}/");
+            record
+                .checks
+                .iter()
+                .filter_map(|(id, raw)| {
+                    id.strip_prefix(&prefix)
+                        .map(|server| (server.to_owned(), raw.clone()))
+                })
+                .collect()
+        };
+        let control = self.run(CONTROL).map(cells).unwrap_or_default();
+        let reached: Vec<&str> = control
+            .iter()
+            .filter(|(_, raw)| raw.result == "pass")
+            .map(|(server, _)| server.as_str())
+            .collect();
+        let unreached: Vec<&str> = control
+            .iter()
+            .filter(|(_, raw)| raw.result != "pass")
+            .map(|(server, _)| server.as_str())
+            .collect();
+        let mut outcome = Outcome::new("pass", "");
+        outcome.control = Some(if reached.is_empty() { "fail" } else { "pass" }.to_owned());
+        if run.id == CONTROL {
+            if reached.is_empty() {
+                outcome.result = "fail".to_owned();
+                outcome.detail = format!("reached no server; refused: {}", unreached.join(" "));
+            } else {
+                outcome.detail = format!(
+                    "reached: {}; refused: {}",
+                    reached.join(" "),
+                    unreached.join(" ")
+                );
+            }
+            return outcome;
+        }
+        if reached.is_empty() {
+            outcome.result = "inconclusive".to_owned();
+            outcome.detail = "the control reached no server".to_owned();
+            return outcome;
+        }
+        let own = cells(run);
+        let missed: Vec<String> = reached
+            .iter()
+            .filter(|server| {
+                !own.iter()
+                    .any(|(seen, raw)| seen == *server && raw.result == "pass")
+            })
+            .map(|server| (*server).to_owned())
+            .collect();
+        if !missed.is_empty() {
+            outcome.result = "fail".to_owned();
+        }
+        outcome.detail = format!(
+            "{}; inconclusive (the control didn't reach): {}",
+            if missed.is_empty() {
+                format!(
+                    "every server the control reached answered: {}",
+                    reached.join(" ")
+                )
+            } else {
+                format!(
+                    "not answered, though the control reached them: {}",
+                    missed.join(" ")
+                )
+            },
+            if unreached.is_empty() {
+                "none".to_owned()
+            } else {
+                unreached.join(" ")
+            }
+        );
+        outcome
+    }
+
+    /// N5 whole: each transport passes.
+    fn n5(&self, run: &RunRecord) -> Outcome {
+        let parts: Vec<(&str, Outcome)> = N5_TRANSPORTS
+            .iter()
+            .map(|transport| (*transport, self.n5_transport(run, transport)))
+            .collect();
+        let result = if parts.iter().any(|(_, part)| part.result == "fail") {
+            "fail"
+        } else if parts.iter().all(|(_, part)| part.result == "pass") {
+            "pass"
+        } else {
+            "inconclusive"
+        };
+        let mut outcome = Outcome::new(
+            result,
+            parts
+                .iter()
+                .map(|(transport, part)| format!("{transport}={}", part.result))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        let control_passed = parts
+            .iter()
+            .all(|(_, part)| part.control.as_deref() == Some("pass"));
+        outcome.control = Some(if control_passed { "pass" } else { "fail" }.to_owned());
+        outcome
+    }
+
+    /// The record's rows, in order: [`CHECKS`], with N5's per-server lines
+    /// (`N5.udp/<server>` and the rest) after `N5.servers`.
+    pub fn rows(&self) -> Vec<String> {
+        let mut cells: Vec<String> = Vec::new();
+        for transport in N5_TRANSPORTS {
+            for run in &self.runs {
+                for server in run.dns_servers() {
+                    let cell = format!("{transport}/{server}");
+                    if !cells.contains(&cell) {
+                        cells.push(cell);
+                    }
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        for check in CHECKS {
+            rows.push(check.id.to_owned());
+            if check.id == "N5.servers" {
+                rows.append(&mut cells);
+            }
+        }
+        rows
+    }
+
+    /// A row's outcome: a check's, or a per-server N5 line's, against the
+    /// control's line for the same server.
+    pub fn outcome_of(&self, run: &RunRecord, row: &str) -> Outcome {
+        if let Some(check) = find(row) {
+            return self.outcome(run, check);
+        }
+        if let Some(error) = run.setup_error() {
+            return Outcome::new("skip", format!("setup: {error}"));
+        }
+        let control = self
+            .run(CONTROL)
+            .and_then(|control| control.checks.get(row))
+            .map(|raw| raw.result.clone());
+        let Some(raw) = run.checks.get(row) else {
+            let mut outcome = if run.reached() {
+                Outcome::new("missing", "")
+            } else {
+                Outcome::new("skip", format!("not reached: exit {}", run.exit()))
+            };
+            outcome.control = control;
+            return outcome;
+        };
+        let mut outcome = Outcome {
+            result: raw.result.clone(),
+            control: control.clone(),
+            ms: Some(raw.ms),
+            detail: raw.detail.clone(),
+        };
+        if run.id != CONTROL && control.as_deref() != Some("pass") {
+            outcome.result = "inconclusive".to_owned();
+            outcome.detail = format!(
+                "{} [the control: {}]",
+                raw.detail,
+                control.as_deref().unwrap_or("missing")
+            );
         }
         outcome
     }

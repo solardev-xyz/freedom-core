@@ -34,7 +34,7 @@ use fc_sys::windows::{Job, Limits, flags, limit};
 use serde_json::{Value, json};
 
 use crate::common::{ROLE, ROLE_HOP1, code, mask, one_line, sid_text, status_text};
-use crate::plan::{CHECKS, RUNS, Store};
+use crate::plan::{RUNS, Store, find};
 
 /// Hop 1's bound: every run's watchdog, and some.
 const HOP1_BOUND: Duration = Duration::from_secs(25 * 60);
@@ -70,6 +70,7 @@ pub fn main() {
         }
     }
 
+    let rows = store.rows();
     for run in &store.runs {
         if let Some(begin) = &run.begin {
             record("", &json!({ "run": run.id, "begin": begin }));
@@ -77,13 +78,13 @@ pub fn main() {
         for note in &run.notes {
             record("", &json!({ "run": run.id, "note": note }));
         }
-        for check in CHECKS {
-            let outcome = store.outcome(run, check);
+        for row in &rows {
+            let outcome = store.outcome_of(run, row);
             record(
                 "",
                 &json!({
                     "run": run.id,
-                    "check": check.id,
+                    "check": row,
                     "result": outcome.result,
                     "control": outcome.control,
                     "ms": outcome.ms,
@@ -344,10 +345,11 @@ fn write_summary(
     text.push('\n');
     text.push_str(&rule);
     text.push('\n');
-    for check in CHECKS {
-        let mut row = format!("| {} {} |", check.id, check.what.replace('|', "/"));
+    for id in store.rows() {
+        let what = find(&id).map_or("", |check| check.what);
+        let mut row = format!("| {id} {} |", what.replace('|', "/"));
         for run in &store.runs {
-            row.push_str(&format!(" {} |", cell(&store.outcome(run, check).result)));
+            row.push_str(&format!(" {} |", cell(&store.outcome_of(run, &id).result)));
         }
         text.push_str(&row);
         text.push('\n');
@@ -377,11 +379,35 @@ fn write_summary(
     ));
     for kind in crate::plan::KINDS {
         let entry = &verdict["kinds"][kind];
+        let mut short: Vec<String> = Vec::new();
+        if let Some(runs) = entry["runs"].as_object() {
+            for (run, result) in runs {
+                if result["result"] != "pass" {
+                    short.push(format!(
+                        "{run} {} ({})",
+                        result["result"].as_str().unwrap_or("?"),
+                        result["checks"]
+                            .as_array()
+                            .map(|checks| checks
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", "))
+                            .unwrap_or_default()
+                    ));
+                }
+            }
+        }
         text.push_str(&format!(
-            "- {kind}: {}\n",
+            "- {kind}: {}; not qualifying: {}\n",
             entry["configuration"]
                 .as_str()
-                .unwrap_or("no configuration qualifies")
+                .unwrap_or("no configuration qualifies"),
+            if short.is_empty() {
+                "none".to_owned()
+            } else {
+                short.join("; ")
+            }
         ));
     }
     text.push_str("\n**CI**: ");

@@ -617,17 +617,22 @@ impl Hop1 {
         )?;
         let linked = outside.join("linked");
         fs::write(&linked, b"linked")?;
+        let linked_before = outside.join("linked-before");
+        fs::write(&linked_before, b"linked-before")?;
 
-        // data\: F0, a subdirectory with a file, a junction to outside\, a
-        // hard link to outside\linked; then G's entry (and Low's label),
-        // which SetNamedSecurityInfoW propagates to what is there.
+        // data\: F0, a subdirectory with a file, a junction to outside\,
+        // and a hard link to outside\linked-before; then G's entry (and
+        // Low's label), which SetNamedSecurityInfoW propagates to what is
+        // there (D6 records what that does to the link). The hard link to
+        // outside\linked, K2's, is made after the edit, so outside\linked
+        // keeps no entry for G and its own name measures the token.
         fs::write(data.join("F0"), b"F0")?;
         fs::create_dir(data.join("sub"))?;
         fs::write(data.join("sub").join("file"), b"sub")?;
         context(junction(&data.join("junction"), &outside), "the junction")?;
         context(
-            fs::hard_link(&linked, data.join("hardlink")),
-            "the hard link",
+            fs::hard_link(&linked_before, data.join("hardlink-before")),
+            "the hard link made before the edit",
         )?;
         let current = context(
             SecurityDescriptor::of_path(&data, info::DACL),
@@ -650,6 +655,10 @@ impl Hop1 {
             label: if low { label.sacl()? } else { None },
         };
         context(acl::set_path(&data, &update), "G's entry on data\\")?;
+        context(
+            fs::hard_link(&linked, data.join("hardlink")),
+            "the hard link made after the edit",
+        )?;
 
         // D6: what the propagation did, read back from outside.
         let started = Instant::now();
@@ -658,7 +667,9 @@ impl Hop1 {
             ("F0", sddl_of(&data.join("F0"))),
             ("sub/file", sddl_of(&data.join("sub").join("file"))),
             ("junction(own)", own_sddl_of(&data.join("junction"))),
-            ("hardlink", sddl_of(&data.join("hardlink"))),
+            ("hardlink-before", sddl_of(&data.join("hardlink-before"))),
+            ("linked-before", sddl_of(&linked_before)),
+            ("hardlink(after)", sddl_of(&data.join("hardlink"))),
             ("outside", sddl_of(&outside)),
             ("linked", sddl_of(&linked)),
             ("canary", sddl_of(&canary)),
