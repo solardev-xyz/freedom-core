@@ -1033,6 +1033,9 @@ fn recovery_installs_a_bee_keystore_only_under_antd_s_lock() {
 /// entries, 12 s, and a deep one) can't be judged in that time, so a write
 /// fails closed, `lock_held` within the bound, leaving the rest for the
 /// next sweep; each write sweeps more, and one finds the directory clear.
+/// How many writes that takes is the runner's: macOS's runners took more
+/// than eight (#570's CI), so each `lock_held` must have removed something
+/// and the writes go on until one installs.
 #[test]
 fn a_scan_the_bound_cuts_short_fails_closed_and_the_next_goes_on() {
     let mut m = Main::new("secret-service");
@@ -1050,23 +1053,45 @@ fn a_scan_the_bound_cuts_short_fails_closed_and_the_next_goes_on() {
     for i in 0..50 {
         std::fs::write(deep.join(format!("f{i}")), "x").unwrap();
     }
+    // What is left to sweep: each entry, and what is in the deep one.
+    let left = |dir: &Path| -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                1 + if entry.file_type().unwrap().is_dir() {
+                    std::fs::read_dir(entry.path()).map_or(0, Iterator::count)
+                } else {
+                    0
+                }
+            })
+            .sum()
+    };
     let before = m.state();
+    let mut remaining = left(&dir);
     let mut answers = Vec::new();
-    for attempt in 0..8 {
+    for attempt in 0..60 {
         let started = Instant::now();
         let reply = m.write(&format!("op-{}", attempt + 1), Some(RUN)).unwrap();
         let took = started.elapsed();
         assert!(took < Duration::from_secs(10), "{attempt}: {took:?}");
         if reply["result"]["status"] == "installed" {
-            answers.push("installed");
+            answers.push("installed".to_owned());
             break;
         }
         assert_lock_held(&reply);
         assert_eq!(m.state(), before);
-        answers.push("lock_held");
+        let now = left(&dir);
+        answers.push(format!("lock_held in {took:?}, {now} left"));
+        assert!(now < remaining, "no entry swept: {answers:?}");
+        remaining = now;
     }
-    assert_eq!(answers.first(), Some(&"lock_held"), "{answers:?}");
-    assert_eq!(answers.last(), Some(&"installed"), "{answers:?}");
+    assert!(answers[0].starts_with("lock_held"), "{answers:?}");
+    assert_eq!(
+        answers.last().map(String::as_str),
+        Some("installed"),
+        "{answers:?}"
+    );
     assert!(m.handed().is_empty(), "{:?}", m.handed());
 }
 
@@ -1075,7 +1100,9 @@ fn a_scan_the_bound_cuts_short_fails_closed_and_the_next_goes_on() {
 /// `lock_held` (the moved one may hold a live lease), `done` `storage` with
 /// the file left, and a hand-off `storage`. Swapped between a hand-off's
 /// file and its answer, no path is answered, and the file goes again
-/// through the directory it was made in.
+/// through the directory it was made in. On Windows that swap can't
+/// happen: a directory with a file in it open can't be renamed, and the
+/// core holds the hand-off open until it answers, so the path is answered.
 #[test]
 fn a_hand_off_directory_swapped_after_its_check_fails_closed() {
     let mut m = Main::new("secret-service");
@@ -1108,13 +1135,34 @@ fn a_hand_off_directory_swapped_after_its_check_fails_closed() {
     let made = m.handed();
     assert_eq!(made.len(), 1, "{made:?}");
     let swapped = m.grant_root.join("run").join("swapped");
-    std::fs::rename(&dir, &swapped).unwrap();
-    std::fs::create_dir(&dir).unwrap();
-    m.release();
-    let reply = m.response(handoff, Duration::from_secs(30)).unwrap();
-    assert_eq!(reply["error"]["code"], "storage", "{reply}");
-    assert_eq!(reply["error"]["data"]["kind"], "handoff_moved", "{reply}");
-    assert!(!swapped.join(&made[0]).exists());
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(&dir, &swapped).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        m.release();
+        let reply = m.response(handoff, Duration::from_secs(30)).unwrap();
+        assert_eq!(reply["error"]["code"], "storage", "{reply}");
+        assert_eq!(reply["error"]["data"]["kind"], "handoff_moved", "{reply}");
+        assert!(!swapped.join(&made[0]).exists());
+    }
+    #[cfg(windows)]
+    {
+        let refused = std::fs::rename(&dir, &swapped).unwrap_err();
+        assert_eq!(
+            refused.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{refused}"
+        );
+        m.release();
+        let reply = m.response(handoff, Duration::from_secs(30)).unwrap();
+        let (path, _) = handed_off(&reply);
+        assert_eq!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some(made[0].as_str())
+        );
+        assert!(m.done(&path).get("error").is_none());
+        assert!(m.handed().is_empty(), "{:?}", m.handed());
+    }
 }
 
 /// Review of #570, round 1: a hand-off whose work ends after its claim
