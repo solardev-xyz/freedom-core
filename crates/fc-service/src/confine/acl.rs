@@ -101,17 +101,27 @@
 //!   before its listing until its own write, so every directory on the
 //!   walk's path stays where it is while the walk relies on it, and a
 //!   directory left pending (below) until pass 3 writes it, through that
-//!   same handle. A file with several names is opened again by its names in
-//!   pass 2, through directories held that way, and refused as changed
-//!   unless it and the directory that holds it are the ones it met. An open
-//!   that meets a handle another process holds with `DELETE`, or without
-//!   sharing reading, is refused, for the next walk.
+//!   same handle, and a file with several names from the first of them it
+//!   counts until pass 2 writes it, through that handle too: renaming or
+//!   deleting any of its names needs `DELETE` on the file, so none of them
+//!   moves meanwhile. At most one handle per name read is held at once,
+//!   [`MAX_ENTRIES`] at worst, plus one per grant. An open that meets a
+//!   handle another process holds with `DELETE`, or without sharing reading,
+//!   is refused, for the next walk.
 //! - **A file with several names** is changed only when every name is inside
 //!   the grants. As main's own walk counts them (0010, "The recommendation",
 //!   step 2): its names are counted as the walk meets them, each directory's
 //!   identity and the name in it once, across every grant of the walk, and
 //!   compared with its link count once every grant has been walked. A file
-//!   with fewer names counted than it has is left as it is.
+//!   with fewer names counted than it has is left as it is. A new link isn't
+//!   refused by sharing, so the count is read again before the write and
+//!   after it: changed before, the file is refused; changed after, the
+//!   descriptor read before the write is written back and the file refused,
+//!   and the next walk counts its names again. What stays open is a link
+//!   made after that second read, which is a link made after the walk: the
+//!   design leaves that to the process that makes it, as main's walk does
+//!   (0010, "The race model"), since a process that can link the file can
+//!   read it.
 //! - **Children before their directory, the grant's directory last** (T10's
 //!   rule, kept at every level): a directory gets its entry only once
 //!   everything below it has it, with nothing refused, no bound reached, and
@@ -376,6 +386,11 @@ pub enum Hook {
     DirectoryWrite,
     /// A pending directory's write is next (pass 3).
     PendingWrite,
+    /// Pass 2 reaches a file with several names, held since pass 1.
+    Linked,
+    /// A file with several names: its write is next (pass 2), its link count
+    /// read again.
+    LinkedWrite,
 }
 
 /// [`walk_with`], calling `hook` at each [`Hook`] point with the grant's

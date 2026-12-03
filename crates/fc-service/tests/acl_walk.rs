@@ -14,7 +14,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Write as _};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::AsHandle as _;
 use std::path::{Path, PathBuf};
@@ -226,6 +226,22 @@ fn restore_dacl(path: &Path, before: &Acl) {
         (acl_of(path).flags, acl_of(path).dacl),
         (before.flags.clone(), before.dacl.clone())
     );
+}
+
+/// Whether this process's token has take-ownership, backup or restore
+/// enabled (LUIDs 9, 17, 18): an open with backup semantics, as a directory
+/// is opened by its path, then passes the DACL. Some runners' tokens have
+/// them enabled; a standard user's never does.
+fn privileged() -> bool {
+    const ENABLED: u32 = 0x2;
+    Token::process()
+        .unwrap()
+        .privileges()
+        .unwrap()
+        .iter()
+        .any(|privilege| {
+            matches!(privilege.luid, 9 | 17 | 18) && privilege.attributes & ENABLED != 0
+        })
 }
 
 /// This process's user, as an SDDL SID.
@@ -656,18 +672,29 @@ fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
         }
     );
 
+    // A grant's directory is opened by its path, with backup semantics,
+    // which a token with backup or restore enabled passes the DACL with.
     let read_only = tmp.path().join("profile").join("read-only");
     fs::create_dir(&read_only).unwrap();
     protect(&read_only, &format!("D:P(A;OICI;FR;;;{user})"));
-    let walked = acl::walk(&[grant(&read_only)]);
-    assert_eq!(
-        walked,
-        Walked {
-            refused: 1,
-            refusal: Some("opening an entry to write its DACL and label: Win32 error 5".into()),
-            ..Walked::default()
-        }
-    );
+    if privileged() {
+        let _ = writeln!(
+            io::stderr(),
+            "a_refused_entry: this token has backup, restore or take-ownership enabled, so a read-only grant's directory isn't refused here; that case is skipped"
+        );
+    } else {
+        let walked = acl::walk(&[grant(&read_only)]);
+        assert_eq!(
+            walked,
+            Walked {
+                refused: 1,
+                refusal: Some("opening an entry to write its DACL and label: Win32 error 5".into()),
+                ..Walked::default()
+            },
+            "privileged: {}",
+            privileged()
+        );
+    }
     protect(
         &read_only,
         &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"),
@@ -874,4 +901,87 @@ fn a_pending_directory_replaced_mid_walk_is_not_marked() {
         "the swap went through: {replaced:?}"
     );
     assert!(walked.finished, "{walked:?}");
+}
+
+/// A file with two names in the grant, the other one renamed out of the
+/// grant when pass 2 reaches the file (the walk's hook): the walk holds the
+/// file open pinned from pass 1 until its write, and a rename of any of its
+/// names needs `DELETE` on the file, so the rename is refused, and nothing
+/// outside the grant gains G.
+#[test]
+fn a_name_of_a_linked_file_moved_out_mid_walk_takes_no_entry_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["a/", "a/one", "b/"]);
+    fs::hard_link(top.join("a").join("one"), top.join("b").join("two")).unwrap();
+    let mut moved: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, _| {
+            if hook == Hook::Linked && moved.is_none() {
+                moved = Some(fs::rename(top.join("b").join("two"), outside.join("two")));
+            }
+        },
+    );
+    let g = g_for(&top);
+    assert_eq!(
+        entries_with_g(&outside, &g),
+        Vec::<PathBuf>::new(),
+        "G outside the grant: {walked:?}, the rename {moved:?}"
+    );
+    assert!(
+        matches!(moved, Some(Err(_))),
+        "the rename went through: {moved:?}"
+    );
+    assert!(walked.finished, "{walked:?}");
+}
+
+/// A file with two names in the grant, given a third outside it just
+/// before its write in pass 2 (the walk's hook): sharing can't refuse a new
+/// link, so the walk reads the link count again after the write, finds it
+/// changed, and writes back the descriptor it read before: nothing outside
+/// the grant keeps G, and the walk is unfinished. The next walk counts the
+/// name outside and leaves the file alone.
+#[test]
+fn a_link_made_outside_mid_walk_is_undone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["a/", "a/one", "b/"]);
+    fs::hard_link(top.join("a").join("one"), top.join("b").join("two")).unwrap();
+    let file_before = sddl(&top.join("a").join("one"));
+    let mut linked: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, _| {
+            if hook == Hook::LinkedWrite && linked.is_none() {
+                linked = Some(fs::hard_link(
+                    top.join("a").join("one"),
+                    outside.join("three"),
+                ));
+            }
+        },
+    );
+    let g = g_for(&top);
+    assert!(matches!(linked, Some(Ok(()))), "{linked:?}");
+    assert_eq!(
+        entries_with_g(&outside, &g),
+        Vec::<PathBuf>::new(),
+        "G outside the grant: {walked:?}"
+    );
+    assert_eq!(sddl(&outside.join("three")), file_before, "{walked:?}");
+    assert!(!walked.finished, "{walked:?}");
+    assert_eq!(walked.refused, 1, "{walked:?}");
+
+    let again = acl::walk(&[grant(&top)]);
+    assert!(again.finished, "{again:?}");
+    assert_eq!(again.linked_outside, 1, "{again:?}");
+    assert_eq!(entries_with_g(&outside, &g), Vec::<PathBuf>::new());
 }
