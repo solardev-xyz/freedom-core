@@ -918,6 +918,115 @@ fn an_orphaned_antd_holds_writes_off_and_a_dead_main_s_hand_off_ends() {
     assert_eq!(written["result"]["status"], "installed", "{written}");
 }
 
+/// Whether `antd.lock` in the Bee root can be taken now, as an antd
+/// starting would take it (fs4's `try_lock`): taken and let go at once.
+fn antd_lock_free(bee: &Path) -> bool {
+    let file = std::fs::File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(bee.join("antd.lock"))
+        .unwrap();
+    match file.try_lock() {
+        Ok(()) => true,
+        Err(std::fs::TryLockError::WouldBlock) => false,
+        Err(std::fs::TryLockError::Error(e)) => panic!("{e}"),
+    }
+}
+
+/// #570's review, round 4: a keystore-less start's orphan. With no
+/// `swarm.key` yet, an antd that read its password and only now takes its
+/// lock would find no keystore and run on an identity of its own, so the
+/// write holds `antd.lock` itself from before it reads `swarm.key` through
+/// the install, the settlement and the fold. Held between the journal's
+/// commit and its install (`swarm.key` still absent), a process that tries
+/// the lock as antd does can't take it; let go, the write installs the
+/// core's keystore, and the lock is free again. A write that fails lets it
+/// go too.
+#[test]
+fn a_keystore_less_write_holds_antd_s_lock_until_its_keystore_lands() {
+    let mut m = Main::new("secret-service");
+    m.start(&[]);
+    // A keystore-less start: its hand-off minted a password, and no
+    // keystore is there.
+    let (path, _) = handed_off(&m.handoff(RUN));
+    m.done(&path);
+    m.unlock();
+    assert!(!m.keystore().exists());
+    for step in ["bee-antd-taken", "after-bee-node-commit", "after-bee-fold"] {
+        m.hold_at(step);
+        let params = m.write_params(&format!("op-{step}"), Some(RUN));
+        let write = m.send("nodes.write_identity", params);
+        m.wait_held(write);
+        assert!(!antd_lock_free(&m.bee), "{step}: an antd could start");
+        m.release();
+        let written = m.response(write, Duration::from_secs(60)).unwrap();
+        assert_eq!(
+            written["result"]["status"], "installed",
+            "{step}: {written}"
+        );
+        assert!(antd_lock_free(&m.bee), "{step}: the lock wasn't let go");
+        let (path, password) = handed_off(&m.handoff(RUN));
+        assert!(m.opens(&password), "{step}");
+        m.done(&path);
+        // The next case starts keystore-less again.
+        std::fs::remove_file(m.keystore()).unwrap();
+    }
+    // A write refused after it took the lock (its key store didn't answer)
+    // lets it go.
+    m.keychain.create_answer =
+        Some(json!({ "ok": false, "error": "unavailable", "reason": "timeout" }));
+    // No key in the file any more, so the write must make one.
+    std::fs::remove_file(m.data.join("secrets.json")).unwrap();
+    let refused = m.write("op-refused", None).unwrap();
+    assert_eq!(
+        refused["error"]["code"], "key_store_unavailable",
+        "{refused}"
+    );
+    assert!(antd_lock_free(&m.bee));
+}
+
+/// #570's review, round 4: a crash between a Bee journal's commit and its
+/// install, then an antd that took `antd.lock` meanwhile (an orphan): the
+/// next start's recovery leaves the journal pending rather than install a
+/// keystore under it; once the lock is free, the following start finishes
+/// it.
+#[test]
+fn recovery_installs_a_bee_keystore_only_under_antd_s_lock() {
+    let mut m = Main::new("secret-service");
+    m.start(&[]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    let old = m.digest().unwrap();
+    m.start(&[(CRASH, "after-bee-node-commit")]);
+    m.unlock();
+    assert!(m.write("op-1", None).is_none());
+    assert_eq!(m.core().exit_code(Duration::from_secs(10)), 99);
+    let antd = hold_antd_lock(&m.bee);
+    m.core = None;
+    let mut core = common::spawn_env(
+        "serve",
+        &m.data,
+        &m.locks,
+        &["--node-root", &format!("bee={}", m.bee.display())],
+        &[(BACKEND, m.backend)],
+    );
+    let hello = core.hello();
+    assert_eq!(
+        hello["result"]["node_recovery"]["status"], "pending_recovery",
+        "{hello}"
+    );
+    assert_eq!(m.digest().unwrap(), old);
+    drop(core);
+    drop(antd);
+    m.start(&[]);
+    assert_ne!(m.digest().unwrap(), old);
+    let (path, password) = handed_off(&m.handoff(RUN));
+    assert!(m.opens(&password));
+    m.done(&path);
+}
+
 /// #570's review, rounds 1 and 2: the pass over the hand-off directory is
 /// read as it comes and bounded by the write's 5 s, entry by entry. Many
 /// top-level entries (each look and each removal stalled 20 ms: 300

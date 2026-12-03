@@ -654,8 +654,9 @@ pub enum Wait {
 /// is one bounded scan of the hand-off directory ([`Handoffs::scan`]),
 /// which with main's `run` also sweeps what is stale. A scan the bound
 /// cuts short, or a directory that moved since this core checked it,
-/// fails closed: `lock_held`. The lock comes back held; the caller keeps
-/// it through the settlement after its commit.
+/// fails closed: `lock_held`. The Bee lock comes back held; the caller
+/// keeps it through the settlement after its commit, and takes antd's own
+/// lock for good once its recovery has run ([`take_antd`]).
 pub fn wait_for_write(bee: &Bee, data_dir: &Path, run: Option<&str>) -> Result<Held, Wait> {
     let until = Instant::now() + WRITE_WAIT;
     loop {
@@ -680,6 +681,23 @@ pub fn wait_for_write(bee: &Bee, data_dir: &Path, run: Option<&str>) -> Result<H
             .ok_or(Wait::Held)?;
         std::thread::sleep(left.min(LEASE_POLL));
     }
+}
+
+/// antd's own lock in a Bee write's root `top` (opened, and made if
+/// missing, as the write opens it), taken and kept until the returned file
+/// is dropped (design 0013, 5.4c, after #570's round 4;
+/// [`crate::profile::preconditions::take_antd_lock`]). The write holds it
+/// from before it reads `swarm.key` through the install, the settlement
+/// and the fold: an antd that would start meanwhile (an orphan that read a
+/// keystore-less start's password, resuming while `swarm.key` is still
+/// absent, included) fails its own `try_lock` and exits, so no antd comes
+/// to run on an identity of its own while the write's keystore lands.
+/// `None` while an antd holds it, or when it can't be tried: the write
+/// fails closed (`lock_held`).
+pub fn take_antd(top: &Dir) -> Option<std::fs::File> {
+    let taken = crate::profile::preconditions::take_antd_lock(top).ok()?;
+    crate::testhooks::secrets_step("bee-antd-taken");
+    taken
 }
 
 /// A hand-off's job, for the Bee thread: its reply, or none once the loop

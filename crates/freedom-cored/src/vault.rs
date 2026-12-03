@@ -3823,6 +3823,7 @@ fn startup_recovery(dir: &Path, lock_dir: &Path, files: &journal::RadicleGates) 
         held: None,
         held_identity: None,
         files: files.clone(),
+        antd_held: None,
     };
     match journal::recover(dir, &gates) {
         Ok(journal::Recovered::Waiting { op_id, node }) => {
@@ -4824,7 +4825,8 @@ fn job_node_write(
     // The Bee lock (design 0013, 5.4c): a Bee write holds it from here, and
     // waits for no live hand-off. A Radicle write takes it only to finish a
     // committed Bee journal, so a hand-off never settles the names while
-    // that keystore lands.
+    // that keystore lands. Recovery takes a Bee journal's root's
+    // `antd.lock` itself (after #570's round 4).
     let bee_lock = match spec {
         NodeSpec::Bee { data_dir, run, .. } => Some(
             crate::bee::wait_for_write(bee, data_dir, run.as_deref()).map_err(|e| match e {
@@ -4832,14 +4834,15 @@ fn job_node_write(
                 crate::bee::Wait::Storage(kind) => OpError::Storage(kind),
             })?,
         ),
-        NodeSpec::Radicle { .. } => match journal::pending_bee_root(identity_dir) {
-            Some(_) => Some(
-                bee.locks
-                    .acquire(Instant::now() + crate::bee::WRITE_WAIT)
-                    .ok_or(OpError::BeeLockHeld)?,
-            ),
-            None => None,
-        },
+        NodeSpec::Radicle { .. } => None,
+    };
+    let recovery_lock = match (spec, journal::pending_bee_root(identity_dir)) {
+        (NodeSpec::Radicle { .. }, Some(_)) => Some(
+            bee.locks
+                .acquire(Instant::now() + crate::bee::WRITE_WAIT)
+                .ok_or(OpError::BeeLockHeld)?,
+        ),
+        _ => None,
     };
     // Design 0001: recovery runs before any node write, and here before
     // anything of the requested node is made, taken or read: an outstanding
@@ -4854,6 +4857,7 @@ fn job_node_write(
         held: None,
         held_identity: None,
         files: files.clone(),
+        antd_held: None,
     };
     match journal::recover(identity_dir, &recovering) {
         Ok(journal::Recovered::Waiting { .. }) => return Err(OpError::LockHeld),
@@ -4861,10 +4865,7 @@ fn job_node_write(
         Err(e) => return Err(storage(&e)),
     }
     // A Radicle write's hold on the Bee lock was for that recovery only.
-    let bee_lock = match spec {
-        NodeSpec::Bee { .. } => bee_lock,
-        NodeSpec::Radicle { .. } => None,
-    };
+    drop(recovery_lock);
     // A Radicle write holds the home's gate for its whole length, from
     // before it reads anything of the home (design 0008, "Identity changes"):
     // a running Radicle service holds it, so the write answers `lock_held`
@@ -4884,6 +4885,12 @@ fn job_node_write(
     let gates = journal::Gates {
         held: home_gate.as_ref().map(|gate| gate.data_dir.clone()),
         held_identity: home_gate.as_ref().and_then(|gate| gate.identity),
+        // A Bee write holds its root's `antd.lock` by the time it writes
+        // (below).
+        antd_held: match spec {
+            NodeSpec::Bee { data_dir, .. } => Some(data_dir.clone()),
+            NodeSpec::Radicle { .. } => None,
+        },
         ..recovering
     };
     let write_error = |e: journal::WriteError| match e {
@@ -4919,6 +4926,17 @@ fn job_node_write(
     // refused (review of #177, round 3).
     let top = journal::write_root(spec.name(), spec.root(), gates.held_identity)
         .map_err(|e| storage(&e))?;
+    // A Bee write takes antd's own lock in its root now and keeps it through
+    // the install, the settlement and the fold, let go when this job ends
+    // however it ends (design 0013, 5.4c, after #570's round 4): an antd
+    // that starts meanwhile fails its `try_lock` and exits, so none comes to
+    // run on an identity of its own, `swarm.key` absent, while the
+    // keystore lands. Held by an antd, or untried: `lock_held`, nothing
+    // changed.
+    let antd_lock = match spec {
+        NodeSpec::Bee { .. } => Some(crate::bee::take_antd(&top).ok_or(OpError::BeeLockHeld)?),
+        NodeSpec::Radicle { .. } => None,
+    };
     if let NodeSpec::Radicle { alias, wipe, .. } = spec {
         let built = nodes::radicle_sealed(&top, alias, *wipe).map_err(build_error)?;
         let plan = journal::Plan {
@@ -5028,6 +5046,7 @@ fn job_node_write(
         (_, Some(staged)) => staged.left(),
         (_, None) => {}
     }
+    drop(antd_lock);
     drop(bee_lock);
     Ok((outcome, std::mem::take(&mut built.public)))
 }

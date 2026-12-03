@@ -871,6 +871,42 @@ pub(crate) fn antd_lock_held(data: &Dir) -> Result<bool, String> {
     }
 }
 
+/// antd's instance lock in its data directory `data`, taken and kept
+/// (#570's review, round 4): the same lock antd v0.5.77 takes
+/// (`acquire_instance_lock`, fs4's `try_lock`: an exclusive `flock` on
+/// Unix, `LockFileEx` over the whole file on Windows), on the same file,
+/// `antd.lock`, made (`0600`) when missing so that an antd starting later
+/// opens this very file and finds it held. `Ok(Some(file))` holds it until
+/// the file is dropped; `Ok(None)` when another holds it (an antd runs);
+/// `Err` when it can't be tried (anything but a regular file at the name,
+/// never followed), which the caller fails closed on. An antd that tries
+/// it meanwhile fails its `try_lock` and exits (v0.5.77's `main.rs`:459).
+pub(crate) fn take_antd_lock(data: &Dir) -> Result<Option<std::fs::File>, String> {
+    let name = OsStr::new("antd.lock");
+    let opened = |data: &Dir| match data.open_regular(name, false) {
+        Ok(Regular::File(file)) => Ok(Some(file)),
+        Ok(Regular::Missing) => Ok(None),
+        Ok(Regular::Other) => Err(ON_THE_WAY.to_owned()),
+        Err(e) => Err(e.kind().to_string()),
+    };
+    let file = match opened(data)? {
+        Some(file) => file,
+        None => match data.create_new(name) {
+            Ok(file) => file,
+            // Made meanwhile (an antd starting): its file, then.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                opened(data)?.ok_or_else(|| "antd.lock came and went".to_owned())?
+            }
+            Err(e) => return Err(e.kind().to_string()),
+        },
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.kind().to_string()),
+    }
+}
+
 /// Tries the lock at `parts` below the profile's root and lets it go at
 /// once. The whole path is looked up from the root's handle without
 /// following any link and without crossing a mount, the entry itself

@@ -379,6 +379,11 @@ pub struct Gates {
     pub held: Option<PathBuf>,
     pub held_identity: Option<DirIdentity>,
     pub files: RadicleGates,
+    /// The Bee root whose `antd.lock` the caller already holds (a Bee
+    /// write: design 0013, 5.4c, after #570's round 4): a Bee journal of
+    /// that root is finished under the caller's hold; any other Bee
+    /// journal under its own root's lock, taken here.
+    pub antd_held: Option<PathBuf>,
 }
 
 /// The Radicle home gate's namespace: the Radicle service's own.
@@ -646,6 +651,27 @@ pub fn recover(identity_dir: &Path, gates: &Gates) -> std::io::Result<Recovered>
         None => None,
     };
     let top = open_root(&journal.node, &journal.root, identity)?;
+    // A Bee journal installs its keystore only under antd's own lock, as
+    // its write did (design 0013, 5.4c, after #570's round 4): an antd that
+    // took it meanwhile (an orphan that read a keystore-less start's
+    // password, resumed after a crash between this journal's commit and its
+    // install) runs on an identity of its own, and a keystore installed
+    // under it would leave a live antd on another identity. Held, the
+    // journal stays, as a Radicle one does under its home's gate.
+    let _antd = match (&top, journal.node.as_str()) {
+        (Some(top), "bee") if gates.antd_held.as_deref() != Some(journal.root.as_path()) => {
+            match crate::profile::preconditions::take_antd_lock(top) {
+                Ok(Some(lock)) => Some(lock),
+                Ok(None) | Err(_) => {
+                    return Ok(Recovered::Waiting {
+                        op_id: journal.op_id,
+                        node: journal.node,
+                    });
+                }
+            }
+        }
+        _ => None,
+    };
     let status = conclude(identity_dir, &journal, top.as_ref())?;
     let _ = fsx::remove(&identity_dir.join(STAGING), || true);
     Ok(Recovered::Finished {
@@ -1456,6 +1482,7 @@ mod tests {
             held: None,
             held_identity: None,
             files: RadicleGates::default(),
+            antd_held: None,
         }
     }
 
@@ -1892,6 +1919,7 @@ mod tests {
             held: Some(home.clone()),
             held_identity: gate.identity,
             files: RadicleGates::default(),
+            antd_held: None,
         };
         let top = write_root("radicle", &home, gate.identity).unwrap();
         assert!(matches!(
@@ -2075,6 +2103,7 @@ mod tests {
             held: Some(home.clone()),
             held_identity: gate.identity,
             files: RadicleGates::default(),
+            antd_held: None,
         };
         let plan = Plan {
             entries: vec![
@@ -2186,6 +2215,7 @@ mod tests {
             held: Some(home.clone()),
             held_identity: gate.identity,
             files: RadicleGates::default(),
+            antd_held: None,
         };
         let recovering = Gates {
             lock_dir: locks,
@@ -2193,6 +2223,7 @@ mod tests {
             held: None,
             held_identity: None,
             files: RadicleGates::default(),
+            antd_held: None,
         };
         let plan = Plan {
             entries: vec![
@@ -2281,6 +2312,7 @@ mod tests {
                 held: None,
                 held_identity: None,
                 files: RadicleGates::default(),
+                antd_held: None,
             };
             let recovered = super::recover(&identity, &gates);
             INTENT_SEEN.with(|hook| *hook.borrow_mut() = None);
@@ -2327,6 +2359,7 @@ mod tests {
             held: None,
             held_identity: None,
             files: RadicleGates::default(),
+            antd_held: None,
         };
         let recovered = super::recover(&identity, &gates);
         INTENT_SEEN.with(|hook| *hook.borrow_mut() = None);
