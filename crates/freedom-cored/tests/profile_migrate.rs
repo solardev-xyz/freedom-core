@@ -1615,6 +1615,7 @@ fn is_link_at(path: &Path) -> bool {
 
 /// Each directory's mode under `dir` (Unix; nothing elsewhere).
 fn modes(dir: &Path) -> Vec<(PathBuf, u32)> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut out = Vec::new();
     #[cfg(unix)]
     {

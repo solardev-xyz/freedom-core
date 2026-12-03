@@ -18,7 +18,8 @@
 //! - **The error map** ([`DpapiError::from_code`]) sorts Windows' codes
 //!   into a blob DPAPI refuses (`invalidated`), no security authority
 //!   reachable (`unavailable`, `no_authority`), and anything else. It is
-//!   pure, so its table test runs on every OS. The calls are Windows-only.
+//!   pure, so it builds on every OS, and its table test runs on each. The
+//!   calls are Windows-only.
 
 use std::fmt;
 
@@ -27,6 +28,7 @@ use std::fmt;
 /// `CRYPTPROTECT_LOCAL_MACHINE` (4) isn't set: only this user's account
 /// opens the blob. `CRYPTPROTECT_UI_FORBIDDEN`'s value (dpapi.h), checked
 /// against windows-sys's at compile time on Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
 const FLAGS: u32 = 0x1;
 
 // The codes the map names (winerror.h). Literals, so the map and its table
@@ -91,6 +93,7 @@ const SEC_E_DELEGATION_REQUIRED: u32 = 0x8009_0345;
 /// `ERROR_ARITHMETIC_OVERFLOW`: an input past `u32::MAX` bytes, which a
 /// `DATA_BLOB` can't describe. Not DPAPI's: refused before any call, and
 /// not one the map names.
+#[cfg_attr(not(windows), allow(dead_code))]
 const ERROR_ARITHMETIC_OVERFLOW: u32 = 534;
 
 /// `HRESULT_FROM_WIN32`'s form of a Win32 code: severity 1, facility 7
