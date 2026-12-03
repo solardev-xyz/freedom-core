@@ -141,8 +141,12 @@ fn dedupe(sids: Vec<Sid>) -> Vec<Sid> {
 /// A restricted copy of `process` in T4's shape: `enabled` kept and every
 /// other group deny-only, `DISABLE_MAX_PRIVILEGE`, `restricting` exactly, at
 /// `level`, owned by `user`, its default DACL the user, SYSTEM and `own`,
-/// and its object granting `own` query and adjust-default, so the process
-/// started with it can read it back and lower its level.
+/// and its object granting `user` and `own` query and adjust-default, so the
+/// process started with it can read it back and lower its level: both of
+/// its access checks pass, the user's through `user` and the restricting
+/// one through `own`. The object's other entries come from the broker's
+/// default DACL, which for an elevated administrator grants Administrators
+/// (deny-only in the token) and SYSTEM, not the user.
 pub fn restricted_token(
     process: &Token,
     user: &Sid,
@@ -174,7 +178,7 @@ pub fn restricted_token(
     grant(
         token.as_handle(),
         ObjectKind::Kernel,
-        &[own],
+        &[user, own],
         access::QUERY | access::ADJUST_DEFAULT,
     )
     .map_err(at("SetSecurityInfo (the token's object)"))?;
@@ -184,9 +188,9 @@ pub fn restricted_token(
 /// B's initial token (T7): restricted with every SID of `process` (its user,
 /// and each group but the integrity label) and `extra`, so it opens what
 /// `process` opens; `enabled` kept and every other group deny-only; Medium;
-/// T4's default DACL and object entry for `own`. Returned as an impersonation
-/// token, whose object grants `own` the same, for the main thread of the
-/// process started with it.
+/// T4's default DACL and object entries for `user` and `own`. Returned as an
+/// impersonation token, whose object grants them the same, for the main
+/// thread of the process started with it.
 pub fn initial_token(
     process: &Token,
     user: &Sid,
@@ -217,7 +221,7 @@ pub fn initial_token(
     grant(
         impersonation.as_handle(),
         ObjectKind::Kernel,
-        &[own],
+        &[user, own],
         access::QUERY | access::ADJUST_DEFAULT,
     )
     .map_err(at("SetSecurityInfo (the initial token's object)"))?;

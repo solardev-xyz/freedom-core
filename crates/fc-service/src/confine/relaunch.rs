@@ -48,7 +48,8 @@
 //!   Users enabled, every other group deny-only, `DISABLE_MAX_PRIVILEGE`, the
 //!   set's restricting SIDs, Medium, a default DACL of the user, SYSTEM and
 //!   the process's G, and its object granting that G query and
-//!   adjust-default. **The initial token** ([`initial_token`]) restricts
+//!   adjust-default, and the user too (an elevated broker's default DACL,
+//!   which the object starts from, doesn't). **The initial token** ([`initial_token`]) restricts
 //!   with every SID of the broker's own, so it opens what the broker opens,
 //!   and starts on the child's main thread.
 //! - **The window station** is the logon session's (`CreateWindowStationW`
