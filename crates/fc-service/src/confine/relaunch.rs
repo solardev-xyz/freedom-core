@@ -98,6 +98,18 @@
 //!   found), if its type index is the file type's, read from the file
 //!   handles that do duplicate; one of another type passes.
 //!
+//! What the amendment left open, as the confinement test's census showed
+//! it on windows-latest (`tests/confine/relaunch.rs`, `FC_TOY_CENSUS`): the
+//! three `File` handles whose name query answers error 161 are the child's
+//! stdin, stdout and stderr (inheritable, at the standard handles' values),
+//! which pass by value and are never asked their name; and the handles of
+//! type index 55 refuse `DuplicateHandle` with `ERROR_NOT_SUPPORTED` and
+//! grant `0x804`, ETW registrations' access, while the file type's index is
+//! 42 there. The rest of the table at the revert point: the current
+//! directory (`0x100020`), `\Device\CNG` and `\Device\KsecDD`, the
+//! registered lock, and objects of other types (events, keys, ALPC, the
+//! window station and desktop, `KnownDlls`).
+//!
 //! # The walk's budget (T14)
 //!
 //! Main's hello deadline is 10 s from the broker's spawn, and gives up on a
