@@ -43,6 +43,7 @@ impl Set {
     /// The set's Low run, if §2a has one.
     pub fn low_run(self) -> Option<&'static str> {
         match self {
+            Set::S0 => Some("S0-L"),
             Set::S1 => Some("S1-L"),
             Set::S2 => Some("S2-L"),
             Set::S3 => Some("S3-L"),
@@ -137,10 +138,12 @@ use Il::{Low, Medium};
 use MechPlan::{BIfH5, Fixed as M};
 use SetPlan::{Fixed as S, Narrowest};
 
-/// §2a's runs, in order. B-S1 ends at Low, so its data directory is
-/// labelled Low as the Low runs' are (otherwise its data checks would only
-/// measure the missing label).
-pub const RUNS: [RunPlan; 13] = [
+/// §2a's runs, in order, and S0-L: T5 names every candidate set at Medium
+/// and at Low, and without S0's Low run the verdict couldn't say whether S0
+/// qualifies at Low. B-S1 ends at Low, so its data directory is labelled
+/// Low as the Low runs' are (otherwise its data checks would only measure
+/// the missing label).
+pub const RUNS: [RunPlan; 14] = [
     run("C+", S(Set::CPlus), Medium, M(Mech::A), Own),
     run("C-", S(Set::CMinus), Medium, M(Mech::A), Own),
     run("B-S1", S(Set::S1), Low, M(Mech::B), Own),
@@ -148,6 +151,7 @@ pub const RUNS: [RunPlan; 13] = [
     run("S1", S(Set::S1), Medium, BIfH5, Own),
     run("S2", S(Set::S2), Medium, BIfH5, Own),
     run("S3", S(Set::S3), Medium, BIfH5, Own),
+    run("S0-L", S(Set::S0), Low, BIfH5, Own),
     run("S1-L", S(Set::S1), Low, BIfH5, Own),
     run("S2-L", S(Set::S2), Low, BIfH5, Own),
     run("S3-L", S(Set::S3), Low, BIfH5, Own),

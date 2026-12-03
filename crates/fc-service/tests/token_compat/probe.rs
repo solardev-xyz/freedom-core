@@ -423,7 +423,12 @@ fn h6(io: &mut Io) {
     let mut files: Vec<String> = Vec::new();
     for entry in &table {
         let Ok(handle) = duplicate_inherited(entry.value) else {
-            *types.entry("(not duplicated)".to_owned()).or_default() += 1;
+            *types
+                .entry(format!(
+                    "(not duplicated, type {})",
+                    entry.object_type_index
+                ))
+                .or_default() += 1;
             continue;
         };
         let kind = object_type(handle.as_handle()).map_or_else(

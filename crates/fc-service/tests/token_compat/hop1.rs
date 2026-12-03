@@ -744,14 +744,48 @@ impl Hop1 {
                     wanted | mask::READ_CONTROL | mask::WRITE_DAC,
                 ) {
                     Ok(station) => {
-                        if let Err(error) = grant_object(
+                        // Both of the token's checks must pass: the normal
+                        // one through the user's SID (WinSta0 grants the
+                        // logon SID, deny-only in the token), the
+                        // restricting one through G.
+                        let before = SecurityDescriptor::of_handle(
                             station.as_handle(),
                             ObjectKind::Window,
-                            g,
-                            mask::WINSTA_ALL | mask::READ_CONTROL,
-                        ) {
-                            self.note(id, &format!("G not added to WinSta0: {}", code(&error)));
+                            info::DACL,
+                        )
+                        .and_then(|descriptor| descriptor.to_sddl(info::DACL));
+                        let user_sid = self.user.clone();
+                        for sid in [&user_sid, g] {
+                            if let Err(error) = grant_object(
+                                station.as_handle(),
+                                ObjectKind::Window,
+                                sid,
+                                mask::WINSTA_ALL | mask::READ_CONTROL,
+                            ) {
+                                self.note(
+                                    id,
+                                    &format!(
+                                        "{} not added to WinSta0: {}",
+                                        sid_text(sid),
+                                        code(&error)
+                                    ),
+                                );
+                            }
                         }
+                        let after = SecurityDescriptor::of_handle(
+                            station.as_handle(),
+                            ObjectKind::Window,
+                            info::DACL,
+                        )
+                        .and_then(|descriptor| descriptor.to_sddl(info::DACL));
+                        self.note(
+                            id,
+                            &format!(
+                                "WinSta0 before: {} after: {}",
+                                before.unwrap_or_else(|error| code(&error)),
+                                after.unwrap_or_else(|error| code(&error))
+                            ),
+                        );
                         station
                     }
                     Err(error) => {

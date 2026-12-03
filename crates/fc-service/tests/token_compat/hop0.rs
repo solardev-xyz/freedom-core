@@ -323,9 +323,6 @@ fn write_summary(
     verdict: &Value,
     failures: &[String],
 ) {
-    let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") else {
-        return;
-    };
     let mut text = String::new();
     text.push_str("## Restricted token compatibility (design 0010 D4, WSB-1c)\n\n");
     text.push_str(&format!("Runner: `{}`\n\n", one_line(&facts.to_string())));
@@ -396,6 +393,13 @@ fn write_summary(
             text.push_str(&format!("- {}\n", failure.replace('|', "/")));
         }
     }
+    // The same text in the job log, which outlives the summary page.
+    for line in text.lines() {
+        eprintln!("token-compat summary | {line}");
+    }
+    let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") else {
+        return;
+    };
     let appended = OpenOptions::new()
         .append(true)
         .create(true)
