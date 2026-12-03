@@ -30,6 +30,7 @@ const { buildSafe } = require('./safe');
 const { buildJournal } = require('./journal');
 const { buildStores } = require('./stores');
 const { buildSqlite } = require('./sqlite');
+const { buildBeeSeal } = require('./bee-seal');
 const { buildColibri } = require('./colibri');
 const { buildLedger } = require('./ledger');
 
@@ -69,8 +70,10 @@ const JOURNAL_REFERENCE_COMMIT = APPROVALS_REFERENCE_COMMIT;
 // address checks (#1065, #1078), the verified deployed mark (#1066) and the
 // core's vault backend. Its generator (stores.js) loads that file whole and
 // reads no package of the checkout's: ethers and @sinonjs/fake-timers come
-// from the main reference's install. Like the Radicle reference, it moves on
-// its own.
+// from the main reference's install. bee-seal.js (PRF-7f) loads its
+// swarm/ant-keystore-password.js and ant-config-password.js, byte for byte
+// integration/rust-core's at 25801e8c2, and reads no package. Like the
+// Radicle reference, it moves on its own.
 const STORES_REFERENCE_COMMIT = '9d4ea62516034731dea082c6d81765e355f1182f';
 // The Colibri vectors' reference (design 0014, COL-1): freedom-browser's
 // integration/rust-core, with #1081 (no local proving), #1071 (the private
@@ -862,7 +865,8 @@ async function main() {
       console.log(`generate: ${filename}`);
     }
   }
-  // Every deterministic file is checked before the more expensive fixture checks.
+  // Every deterministic file is checked before the more expensive fixture
+  // checks, but bee-seal.json, which is built from a verified fixture (below).
   for (const [filename, builder] of [
     ['fixtures/vaults.json', buildVaults],
     ['fixtures/bee-keystores.json', buildBee],
@@ -889,6 +893,20 @@ async function main() {
       fs.writeFileSync(destination, json(contents));
     }
     console.log(`${exists ? 'verified' : 'created'}: ${filename}`);
+  }
+  // Design 0013's 5.4c (PRF-7f): #946's seal records and config.yaml's
+  // `password:` line, which the core reads as migration input, from the
+  // stores reference's ant-keystore-password.js (with Electron's safeStorage
+  // stubbed) and ant-config-password.js with its serde_yaml fixture. Its
+  // seals bind to fixtures/bee-keystores.json's keystores, so it is built
+  // only once that fixture is verified (each keystore decrypted with its
+  // password): a damaged keystore fails as the fixture's, not as this file's.
+  deterministic['bee-seal.json'] = await buildBeeSeal(stores.checkout, stores.meta,
+    JSON.parse(fs.readFileSync(path.join(OUTPUT, 'fixtures/bee-keystores.json'), 'utf8')));
+  if (mode === 'check') checkFile('bee-seal.json');
+  else {
+    fs.writeFileSync(path.join(OUTPUT, 'bee-seal.json'), json(deterministic['bee-seal.json']));
+    console.log('generate: bee-seal.json');
   }
   reference.vault.lockVault();
   console.log('All vectors match the pinned JS reference.');
