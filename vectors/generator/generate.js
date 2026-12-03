@@ -824,13 +824,6 @@ async function main() {
       ...stores.meta,
       packages: { 'better-sqlite3': packageVersion(createRequire(path.join(reference.checkout, 'package.json')), 'better-sqlite3') },
     })],
-    // Design 0013's 5.4c (PRF-7f): #946's seal records and config.yaml's
-    // `password:` line, which the core reads as migration input, from the
-    // stores reference's ant-keystore-password.js (with Electron's
-    // safeStorage stubbed) and ant-config-password.js with its serde_yaml
-    // fixture, over fixtures/bee-keystores.json's keystores.
-    ['bee-seal.json', () => buildBeeSeal(stores.checkout, stores.meta,
-      JSON.parse(fs.readFileSync(path.join(OUTPUT, 'fixtures/bee-keystores.json'), 'utf8')))],
     // Design 0016's Safe (SAFE-1): the Safe reference's src/main/wallet/safe/
     // over its own protocol-kit and safe-deployments and the browser's test
     // chain, keys.json's accounts as the owners; its phone owners (C2) from
@@ -872,7 +865,8 @@ async function main() {
       console.log(`generate: ${filename}`);
     }
   }
-  // Every deterministic file is checked before the more expensive fixture checks.
+  // Every deterministic file is checked before the more expensive fixture
+  // checks, but bee-seal.json, which is built from a verified fixture (below).
   for (const [filename, builder] of [
     ['fixtures/vaults.json', buildVaults],
     ['fixtures/bee-keystores.json', buildBee],
@@ -899,6 +893,20 @@ async function main() {
       fs.writeFileSync(destination, json(contents));
     }
     console.log(`${exists ? 'verified' : 'created'}: ${filename}`);
+  }
+  // Design 0013's 5.4c (PRF-7f): #946's seal records and config.yaml's
+  // `password:` line, which the core reads as migration input, from the
+  // stores reference's ant-keystore-password.js (with Electron's safeStorage
+  // stubbed) and ant-config-password.js with its serde_yaml fixture. Its
+  // seals bind to fixtures/bee-keystores.json's keystores, so it is built
+  // only once that fixture is verified (each keystore decrypted with its
+  // password): a damaged keystore fails as the fixture's, not as this file's.
+  deterministic['bee-seal.json'] = await buildBeeSeal(stores.checkout, stores.meta,
+    JSON.parse(fs.readFileSync(path.join(OUTPUT, 'fixtures/bee-keystores.json'), 'utf8')));
+  if (mode === 'check') checkFile('bee-seal.json');
+  else {
+    fs.writeFileSync(path.join(OUTPUT, 'bee-seal.json'), json(deterministic['bee-seal.json']));
+    console.log('generate: bee-seal.json');
   }
   reference.vault.lockVault();
   console.log('All vectors match the pinned JS reference.');

@@ -91,9 +91,10 @@ stands in: the reference's own tests' `fakeSafeStorage`), under each `process.pl
 `naming.js`'s harness appends a test-only export of it, and every record's verdict is also
 taken end to end through `unsealPassword`. The keystores are `fixtures/bee-keystores.json`'s.
 The core reads both as migration input (PRF-7h's `nodes.adopt_bee_password`), and
-`fc-bee` replays the file (`crates/fc-bee/tests/vectors.rs`). `generate.js` builds it with the
-other files, after `sqlite.json`, so the commands below regenerate and check it; it adds no
-checkout or install.
+`fc-bee` replays the file (`crates/fc-bee/tests/vectors.rs`). `generate.js` builds it last, once
+`fixtures/bee-keystores.json` is verified (each keystore decrypted with its password), since
+its seals bind to those keystores: a damaged keystore fails as the fixture's. The commands
+below regenerate and check it; it adds no checkout or install.
 
 `colibri.json` (design 0014, COL-1) has a fifth reference: freedom-browser's
 `integration/rust-core` at commit `7cf6a0c299b50b64944d5d246a911bdb25dc5c82`
