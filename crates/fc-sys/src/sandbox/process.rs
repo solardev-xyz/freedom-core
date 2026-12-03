@@ -1304,12 +1304,13 @@ mod tests {
         REPORTED as i32
     }
 
-    /// The `CHILD <key> <rest>` line for `key` in `output`.
+    /// What follows `CHILD <key> ` on its line in `output`: anywhere in the
+    /// line, since libtest starts the line with the test's name.
     fn reported<'o>(output: &'o str, key: &str) -> &'o str {
         let prefix = format!("CHILD {key} ");
         output
             .lines()
-            .find_map(|line| line.strip_prefix(&prefix))
+            .find_map(|line| line.find(&prefix).map(|at| &line[at + prefix.len()..]))
             .unwrap_or_else(|| panic!("no {key} line in:\n{output}"))
     }
 
