@@ -97,26 +97,32 @@
 //!   identity and the name in it once, across every grant of the walk, and
 //!   compared with its link count once every grant has been walked. A file
 //!   with fewer names counted than it has is left as it is.
-//! - **Each directory before what it holds, the grant's directory last:**
-//!   a file made in a walked directory meanwhile inherits the entry, and the
-//!   grant's directory gets its entry only once everything below every
-//!   grant of the walk has it, with nothing refused and no bound reached. So
-//!   its entry means the grant is done, and a later walk of a grant whose
-//!   directory has it reads only that directory.
-//! - **Resumable:** an entry that already has G's entry and the label in
-//!   their form is left as it is, so a walk cut off (by main's hello
-//!   deadline, say) keeps what it did, and the next continues (T14).
+//! - **Children before their directory, the grant's directory last** (T10's
+//!   rule, kept at every level): a directory gets its entry only once
+//!   everything below it has it, with nothing refused, no bound reached, and
+//!   any file with several names decided; the grant's directory only once
+//!   that holds below every grant of the walk. So a directory's entry means
+//!   everything below it is done.
+//! - **Resumable:** an entry that already has G's entry and the label is left
+//!   as it is, and a directory that has them is skipped whole, so a walk cut
+//!   off (by main's hello deadline, say) keeps what it did, and the next
+//!   walks only what is left (T14). A walk of a grant whose directory has
+//!   them reads only that directory.
 //! - **Bounded** as main's walk is (0010, "The recommendation"): at most
-//!   [`MAX_ENTRIES`] names below the grants' directories together, at most
-//!   [`MAX_LEVELS`] levels below each. Past either it stops, unfinished.
+//!   [`MAX_ENTRIES`] names read below the grants' directories together, at
+//!   most [`MAX_LEVELS`] levels below each. Past either it stops,
+//!   unfinished. A grant with more entries than that is finished by later
+//!   walks, which skip what the earlier ones finished.
 //! - **A volume without persistent ACLs** (FAT, exFAT) is left alone and
 //!   counted ([`Walked::without_acls`]): a token protects nothing there, and
 //!   the report says so under `files`' gap `acl_grants` (T11).
 //!
-//! It returns a [`Walked`] for the report, and changes nothing else. What it
-//! can't cover: a file another process moves into a grant after its walk
-//! (a rename keeps the file's own DACL) has no entry for G, and the
-//! relaunched service can't open it.
+//! It returns a [`Walked`] for the report, and changes nothing else. Each
+//! write is read back, and counts only if it then has both. What it can't
+//! cover: a file another process moves into a grant after its walk (a rename
+//! keeps the file's own DACL), or makes in a directory the walk has listed
+//! but not yet marked, has no entry for G, and the relaunched service can't
+//! open it.
 
 use std::fmt;
 use std::path::Path;
@@ -783,7 +789,7 @@ mod tests {
         assert_eq!(
             plan(current, &forms.file),
             Ok(write(
-                format!("{}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)", ar(&current)),
+                format!("{}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)", ar(current)),
                 true,
                 true
             ))

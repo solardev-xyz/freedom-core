@@ -328,12 +328,13 @@ fn a_new_directory_gains_the_entry_and_the_label() {
     let file = acl_of(&top.join("later").join("file"));
     assert!(file.dacl.contains(&ace("ID", &g)), "{file:?}");
     assert_eq!(file.labels, [label("ID")]);
+    // Its mark taken away: `later` has both, so it is skipped whole.
     restore_dacl(&top, &before);
     assert_eq!(
         acl::walk(&[grant(&top)]),
         Walked {
             changed: 1,
-            skipped: 2,
+            skipped: 1,
             finished: true,
             ..Walked::default()
         }
@@ -341,10 +342,10 @@ fn a_new_directory_gains_the_entry_and_the_label() {
 }
 
 /// Nested directories and files each gain G's entry, last, and the label,
-/// keeping everything they had; the grant's directory is written last,
-/// after everything below it, and each directory before what it holds. The
-/// same in the runner's temporary directory, whose entries aren't marked
-/// inherited and whose DACLs have no `AI`.
+/// keeping everything they had; each directory is written after what it
+/// holds, the grant's directory last, and a later walk skips a written
+/// directory whole. The same in the runner's temporary directory, whose
+/// entries aren't marked inherited and whose DACLs have no `AI`.
 #[test]
 fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
     let tmp = tempfile::tempdir().unwrap();
@@ -386,12 +387,14 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
         assert_eq!(acl_of(&top), before[0].1, "{}, first", top.display());
         assert_all_merged(&before[1..], &g);
 
+        // The next walk reads a.txt, empty and sub, skipping both
+        // directories whole, and writes the grant's directory.
         let finished = acl::walk(&[grant(&top)]);
         assert_eq!(
             finished,
             Walked {
                 changed: 1,
-                skipped: names.len() as u64,
+                skipped: 3,
                 finished: true,
                 ..Walked::default()
             }
@@ -399,12 +402,12 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
         assert_all_merged(&before, &g);
     }
 
-    // Each directory before what it holds: stopped after one write, the
-    // directory has it, its file not yet.
+    // Each directory after what it holds: stopped after one write, the file
+    // has it, its directory not yet.
     let other = root.join("other");
     fs::create_dir(&other).unwrap();
     make(&other, &["only/", "only/file"]);
-    let file_before = acl_of(&other.join("only").join("file"));
+    let directory_before = acl_of(&other.join("only"));
     let one = acl::walk_with(
         &[grant(&other)],
         &WalkOptions {
@@ -414,11 +417,11 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
     );
     assert_eq!(one.changed, 1);
     assert!(
-        acl_of(&other.join("only"))
+        acl_of(&other.join("only").join("file"))
             .dacl
-            .contains(&ace("OICIID", &g_for(&other)))
+            .contains(&ace("ID", &g_for(&other)))
     );
-    assert_eq!(acl_of(&other.join("only").join("file")), file_before);
+    assert_eq!(acl_of(&other.join("only")), directory_before);
 }
 
 /// A junction to a directory outside the grant, and a hard link to a file
@@ -474,7 +477,8 @@ fn a_junction_and_a_hard_link_out_are_left_alone() {
 
 /// A second walk changes nothing: every descriptor reads back as the first
 /// left it, and only the grant's directory is read. With its mark taken
-/// away, the next walk skips every entry below it and writes it alone.
+/// away, the next walk skips what is in it (a directory whole) and writes
+/// it alone.
 #[test]
 fn a_second_walk_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -510,7 +514,7 @@ fn a_second_walk_changes_nothing() {
         third,
         Walked {
             changed: 1,
-            skipped: 5,
+            skipped: 2,
             finished: true,
             ..Walked::default()
         }
@@ -650,43 +654,44 @@ fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
 #[test]
 fn the_bounds_stop_the_walk_unfinished() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = profile_like(&tmp).join("grant");
-    fs::create_dir(&top).unwrap();
-    make(
-        &top,
-        &["l1/", "l1/l2/", "l1/l2/l3/", "l1/l2/l3/file", "other"],
-    );
-    let top_before = sddl(&top);
-    for (options, stop) in [
+    let root = profile_like(&tmp);
+    let names = ["l1/", "l1/l2/", "l1/l2/l3/", "l1/l2/l3/file", "other"];
+    for (name, options, stop) in [
         (
+            "entries",
             WalkOptions {
                 max_entries: 4,
                 ..WalkOptions::default()
             },
-            Stop::Entries,
+            Some(Stop::Entries),
         ),
         (
+            "levels",
             WalkOptions {
                 max_levels: 3,
                 ..WalkOptions::default()
             },
-            Stop::Levels,
+            Some(Stop::Levels),
+        ),
+        (
+            "at-the-bounds",
+            WalkOptions {
+                max_entries: 5,
+                max_levels: 4,
+                stop_after: None,
+            },
+            None,
         ),
     ] {
+        let top = root.join(name);
+        fs::create_dir(&top).unwrap();
+        make(&top, &names);
+        let top_before = sddl(&top);
         let walked = acl::walk_with(&[grant(&top)], &options);
-        assert_eq!(walked.stopped, Some(stop), "{walked:?}");
-        assert!(!walked.finished);
-        assert_eq!(sddl(&top), top_before);
+        assert_eq!(walked.stopped, stop, "{name}: {walked:?}");
+        assert_eq!(walked.finished, stop.is_none(), "{name}: {walked:?}");
+        assert_eq!(sddl(&top) == top_before, stop.is_some(), "{name}");
     }
-    let walked = acl::walk_with(
-        &[grant(&top)],
-        &WalkOptions {
-            max_entries: 5,
-            max_levels: 4,
-            stop_after: None,
-        },
-    );
-    assert!(walked.finished, "{walked:?}");
 }
 
 /// Two grants, each with its own G, and a file named once in each: it is

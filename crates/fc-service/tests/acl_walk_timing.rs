@@ -1,11 +1,13 @@
 //! T14 (design 0010's 2026-12-03 amendment; the plan's WSB-3): how long the
 //! ACL walk of a grant of 100,000 entries, the walk's own bound, takes on
-//! the runner, against main's hello deadline of 10 s from spawn. Three
-//! walks: a first one, which changes every entry; one after its mark is
-//! taken away, which finds every entry done (a start after a walk cut off
-//! at the end); and one with the mark, which reads the grant's directory
-//! alone (every later start). The times go to the job log and the job
-//! summary. Nothing here fails on time: the numbers are the result.
+//! the runner, against main's hello deadline of 10 s from spawn. Four
+//! walks: a first one cut off halfway (by the test seam, as main's deadline
+//! would cut it), and the next, which finishes it, skipping the directories
+//! the first finished; one after the grant's mark is taken away, which
+//! skips every directory whole; and one with the mark, which reads the
+//! grant's directory alone (every later start). The times go to the job log
+//! and the job summary. Nothing here fails on time: the numbers are the
+//! result.
 //!
 //! A binary of its own, so no other test runs beside it. The test build
 //! leaves `fc-service` unoptimized (its dependencies are optimized), so a
@@ -21,7 +23,7 @@ use std::os::windows::io::AsHandle as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use fc_service::confine::acl::{self, Grant, GrantSid, MAX_ENTRIES, Walked};
+use fc_service::confine::acl::{self, Grant, GrantSid, MAX_ENTRIES, Stop, WalkOptions, Walked};
 use fc_sys::sandbox::acl::{ObjectKind, SecurityDescriptor, info, set_kernel_object};
 
 /// 250 directories of 399 files: 100,000 entries, about a Radicle home's
@@ -86,11 +88,32 @@ fn a_walk_of_100_000_entries_is_timed() {
         sid: GrantSid::of_path("acl-walk-timing", &top),
     }];
 
-    let (first, first_time) = timed(&grant);
+    let half = entries / 2;
+    let started = Instant::now();
+    let first = acl::walk_with(
+        &grant,
+        &WalkOptions {
+            stop_after: Some(half),
+            ..WalkOptions::default()
+        },
+    );
+    let first_time = started.elapsed();
     assert_eq!(
         first,
         Walked {
-            changed: entries + 1,
+            changed: half,
+            stopped: Some(Stop::Seam),
+            ..Walked::default()
+        }
+    );
+    // Each directory is its files and itself: half the entries finish half
+    // the directories, which the next walk skips whole.
+    let (rest, rest_time) = timed(&grant);
+    assert_eq!(
+        rest,
+        Walked {
+            changed: entries - half + 1,
+            skipped: DIRECTORIES / 2,
             finished: true,
             ..Walked::default()
         }
@@ -98,12 +121,12 @@ fn a_walk_of_100_000_entries_is_timed() {
     // Its mark taken away, through its handle, with `AR` so its `AI`, if
     // any, is kept.
     dacl(&top, Some(&top_dacl.replacen("D:", "D:AR", 1)));
-    let (resumed, resumed_time) = timed(&grant);
+    let (unmarked, unmarked_time) = timed(&grant);
     assert_eq!(
-        resumed,
+        unmarked,
         Walked {
             changed: 1,
-            skipped: entries,
+            skipped: DIRECTORIES,
             finished: true,
             ..Walked::default()
         }
@@ -124,26 +147,40 @@ fn a_walk_of_100_000_entries_is_timed() {
     };
     let mut text = String::from("### ACL walk timing (T14)\n\n");
     text.push_str(
-        "| walk | entries read | time | per entry | against main's 10 s hello deadline |\n",
+        "| walk | entries written | time | per entry written | against main's 10 s hello deadline |\n",
     );
     text.push_str("|---|---|---|---|---|\n");
-    for (walk, read, time) in [
+    for (walk, written, time) in [
         (
-            "first: every entry changed, then the grant's directory",
-            entries + 1,
+            "first, cut off halfway: half the entries written",
+            half,
             first_time,
         ),
         (
-            "resumed: every entry done, the grant's directory changed",
-            entries + 1,
-            resumed_time,
+            "the next: the other half, then the grant's directory",
+            entries - half + 1,
+            rest_time,
         ),
-        ("marked: the grant's directory alone", 1, marked_time),
+        (
+            "both: a whole first walk",
+            entries + 1,
+            first_time + rest_time,
+        ),
+        (
+            "the grant's mark taken away: each directory skipped whole",
+            1,
+            unmarked_time,
+        ),
+        ("marked: the grant's directory alone", 0, marked_time),
     ] {
         text.push_str(&format!(
-            "| {walk} | {read} | {} ms | {:.1} µs | {} |\n",
+            "| {walk} | {written} | {} ms | {} | {} |\n",
             time.as_millis(),
-            per_entry(time, read),
+            if written == 0 {
+                "-".to_owned()
+            } else {
+                format!("{:.1} µs", per_entry(time, written))
+            },
             fits(time)
         ));
     }
