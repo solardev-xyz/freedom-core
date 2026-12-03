@@ -42,6 +42,7 @@
     { "name": "nodes.seal_radicle_key", "callers": ["shell"], "mutates": false, "deadline_ms": null },
     { "name": "nodes.bee_handoff", "callers": ["shell"], "mutates": false, "deadline_ms": 70000 },
     { "name": "nodes.bee_handoff_done", "callers": ["shell"], "mutates": false, "deadline_ms": 70000 },
+    { "name": "nodes.adopt_bee_password", "callers": ["shell"], "mutates": false, "deadline_ms": 70000 },
     { "name": "keys.generate_mnemonic", "callers": ["chrome", "shell"], "mutates": false, "deadline_ms": null },
     { "name": "keys.validate_mnemonic", "callers": ["chrome", "shell"], "mutates": false, "deadline_ms": null },
     { "name": "keys.addresses", "callers": ["chrome", "shell"], "mutates": false, "deadline_ms": null },
