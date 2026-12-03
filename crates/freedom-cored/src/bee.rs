@@ -23,15 +23,28 @@
 //!   `bee-<run>-<32 hex>`, holding the password and nothing else, as main's
 //!   own `writePasswordFile` writes it. Main's own, on the no-key-store
 //!   branch, are `password-<run>-<16 hex>`.
-//! - **A live hand-off is a lease:** while a hand-off file of any run is in
-//!   the directory, the Bee write treats the lock as held. The lease is the
-//!   file, so it survives a core restart. It ends at `done`, at main's own
-//!   removal, or at the sweep.
-//! - **The sweep** removes every entry of the directory that isn't a
-//!   hand-off of the request's run, the core's or main's, through the
-//!   directory's handle, following no link: first at each `bee_handoff`,
-//!   whatever it answers, and at each Bee identity write that names main's
-//!   `run`, before it looks for a lease.
+//! - **A live hand-off is a lease** (as amended after #570's review, round
+//!   2): while one is live, the Bee write treats the lock as held. A hand-off
+//!   of main's current run (the write's `run`; any run, when it names none)
+//!   is live until its `done` or main's removal, across core restarts. One
+//!   of another run is live while antd's own lock, `antd.lock` in the Bee
+//!   root, is held (an antd runs there: an orphan of a killed main too), or
+//!   while it is younger than the hand-off's deadline, 70 s (an orphan
+//!   that opened it and hasn't taken its lock yet: antd reads its password
+//!   file before it locks). A run id alone proves nothing. A held
+//!   `antd.lock` is a lease by itself, file or no file.
+//! - **The sweep** removes what is stale (another run's hand-off past both,
+//!   and anything that is no hand-off), through the directory's handle,
+//!   following no link: first at each `bee_handoff`, whatever it answers,
+//!   and at each Bee identity write that names main's `run`, in the same
+//!   pass that looks for a lease ([`Handoffs::scan`]). The pass reads the
+//!   directory as it comes and stops at its deadline; a write whose pass
+//!   doesn't finish fails closed.
+//! - **Bound to what it checked:** the directory's identity is recorded at
+//!   this core's first check, and every later open by path must find it
+//!   again; the path answered to main is checked to name the file made.
+//!   The Freedom root must be writable by no other account, so none can
+//!   rename `run/` in it.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -88,7 +101,8 @@ fn run_of<'a>(name: &'a str, (prefix, digits): (&str, usize)) -> Option<&'a str>
     (valid_run(run) && lower_hex(tail, digits)).then_some(run)
 }
 
-/// Whether `name` is a hand-off of any run, the core's or main's: a lease.
+/// Whether `name` is a hand-off of any run, the core's or main's.
+#[cfg(test)]
 fn is_handoff(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
         run_of(name, CORE_FORM)
@@ -97,8 +111,8 @@ fn is_handoff(name: &OsStr) -> bool {
     })
 }
 
-/// Whether `name` is a hand-off of `run`, the core's or main's: what the
-/// sweep spares.
+/// Whether `name` is a hand-off of `run`, the core's or main's.
+#[cfg(test)]
 fn of_run(name: &OsStr, run: &str) -> bool {
     name.to_str().is_some_and(|name| {
         run_of(name, CORE_FORM) == Some(run) || run_of(name, MAIN_FORM) == Some(run)
@@ -149,15 +163,92 @@ impl Locks {
 }
 
 /// The hand-off directory, `run/ant-handoff/` under the Freedom root.
-#[derive(Debug, Clone)]
+///
+/// **Bound to the directories it checked** (#570's review, round 2): the
+/// directory's identity (Unix: device and inode; Windows: the volume serial
+/// and file index) is recorded the first time this core opens and checks
+/// it, and every later open by path (a lease scan, a sweep, `done`, and the
+/// path handed to antd) must find the same one, or fails closed
+/// ([`is_moved`]): a write then answers `lock_held`, `done` `storage`, and
+/// the lease stays where it was.
+#[derive(Debug)]
 pub struct Handoffs {
     root: PathBuf,
+    seen: Mutex<Option<(u64, u128)>>,
+}
+
+/// The hand-off directory found at its path isn't the one this core
+/// opened and checked (renamed or replaced since), or is gone.
+#[derive(Debug)]
+struct Moved;
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the hand-off directory isn't the one this core checked")
+    }
+}
+
+impl std::error::Error for Moved {}
+
+fn moved() -> std::io::Error {
+    std::io::Error::other(Moved)
+}
+
+/// Whether `error` says the hand-off directory moved ([`Handoffs`]).
+pub fn is_moved(error: &std::io::Error) -> bool {
+    error.get_ref().is_some_and(|inner| inner.is::<Moved>())
+}
+
+/// What a scan of the hand-off directory found ([`Handoffs::scan`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scan {
+    /// Every entry seen, and none a live hand-off.
+    Clear,
+    /// Every entry seen, and one a live hand-off: a lease.
+    Live,
+    /// The deadline came first: what wasn't seen may hold a lease.
+    Unfinished,
+}
+
+/// How a scan judged one entry.
+enum Judged {
+    /// A live hand-off: a lease.
+    Lease,
+    /// A stale hand-off, or anything that isn't a hand-off: no lease, and
+    /// the sweep may remove it.
+    Stale,
+}
+
+/// A hand-off made: the directory it was made in (as checked), its name,
+/// the path main hands antd, and the file, open, to bind the path to it.
+struct Written {
+    dir: Dir,
+    name: std::ffi::OsString,
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+/// How old another run's hand-off must be before it can be stale: the
+/// key-store class's deadline, the hand-off's own (design 0013, T5). antd
+/// reads `--password-file` before it takes `antd.lock` (v0.5.77:
+/// `apply_config_file`, then `acquire_instance_lock`), so a free lock
+/// alone doesn't prove an orphaned antd hasn't the file open; past this,
+/// one that has would hold its lock by now.
+fn lease_age() -> Duration {
+    Duration::from_millis(
+        fc_protocol::methods::Deadline::KeyStore
+            .default_ms()
+            .unwrap_or(70_000),
+    )
 }
 
 impl Handoffs {
     /// Under the Freedom root `root`, the hello's `grant_root`.
     pub fn new(root: PathBuf) -> Handoffs {
-        Handoffs { root }
+        Handoffs {
+            root,
+            seen: Mutex::new(None),
+        }
     }
 
     /// The directory's path.
@@ -167,123 +258,186 @@ impl Handoffs {
 
     /// The directory, opened through its parents' handles, through no
     /// symlink below the Freedom root; made (`0700`) with `create`. `None`
-    /// when missing and not made. `run/` and `ant-handoff/` are managed,
-    /// as main's `openDir` manages them: each one that is already there
-    /// must be this account's, and is narrowed to `0700` through its handle
-    /// when group or other have any access; one that isn't ours, or stays
-    /// open after that, is refused ([`owner_only`]).
+    /// when missing and not made, before this core first checked one.
+    ///
+    /// - **The Freedom root** must be this account's and writable by no
+    ///   one else, so another account can't rename `run/` in it: one that
+    ///   group or other may write is narrowed to `0700` through its handle,
+    ///   and refused if that doesn't hold ([`root_checked`]).
+    /// - **`run/` and `ant-handoff/`** are managed, as main's `openDir`
+    ///   manages them: each must be this account's, and is narrowed to
+    ///   `0700` when group or other have any access ([`owner_only`]).
+    /// - **The identity** the directory had at this core's first check must
+    ///   be the one it has now; otherwise, or once it is gone, [`moved`].
     fn open(&self, create: bool) -> std::io::Result<Option<Dir>> {
-        let Some(top) = Dir::open_root(&self.root, Resolve::Follow)? else {
-            return Ok(None);
+        let recorded = *self
+            .seen
+            .lock()
+            .map_err(|_| std::io::Error::other("the hand-off record's lock"))?;
+        let missing = || {
+            if recorded.is_some() {
+                Err(moved())
+            } else {
+                Ok(None)
+            }
         };
+        let Some(top) = Dir::open_root(&self.root, Resolve::Follow)? else {
+            return missing();
+        };
+        root_checked(&top)?;
         let Some(run) = top.child(OsStr::new(RUN_DIR), create)? else {
-            return Ok(None);
+            return missing();
         };
         owner_only(&run)?;
         let Some(dir) = run.child(OsStr::new(HANDOFF_DIR), create)? else {
-            return Ok(None);
+            return missing();
         };
         owner_only(&dir)?;
+        let identity = dir.identity()?;
+        let mut seen = self
+            .seen
+            .lock()
+            .map_err(|_| std::io::Error::other("the hand-off record's lock"))?;
+        match *seen {
+            Some(known) if known != identity => return Err(moved()),
+            Some(_) => {}
+            None => *seen = Some(identity),
+        }
         Ok(Some(dir))
     }
 
-    /// The sweep: every entry that isn't a hand-off of `run` removed
-    /// (a directory with what is in it, never past its mount), through the
-    /// directory's handle, following no link, until `until`: past it, the
-    /// sweep stops between two removals and leaves the rest for the next
-    /// one, so a large or slow tree never holds its caller (a write on the
-    /// vault's worker) past its own bound. How many entries went. Failures
-    /// are logged. What it leaves of another run is stale all the same: a
-    /// write that names `run` doesn't count it as a lease ([`Handoffs::live`]).
-    pub fn sweep(&self, run: &str, until: Instant) -> usize {
-        let dir = match self.open(false) {
-            Ok(Some(dir)) => dir,
-            Ok(None) => return 0,
-            Err(e) => {
-                crate::log::warn(
-                    "could not open the hand-off directory to sweep it",
-                    serde_json::json!({ "error": e.kind().to_string() }),
-                );
-                return 0;
-            }
+    /// One entry, as a lease or not (design 0013, "A live hand-off is a
+    /// lease", as amended after #570's round 2):
+    /// - **a hand-off of `run`,** the core's or main's: a lease until its
+    ///   `done` or main's removal, across core restarts;
+    /// - **any hand-off, when the caller names no run:** a lease, since it
+    ///   could be the current run's;
+    /// - **another run's hand-off:** a lease while antd's lock is held
+    ///   (`antd_held`: an antd runs on the Bee root, an orphan of a killed
+    ///   main included), and while it is younger than [`lease_age`] (an
+    ///   orphan that opened it and hasn't taken its lock yet); stale once
+    ///   both are past. One that can't be judged is a lease;
+    /// - **anything else** (a name that is no hand-off, a hand-off name
+    ///   that isn't a regular file): no lease.
+    fn judge(dir: &Dir, name: &OsStr, run: Option<&str>, antd_held: bool) -> Judged {
+        let Some(text) = name.to_str() else {
+            return Judged::Stale;
         };
-        let names = match dir.names() {
-            Ok(names) => names,
-            Err(e) => {
-                crate::log::warn(
-                    "could not list the hand-off directory",
-                    serde_json::json!({ "error": e.kind().to_string() }),
-                );
-                return 0;
-            }
+        let Some(of) = run_of(text, CORE_FORM).or(run_of(text, MAIN_FORM)) else {
+            return Judged::Stale;
         };
-        let mut removed = 0;
-        let mut stopped = false;
-        for name in names.iter().filter(|name| !of_run(name, run)) {
+        match run {
+            None => return Judged::Lease,
+            Some(run) if of == run => return Judged::Lease,
+            Some(_) if antd_held => return Judged::Lease,
+            Some(_) => {}
+        }
+        let file = match dir.open_regular(name, false) {
+            Ok(Regular::File(file)) => file,
+            Ok(Regular::Missing | Regular::Other) => return Judged::Stale,
+            Err(_) => return Judged::Lease,
+        };
+        let age = file
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| std::time::SystemTime::now().duration_since(modified).ok());
+        match age {
+            Some(age) if age >= lease_age() => Judged::Stale,
+            // Younger, from the future, or unreadable: still a lease.
+            _ => Judged::Lease,
+        }
+    }
+
+    /// One pass over the directory, read as it comes ([`Dir::visit`]) and
+    /// bounded by `until`, checked before each entry: each entry judged
+    /// ([`Handoffs::judge`]), and with `sweep` each stale one removed (a
+    /// directory with what is in it, never past its mount, its removal
+    /// stopping at `until` too), through the directory's handle, following
+    /// no link. A pass the deadline cuts short is [`Scan::Unfinished`]: what
+    /// it didn't see may hold a lease, so a write fails closed on it, and
+    /// the next sweep goes on where this one stopped.
+    pub fn scan(
+        &self,
+        run: Option<&str>,
+        antd_held: bool,
+        sweep: bool,
+        until: Instant,
+    ) -> std::io::Result<Scan> {
+        let Some(dir) = self.open(false)? else {
+            return Ok(Scan::Clear);
+        };
+        let mut live = false;
+        let mut cut = false;
+        let mut removed = 0usize;
+        let complete = dir.visit(&mut |name| {
+            crate::testhooks::sweep_entry();
             if Instant::now() >= until {
-                stopped = true;
-                break;
+                cut = true;
+                return std::ops::ControlFlow::Break(());
             }
-            // After each entry it removes, a tree's removal stops at the
-            // deadline.
-            let mut each = || {
-                crate::testhooks::sweep_entry();
-                if Instant::now() >= until {
-                    Err(std::io::Error::new(
-                        std::io::ErrorKind::TimedOut,
-                        "the sweep's deadline",
-                    ))
-                } else {
-                    Ok(())
+            match Self::judge(&dir, name, run, antd_held) {
+                Judged::Lease => {
+                    live = true;
+                    // With nothing to sweep, the first lease decides.
+                    if !sweep {
+                        return std::ops::ControlFlow::Break(());
+                    }
                 }
-            };
-            match dir.remove_tree_within(name, &mut each) {
-                Ok(true) => removed += 1,
-                Ok(false) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
-                    stopped = true;
-                    break;
+                Judged::Stale if sweep => {
+                    let mut each = || {
+                        crate::testhooks::sweep_entry();
+                        if Instant::now() >= until {
+                            Err(std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "the sweep's deadline",
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    match dir.remove_tree_within(name, &mut each) {
+                        Ok(true) => removed += 1,
+                        Ok(false) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+                            cut = true;
+                            return std::ops::ControlFlow::Break(());
+                        }
+                        Err(e) => crate::log::warn(
+                            "could not remove a stale hand-off",
+                            serde_json::json!({ "error": e.kind().to_string() }),
+                        ),
+                    }
                 }
-                Err(e) => crate::log::warn(
-                    "could not remove another run's hand-off",
-                    serde_json::json!({ "error": e.kind().to_string() }),
-                ),
+                Judged::Stale => {}
             }
-        }
-        if stopped {
-            crate::log::info(
-                "the hand-off sweep stopped at its deadline; the next sweep goes on",
-                serde_json::json!({}),
-            );
-        }
+            std::ops::ControlFlow::Continue(())
+        })?;
         if removed > 0 {
             crate::log::info(
-                "swept other runs' hand-offs",
+                "swept stale hand-offs",
                 serde_json::json!({ "count": removed }),
             );
         }
-        removed
-    }
-
-    /// Whether a live hand-off is in the directory, a lease on the Bee
-    /// root: a hand-off file of `run`, the core's or main's, when the write
-    /// names main's run; of any run otherwise. Another run's file belongs to
-    /// a main that is gone, so for a write that names the current run it is
-    /// stale whether or not its sweep got to it: its lease ends at that
-    /// sweep (design 0013, "A live hand-off is a lease").
-    pub fn live(&self, run: Option<&str>) -> std::io::Result<bool> {
-        let Some(dir) = self.open(false)? else {
-            return Ok(false);
-        };
-        Ok(dir.names()?.iter().any(|name| match run {
-            Some(run) => of_run(name, run),
-            None => is_handoff(name),
-        }))
+        Ok(if cut {
+            crate::log::info(
+                "the hand-off scan stopped at its deadline; the next one goes on",
+                serde_json::json!({}),
+            );
+            Scan::Unfinished
+        } else if live {
+            Scan::Live
+        } else if complete {
+            Scan::Clear
+        } else {
+            // Stopped early without a lease or the deadline: can't be.
+            Scan::Unfinished
+        })
     }
 
     /// A new hand-off of `run` holding `password`: a `0600` file made new
-    /// in the directory (made `0700` if missing), its path.
-    fn write(&self, run: &str, password: &[u8]) -> std::io::Result<PathBuf> {
+    /// in the directory (made `0700` if missing), through its handle.
+    fn write(&self, run: &str, password: &[u8]) -> std::io::Result<Written> {
         use std::io::Write as _;
         let dir = self
             .open(true)?
@@ -298,23 +452,45 @@ impl Handoffs {
         for byte in random {
             name.push_str(&format!("{byte:02x}"));
         }
-        let name = OsStr::new(&name);
+        let name = std::ffi::OsString::from(name);
         let written = (|| {
-            let mut file = dir.create_new(name)?;
+            let mut file = dir.create_new(&name)?;
             file.write_all(password)?;
-            file.sync_all()
+            file.sync_all()?;
+            Ok::<_, std::io::Error>(file)
         })();
-        if let Err(e) = written {
-            let _ = dir.unlink(name);
-            return Err(e);
+        match written {
+            Ok(file) => Ok(Written {
+                path: dir.path(&name),
+                dir,
+                name,
+                file,
+            }),
+            Err(e) => {
+                let _ = dir.unlink(&name);
+                Err(e)
+            }
         }
-        Ok(dir.path(name))
+    }
+
+    /// Whether the path main will hand antd still names the file made:
+    /// the directory at its path is the one checked, and its entry is that
+    /// file. Anything else, the path is never answered.
+    fn bound(&self, written: &Written) -> std::io::Result<()> {
+        let dir = self.open(false)?.ok_or_else(moved)?;
+        if dir.same_file(&written.file, &written.name)? {
+            Ok(())
+        } else {
+            Err(moved())
+        }
     }
 
     /// `nodes.bee_handoff_done`: the core's hand-off at `handoff` removed,
     /// through the directory's handle, following no link. One already gone,
-    /// or a directory gone, is success. `Err(None)` when `handoff` isn't a
-    /// path of the core's hand-offs in this directory.
+    /// or a directory never checked and gone, is success; a directory moved
+    /// since this core checked it is `Err(Some(moved))`, and the lease
+    /// stays. `Err(None)` when `handoff` isn't a path of the core's
+    /// hand-offs in this directory.
     pub fn done(&self, handoff: &Path) -> Result<(), Option<std::io::Error>> {
         let name = handoff.file_name().ok_or(None)?;
         if handoff.parent() != Some(self.dir().as_path())
@@ -329,11 +505,12 @@ impl Handoffs {
         }
     }
 
-    /// Removes a hand-off this core wrote but never answered.
-    fn take_back(&self, handoff: &Path) {
-        if let Err(Some(e)) = self.done(handoff) {
+    /// Removes a hand-off this core made but never answered, through the
+    /// directory it was made in.
+    fn take_back(written: &Written) {
+        if let Err(e) = written.dir.unlink(&written.name) {
             crate::log::warn(
-                "could not remove an unanswered hand-off; the next run's sweep does",
+                "could not remove an unanswered hand-off; the next stale sweep does",
                 serde_json::json!({ "error": e.kind().to_string() }),
             );
         }
@@ -373,6 +550,41 @@ fn owner_only(_dir: &Dir) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The Freedom root, as the hand-off directory's parent: this account's,
+/// and writable by no other, so another account can't rename `run/` in it
+/// (#570's review, round 2). One that group or other may write is narrowed
+/// to `0700` through its handle (an owner-only mode, which a confined
+/// `serve` may set, 0017's C4), and refused if it isn't ours or that
+/// doesn't hold. Windows: the per-user ACL, inherited, as for every file.
+#[cfg(unix)]
+fn root_checked(top: &Dir) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let file = std::fs::File::from(top.as_fd().try_clone_to_owned()?);
+    let metadata = file.metadata()?;
+    if metadata.uid() != rustix::process::getuid().as_raw() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "a Freedom root owned by another account",
+        ));
+    }
+    if metadata.mode() & 0o022 == 0 {
+        return Ok(());
+    }
+    file.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+    if file.metadata()?.mode() & 0o022 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "a Freedom root other accounts can still write",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn root_checked(_top: &Dir) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// `keys/swarm.key` under the Bee root `top` (opened by the caller), as
 /// the core reads it now: its digest, or absent. A `swarm.key` that isn't
 /// a regular file, or larger than a node file, or a `keys` that is a
@@ -405,8 +617,22 @@ pub fn keystore_now(top: Option<&Dir>) -> std::io::Result<Keystore> {
 #[derive(Clone)]
 pub struct Bee {
     pub locks: Arc<Locks>,
-    pub handoffs: Option<Handoffs>,
+    pub handoffs: Option<Arc<Handoffs>>,
     pub secrets: Option<Arc<Secrets>>,
+}
+
+/// Whether an antd holds its lock in the Bee root `data_dir`, opened as a
+/// write opens it (following a link at the root itself: a linked data
+/// directory is where antd runs, and where the write writes), and tried
+/// as the profile move tries it ([`crate::profile::preconditions::
+/// antd_lock_held`]). No root: no antd. One that can't be tried is held:
+/// the caller fails closed.
+fn antd_held(data_dir: &Path) -> bool {
+    match Dir::open_root(data_dir, Resolve::Follow) {
+        Ok(None) => false,
+        Ok(Some(top)) => crate::profile::preconditions::antd_lock_held(&top).unwrap_or(true),
+        Err(_) => true,
+    }
 }
 
 /// Why a Bee identity write didn't get the lock.
@@ -419,24 +645,30 @@ pub enum Wait {
 }
 
 /// A Bee identity write's wait (design 0013, "The Bee lock" and "A live
-/// hand-off is a lease"): the Bee lock and no live hand-off,
-/// at most [`WRITE_WAIT`] for both. With main's `run`, other runs'
-/// hand-offs are swept first, each time it looks. The lock comes back
-/// held; the caller keeps it through the settlement after its commit.
-pub fn wait_for_write(bee: &Bee, run: Option<&str>) -> Result<Held, Wait> {
+/// hand-off is a lease"): the Bee lock, antd's lock in `data_dir` free,
+/// and no live hand-off, at most [`WRITE_WAIT`] for all three. Each look
+/// is one bounded scan of the hand-off directory ([`Handoffs::scan`]),
+/// which with main's `run` also sweeps what is stale. A scan the bound
+/// cuts short, or a directory that moved since this core checked it,
+/// fails closed: `lock_held`. The lock comes back held; the caller keeps
+/// it through the settlement after its commit.
+pub fn wait_for_write(bee: &Bee, data_dir: &Path, run: Option<&str>) -> Result<Held, Wait> {
     let until = Instant::now() + WRITE_WAIT;
     loop {
         let held = bee.locks.acquire(until).ok_or(Wait::Held)?;
-        let Some(handoffs) = &bee.handoffs else {
-            return Ok(held);
+        let antd = antd_held(data_dir);
+        let scan = match &bee.handoffs {
+            None => Scan::Clear,
+            Some(handoffs) => match handoffs.scan(run, antd, run.is_some(), until) {
+                Ok(scan) => scan,
+                Err(e) if is_moved(&e) => return Err(Wait::Held),
+                Err(e) => return Err(Wait::Storage(secrets::io_kind(&e))),
+            },
         };
-        if let Some(run) = run {
-            handoffs.sweep(run, until);
-        }
-        match handoffs.live(run) {
-            Ok(false) => return Ok(held),
-            Ok(true) => {}
-            Err(e) => return Err(Wait::Storage(secrets::io_kind(&e))),
+        match scan {
+            Scan::Clear if !antd => return Ok(held),
+            Scan::Unfinished => return Err(Wait::Held),
+            Scan::Clear | Scan::Live => {}
         }
         drop(held);
         let left = until
@@ -527,8 +759,21 @@ pub fn handoff(
         .as_ref()
         .ok_or(HandoffError::Storage("no_root"))?;
     // First, whatever it answers, and within the time a write would give
-    // it, so the key-store work keeps the rest of the deadline.
-    handoffs.sweep(&request.run, until.min(Instant::now() + WRITE_WAIT));
+    // it, so the key-store work keeps the rest of the deadline. What it
+    // finds is no answer's business: a hand-off's own file is a new one.
+    let antd = antd_held(&request.data_dir);
+    let swept = handoffs.scan(
+        Some(&request.run),
+        antd,
+        true,
+        until.min(Instant::now() + WRITE_WAIT),
+    );
+    if let Err(e) = swept {
+        crate::log::warn(
+            "could not sweep the hand-off directory",
+            serde_json::json!({ "error": e.to_string() }),
+        );
+    }
     let held = bee.locks.acquire(until).ok_or(HandoffError::Deadline)?;
     crate::testhooks::secrets_step("bee-handoff-locked");
     // A committed write's keystore that isn't installed yet: settling now
@@ -566,13 +811,24 @@ pub fn handoff(
         Found::NotFound => return Err(HandoffError::NotFound),
     };
     crate::testhooks::secrets_step("before-bee-handoff-file");
-    let path = handoffs
-        .write(&request.run, &password)
-        .map_err(|e| HandoffError::Storage(secrets::io_kind(&e)))?;
+    let stored = |e: std::io::Error| {
+        HandoffError::Storage(if is_moved(&e) {
+            "handoff_moved"
+        } else {
+            secrets::io_kind(&e)
+        })
+    };
+    let written = handoffs.write(&request.run, &password).map_err(stored)?;
     drop(password);
     crate::testhooks::secrets_step("after-bee-handoff-file");
+    // The path main hands antd must still name the file made, in the
+    // directory checked: otherwise it goes again, and no path is answered.
+    if let Err(e) = handoffs.bound(&written) {
+        Handoffs::take_back(&written);
+        return Err(stored(e));
+    }
     if !claim() {
-        handoffs.take_back(&path);
+        Handoffs::take_back(&written);
         // Past its claim time the worker stopped it itself, before the loop
         // answers at the deadline: that is the deadline's answer, not a
         // stop without one. Otherwise the loop answered it (its deadline, a
@@ -584,7 +840,7 @@ pub fn handoff(
         });
     }
     drop(held);
-    Ok(path)
+    Ok(written.path)
 }
 
 #[cfg(test)]

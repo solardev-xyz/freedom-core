@@ -352,6 +352,30 @@ fn handed_off(reply: &Value) -> (PathBuf, String) {
     (path, password)
 }
 
+/// `path`'s modification time set two minutes back: older than a
+/// hand-off's 70 s, as a file of a main long gone is.
+fn age(path: &Path) {
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+}
+
+/// antd's instance lock in the Bee root, held as a live antd holds it
+/// (v0.5.77's `acquire_instance_lock`: an exclusive lock on
+/// `antd.lock`), by this test process, until dropped.
+fn hold_antd_lock(bee: &Path) -> std::fs::File {
+    std::fs::create_dir_all(bee).unwrap();
+    let file = std::fs::File::options()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(bee.join("antd.lock"))
+        .unwrap();
+    file.lock().unwrap();
+    file
+}
+
 fn assert_lock_held(reply: &Value) {
     assert_eq!(reply["error"]["code"], "lock_held", "{reply}");
     assert_eq!(reply["error"]["data"]["node"], "bee", "{reply}");
@@ -403,6 +427,7 @@ fn a_written_identity_is_handed_off_as_a_one_use_file() {
     {
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(&m.handoff_dir()), 0o700);
+        assert_eq!(mode(&m.grant_root), 0o700);
         assert_eq!(mode(&m.grant_root.join("run")), 0o700);
     }
     // The same password again: one file each.
@@ -763,13 +788,15 @@ fn a_live_hand_off_holds_writes_off_across_a_restart_until_done() {
     assert!(!m.opens(&password));
 }
 
-/// Design 0013, "The sweep": at each `bee_handoff`, and at a Bee write
-/// that names main's run, every entry of the hand-off directory that isn't
-/// a hand-off of the request's run goes, the core's or main's, through the
-/// directory's handle and following no link; the request's own run's stay,
-/// across a core restart too. Main's own file of the run is a lease.
+/// Design 0013, "The sweep" (as amended after #570's round 2): at each
+/// `bee_handoff`, and at a Bee write that names main's run, what is stale
+/// goes: another run's hand-off once antd's lock is free and it is older
+/// than the hand-off's 70 s, and anything that is no hand-off, through the
+/// directory's handle and following no link. The request's own run's stay,
+/// across a core restart too, and so does another run's that is still
+/// young. Main's own file of the run is a lease.
 #[test]
-fn the_sweep_takes_other_runs_hand_offs_and_spares_the_run_s_own() {
+fn the_sweep_takes_what_is_stale_and_spares_the_rest() {
     let mut m = Main::new("secret-service");
     m.start(&[]);
     m.unlock();
@@ -781,26 +808,38 @@ fn the_sweep_takes_other_runs_hand_offs_and_spares_the_run_s_own() {
     let (second, _) = handed_off(&m.handoff(RUN));
     assert!(first.exists() && second.exists());
 
-    // A new main's run: its write sweeps the old run's files and goes on.
+    // A new main's run: the old run's files, still young, hold it off.
+    let before = m.state();
+    let reply = m.write("op-1", Some(OTHER_RUN)).unwrap();
+    assert_lock_held(&reply);
+    assert_eq!(m.state(), before);
+    assert!(first.exists() && second.exists());
+    // Past the hand-off's deadline, with no antd's lock: swept, and on.
+    age(&first);
+    age(&second);
     let written = m.write("op-1", Some(OTHER_RUN)).unwrap();
     assert_eq!(written["result"]["status"], "installed", "{written}");
     assert!(!first.exists() && !second.exists());
 
-    // A hand-off of that run sweeps everything else, and spares its run's
-    // own, the core's and main's.
+    // A hand-off of that run sweeps what is stale, and spares its run's
+    // own, the core's and main's, and another run's still young.
     let (own, _) = handed_off(&m.handoff(OTHER_RUN));
     let dir = m.handoff_dir();
     let mains = dir.join(format!("password-{OTHER_RUN}-{}", "ab".repeat(8)));
     std::fs::write(&mains, "main's").unwrap();
+    let young = dir.join(format!("bee-{RUN}-{}", "ef".repeat(16)));
+    std::fs::write(&young, "x").unwrap();
     let target = m.root.path().join("target");
     std::fs::write(&target, "kept").unwrap();
-    let strays = [
+    let stale = [
         dir.join(format!("password-{RUN}-{}", "ab".repeat(8))),
         dir.join(format!("bee-{RUN}-{}", "cd".repeat(16))),
-        dir.join("password-0123456789abcdef"),
-        dir.join("stray"),
     ];
-    for stray in &strays {
+    for file in &stale {
+        std::fs::write(file, "x").unwrap();
+        age(file);
+    }
+    for stray in [dir.join("password-0123456789abcdef"), dir.join("stray")] {
         std::fs::write(stray, "x").unwrap();
     }
     std::fs::create_dir_all(dir.join("nested").join("deeper")).unwrap();
@@ -808,51 +847,162 @@ fn the_sweep_takes_other_runs_hand_offs_and_spares_the_run_s_own() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&target, dir.join("link")).unwrap();
     let (again, _) = handed_off(&m.handoff(OTHER_RUN));
-    let mut expected = vec![
-        own.file_name().unwrap().to_str().unwrap().to_owned(),
-        mains.file_name().unwrap().to_str().unwrap().to_owned(),
-        again.file_name().unwrap().to_str().unwrap().to_owned(),
-    ];
+    let name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
+    let mut expected = vec![name(&own), name(&mains), name(&young), name(&again)];
     expected.sort();
     assert_eq!(m.handed(), expected);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
 
-    // Main's own file of the run holds writes off until main removes it.
+    // Main's own file of the run, and the young one, hold writes off.
     m.done(&own);
     m.done(&again);
     let reply = m.write("op-2", Some(OTHER_RUN)).unwrap();
     assert_lock_held(&reply);
     std::fs::remove_file(&mains).unwrap();
+    let reply = m.write("op-2", Some(OTHER_RUN)).unwrap();
+    assert_lock_held(&reply);
+    std::fs::remove_file(&young).unwrap();
     let written = m.write("op-3", Some(OTHER_RUN)).unwrap();
     assert_eq!(written["result"]["status"], "installed", "{written}");
 }
 
-/// Review of #570, round 1: a write's sweep is bounded by its 5 s. A stale
-/// tree of another run too large to remove in that time (each removal
-/// stalled 40 ms, 400 entries: 16 s) is left where the sweep stops, for the
-/// next sweep, and doesn't hold the write off: for a write that names the
-/// current run, another run's file is stale whether or not it is gone.
+/// #570's review, round 2: a run id is no proof that the old hand-off's
+/// antd is gone. A main killed after its hand-off leaves its file, and its
+/// antd running, an orphan holding `antd.lock` (here this test holds it):
+/// a new main's write answers `lock_held` with nothing changed. With the
+/// lock let go, the file still younger than the hand-off's 70 s (an antd
+/// that read it and hasn't locked yet): still `lock_held`. Aged past it:
+/// stale, swept, and the write goes through. A held `antd.lock` alone is a
+/// lease too.
 #[test]
-fn a_stale_tree_the_sweep_cant_finish_leaves_the_write_in_its_bound() {
+fn a_killed_main_s_orphaned_antd_holds_writes_off() {
     let mut m = Main::new("secret-service");
-    m.start(&[("FREEDOM_CORED_TEST_SWEEP_DELAY_MS", "40")]);
+    m.start(&[]);
     m.unlock();
     m.write("op-0", None).unwrap();
-    let stale = m
-        .handoff_dir()
-        .join(format!("bee-{OTHER_RUN}-{}", "ab".repeat(16)));
-    std::fs::create_dir_all(&stale).unwrap();
-    for i in 0..400 {
-        std::fs::write(stale.join(format!("f{i}")), "x").unwrap();
-    }
-    let started = Instant::now();
-    let written = m.write("op-1", Some(RUN)).unwrap();
-    let took = started.elapsed();
+    let (path, password) = handed_off(&m.handoff(RUN));
+    let antd = hold_antd_lock(&m.bee);
+    // Main killed and started again: a new run, and a new core.
+    m.start(&[]);
+    m.unlock();
+    let before = m.state();
+    let reply = m.write("op-1", Some(OTHER_RUN)).unwrap();
+    assert_lock_held(&reply);
+    assert_eq!(m.state(), before);
+    assert!(path.exists() && m.opens(&password));
+    // Its own hand-off's sweep leaves the orphan's file too.
+    let (own, _) = handed_off(&m.handoff(OTHER_RUN));
+    m.done(&own);
+    assert!(path.exists());
+
+    drop(antd);
+    let reply = m.write("op-1", Some(OTHER_RUN)).unwrap();
+    assert_lock_held(&reply);
+    assert_eq!(m.state(), before);
+
+    age(&path);
+    let written = m.write("op-1", Some(OTHER_RUN)).unwrap();
     assert_eq!(written["result"]["status"], "installed", "{written}");
-    assert!(took < Duration::from_secs(10), "{took:?}");
-    // Stopped part way: some entries gone, the rest left for the next sweep.
-    let left = std::fs::read_dir(&stale).unwrap().count();
-    assert!(left > 0 && left < 400, "{left}");
+    assert!(!path.exists());
+
+    let antd = hold_antd_lock(&m.bee);
+    let before = m.state();
+    let reply = m.write("op-2", Some(OTHER_RUN)).unwrap();
+    assert_lock_held(&reply);
+    assert_eq!(m.state(), before);
+    drop(antd);
+    let written = m.write("op-2", Some(OTHER_RUN)).unwrap();
+    assert_eq!(written["result"]["status"], "installed", "{written}");
+}
+
+/// #570's review, rounds 1 and 2: the pass over the hand-off directory is
+/// read as it comes and bounded by the write's 5 s, entry by entry. Many
+/// top-level entries (each look and each removal stalled 20 ms: 300
+/// entries, 12 s, and a deep one) can't be judged in that time, so a write
+/// fails closed, `lock_held` within the bound, leaving the rest for the
+/// next sweep; each write sweeps more, and one finds the directory clear.
+#[test]
+fn a_scan_the_bound_cuts_short_fails_closed_and_the_next_goes_on() {
+    let mut m = Main::new("secret-service");
+    m.start(&[("FREEDOM_CORED_TEST_SWEEP_DELAY_MS", "20")]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    let (path, _) = handed_off(&m.handoff(RUN));
+    m.done(&path);
+    let dir = m.handoff_dir();
+    for i in 0..300 {
+        std::fs::write(dir.join(format!("stray-{i}")), "x").unwrap();
+    }
+    let deep = dir.join(format!("bee-{OTHER_RUN}-{}", "ab".repeat(16)));
+    std::fs::create_dir_all(&deep).unwrap();
+    for i in 0..50 {
+        std::fs::write(deep.join(format!("f{i}")), "x").unwrap();
+    }
+    let before = m.state();
+    let mut answers = Vec::new();
+    for attempt in 0..8 {
+        let started = Instant::now();
+        let reply = m.write(&format!("op-{}", attempt + 1), Some(RUN)).unwrap();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(10), "{attempt}: {took:?}");
+        if reply["result"]["status"] == "installed" {
+            answers.push("installed");
+            break;
+        }
+        assert_lock_held(&reply);
+        assert_eq!(m.state(), before);
+        answers.push("lock_held");
+    }
+    assert_eq!(answers.first(), Some(&"lock_held"), "{answers:?}");
+    assert_eq!(answers.last(), Some(&"installed"), "{answers:?}");
+    assert!(m.handed().is_empty(), "{:?}", m.handed());
+}
+
+/// #570's review, round 2: the hand-off directory is bound to the one this
+/// core checked. Renamed and replaced after a hand-off, a write answers
+/// `lock_held` (the moved one may hold a live lease), `done` `storage` with
+/// the file left, and a hand-off `storage`. Swapped between a hand-off's
+/// file and its answer, no path is answered, and the file goes again
+/// through the directory it was made in.
+#[test]
+fn a_hand_off_directory_swapped_after_its_check_fails_closed() {
+    let mut m = Main::new("secret-service");
+    m.start(&[]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    let (path, _) = handed_off(&m.handoff(RUN));
+    let dir = m.handoff_dir();
+    let away = m.grant_root.join("run").join("away");
+    std::fs::rename(&dir, &away).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let before = m.state();
+    let reply = m.write("op-1", Some(RUN)).unwrap();
+    assert_lock_held(&reply);
+    assert_eq!(m.state(), before);
+    let done = m.done(&path);
+    assert_eq!(done["error"]["code"], "storage", "{done}");
+    assert!(away.join(path.file_name().unwrap()).exists());
+    let reply = m.handoff(RUN);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(reply["error"]["data"]["kind"], "handoff_moved", "{reply}");
+    assert!(m.handed().is_empty());
+
+    // A new core checks afresh; then a swap between the file and the answer.
+    m.start(&[]);
+    m.hold_at("after-bee-handoff-file");
+    let params = m.handoff_params(RUN);
+    let handoff = m.send("nodes.bee_handoff", params);
+    m.wait_held(handoff);
+    let made = m.handed();
+    assert_eq!(made.len(), 1, "{made:?}");
+    let swapped = m.grant_root.join("run").join("swapped");
+    std::fs::rename(&dir, &swapped).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    m.release();
+    let reply = m.response(handoff, Duration::from_secs(30)).unwrap();
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(reply["error"]["data"]["kind"], "handoff_moved", "{reply}");
+    assert!(!swapped.join(&made[0]).exists());
 }
 
 /// Review of #570, round 1: a hand-off whose work ends after its claim
@@ -896,6 +1046,8 @@ fn an_open_hand_off_tree_is_narrowed_to_owner_only() {
     for dir in [m.grant_root.join("run"), m.handoff_dir()] {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    // A Freedom root another account could write: narrowed too (round 2).
+    std::fs::set_permissions(&m.grant_root, std::fs::Permissions::from_mode(0o777)).unwrap();
     let (path, password) = handed_off(&m.handoff(RUN));
     assert!(m.opens(&password));
     assert_eq!(mode(&m.grant_root.join("run")), 0o700);

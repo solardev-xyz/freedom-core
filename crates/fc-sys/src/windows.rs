@@ -1094,6 +1094,43 @@ pub fn list_dir(dir: BorrowedHandle<'_>) -> io::Result<Vec<(OsString, Attributes
     }
 }
 
+/// [`list_dir`]'s names as they come, one buffer at a time, never all at
+/// once: `each` sees every name but `.` and `..`, with its attributes, and
+/// stops the listing by answering `Break`. Whether the listing reached its
+/// end. A directory of any size is held only a buffer at a time, and a
+/// caller with a deadline stops between two names (design 0013, the hand-off
+/// directory's bounded scan).
+pub fn visit_dir(
+    dir: BorrowedHandle<'_>,
+    each: &mut dyn FnMut(OsString, Attributes) -> std::ops::ControlFlow<()>,
+) -> io::Result<bool> {
+    let how = OpenAt {
+        access: access::LIST,
+        create: Create::No,
+        expect: Expect::Directory,
+        follow: false,
+    };
+    let own = nt_create(dir, &mut [], how)?;
+    let mut buffer = Box::new(DirBuffer([0; DIR_BUFFER_SIZE]));
+    let mut class = FileIdBothDirectoryRestartInfo;
+    loop {
+        match fill_dir(own.as_handle(), class, &mut buffer) {
+            Ok(()) => {
+                let mut batch = Vec::new();
+                entries_in(&buffer.0, &mut batch)?;
+                for (name, attributes) in batch {
+                    if each(name, attributes).is_break() {
+                        return Ok(false);
+                    }
+                }
+            }
+            Err(e) if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) => return Ok(true),
+            Err(e) => return Err(e),
+        }
+        class = FileIdBothDirectoryInfo;
+    }
+}
+
 /// No fault dialog, and no heap in Windows Error Reporting's reports, for
 /// this process. `Err` carries `WerSetFlags`' HRESULT; `SetErrorMode` can't
 /// fail.

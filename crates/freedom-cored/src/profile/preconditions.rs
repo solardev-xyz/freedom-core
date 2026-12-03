@@ -855,6 +855,22 @@ enum Tried {
     Unknown(String),
 }
 
+/// antd's instance lock in its data directory `data` (a Bee root its
+/// caller opened, as it writes there): whether a live antd holds it, tried
+/// as the move tries it ([`NODE_LOCKS`]'s `ant-data/antd.lock`, through
+/// [`try_lock`]: `flock` on Unix, `LockFileEx` on Windows) and let go at
+/// once. `Err` when it can't be tried (a link or anything but a file or a
+/// directory at its name): the caller fails closed. A Bee identity write
+/// and a hand-off's sweep take a held one as a live hand-off's lease
+/// (design 0013, "A live hand-off is a lease").
+pub(crate) fn antd_lock_held(data: &Dir) -> Result<bool, String> {
+    match try_lock(data, data.location(), &["antd.lock"], Probe::FileLock) {
+        Tried::Free => Ok(false),
+        Tried::Held => Ok(true),
+        Tried::Unknown(why) => Err(why),
+    }
+}
+
 /// Tries the lock at `parts` below the profile's root and lets it go at
 /// once. The whole path is looked up from the root's handle without
 /// following any link and without crossing a mount, the entry itself

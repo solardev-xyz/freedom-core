@@ -680,6 +680,13 @@ fn bees_hand_off_works_confined() {
     std::fs::create_dir_all(&dir).unwrap();
     let stray = dir.join(format!("bee-run-bbbbbbbb-{}", "0".repeat(32)));
     std::fs::write(&stray, "another run's").unwrap();
+    // Older than a hand-off's 70 s, with no antd's lock: stale (0013).
+    std::fs::File::options()
+        .write(true)
+        .open(&stray)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
     let reply = call(
         &mut core,
         4,

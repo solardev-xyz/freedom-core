@@ -1099,7 +1099,7 @@ impl Vault {
     /// files"): the moved files are loaded now.
     pub fn configure_grants(&mut self, root: PathBuf, moved: Vec<fc_approval::stores::StoreKind>) {
         // Bee's hand-off directory is under it (design 0013, T1).
-        self.bee.handoffs = Some(crate::bee::Handoffs::new(root.clone()));
+        self.bee.handoffs = Some(Arc::new(crate::bee::Handoffs::new(root.clone())));
         let wall_ms = self.clocks().wall_ms;
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
@@ -4826,8 +4826,8 @@ fn job_node_write(
     // committed Bee journal, so a hand-off never settles the names while
     // that keystore lands.
     let bee_lock = match spec {
-        NodeSpec::Bee { run, .. } => Some(
-            crate::bee::wait_for_write(bee, run.as_deref()).map_err(|e| match e {
+        NodeSpec::Bee { data_dir, run, .. } => Some(
+            crate::bee::wait_for_write(bee, data_dir, run.as_deref()).map_err(|e| match e {
                 crate::bee::Wait::Held => OpError::BeeLockHeld,
                 crate::bee::Wait::Storage(kind) => OpError::Storage(kind),
             })?,
