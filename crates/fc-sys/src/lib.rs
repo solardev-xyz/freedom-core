@@ -27,6 +27,9 @@
 //!   renamed, deleted or listed relative to its directory's handle, and a
 //!   reparse point opened itself and refused (design 0013, "Windows handle
 //!   I/O (#963)");
+//! - [`windows::open_at_pinned`]: [`windows::open_at`] without sharing
+//!   deletion, so what is open stays at its name while the handle is (the
+//!   ACL walk's directories, design 0010, D4; the plan's WSB-3);
 //! - [`windows::file_information`]: an entry's attributes, identity and
 //!   name count from its handle, for `fc-service`'s ACL walk of the
 //!   restricted token's grants (design 0010, D4; the plan's WSB-3): a

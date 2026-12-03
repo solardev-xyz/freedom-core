@@ -91,6 +91,19 @@
 //!   its directory's handle (#963's `open_at`, listed with `visit_dir`), a
 //!   reparse point opened as itself. A reparse point (a junction, a symlink,
 //!   any other) is left as it is and never entered.
+//! - **Held where it is:** every entry, the grant's directory included, is
+//!   opened without sharing deletion (`fc_sys`'s `open_at_pinned`), so while
+//!   the walk holds it no other process can rename it out of the grant, move
+//!   it, delete it or put another in its place: each of those needs
+//!   `DELETE`, which no open may ask for meanwhile. A directory is held from
+//!   before its listing until its own write, so every directory on the
+//!   walk's path stays where it is while the walk relies on it, and a
+//!   directory left pending (below) until pass 3 writes it, through that
+//!   same handle. A file with several names is opened again by its names in
+//!   pass 2, through directories held that way, and refused as changed
+//!   unless it and the directory that holds it are the ones it met. An open
+//!   that meets a handle another process holds with `DELETE` is refused,
+//!   for the next walk.
 //! - **A file with several names** is changed only when every name is inside
 //!   the grants. As main's own walk counts them (0010, "The recommendation",
 //!   step 2): its names are counted as the walk meets them, each directory's
@@ -344,13 +357,36 @@ impl Default for WalkOptions {
 /// grant's G and the Low label (the module's rules), and says what it did.
 #[cfg(windows)]
 pub fn walk(grants: &[Grant<'_>]) -> Walked {
-    walk::walk(grants, &WalkOptions::default())
+    walk_with(grants, &WalkOptions::default())
 }
 
 /// [`walk`], with other bounds, or stopped by the test seam.
 #[cfg(windows)]
 pub fn walk_with(grants: &[Grant<'_>], options: &WalkOptions) -> Walked {
-    walk::walk(grants, options)
+    walk::walk(grants, options, &mut |_, _, _| {})
+}
+
+/// The points of a walk [`walk_with_hook`] calls its hook at: a test seam.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hook {
+    /// Everything below a directory is done, and its own write is next.
+    DirectoryWrite,
+    /// A pending directory's write is next (pass 3).
+    PendingWrite,
+}
+
+/// [`walk_with`], calling `hook` at each [`Hook`] point with the grant's
+/// index and the directory's names from the grant's directory: a test seam,
+/// for what another process does meanwhile.
+#[doc(hidden)]
+#[cfg(windows)]
+pub fn walk_with_hook(
+    grants: &[Grant<'_>],
+    options: &WalkOptions,
+    hook: &mut dyn FnMut(Hook, usize, &[std::ffi::OsString]),
+) -> Walked {
+    walk::walk(grants, options, hook)
 }
 
 /// What one kind of entry gets (T10): G's entry and the Low label, each as an

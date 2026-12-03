@@ -12,13 +12,15 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
+use std::io;
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::AsHandle as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use fc_service::confine::acl::{self, Grant, GrantSid, Stop, WalkOptions, Walked};
+use fc_service::confine::acl::{self, Grant, GrantSid, Hook, Stop, WalkOptions, Walked};
 use fc_sys::sandbox::acl::{
     Dacl, Inheritance, ObjectKind, SecurityDescriptor, Update, info, set_kernel_object, set_path,
 };
@@ -614,7 +616,9 @@ fn existing_entries_are_kept() {
 
 /// An entry the walk can't write is refused, and the grant's directory
 /// stays unmarked, so the next walk tries again; once it can be written,
-/// that walk finishes.
+/// that walk finishes. The refusal names the step and the open's own Win32
+/// code (5), never a path; so does a grant's directory that can't be
+/// written.
 #[test]
 fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -631,7 +635,11 @@ fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
     assert_eq!(walked.changed, 1, "{walked:?}");
     assert_eq!(walked.refused, 1, "{walked:?}");
     assert!(!walked.finished);
-    assert!(walked.refusal.is_some());
+    assert_eq!(
+        walked.refusal.as_deref(),
+        Some("opening an entry to write its DACL and label: Win32 error 5"),
+        "{walked:?}"
+    );
     assert_eq!(sddl(&top), top_before, "the grant's directory");
 
     protect(
@@ -646,6 +654,23 @@ fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
             finished: true,
             ..Walked::default()
         }
+    );
+
+    let read_only = tmp.path().join("profile").join("read-only");
+    fs::create_dir(&read_only).unwrap();
+    protect(&read_only, &format!("D:P(A;OICI;FR;;;{user})"));
+    let walked = acl::walk(&[grant(&read_only)]);
+    assert_eq!(
+        walked,
+        Walked {
+            refused: 1,
+            refusal: Some("opening an entry to write its DACL and label: Win32 error 5".into()),
+            ..Walked::default()
+        }
+    );
+    protect(
+        &read_only,
+        &format!("D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)"),
     );
 }
 
@@ -746,4 +771,107 @@ fn a_file_named_in_two_grants_gains_each_grant_s_entry() {
         1,
         "{shared:?}"
     );
+}
+
+/// Whether any entry below `root` (`root` included) names G in its DACL.
+fn entries_with_g(root: &Path, g: &GrantSid) -> Vec<PathBuf> {
+    let g = g.to_string();
+    snapshot(root)
+        .into_iter()
+        .filter(|(_, sddl)| sddl.contains(&g))
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// A directory renamed out of the grant once everything below it is done,
+/// just before its own write (the walk's hook): the walk holds every
+/// directory on its path open without `FILE_SHARE_DELETE`, so the rename is
+/// refused, nothing outside the grant gains G, and the walk finishes.
+#[test]
+fn a_directory_moved_out_of_the_grant_mid_walk_takes_no_entry_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["sub/", "sub/file"]);
+    let mut renamed: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, names| {
+            if hook == Hook::DirectoryWrite && names == [OsString::from("sub")] && renamed.is_none()
+            {
+                renamed = Some(fs::rename(top.join("sub"), outside.join("sub")));
+            }
+        },
+    );
+    let g = g_for(&top);
+    assert_eq!(
+        entries_with_g(&outside, &g),
+        Vec::<PathBuf>::new(),
+        "G outside the grant: {walked:?}, the rename {renamed:?}"
+    );
+    assert!(
+        matches!(renamed, Some(Err(_))),
+        "the rename went through: {renamed:?}"
+    );
+    assert!(walked.finished, "{walked:?}");
+    assert_eq!(entries_with_g(&top, &g).len(), 3, "{walked:?}");
+}
+
+/// A pending directory (one holding a file with two names) renamed out of
+/// the grant and replaced by a fresh directory with a file of its own, just
+/// before pass 3 marks it: the walk holds a pending directory open, without
+/// `FILE_SHARE_DELETE`, until it marks it, so the swap is refused. A walk
+/// that reports finished leaves nothing in the grant without G.
+#[test]
+fn a_pending_directory_replaced_mid_walk_is_not_marked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["pending/", "pending/twice-a"]);
+    fs::hard_link(
+        top.join("pending").join("twice-a"),
+        top.join("pending").join("twice-b"),
+    )
+    .unwrap();
+    let mut replaced: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, names| {
+            if hook == Hook::PendingWrite
+                && names == [OsString::from("pending")]
+                && replaced.is_none()
+            {
+                replaced = Some(
+                    fs::rename(top.join("pending"), outside.join("pending")).and_then(|()| {
+                        fs::create_dir(top.join("pending"))?;
+                        fs::write(top.join("pending").join("planted"), b"planted")
+                    }),
+                );
+            }
+        },
+    );
+    let g = g_for(&top);
+    if walked.finished {
+        let g_text = g.to_string();
+        let without: Vec<PathBuf> = every_path(&top)
+            .into_iter()
+            .filter(|path| !sddl(path).contains(&g_text))
+            .collect();
+        assert_eq!(
+            without,
+            Vec::<PathBuf>::new(),
+            "finished, with entries in the grant without G: {walked:?}, the swap {replaced:?}"
+        );
+    }
+    assert!(
+        matches!(replaced, Some(Err(_))),
+        "the swap went through: {replaced:?}"
+    );
+    assert!(walked.finished, "{walked:?}");
 }
