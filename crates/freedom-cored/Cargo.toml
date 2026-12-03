@@ -75,6 +75,12 @@ required-features = ["testhooks"]
 name = "bee_handoff"
 required-features = ["testhooks"]
 
+# nodes.adopt_bee_password (design 0013, PRF-7h): crash and hold hooks at its
+# steps and the Bee write's, and the stand-in key-store backend.
+[[test]]
+name = "bee_adopt"
+required-features = ["testhooks"]
+
 [[test]]
 name = "profiles"
 required-features = ["testhooks"]
@@ -182,6 +188,10 @@ required-features = ["testhooks"]
 base64 = "0.22.1"
 # Design 0012's approvals: tokens, Safe approvals and the fee check (APR-3).
 fc-approval = { path = "../fc-approval" }
+# #946's seal record as readSeal parses it and config.yaml's password: line
+# as Ant's serde_yaml reads it (design 0013, PRF-7f), which
+# nodes.adopt_bee_password checks (PRF-7h). A logic crate of this workspace.
+fc-bee = { path = "../fc-bee" }
 # The chain-data machine the chain thread drives (design 0005).
 fc-chain = { path = "../fc-chain" }
 # dweb.open's planning (design 0006), on the naming thread.

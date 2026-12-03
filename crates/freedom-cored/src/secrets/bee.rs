@@ -18,6 +18,9 @@
 //!   takes the other off, in one write; when neither is bound to it, nothing
 //!   is removed. A Bee root that is missing removes nothing
 //!   ([`Keystore::NoRoot`]), and one the core can't read never gets here.
+//! - **Adoption** (PRF-7h): #946's password, checked against the keystore
+//!   on disk by the caller, written as `bee-keystore-password` bound to it,
+//!   with `.next` taken off in the same write ([`Secrets::bee_adopt`]).
 //! - **Every call holds the Bee lock** (the caller's, `bee.rs`) and the
 //!   file's lock for its read-change-write, as quick unlock's do.
 
@@ -187,11 +190,25 @@ impl Secrets {
     ///   [`Found::NotFound`]. That makes the `Unattended` key if the profile
     ///   has none.
     pub fn bee_password(&self, keystore: &Keystore) -> Result<Found, Error> {
+        self.bee_read(keystore, true)
+    }
+
+    /// `nodes.adopt_bee_password`'s first read (PRF-7h), with the Bee lock
+    /// held by the caller: [`Secrets::bee_password`]'s, settling the names
+    /// the same way, but with no keystore and no entry, [`Found::NotFound`]
+    /// rather than a password minted.
+    pub fn bee_entry(&self, keystore: &Keystore) -> Result<Found, Error> {
+        self.bee_read(keystore, false)
+    }
+
+    /// The entry for `keystore`, settled; with none, minted for a node with
+    /// no keystore when `mint`.
+    fn bee_read(&self, keystore: &Keystore, mint: bool) -> Result<Found, Error> {
         let _held = self.lock()?;
         let file = self.load()?;
         let value = keystore.bound();
         let Some(name) = bound_to(&file, value)? else {
-            if let Keystore::Digest(_) = keystore {
+            if !mint || matches!(keystore, Keystore::Digest(_)) {
                 return Ok(Found::NotFound);
             }
             return self.bee_mint(file);
@@ -242,7 +259,7 @@ impl Secrets {
         self.put_unattended(
             file,
             (&name, &binding(NO_KEYSTORE)?, &password),
-            None,
+            (None, None),
             ["bee-mint-pending", "bee-mint"],
             &Gate {
                 abandoned: &|| false,
@@ -257,14 +274,16 @@ impl Secrets {
     /// `steps[1]`; otherwise a new key, as every first secret (the
     /// `pending` write `steps[0]`, `create`, then the commit, which carries
     /// the put). A definitive `unavailable` from that `create` drops its
-    /// `pending` item and is remembered ([`Secrets::create_key`]). The
-    /// result is the file as written, and the key the entry is under. Only
-    /// the last write is claimed through `gate`.
+    /// `pending` item and is remembered ([`Secrets::create_key`]). With
+    /// `drop`, that entry leaves in the same write, after the put, so the
+    /// key never stands empty in between. The result is the file as
+    /// written, and the key the entry is under. Only the last write is
+    /// claimed through `gate`.
     fn put_unattended(
         &self,
         base: SecretsFile,
         (name, binding, secret): (&EntryName, &Binding, &[u8]),
-        opened: Option<WrapKey>,
+        (opened, drop): (Option<WrapKey>, Option<&EntryName>),
         steps: [&str; 2],
         gate: &Gate<'_>,
     ) -> Result<(SecretsFile, WrapKey), Error> {
@@ -317,7 +336,12 @@ impl Secrets {
                 )
             }
         };
-        let next = next.map_err(refused)?;
+        let mut next = next.map_err(refused)?;
+        if let Some(drop) = drop
+            && next.entry_key(drop).is_some()
+        {
+            next = next.remove(drop).map_err(refused)?;
+        }
         if (gate.abandoned)() {
             return Err(Error::Abandoned);
         }
@@ -379,7 +403,7 @@ impl Secrets {
         let (written, key) = self.put_unattended(
             base,
             (&next, &after_binding, password),
-            opened,
+            (opened, None),
             ["bee-stage-pending", "bee-stage"],
             &Gate {
                 abandoned,
@@ -394,6 +418,47 @@ impl Secrets {
             binding: after_binding,
             key,
         })
+    }
+
+    /// `nodes.adopt_bee_password`'s write (design 0013, "#946's seal, read
+    /// by the core", step 4; PRF-7h), with the Bee lock held by the caller
+    /// and `password` checked against `keystore`: `bee-keystore-password`,
+    /// bound to `keystore` (its digest, or [`NO_KEYSTORE`]), under the
+    /// `Unattended` key (the committed one, opened, or a new one as for any
+    /// first secret: `bee-adopt-pending`, then `bee-adopt`).
+    ///
+    /// - **Nothing else of Bee's stays:** no name was bound to the keystore
+    ///   on disk (the caller's [`Secrets::bee_entry`] found none), so what
+    ///   either name holds is for a keystore that isn't there; `.next`
+    ///   leaves in the same write, after the put, as a re-injection replaces
+    ///   both.
+    /// - **The commit** is claimed through `gate`, whose claim checks that
+    ///   `swarm.key` is still the file checked; refused, nothing is written
+    ///   but a new key's `pending` item, which the next open settles.
+    ///
+    /// `Ok(false)`: a name is bound to `keystore` after all, and nothing is
+    /// written.
+    pub fn bee_adopt(
+        &self,
+        keystore: &Keystore,
+        password: &[u8],
+        gate: &Gate<'_>,
+    ) -> Result<bool, Error> {
+        let [main, next] = names()?;
+        let _held = self.lock()?;
+        let file = self.load()?;
+        let value = keystore.bound();
+        if bound_to(&file, value)?.is_some() {
+            return Ok(false);
+        }
+        self.put_unattended(
+            file,
+            (&main, &binding(value)?, password),
+            (None, Some(&next)),
+            ["bee-adopt-pending", "bee-adopt"],
+            gate,
+        )?;
+        Ok(true)
     }
 }
 

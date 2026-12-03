@@ -260,9 +260,11 @@ const CAPABILITIES: &[&str] = &[
     "nodes.write_identity",
     "nodes.op_status",
     "nodes.seal_radicle_key",
-    // Design 0013, 5.4c: Bee's keystore password handed to antd (PRF-7g).
+    // Design 0013, 5.4c: Bee's keystore password handed to antd (PRF-7g),
+    // and #946's adopted (PRF-7h).
     "nodes.bee_handoff",
     "nodes.bee_handoff_done",
+    "nodes.adopt_bee_password",
     "keys.generate_mnemonic",
     "keys.validate_mnemonic",
     "keys.addresses",
@@ -1153,7 +1155,8 @@ struct Core {
     /// What `confine` reported (design 0017): the hello's `confinement`.
     confinement: serde_json::Value,
     worker: Worker,
-    /// The Bee thread: `nodes.bee_handoff`'s jobs (design 0013, 5.4c).
+    /// The Bee thread: `nodes.bee_handoff`'s and `nodes.adopt_bee_password`'s
+    /// jobs (design 0013, 5.4c).
     bee_worker: crate::bee::Worker,
     /// The core's requests to main: where main's responses go back to.
     requests: Arc<Requests>,

@@ -722,6 +722,105 @@ fn bees_hand_off_works_confined() {
     assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
 }
 
+/// Design 0013, "#946's seal, read by the core" (PRF-7h), confined (0017,
+/// C2): an adoption reads `config.yaml`'s line and `keys/swarm.key` in the
+/// Bee root and writes the profile's secrets file, and one from a seal does
+/// the same for the next keystore, all from inside the confined `serve`;
+/// each hand-off then serves the adopted password. The test plays main's
+/// key-store executor, and places the vectors' keystores (PRF-7f) as a
+/// node from before PRF-7 has them.
+#[test]
+fn bees_adoption_works_confined() {
+    let vectors: Value = serde_json::from_slice(
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/bee-seal.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    let keystore = |id: &str| {
+        let k = vectors["keystores"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == id)
+            .unwrap()
+            .clone();
+        (
+            k["text"].as_str().unwrap().to_owned(),
+            k["sha256"].as_str().unwrap().to_owned(),
+            k["password"].as_str().unwrap().to_owned(),
+        )
+    };
+    let w = world();
+    let mut core = w.spawn(&[("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "secret-service")]);
+    let hello = w.hello(&mut core, &[]);
+    check_report(&hello["result"]["confinement"]);
+    let mut keychain = Keychain::default();
+    let mut call = |core: &mut Core, id: u64, method: &str, params: Value| {
+        core.call_keychain(&mut keychain, id, "shell", method, params)
+            .unwrap_or_else(|| panic!("the core exited during {method}"))
+    };
+    // A hand-off as requests `id` and `id + 1`: its password, its file done.
+    fn handed(
+        call: &mut dyn FnMut(&mut Core, u64, &str, Value) -> Value,
+        core: &mut Core,
+        id: u64,
+        bee: &Path,
+    ) -> String {
+        let reply = call(
+            core,
+            id,
+            "nodes.bee_handoff",
+            json!({ "data_dir": bee, "run": "run-aaaaaaaa" }),
+        );
+        let path = PathBuf::from(
+            reply["result"]["handoff"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{reply}")),
+        );
+        let password = std::fs::read_to_string(&path).unwrap();
+        let done = call(
+            core,
+            id + 1,
+            "nodes.bee_handoff_done",
+            json!({ "handoff": path }),
+        );
+        assert_eq!(done["result"], json!({}), "{done}");
+        password
+    }
+    let (ascii, _, ascii_password) = keystore("ascii");
+    std::fs::create_dir_all(w.bee.join("keys")).unwrap();
+    std::fs::write(w.bee.join("keys/swarm.key"), &ascii).unwrap();
+    std::fs::write(
+        w.bee.join("config.yaml"),
+        format!("api-addr: 127.0.0.1:1733\npassword: {ascii_password}\n"),
+    )
+    .unwrap();
+    let adopted = call(
+        &mut core,
+        2,
+        "nodes.adopt_bee_password",
+        json!({ "data_dir": w.bee, "from_config": true }),
+    );
+    assert_eq!(adopted["result"], json!({}), "{adopted}");
+    assert!(w.identity.join("secrets.json").is_file());
+    assert_eq!(handed(&mut call, &mut core, 3, &w.bee), ascii_password);
+
+    let (unicode, digest, unicode_password) = keystore("unicode-nfc");
+    std::fs::write(w.bee.join("keys/swarm.key"), &unicode).unwrap();
+    let record = json!({ "version": 2, "ciphertext": "djEx", "keystoreSha256": digest });
+    let adopted = call(
+        &mut core,
+        5,
+        "nodes.adopt_bee_password",
+        json!({ "data_dir": w.bee, "record": record.to_string(),
+            "password_b64": b64(&unicode_password) }),
+    );
+    assert_eq!(adopted["result"], json!({}), "{adopted}");
+    assert_eq!(handed(&mut call, &mut core, 6, &w.bee), unicode_password);
+    core.close_stdin();
+    assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
+}
+
 /// A committed Bee journal an earlier run left, as a crash after its
 /// commit does: staged files and the journal, the targets still old.
 fn interrupted_bee_write(identity: &Path, root: &Path, op_id: &str) {
