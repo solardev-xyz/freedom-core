@@ -54,7 +54,28 @@
 //!   the key store's `Unattended` backend in `freedom-cored`'s helper, and
 //!   [`dpapi::DpapiError`], their error codes sorted into a blob DPAPI
 //!   refuses and no security authority reachable (design 0013, "DPAPI's
-//!   blob").
+//!   blob");
+//! - [`sandbox`]: the services' second confinement step on Windows (design
+//!   0010, D4: a restricted token), not yet called (the plan's WSB-1b):
+//!   - in [`sandbox::desktop`]: `CreateWindowStationW`,
+//!     `GetProcessWindowStation` and `SetProcessWindowStation` (switched to
+//!     a window station and back), `CreateDesktopW`, each with a security
+//!     descriptor from SDDL (`ConvertStringSecurityDescriptorToSecurityDescriptorW`,
+//!     `LocalFree`), `GetUserObjectInformationW` (names) and
+//!     `GetThreadDesktop`, closed with `CloseWindowStation` and
+//!     `CloseDesktop`; behind `test-sandbox`, `OpenWindowStationW` and
+//!     `OpenDesktopW`;
+//!   - in [`sandbox::process`]: `InitializeProcThreadAttributeList`,
+//!     `UpdateProcThreadAttribute` (the handle list, the job list, the
+//!     child-process policy) and `DeleteProcThreadAttributeList`;
+//!     `CreateProcessAsUserW` (suspended), `ResumeThread`,
+//!     `WaitForSingleObject`, `GetExitCodeProcess`, `IsProcessInJob` and
+//!     `TerminateProcess` of the child; `GetHandleInformation`,
+//!     `SetHandleInformation`, `DuplicateHandle` (an inherited value) and
+//!     `GetVolumeInformationByHandleW`; behind `test-sandbox`,
+//!     `OpenProcess`, `GetModuleHandleW`, `CreateNamedPipeW`,
+//!     `NtQueryInformationProcess` (`ProcessHandleTable`), `NtQueryObject`
+//!     (a handle's type and name) and `RtlNtStatusToDosError`.
 //!
 //! On every other platform the crate holds only [`dpapi`]'s error map,
 //! which is pure: it builds everywhere, so its table test and
@@ -66,6 +87,8 @@ pub mod dpapi;
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(windows)]
+pub mod sandbox;
 #[cfg(unix)]
 pub mod unix;
 #[cfg(windows)]

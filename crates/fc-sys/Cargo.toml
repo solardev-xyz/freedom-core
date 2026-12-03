@@ -44,6 +44,19 @@ test-map = []
 # process to a job, as libuv assigns each child, and asking whether it is in
 # one.
 test-windows = []
+# Test-only calls on Windows for the restricted token's compatibility test
+# (design 0010, D4; the plan's WSB-1c), which checks what a sandboxed child
+# can't reach: OpenProcess, OpenDesktopW, OpenWindowStationW,
+# GetModuleHandleW (System_LibraryLoader), a named pipe with default
+# security (CreateNamedPipeW, System_Pipes), and a process's handle table
+# with each handle's type and name (NtQueryInformationProcess, in
+# Wdk_System_Threading; NtQueryObject, in Wdk_Foundation). Their windows-sys
+# features come only with it, so nothing else can call them.
+test-sandbox = [
+    "windows-sys/Wdk_System_Threading",
+    "windows-sys/Win32_System_LibraryLoader",
+    "windows-sys/Win32_System_Pipes",
+]
 
 [target.'cfg(unix)'.dependencies]
 # The raw calls std and rustix lack: Landlock's version query, the
@@ -72,13 +85,24 @@ libc = "0.2"
 # for the key store's Unattended backend (design 0013, "DPAPI's blob",
 # PRF-7d), each output wiped whole by its own size (LocalSize, in
 # System_Memory; zeroize, which the core already links) and freed with
-# LocalFree.
+# LocalFree; and the restricted token's relaunch (design 0010, D4: the
+# plan's WSB-1b): a window station and a desktop for it
+# (CreateWindowStationW, CreateDesktopW, SetProcessWindowStation,
+# GetUserObjectInformationW and the rest, in System_StationsAndDesktops;
+# CreateDesktopW's DEVMODEW is in Graphics_Gdi), each made with a security
+# descriptor from SDDL (Security_Authorization), and the process created
+# on it with an attribute list (CreateProcessAsUserW and the
+# ProcThreadAttribute calls: Threading), its handles' inheritance and an
+# inherited handle adopted (SetHandleInformation, DuplicateHandle:
+# Foundation), and a volume's flags from a handle
+# (GetVolumeInformationByHandleW: Storage_FileSystem).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",
     "Wdk_Storage_FileSystem",
     "Wdk_System_SystemServices",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
@@ -90,6 +114,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Memory",
     "Win32_System_ProcessStatus",
+    "Win32_System_StationsAndDesktops",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
 ] }
