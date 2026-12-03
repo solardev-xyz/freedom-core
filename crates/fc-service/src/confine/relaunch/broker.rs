@@ -231,7 +231,7 @@ fn initial_token_with(
     every.extend(sources.iter().cloned());
     every.extend(extra.iter().copied().cloned());
     if flaw == Some(Flaw::InitialNarrow) {
-        every = vec![user.clone()];
+        every = vec![user.clone(), EVERYONE.clone(), USERS.clone()];
         every.extend(extra.iter().copied().cloned());
     }
     let every = dedupe(every);

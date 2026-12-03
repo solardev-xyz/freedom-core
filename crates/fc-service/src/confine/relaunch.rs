@@ -264,8 +264,11 @@ pub enum Flaw {
     /// B's initial token with only Everyone and Users enabled, every other
     /// group deny-only: not the source's access.
     InitialDenyOnly,
-    /// B's initial token restricted with its user, G and W alone, not with
-    /// every SID of the source.
+    /// B's initial token restricted with its user, Everyone, Users, G and
+    /// W alone, not with every SID of the source (the logon SID among them).
+    /// Narrower still (without Everyone and Users), the loader can't map
+    /// System32's DLLs and the child dies before `main` (`0xC0000022`), a
+    /// fallback.
     InitialNarrow,
     /// The primary token with Users deny-only.
     PrimaryUsersDenyOnly,

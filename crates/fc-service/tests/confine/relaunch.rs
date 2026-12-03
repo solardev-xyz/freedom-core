@@ -159,7 +159,7 @@ pub fn toy() {
         }
         _ => None,
     };
-    let unregistered = hold(data.as_deref());
+    let (unregistered, also_registered) = hold(data.as_deref());
     let policy = Policy {
         read_write: data.iter().cloned().collect(),
         read_only: Vec::new(),
@@ -171,7 +171,10 @@ pub fn toy() {
         descriptors: gate
             .as_ref()
             .map(gate::Gate::descriptors)
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into_iter()
+            .chain(also_registered)
+            .collect(),
         interface_index: false,
         times: false,
         symlinks: false,
@@ -266,8 +269,32 @@ fn broker_held() -> Option<File> {
 }
 
 /// What `FC_TOY_HOLD` asks for: a disk handle opened now, under the initial
-/// token, and not registered.
-fn hold(data: Option<&Path>) -> Option<File> {
+/// token, and not registered; and any handle value registered beside the
+/// gate's.
+fn hold(data: Option<&Path>) -> (Option<File>, Vec<i32>) {
+    // The current directory's own handle, registered by value, so the one
+    // left with its rights is the old one, which only its name tells apart.
+    if var(HOLD).as_deref() == Some("old-cwd") {
+        let (Some(outside), Some(data)) = (var(OUTSIDE), data) else {
+            return (None, Vec::new());
+        };
+        std::env::set_current_dir(outside).unwrap();
+        let old = current_directory_handle();
+        std::env::set_current_dir(data).unwrap();
+        let old_value = old.as_raw_handle().addr();
+        let current: Vec<i32> = own_handle_table()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.granted_access == CURRENT_DIRECTORY && entry.value != old_value)
+            .filter_map(|entry| i32::try_from(entry.value).ok())
+            .collect();
+        return (Some(old), current);
+    }
+    (open_held(data), Vec::new())
+}
+
+/// The disk handle `FC_TOY_HOLD` names, opened now.
+fn open_held(data: Option<&Path>) -> Option<File> {
     match var(HOLD).as_deref() {
         Some("file") => Some(
             OpenOptions::new()
@@ -311,15 +338,6 @@ fn hold(data: Option<&Path>) -> Option<File> {
         // The current directory's own handle twice: a duplicate, with its
         // rights and its name.
         Some("cwd-twin") => Some(current_directory_handle()),
-        // A handle with the current directory's rights on another
-        // directory: the current directory's own handle when it was
-        // `outside`, kept, before the current directory went back.
-        Some("old-cwd") => {
-            std::env::set_current_dir(var(OUTSIDE)?).unwrap();
-            let old = current_directory_handle();
-            std::env::set_current_dir(data?).unwrap();
-            Some(old)
-        }
         _ => None,
     }
 }
