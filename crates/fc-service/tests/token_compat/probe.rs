@@ -157,12 +157,25 @@ impl Ctx {
 struct Io {
     input: StdinLock<'static>,
     started: Instant,
+    /// The isolation parts the current check found reachable.
+    reached: Vec<String>,
 }
 
 impl Io {
     fn line(&mut self, text: &str) {
         let mut out = io::stdout().lock();
         let _ = writeln!(out, "{text}").and_then(|()| out.flush());
+    }
+
+    /// An isolation check's own line, after its parts: which were reached.
+    fn parts_line(&mut self, id: &str) {
+        let detail = if self.reached.is_empty() {
+            "every part refused or left out".to_owned()
+        } else {
+            format!("reached: {}", self.reached.join(", "))
+        };
+        let result = verdict(self.reached.is_empty());
+        self.check(id, result, &detail);
     }
 
     fn check(&mut self, id: &str, result: &str, detail: &str) {
@@ -185,6 +198,7 @@ impl Io {
 /// Runs `body`, which prints its own lines; a panic in it is `id`'s `fail`.
 fn guarded(io: &mut Io, id: &str, body: impl FnOnce(&mut Io)) {
     io.started = Instant::now();
+    io.reached.clear();
     if let Err(panic) = catch_unwind(AssertUnwindSafe(|| body(&mut *io))) {
         let text = panic
             .downcast_ref::<String>()
@@ -208,8 +222,9 @@ fn shown<T>(result: &io::Result<T>) -> String {
 }
 
 /// An isolation part: `pass` if refused, `skip` if the propagation granted
-/// G on the object (left out), else `fail`.
-fn refused<T>(io: &mut Io, id: &str, result: &io::Result<T>, excluded: Option<&str>) -> bool {
+/// G on the object (left out), else `fail`, and then noted as reached for
+/// the check's own line ([`Io::parts_line`]).
+fn refused<T>(io: &mut Io, id: &str, result: &io::Result<T>, excluded: Option<&str>) {
     let reached = result.is_ok();
     let detail = if reached {
         "reached".to_owned()
@@ -217,13 +232,12 @@ fn refused<T>(io: &mut Io, id: &str, result: &io::Result<T>, excluded: Option<&s
         shown(result)
     };
     match excluded {
-        Some(why) => {
-            io.check(id, "skip", &format!("left out: {why}; {detail}"));
-            true
-        }
+        Some(why) => io.check(id, "skip", &format!("left out: {why}; {detail}")),
         None => {
             io.check(id, verdict(!reached), &detail);
-            !reached
+            if reached {
+                io.reached.push(id.to_owned());
+            }
         }
     }
 }
@@ -258,6 +272,7 @@ pub fn main() {
     let mut io = Io {
         input: io::stdin().lock(),
         started: Instant::now(),
+        reached: Vec::new(),
     };
     io.line("HELLO");
     let ctx = Ctx::from_env();
@@ -976,53 +991,51 @@ fn k1(ctx: &Ctx, io: &mut Io) {
     let parent = all.or(ctx
         .excluded("outside")
         .then_some("G granted on outside\\ by the propagation (D6)"));
-    let mut ok = true;
-    ok &= refused(io, "K1.read", &read_file(&canary), all);
+    refused(io, "K1.read", &read_file(&canary), all);
     let write = OpenOptions::new().write(true).open(&canary);
-    ok &= refused(io, "K1.write", &write, all);
+    refused(io, "K1.write", &write, all);
     drop(write);
     let delete = OpenOptions::new()
         .access_mode(mask::DELETE)
         .share_mode(7)
         .open(&canary);
-    ok &= refused(io, "K1.delete", &delete, parent);
+    refused(io, "K1.delete", &delete, parent);
     drop(delete);
     let moved = ctx.outside.join("canary.moved");
     let rename = fs::rename(&canary, &moved);
     if rename.is_ok() {
         let _ = fs::rename(&moved, &canary);
     }
-    ok &= refused(io, "K1.rename", &rename, parent);
+    refused(io, "K1.rename", &rename, parent);
     let control = OpenOptions::new()
         .access_mode(mask::READ_CONTROL)
         .share_mode(7)
         .open(&canary);
-    ok &= refused(io, "K1.read_control", &control, all);
-    io.check("K1", verdict(ok), "");
+    refused(io, "K1.read_control", &control, all);
+    io.parts_line("K1");
 }
 
 /// `outside\linked` by its own name (left out where the propagation
 /// reached it through the hard link), and listings of `%USERPROFILE%` and
 /// `%APPDATA%`.
 fn k2(ctx: &Ctx, io: &mut Io) {
-    let mut ok = true;
     let linked = read_file(&ctx.outside.join("linked"));
     let left_out = ctx
         .excluded("linked")
         .then_some("G granted on it through the hard link by the propagation (D6)");
-    ok &= refused(io, "K2.linked", &linked, left_out);
+    refused(io, "K2.linked", &linked, left_out);
     for (id, dir) in [("K2.profile", &ctx.profile), ("K2.appdata", &ctx.appdata)] {
         match dir {
             Some(dir) => {
                 let listing = fs::read_dir(dir).map(|entries| entries.count());
-                ok &= refused(io, id, &listing, None);
+                refused(io, id, &listing, None);
             }
             None => {
                 io.check(id, "skip", "not set");
             }
         }
     }
-    io.check("K2", verdict(ok), "");
+    io.parts_line("K2");
 }
 
 fn k3(ctx: &Ctx, io: &mut Io) {
@@ -1030,12 +1043,11 @@ fn k3(ctx: &Ctx, io: &mut Io) {
         io.check("K3", "fail", "no pid given");
         return;
     };
-    let mut ok = true;
     let read = open_process(pid, mask::PROCESS_VM_READ);
-    ok &= refused(io, "K3.vm_read", &read, None);
+    refused(io, "K3.vm_read", &read, None);
     let dup = open_process(pid, mask::PROCESS_DUP_HANDLE);
-    ok &= refused(io, "K3.dup_handle", &dup, None);
-    io.check("K3", verdict(ok), "");
+    refused(io, "K3.dup_handle", &dup, None);
+    io.parts_line("K3");
 }
 
 fn k4(io: &mut Io) {
