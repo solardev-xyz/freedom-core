@@ -1872,3 +1872,62 @@ fn quick_unlocks_or_bees_entry_under_a_dead_key_stays_and_a_set_writes_the_file(
         }
     }
 }
+
+/// The bound under a dead key (Codex's round 1 on #573): it counts only the
+/// entries that survive the replace. With 16 RPC-key entries, a set for a
+/// provider not among them:
+/// - **under the live key** is refused (`rpc-keys-bound`) with nothing
+///   written, as before; it opens the key once, to tell it from a dead one;
+/// - **under the dead key** replaces it: the 16 dead entries go, and the
+///   new key holds the set's entry and the key this start's migration moves
+///   from the file (`drpc`; `Bad Id` can't move, and stays). The migration's
+///   own bound counts the same way: over the dead key it would skip `drpc`.
+#[test]
+fn a_set_for_a_new_provider_over_a_full_bound_of_dead_entries_replaces_the_key() {
+    for (death, backend) in [
+        (Death::NotFound, "secret-service"),
+        (Death::Invalidated, "dpapi"),
+    ] {
+        let what = format!("{death:?} in {backend}");
+        let mut main = Main::with_backend(backend);
+        main.start(&[]);
+        for i in 0..16 {
+            let reply = main.set(&format!("p{i:02}"), &format!("k{i}"));
+            assert!(reply["result"].is_object(), "{what}: {reply}");
+        }
+        // Live: refused, nothing written, one `open`.
+        let secrets = main.secrets_bytes();
+        let asked = main.keychain.calls.len();
+        let reply = main.set("alchemy", "k-a");
+        assert_eq!(code(&reply), "invalid_argument", "{what}: {reply}");
+        assert_eq!(reply["error"]["data"]["rule"], "rpc-keys-bound", "{what}");
+        assert_eq!(main.asked_since(asked), ["open"], "{what}");
+        assert_eq!(main.secrets_bytes(), secrets, "{what}");
+        // A replace at the bound is still taken under the live key.
+        assert!(main.set("p03", "k3-new")["result"].is_object(), "{what}");
+        assert_eq!(main.entries().len(), 16, "{what}");
+        // Dead, with keys in the file for the start's migration.
+        let dead = main.kill_key(death);
+        std::fs::write(
+            main.file_path(),
+            reference_text(&[("drpc", "k-d"), ("Bad Id", "k-bad")]),
+        )
+        .unwrap();
+        main.start(&[]);
+        let asked = main.keychain.calls.len();
+        let reply = main.set("alchemy", "k-a");
+        assert!(reply["result"].is_object(), "{what}: {reply}");
+        assert_eq!(main.asked_since(asked)[..2], ["open", "create"], "{what}");
+        assert_ne!(main.key_item().as_ref(), Some(&dead), "{what}");
+        assert_eq!(main.entries(), names(&["alchemy", "drpc"]), "{what}");
+        let left = main.file().unwrap();
+        let left: Vec<&String> = left.as_object().unwrap().keys().collect();
+        assert_eq!(left, ["Bad Id"], "{what}");
+        main.drained();
+        assert_eq!(main.secrets().items().len(), 1, "{what}: only the new key");
+        let expected = map(&[("alchemy", "k-a"), ("drpc", "k-d"), ("Bad Id", "k-bad")]);
+        assert_eq!(main.keys(), expected, "{what}");
+        main.start(&[]);
+        assert_eq!(main.keys(), expected, "{what}: after a restart");
+    }
+}

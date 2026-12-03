@@ -1287,7 +1287,13 @@ impl Secrets {
     /// a crash leaves the old state with the dead key, or the new one.
     /// Otherwise (no `replace_dead`, or another secret's entry under it,
     /// which only that secret's own path takes down) the dead key's error is
-    /// answered, with nothing written.
+    /// answered, with nothing written. Where it may replace one, `plan` is
+    /// run twice: over the file, and over the file as the replace leaves it,
+    /// which is the plan taken once the key is known dead. So a bound counts
+    /// only the entries that survive the replace, and a plan with no put
+    /// whose replace has one (a set refused at the bound) opens the key, to
+    /// tell a dead key from a live one; with a live key it is answered as
+    /// before, with nothing written.
     ///
     /// The write that carries the change is the commit, claimed through
     /// `gate` (as enroll's); the `pending` write before a new key isn't, and
@@ -1298,13 +1304,63 @@ impl Secrets {
         step: &str,
         gate: &Gate<'_>,
         replace_dead: Option<&str>,
-        plan: impl FnOnce(&SecretsFile) -> Result<(Change, T), Error>,
+        plan: impl Fn(&SecretsFile) -> Result<(Change, T), Error>,
     ) -> Result<(T, Done), Error> {
         let policy = Policy::Unattended;
         let caps = self.capabilities();
         let _held = self.lock()?;
         let file = self.load()?;
-        let (change, planned) = plan(&file)?;
+        let live = plan(&file)?;
+        // The plan over the file as a dead key's replace leaves it (every
+        // entry under the key gone), when this change may replace one: every
+        // entry under the committed key is the caller's. Its bound counts
+        // only the entries that survive the replace.
+        let replaced = match replace_dead {
+            Some(prefix)
+                if file.key(policy).is_some()
+                    && file.entry_names().all(|name| {
+                        file.entry_key(name) != Some(policy) || name.as_str().starts_with(prefix)
+                    }) =>
+            {
+                Some(plan(&without_entries_under(&file, policy)?)?)
+            }
+            _ => None,
+        };
+        // The committed key is opened when a put needs it: the plan's own,
+        // or, where the plan has none (a set refused at the bound), the
+        // replace's, since only the `open` tells a dead key from a live one.
+        let needs_key = !live.0.put.is_empty()
+            || replaced
+                .as_ref()
+                .is_some_and(|(change, _)| !change.put.is_empty());
+        // The committed key, opened; `None`: a new key is made, over no
+        // committed key or a dead one this change replaces.
+        let mut dead = false;
+        let opened = match file.key(policy) {
+            Some(sealed) if needs_key => match self.open_key(&sealed, None) {
+                Ok(key) => Some(key),
+                Err(error) if dead_key(&error) && replaced.is_some() => {
+                    crate::log::warn(
+                        "the Unattended key is dead: a new key replaces it, and the entries under it go",
+                        serde_json::json!({
+                            "error": match error {
+                                Error::KeyStore(error) => error.code(),
+                                _ => "internal",
+                            },
+                            "step": step,
+                        }),
+                    );
+                    dead = true;
+                    None
+                }
+                Err(error) => return Err(error),
+            },
+            _ => None,
+        };
+        let (change, planned) = match replaced {
+            Some(replaced) if dead => replaced,
+            _ => live,
+        };
         if change.is_empty() {
             return Ok((planned, Done::Durable));
         }
@@ -1326,38 +1382,6 @@ impl Secrets {
                 next = next.put(policy, key, put, &mut OsRng).map_err(refused)?;
             }
             Ok::<_, Error>(next)
-        };
-        // The committed key, opened; `None`: a new key is made, over no
-        // committed key or a dead one this change may replace.
-        let opened = match base.key(policy) {
-            _ if change.put.is_empty() => None,
-            Some(sealed) => match self.open_key(&sealed, None) {
-                Ok(key) => Some(key),
-                Err(error) if dead_key(&error) => {
-                    let replaceable = replace_dead.is_some_and(|prefix| {
-                        base.entry_names().all(|name| {
-                            base.entry_key(name) != Some(policy)
-                                || name.as_str().starts_with(prefix)
-                        })
-                    });
-                    if !replaceable {
-                        return Err(error);
-                    }
-                    crate::log::warn(
-                        "the Unattended key is dead: a new key replaces it, and the entries under it go",
-                        serde_json::json!({
-                            "error": match error {
-                                Error::KeyStore(error) => error.code(),
-                                _ => "internal",
-                            },
-                            "step": step,
-                        }),
-                    );
-                    None
-                }
-                Err(error) => return Err(error),
-            },
-            None => None,
         };
         let put = match opened {
             _ if change.put.is_empty() => base,

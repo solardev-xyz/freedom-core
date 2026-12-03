@@ -59,7 +59,11 @@
 //!     drops the dead key's RPC-key entries (they can't be recovered), moves
 //!     the dead key into `forget` where its backend keeps items, and writes
 //!     the set's entry under the new key, with this start's migration if it
-//!     hasn't run. Where another secret's entry is under the dead key too
+//!     hasn't run. Its bound (and the migration's) counts only the entries
+//!     that survive the replace, so a set for a new provider over 16 dead
+//!     entries is taken; to tell, a set refused at the bound opens the key
+//!     when every entry under it is an RPC key's, and with a live key is
+//!     refused as before. Where another secret's entry is under the dead key too
 //!     (quick unlock's, Bee's), one key per policy means a new key can't
 //!     keep it, and only that secret's own path takes it down: the set then
 //!     writes the file, which wins, as without a key store, and the secrets
@@ -1075,7 +1079,7 @@ impl RpcKeys {
                 |secrets| {
                     let mut change = Change::default();
                     if !new_entry(secrets, &name) {
-                        change.remove.push(name);
+                        change.remove.push(name.clone());
                     }
                     Ok((change, ()))
                 },
