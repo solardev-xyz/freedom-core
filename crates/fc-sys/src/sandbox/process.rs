@@ -1444,7 +1444,7 @@ mod tests {
         // file. Any other refusal (resources, quota) proves nothing, and
         // fails, as `present` does.
         assert!(
-            ["absent 6", "absent 50", "other"].contains(&unlisted_seen.as_str()),
+            matches!(unlisted_seen, "absent 6" | "absent 50" | "other"),
             "the unlisted handle: {unlisted_seen}"
         );
         assert_eq!(
