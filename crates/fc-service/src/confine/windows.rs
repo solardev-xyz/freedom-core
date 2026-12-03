@@ -82,11 +82,11 @@ pub(super) fn confine(policy: &Policy, options: &Options) -> Result<Report, Inva
     }
 }
 
+/// How step 1 went: the job, and each mitigation by its report name.
+pub(super) type Step1 = (JobOutcome, Vec<(&'static str, MitigationOutcome)>);
+
 /// Step 1 (the module's): the job, then each mitigation, and how each went.
-pub(super) fn step1(
-    policy: &Policy,
-    options: &Options,
-) -> Result<(JobOutcome, Vec<(&'static str, MitigationOutcome)>), Invalid> {
+pub(super) fn step1(policy: &Policy, options: &Options) -> Result<Step1, Invalid> {
     let job = limit_to_one_process(limits(policy.memory_cap)?, options)?;
     let mitigations = MITIGATIONS
         .into_iter()
