@@ -193,18 +193,57 @@ pub fn file_id(file: BorrowedHandle<'_>) -> io::Result<(u64, u128)> {
 
 /// [`file_id`] as every file system gives it (`GetFileInformationByHandle`):
 /// the volume's 32-bit serial number and the 64-bit file index, widened.
-#[allow(unsafe_code)]
 pub fn file_index(file: BorrowedHandle<'_>) -> io::Result<(u64, u128)> {
+    let info = file_information(file)?;
+    Ok((info.volume, info.index))
+}
+
+/// What [`file_information`] reads from a handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileInformation {
+    /// The `FILE_ATTRIBUTE_*` bits.
+    pub attributes: u32,
+    /// The volume's 32-bit serial number, widened, as [`file_index`] has it.
+    pub volume: u64,
+    /// The 64-bit file index, widened, as [`file_index`] has it.
+    pub index: u128,
+    /// How many names the file has (`nNumberOfLinks`): more than one for a
+    /// file with hard links.
+    pub links: u32,
+}
+
+impl FileInformation {
+    /// A directory, a junction or a directory symlink included.
+    pub fn directory(self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    /// A reparse point: a symlink, a junction, or another.
+    pub fn reparse_point(self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+}
+
+/// The attributes, identity and name count of what `file` is open on
+/// (`GetFileInformationByHandle`), in one call: the ACL walk of the
+/// restricted token's grants (design 0010, D4; the plan's WSB-3) reads
+/// whether an entry is a directory or a reparse point, and how many names a
+/// file has, from the handle it opened. The handle needs
+/// `FILE_READ_ATTRIBUTES`, which every [`open_at`] handle has.
+#[allow(unsafe_code)]
+pub fn file_information(file: BorrowedHandle<'_>) -> io::Result<FileInformation> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `info` is a whole BY_HANDLE_FILE_INFORMATION, borrowed mutably
     // for the call, which writes only it; the handle is open for its
     // borrow, and one that isn't a file's fails the call.
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) };
     win32(ok)?;
-    Ok((
-        u64::from(info.dwVolumeSerialNumber),
-        (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
-    ))
+    Ok(FileInformation {
+        attributes: info.dwFileAttributes,
+        volume: u64::from(info.dwVolumeSerialNumber),
+        index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+        links: info.nNumberOfLinks,
+    })
 }
 
 /// A SID that stays valid while `'a` lasts: the owner in a security
@@ -1505,6 +1544,57 @@ mod tests {
         let renamed = dir.join("renamed");
         std::fs::rename(&one, &renamed).unwrap();
         assert_eq!(ids(&renamed), (id, index));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `file_information` reads a file's names (one, then two with a hard
+    /// link, on both names), the same identity as `file_index`, and whether
+    /// it is a directory or a reparse point, from the handle.
+    #[test]
+    fn a_file_s_names_and_attributes_are_read_from_its_handle() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsHandle;
+        let dir = std::env::temp_dir().join(format!("fc-sys-file-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = dir.join("one");
+        std::fs::write(&one, b"one").unwrap();
+        let read = |path: &std::path::Path| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(flags::BACKUP_SEMANTICS | flags::OPEN_REPARSE_POINT)
+                .open(path)
+                .unwrap();
+            (
+                file_information(file.as_handle()).unwrap(),
+                file_index(file.as_handle()).unwrap(),
+            )
+        };
+        let (info, index) = read(&one);
+        assert_eq!(info.links, 1);
+        assert_eq!((info.volume, info.index), index);
+        assert!(!info.directory() && !info.reparse_point(), "{info:?}");
+        std::fs::hard_link(&one, dir.join("two")).unwrap();
+        assert_eq!(read(&one).0.links, 2);
+        assert_eq!(read(&dir.join("two")).0, read(&one).0);
+        let (dir_info, _) = read(&dir);
+        assert!(
+            dir_info.directory() && !dir_info.reparse_point(),
+            "{dir_info:?}"
+        );
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let junction = dir.join("junction");
+        let made = std::process::Command::new(
+            std::path::Path::new(&root).join("System32").join("cmd.exe"),
+        )
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&dir)
+        .output()
+        .unwrap();
+        assert!(made.status.success(), "mklink /J: {made:?}");
+        let (link, _) = read(&junction);
+        assert!(link.reparse_point() && link.directory(), "{link:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

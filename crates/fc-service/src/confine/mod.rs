@@ -22,7 +22,10 @@
 //!   process, nested in any job the process is in already (libuv's, under
 //!   main), and the process mitigation policies, each set, then read back
 //!   ([`windows`], its report from [`job`]). Files and local IPC need a
-//!   restricted token, a later step, so both are `unavailable`.
+//!   restricted token, a later step, so both are `unavailable`. [`acl`]
+//!   holds that step's grant SID G and the walk that gives it an entry on
+//!   each read-write grant (design 0010's 2026-12-03 amendment, T6 and T10),
+//!   which nothing calls yet.
 //! - **Elsewhere:** nothing is applied, and every property is
 //!   `unavailable`.
 //!
@@ -53,6 +56,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+pub mod acl;
 mod dir;
 // Derived and tested on every OS; applied on Windows.
 #[cfg_attr(not(windows), allow(dead_code))]
