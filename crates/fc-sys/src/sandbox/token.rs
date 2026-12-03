@@ -1,5 +1,7 @@
 //! Tokens: this process's own, opened with the relaunch's access
-//! ([`Token::process`]); read back (`GetTokenInformation`); a restricted
+//! ([`Token::process`]) or with less ([`Token::open_process`]); read back
+//! (`GetTokenInformation`), its default DACL and impersonation level
+//! among the rest; a restricted
 //! copy of it (`CreateRestrictedToken`, the plan's T4); adjusted
 //! (`SetTokenInformation`); duplicated (`DuplicateTokenEx`); and a thread's
 //! impersonation (`SetThreadToken`, `RevertToSelf`, `OpenThreadToken`).
@@ -30,8 +32,9 @@ use windows_sys::Win32::Security::{
     SID_AND_ATTRIBUTES, SecurityAnonymous, SecurityIdentification, SecurityImpersonation,
     SetTokenInformation, TOKEN_DEFAULT_DACL, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS,
     TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_PRIVILEGES, TOKEN_TYPE, TOKEN_USER, TokenDefaultDacl,
-    TokenElevationType, TokenGroups, TokenImpersonation, TokenIntegrityLevel, TokenOwner,
-    TokenPrimary, TokenPrivileges, TokenRestrictedSids, TokenSessionId, TokenUser,
+    TokenElevationType, TokenGroups, TokenImpersonation, TokenImpersonationLevel,
+    TokenIntegrityLevel, TokenOwner, TokenPrimary, TokenPrivileges, TokenRestrictedSids,
+    TokenSessionId, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, OpenProcessToken, OpenThreadToken, SetThreadToken,
@@ -173,6 +176,65 @@ pub enum Elevation {
     Other(i32),
 }
 
+/// An impersonation token's level (`TokenImpersonationLevel`): what a
+/// thread that impersonates it may do as it. Windows gives a thread an
+/// `Identification` copy, silently, when it refuses the impersonation asked
+/// for (the plan's R1), so a read-back tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpersonationLevel {
+    /// `SecurityAnonymous`: not even identified.
+    Anonymous,
+    /// `SecurityIdentification`: its checks identify the client, but a file
+    /// or other object can't be opened as it.
+    Identification,
+    /// `SecurityImpersonation`: the thread acts as it, locally.
+    Impersonation,
+    /// `SecurityDelegation`: and on other machines.
+    Delegation,
+    /// A value windows-sys doesn't name.
+    Other(i32),
+}
+
+/// An entry's type (`AceType`, winnt.h), for [`Ace::kind`], each checked
+/// against windows-sys's at compile time.
+pub mod ace {
+    /// `ACCESS_ALLOWED_ACE_TYPE`.
+    pub const ALLOWED: u8 = 0x00;
+    /// `ACCESS_DENIED_ACE_TYPE`.
+    pub const DENIED: u8 = 0x01;
+    /// `SYSTEM_AUDIT_ACE_TYPE`.
+    pub const AUDIT: u8 = 0x02;
+    /// `SYSTEM_ALARM_ACE_TYPE`.
+    pub const ALARM: u8 = 0x03;
+    /// `SYSTEM_MANDATORY_LABEL_ACE_TYPE`.
+    pub const LABEL: u8 = 0x11;
+
+    mod checked {
+        use windows_sys::Win32::System::SystemServices as s;
+
+        const _: () = assert!(super::ALLOWED as u32 == s::ACCESS_ALLOWED_ACE_TYPE);
+        const _: () = assert!(super::DENIED as u32 == s::ACCESS_DENIED_ACE_TYPE);
+        const _: () = assert!(super::AUDIT as u32 == s::SYSTEM_AUDIT_ACE_TYPE);
+        const _: () = assert!(super::ALARM as u32 == s::SYSTEM_ALARM_ACE_TYPE);
+        const _: () = assert!(super::LABEL as u32 == s::SYSTEM_MANDATORY_LABEL_ACE_TYPE);
+    }
+}
+
+/// One entry of an ACL a token read returned ([`Token::default_dacl`]), as
+/// the call wrote it: its type ([`ace`]), its flags (inheritance, `INHERITED`:
+/// [`super::acl::inherit`]), its access mask, as stored (a generic right
+/// stays generic), and its SID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ace {
+    pub kind: u8,
+    pub flags: u8,
+    pub mask: u32,
+    /// The SID, for the types laid out as a mask and then a SID
+    /// (`ACCESS_ALLOWED_ACE` and the other [`ace`] types); `None` for any
+    /// other type, such as an object entry, whose SID sits after GUIDs.
+    pub sid: Option<Sid>,
+}
+
 /// What [`Token::duplicate`] makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Duplicate {
@@ -217,6 +279,7 @@ impl Plain for LUID_AND_ATTRIBUTES {}
 impl Plain for TOKEN_USER {}
 impl Plain for TOKEN_OWNER {}
 impl Plain for TOKEN_MANDATORY_LABEL {}
+impl Plain for TOKEN_DEFAULT_DACL {}
 
 /// What one `GetTokenInformation` wrote: a zeroed buffer of `u64`s, so
 /// aligned for every class's structure, and the bytes the call wrote at
@@ -336,10 +399,22 @@ impl Info {
     /// `ERROR_INVALID_DATA` for an address outside it, `ERROR_INVALID_SID`
     /// for a SID that isn't valid.
     fn sid(&self, sid: PSID) -> io::Result<Sid> {
-        let offset = sid
+        self.sid_at(self.offset_of(sid.cast_const().cast())?)
+    }
+
+    /// The offset into the buffer of `address`, an address the call wrote:
+    /// `ERROR_INVALID_DATA` for one before the buffer. (One past what the
+    /// call wrote fails the read that follows.)
+    fn offset_of(&self, address: *const u8) -> io::Result<usize> {
+        address
             .addr()
             .checked_sub(self.buffer.as_ptr().addr())
-            .ok_or_else(|| win32_error(ERROR_INVALID_DATA))?;
+            .ok_or_else(|| win32_error(ERROR_INVALID_DATA))
+    }
+
+    /// The SID at `offset`, with the whole SID inside what the call wrote,
+    /// copied out as [`Info::sid`] says.
+    fn sid_at(&self, offset: usize) -> io::Result<Sid> {
         let header: [u8; 8] = self.read(offset)?;
         let count = usize::from(header[1]);
         if count > MAX_SUB_AUTHORITIES {
@@ -347,6 +422,62 @@ impl Info {
         }
         let words = self.array::<u32>(offset, 2 + count)?;
         Sid::from_words(words)
+    }
+
+    /// The entries of the ACL at `offset`, read field by field from what the
+    /// call wrote: the ACL's header (revision, a pad byte, its size in bytes,
+    /// its entry count, a pad word, as two words), then each entry's header
+    /// (type, flags, size), its mask, and for the [`ace`] types its SID.
+    /// `ERROR_INVALID_DATA` for an ACL or entry that runs past what the call
+    /// wrote or past the ACL's own size, an entry size that isn't a whole
+    /// number of words or is shorter than its header and mask, or a SID that
+    /// runs past its entry.
+    fn aces(&self, offset: usize) -> io::Result<Vec<Ace>> {
+        let invalid = || win32_error(ERROR_INVALID_DATA);
+        let after = |at: usize, bytes: usize| at.checked_add(bytes).ok_or_else(invalid);
+        // Windows is little-endian: the first word's high half is the
+        // ACL's size, the second's low half its entry count.
+        let first: u32 = self.read(offset)?;
+        let second: u32 = self.read(after(offset, 4)?)?;
+        let size = (first >> 16) as usize;
+        let count = (second & 0xFFFF) as usize;
+        let end = after(offset, size)?;
+        if size < 8 || end > self.written {
+            return Err(invalid());
+        }
+        let mut at = after(offset, 8)?;
+        let mut aces = Vec::with_capacity(count);
+        for _ in 0..count {
+            let header: u32 = self.read(at)?;
+            let kind = (header & 0xFF) as u8;
+            let flags = ((header >> 8) & 0xFF) as u8;
+            let entry_size = (header >> 16) as usize;
+            let entry_end = after(at, entry_size)?;
+            if entry_size < 8 || !entry_size.is_multiple_of(4) || entry_end > end {
+                return Err(invalid());
+            }
+            let mask: u32 = self.read(after(at, 4)?)?;
+            let sid = if matches!(
+                kind,
+                ace::ALLOWED | ace::DENIED | ace::AUDIT | ace::ALARM | ace::LABEL
+            ) {
+                let sid = self.sid_at(after(at, 8)?)?;
+                if after(after(at, 8)?, sid.len_bytes())? > entry_end {
+                    return Err(invalid());
+                }
+                Some(sid)
+            } else {
+                None
+            };
+            aces.push(Ace {
+                kind,
+                flags,
+                mask,
+                sid,
+            });
+            at = entry_end;
+        }
+        Ok(aces)
     }
 
     /// The groups of a `TOKEN_GROUPS`: its count, then that many SIDs with
@@ -458,12 +589,20 @@ fn entries_ptr(entries: &[SID_AND_ATTRIBUTES]) -> *const SID_AND_ATTRIBUTES {
 impl Token {
     /// This process's token (`OpenProcessToken`), open with
     /// [`access::RELAUNCH`].
-    #[allow(unsafe_code)]
     pub fn process() -> io::Result<Token> {
+        Token::open_process(access::RELAUNCH)
+    }
+
+    /// This process's token (`OpenProcessToken`), open with `access` alone:
+    /// how a confined process opens its own, whose object grants its grant
+    /// SID only [`access::QUERY`] and [`access::ADJUST_DEFAULT`] (the plan's
+    /// §2a), so [`Token::process`]'s access is refused there.
+    #[allow(unsafe_code)]
+    pub fn open_process(access: u32) -> io::Result<Token> {
         let mut token: HANDLE = std::ptr::null_mut();
         // SAFETY: the process handle is this process's pseudo-handle; `token`
         // is ours, borrowed mutably for the call, which writes only it.
-        let ok = unsafe { OpenProcessToken(current_process(), access::RELAUNCH, &raw mut token) };
+        let ok = unsafe { OpenProcessToken(current_process(), access, &raw mut token) };
         win32(ok)?;
         Ok(owned(token))
     }
@@ -561,6 +700,35 @@ impl Token {
             s::TokenElevationTypeLimited => Elevation::Limited,
             other => Elevation::Other(other),
         })
+    }
+
+    /// An impersonation token's level (`TokenImpersonationLevel`): what a
+    /// thread's token, read with [`Token::thread`], says to tell a silent
+    /// drop to identification. A primary token fails the call.
+    pub fn impersonation_level(&self) -> io::Result<ImpersonationLevel> {
+        use windows_sys::Win32::Security as s;
+        let value: i32 = info(self.as_handle(), TokenImpersonationLevel)?.read(0)?;
+        Ok(match value {
+            s::SecurityAnonymous => ImpersonationLevel::Anonymous,
+            s::SecurityIdentification => ImpersonationLevel::Identification,
+            s::SecurityImpersonation => ImpersonationLevel::Impersonation,
+            s::SecurityDelegation => ImpersonationLevel::Delegation,
+            other => ImpersonationLevel::Other(other),
+        })
+    }
+
+    /// The DACL it gives the objects it makes without a security descriptor
+    /// of their own (`TokenDefaultDacl`), its entries as the call wrote them
+    /// (the read-back of [`Token::set_default_dacl`]). `None` for a token
+    /// with none.
+    pub fn default_dacl(&self) -> io::Result<Option<Vec<Ace>>> {
+        let info = info(self.as_handle(), TokenDefaultDacl)?;
+        let head: TOKEN_DEFAULT_DACL = info.read(0)?;
+        if head.DefaultDacl.is_null() {
+            return Ok(None);
+        }
+        let offset = info.offset_of(head.DefaultDacl.cast_const().cast())?;
+        info.aces(offset).map(Some)
     }
 
     /// Its Terminal Services session (`TokenSessionId`).
@@ -976,6 +1144,192 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         // Its reads still work.
         assert!(!query_only.groups().unwrap().is_empty());
+    }
+
+    /// A query-only handle on this process's token reads it back, and is
+    /// refused a write; the relaunch's handle is the same token.
+    #[test]
+    fn the_process_token_opens_with_less_access() {
+        let query = Token::open_process(access::QUERY).unwrap();
+        let relaunch = Token::process().unwrap();
+        assert_eq!(query.user().unwrap(), relaunch.user().unwrap());
+        assert_eq!(query.groups().unwrap(), relaunch.groups().unwrap());
+        let error = query.set_integrity_level(&LOW_INTEGRITY).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
+    }
+
+    /// Each impersonation copy reads back its own level; set on a thread, the
+    /// impersonation copy is what `OpenThreadToken` finds, at its level. A
+    /// primary token has no level: the call fails, its code kept.
+    #[test]
+    fn impersonation_levels_read_back() {
+        std::thread::spawn(|| {
+            let process = Token::process().unwrap();
+            let restricted = process
+                .restrict(&[&EVERYONE, &USERS], &[&g(), &USERS, &EVERYONE])
+                .unwrap();
+            let wanted = access::IMPERSONATE | access::QUERY;
+            let impersonation = restricted
+                .duplicate(Duplicate::Impersonation, wanted)
+                .unwrap();
+            let identification = restricted
+                .duplicate(Duplicate::Identification, wanted)
+                .unwrap();
+            assert_eq!(
+                impersonation.impersonation_level().unwrap(),
+                ImpersonationLevel::Impersonation
+            );
+            assert_eq!(
+                identification.impersonation_level().unwrap(),
+                ImpersonationLevel::Identification
+            );
+            set_thread_token(Thread::Current, Some(&impersonation)).unwrap();
+            let seen = Token::thread(access::QUERY).unwrap().unwrap();
+            assert_eq!(
+                seen.impersonation_level().unwrap(),
+                ImpersonationLevel::Impersonation
+            );
+            revert_to_self().unwrap();
+            let primary = process.impersonation_level().unwrap_err();
+            assert!(primary.raw_os_error().is_some_and(|code| code != 0));
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The default DACL set (T4: the user, SYSTEM and G) reads back entry by
+    /// entry: allow entries, the masks as given (generic rights stay
+    /// generic), the SIDs copied out.
+    #[test]
+    fn a_default_dacl_reads_back_entry_by_entry() {
+        use crate::sandbox::acl::{Acl, Entry, Mode};
+        use crate::sandbox::sid::SYSTEM;
+        use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_READ};
+        let process = Token::process().unwrap();
+        // The process's own reads back too, with at least one allow entry.
+        let own = process.default_dacl().unwrap().unwrap();
+        assert!(own.iter().any(|ace| ace.kind == ace::ALLOWED), "{own:?}");
+        let user = process.user().unwrap();
+        let g = g();
+        let restricted = process.restrict(&[&EVERYONE, &USERS], &[&g]).unwrap();
+        let entry = |sid, access| Entry {
+            sid,
+            access,
+            mode: Mode::Grant,
+            inheritance: 0,
+        };
+        let dacl = Acl::merged(
+            None,
+            &[
+                entry(&user, GENERIC_ALL),
+                entry(&SYSTEM, GENERIC_ALL),
+                entry(&g, GENERIC_READ),
+            ],
+        )
+        .unwrap();
+        restricted.set_default_dacl(dacl.as_acl()).unwrap();
+        let read = restricted.default_dacl().unwrap().unwrap();
+        let mut seen: Vec<(Vec<u8>, u32)> = read
+            .iter()
+            .map(|ace| {
+                assert_eq!(ace.kind, ace::ALLOWED, "{read:?}");
+                assert_eq!(ace.flags, 0, "{read:?}");
+                (ace.sid.as_ref().unwrap().bytes(), ace.mask)
+            })
+            .collect();
+        seen.sort();
+        let mut expected = vec![
+            (user.bytes(), GENERIC_ALL),
+            (SYSTEM.bytes(), GENERIC_ALL),
+            (g.bytes(), GENERIC_READ),
+        ];
+        expected.sort();
+        assert_eq!(seen, expected, "{read:?}");
+    }
+
+    /// An `Info` holding `bytes` as if a call wrote them, for the parsers.
+    fn written(bytes: &[u8]) -> Info {
+        let mut buffer = vec![0u64; bytes.len().div_ceil(8)];
+        for (at, byte) in bytes.iter().enumerate() {
+            buffer[at / 8] |= u64::from(*byte) << (8 * (at % 8));
+        }
+        Info {
+            buffer,
+            written: bytes.len(),
+        }
+    }
+
+    /// An ACL's bytes: its header, then each entry `(type, flags, mask,
+    /// SID)` with its size, and `size` (none: the bytes' own) in the header.
+    fn acl_bytes(entries: &[(u8, u8, u32, &Sid)], size: Option<u16>) -> Vec<u8> {
+        let mut body = Vec::new();
+        for &(kind, flags, mask, sid) in entries {
+            let sid = sid.bytes();
+            let entry_size = u16::try_from(8 + sid.len()).unwrap();
+            body.extend([kind, flags]);
+            body.extend(entry_size.to_le_bytes());
+            body.extend(mask.to_le_bytes());
+            body.extend(sid);
+        }
+        let total = size.unwrap_or(u16::try_from(8 + body.len()).unwrap());
+        let mut bytes = vec![2, 0];
+        bytes.extend(total.to_le_bytes());
+        bytes.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+        bytes.extend([0, 0]);
+        bytes.extend(body);
+        bytes
+    }
+
+    /// The ACL parser reads each entry whole, and refuses an ACL past what
+    /// the call wrote, an entry past the ACL, an entry size that isn't a
+    /// whole number of words, and a SID past its entry, each with
+    /// `ERROR_INVALID_DATA`.
+    #[test]
+    fn acl_entries_are_read_inside_the_acl() {
+        let g = g();
+        let entries = [
+            (ace::ALLOWED, 0x03, 0x1301DF, &g),
+            (ace::DENIED, 0, 1, &USERS),
+        ];
+        let bytes = acl_bytes(&entries, None);
+        let read = written(&bytes).aces(0).unwrap();
+        assert_eq!(
+            read,
+            vec![
+                Ace {
+                    kind: ace::ALLOWED,
+                    flags: 0x03,
+                    mask: 0x1301DF,
+                    sid: Some(g.clone()),
+                },
+                Ace {
+                    kind: ace::DENIED,
+                    flags: 0,
+                    mask: 1,
+                    sid: Some(USERS.clone()),
+                },
+            ]
+        );
+        // An object entry's SID isn't read.
+        let object = acl_bytes(&[(0x05, 0, 7, &g)], None);
+        assert_eq!(written(&object).aces(0).unwrap()[0].sid, None);
+
+        let invalid = Some(ERROR_INVALID_DATA as i32);
+        // The ACL's size past what was written.
+        let long = acl_bytes(&entries, Some(u16::try_from(bytes.len() + 4).unwrap()));
+        assert_eq!(written(&long).aces(0).unwrap_err().raw_os_error(), invalid);
+        // The ACL's size cuts its last entry short.
+        let short = acl_bytes(&entries, Some(u16::try_from(bytes.len() - 4).unwrap()));
+        assert_eq!(written(&short).aces(0).unwrap_err().raw_os_error(), invalid);
+        // An entry size that isn't a whole number of words.
+        let mut odd = bytes.clone();
+        odd[10] += 2;
+        assert_eq!(written(&odd).aces(0).unwrap_err().raw_os_error(), invalid);
+        // An entry too short for its SID (G's 28 bytes), which would run into
+        // the next entry.
+        let mut cut = bytes.clone();
+        cut[10] -= 4;
+        assert_eq!(written(&cut).aces(0).unwrap_err().raw_os_error(), invalid);
     }
 
     /// A buffer too small is the call's `ERROR_INSUFFICIENT_BUFFER`, with the

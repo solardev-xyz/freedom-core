@@ -56,15 +56,16 @@
 //!   refuses and no security authority reachable (design 0013, "DPAPI's
 //!   blob");
 //! - [`sandbox`]: the services' second confinement step on Windows (design
-//!   0010, D4: a restricted token), not yet called (the plan's WSB-1a and
-//!   WSB-1b):
+//!   0010, D4: a restricted token), called so far only by `fc-service`'s
+//!   compatibility test (the plan's WSB-1a, WSB-1b and WSB-1c):
 //!   - [`sandbox::sid`]: SIDs, the well-known ones as static data, a
 //!     grant's SID G built from its sub-authorities, `IsValidSid` and
 //!     `ConvertSidToStringSidW`;
-//!   - [`sandbox::token`]: `OpenProcessToken` with the relaunch's access,
-//!     `GetTokenInformation` (user, owner, groups and the logon SID,
+//!   - [`sandbox::token`]: `OpenProcessToken` with the relaunch's access or
+//!     less, `GetTokenInformation` (user, owner, groups and the logon SID,
 //!     restricting SIDs, privileges, integrity level, elevation type,
-//!     session), `CreateRestrictedToken`, `SetTokenInformation` (integrity
+//!     session, default DACL, impersonation level),
+//!     `CreateRestrictedToken`, `SetTokenInformation` (integrity
 //!     level, default DACL, owner), `DuplicateTokenEx`, `SetThreadToken`,
 //!     `RevertToSelf`, `OpenThreadToken` and `IsTokenRestricted`;
 //!   - [`sandbox::acl`]: SDDL in and out, `GetNamedSecurityInfoW`,
@@ -89,7 +90,8 @@
 //!     `DuplicateHandle` (an inherited value) and
 //!     `GetVolumeInformationByHandleW`; behind `test-sandbox`,
 //!     `OpenProcess`, `GetModuleHandleW`, `CreateNamedPipeW`,
-//!     `NtQueryInformationProcess` (`ProcessHandleInformation`), `NtQueryObject`
+//!     `NtQueryInformationProcess` (`ProcessHandleInformation`, of a child
+//!     or of this process), `NtQueryObject`
 //!     (a handle's type and name) and `RtlNtStatusToDosError`.
 //!
 //! On every other platform the crate holds only [`dpapi`]'s error map,

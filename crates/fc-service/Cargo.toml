@@ -63,11 +63,29 @@ rustix = { version = "1.1", default-features = false, features = ["pipe", "proce
 
 [target.'cfg(windows)'.dev-dependencies]
 # The confinement tests' outer job, as libuv makes one for each child, and
-# their read-backs.
-fc-sys = { path = "../fc-sys", features = ["test-windows"] }
+# their read-backs; and the restricted token's compatibility test (design
+# 0010, D4; the plan's WSB-1c), whose probes of what a sandboxed child can
+# reach are `test-sandbox`'s.
+fc-sys = { path = "../fc-sys", features = ["test-windows", "test-sandbox"] }
+# The compatibility test makes the services' own calls under each token:
+# NAT64 discovery's and hickory's adapter and registry reads, through the
+# exact crates and versions freedom-ipfsd links (freedom-ipfs-net's
+# `DnsConfig::system()`, services/nat64's resolvers), and SQLite in WAL mode,
+# as the services' stores open it (the version and build the core's lock
+# already has).
+ipconfig = "=0.3.4"
+windows-registry = "=0.6.1"
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled"] }
 
 # The confinement tests run each case in a child of their own: a process
 # confines itself once, and the default harness's threads would refuse it.
 [[test]]
 name = "confine"
+harness = false
+
+# The restricted token's compatibility test (design 0010, D4; the plan's
+# WSB-1c): each run in a child process of its own, started under the token
+# being tried, so no harness. Empty off Windows.
+[[test]]
+name = "token_compat"
 harness = false
