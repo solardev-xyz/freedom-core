@@ -16,6 +16,11 @@ use sha2::Digest;
 
 const ABANDON: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+/// No key store on any OS, macOS's own Keychain included (PRF-7's C3):
+/// these tests' Bee writes keep the password in `config.yaml`, as every
+/// write did before design 0013's 5.4c (`bee_handoff.rs` has the key
+/// store's).
+const NO_KEY_STORE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_BACKEND", "none");
 /// From vectors/fixtures/bee-keystores.json (abandon-12).
 const BEE_ADDRESS: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
 const BEE_KEY: &str = "9a983cb3d832fbde5ab49d692b7a8bf5b5d232479c99333d0fc8e1d21f1b55b6";
@@ -32,7 +37,10 @@ fn unlocked(data: &Path, locks: &Path, env: &[(&str, &str)]) -> Core {
 /// [`unlocked`], with `extra` arguments: [`node_roots`].
 fn unlocked_with(data: &Path, locks: &Path, extra: &[String], env: &[(&str, &str)]) -> Core {
     let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-    let mut core = spawn_env("serve", data, locks, &extra, env);
+    let env: Vec<(&str, &str)> = std::iter::once(NO_KEY_STORE)
+        .chain(env.iter().copied())
+        .collect();
+    let mut core = spawn_env("serve", data, locks, &extra, &env);
     core.hello();
     let imported = core.call(
         2,
@@ -243,7 +251,7 @@ fn writes_need_the_node_root_arguments() {
         &data,
         &locks,
         &["--node-root", &args[0], "--node-root", &args[1]],
-        &[],
+        &[NO_KEY_STORE],
     );
     core.hello();
     let imported = core.call(

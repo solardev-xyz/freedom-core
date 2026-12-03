@@ -5,10 +5,12 @@
 //! - **Bee** (`injectBeeIdentity`): `<data_dir>/keys/swarm.key`, the Bee
 //!   wallet in an ethers keystore v3 under a fresh random password (32 bytes
 //!   as hex), and `<data_dir>/config.yaml` from `createBeeConfig`'s template,
-//!   which holds that password and main's ports. Until Phase 5 (K-3) the
-//!   password goes there. Main seals it at the next start of the bundled
-//!   node where sealing succeeds, and removes the line only after the seal
-//!   is verified and published (freedom-browser#942).
+//!   with main's ports. Where the profile's key store answers, the password
+//!   is the secrets file's entry, staged before the journal commits, and the
+//!   config is the template without its last line, `password:` (design
+//!   0013, "The identity write"; T11); where none answers, the line stays,
+//!   as before. Either way the journal removes #946's seal,
+//!   `keys/keystore-password.sealed`, which names the keystore replaced.
 //! - **Radicle** (design 0008, "The switch" and "Identity changes"), only
 //!   with `custody: "sealed"`: no key file is written. The node key is
 //!   released sealed to the Radicle service at each start instead
@@ -49,6 +51,9 @@ pub enum NodeSpec {
         data_dir: PathBuf,
         api_port: u16,
         p2p_port: u16,
+        /// Main's run id (design 0013, 5.4c): with it, other runs'
+        /// hand-offs are swept before the write looks for a lease.
+        run: Option<String>,
     },
     /// `custody: "sealed"`, the one Radicle form (design 0008, "The
     /// switch"): no key file; any is removed. With `wipe`, the home's state
@@ -101,16 +106,63 @@ impl NodeRootArgs {
         };
         given.as_deref().is_none_or(|root| spec.root() == root)
     }
+
+    /// Whether `nodes.bee_handoff` may read `data_dir`: the Bee root a Bee
+    /// write may write ([`NodeRootArgs::admit`]), the hello's one Bee root
+    /// whose leases the hand-off directory holds (design 0013, 5.4c).
+    pub fn admit_bee(&self, data_dir: &Path) -> bool {
+        self.bee.as_deref().is_none_or(|root| data_dir == root)
+    }
 }
 
-/// One file: where it goes, and its contents (wiped on drop).
-pub type NodeFile = (PathBuf, Zeroizing<Vec<u8>>);
-
-/// The files of Bee's identity, and its public identity for the reply.
-pub struct NodeFiles {
-    pub files: Vec<NodeFile>,
+/// Bee's identity, built (`injectBeeIdentity`): the keystore, its
+/// password, the config both ways, and its public identity for the reply.
+/// Every secret part is wiped on drop.
+pub struct BeeFiles {
+    pub keystore: Zeroizing<Vec<u8>>,
+    pub password: Zeroizing<String>,
+    /// `config.yaml` with the `password:` line, where no key store answers.
+    pub config_with_line: Zeroizing<Vec<u8>>,
+    /// `config.yaml` without it: the template without its last line (T11).
+    pub config: Zeroizing<Vec<u8>>,
     /// `{ address }`.
     pub public: Map<String, Value>,
+}
+
+impl BeeFiles {
+    /// The keystore's SHA-256, in lowercase hex: what its entry is bound to.
+    pub fn digest(&self) -> String {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(self.keystore.as_slice())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// The journal's plan under `data_dir`, in Bee's writer shape: the
+    /// keystore, the config (with the line or without), and the seal's
+    /// removal.
+    pub fn plan(&self, data_dir: &Path, line: bool) -> journal::Plan<'_> {
+        let config = if line {
+            &self.config_with_line
+        } else {
+            &self.config
+        };
+        journal::Plan {
+            entries: vec![
+                journal::Entry::Install(journal::FileSpec {
+                    target: data_dir.join("keys").join("swarm.key"),
+                    contents: self.keystore.as_slice(),
+                }),
+                journal::Entry::Install(journal::FileSpec {
+                    target: data_dir.join("config.yaml"),
+                    contents: config.as_slice(),
+                }),
+                journal::Entry::Remove(journal::bee_seal(data_dir)),
+            ],
+            wipe: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -129,14 +181,14 @@ pub enum BuildError {
     IdentityCorrupt,
 }
 
-/// Bee's files (`injectBeeIdentity`), in its [`journal::layout`].
+/// Bee's files (`injectBeeIdentity`), built in memory.
 pub fn bee<R: TryCryptoRng + ?Sized>(
     keys: &FreedomKeys,
     data_dir: &Path,
     api_port: u16,
     p2p_port: u16,
     rng: &mut R,
-) -> Result<NodeFiles, BuildError> {
+) -> Result<BeeFiles, BuildError> {
     let dir = data_dir.to_str().ok_or(BuildError::Path)?;
     // generateBeeKeystorePassword: crypto.randomBytes(32).toString('hex').
     let mut raw = Zeroizing::new([0u8; 32]);
@@ -161,6 +213,7 @@ pub fn bee<R: TryCryptoRng + ?Sized>(
     config.push_str("resolver-options: https://ethereum.publicnode.com\n");
     config.push_str("storage-incentives-enable: false\n");
     config.push_str(&format!("data-dir: {dir}\n"));
+    let lineless = Zeroizing::new(config.as_bytes().to_vec());
     config.push_str("password: ");
     config.push_str(&password);
     config.push('\n');
@@ -169,15 +222,11 @@ pub fn bee<R: TryCryptoRng + ?Sized>(
         "address".into(),
         Value::String(keys.bee_wallet.address().to_string()),
     );
-    Ok(NodeFiles {
-        files: in_layout(
-            "bee",
-            data_dir,
-            vec![
-                Zeroizing::new(keystore.into_bytes()),
-                Zeroizing::new(config.as_bytes().to_vec()),
-            ],
-        )?,
+    Ok(BeeFiles {
+        keystore: Zeroizing::new(keystore.into_bytes()),
+        password,
+        config_with_line: Zeroizing::new(config.as_bytes().to_vec()),
+        config: lineless,
         public,
     })
 }
@@ -338,20 +387,6 @@ fn read_marker(top: &Dir, path: &Path) -> Result<Option<Marker>, BuildError> {
                 .map_err(|_| BuildError::IdentityCorrupt)
         }
     }
-}
-
-/// Pairs contents with the node's layout (same order as `journal::layout`):
-/// Bee's, the one node whose writer installs its layout.
-fn in_layout(
-    node: &str,
-    root: &Path,
-    contents: Vec<Zeroizing<Vec<u8>>>,
-) -> Result<Vec<NodeFile>, BuildError> {
-    let targets = journal::layout(node, root).ok_or(BuildError::Keys)?;
-    if targets.len() != contents.len() {
-        return Err(BuildError::Keys);
-    }
-    Ok(targets.into_iter().zip(contents).collect())
 }
 
 /// Tightens a node identity written before the core to `0600` in place

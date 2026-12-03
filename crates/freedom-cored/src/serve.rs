@@ -154,6 +154,9 @@ pub enum Event {
     Snapshot(FileSnapshot, NodeRecovery),
     /// A vault worker job finished.
     JobDone(u64, Finished),
+    /// The Bee thread finished request `id`'s hand-off (design 0013, 5.4c):
+    /// its reply, if it has one.
+    BeeDone(u64, Option<Zeroizing<Vec<u8>>>),
     /// The writer has room again in the loop's share: the frames waiting
     /// here can go, then the requests that waited for them.
     Room,
@@ -257,6 +260,9 @@ const CAPABILITIES: &[&str] = &[
     "nodes.write_identity",
     "nodes.op_status",
     "nodes.seal_radicle_key",
+    // Design 0013, 5.4c: Bee's keystore password handed to antd (PRF-7g).
+    "nodes.bee_handoff",
+    "nodes.bee_handoff_done",
     "keys.generate_mnemonic",
     "keys.validate_mnemonic",
     "keys.addresses",
@@ -494,6 +500,11 @@ pub fn run(options: &Options) -> Exit {
     let Ok(worker) = Worker::spawn(events_tx.clone()) else {
         return Exit::Internal;
     };
+    // Bee's hand-offs run on a thread of their own, off the vault's worker
+    // (design 0013, T5).
+    let Ok(bee_worker) = crate::bee::Worker::spawn(events_tx.clone()) else {
+        return Exit::Internal;
+    };
     // Naming runs on its own thread and writes its own frames (design 0004,
     // Admission: vault control traffic never waits on naming work).
     let Ok(naming) = naming::spawn(
@@ -617,6 +628,7 @@ pub fn run(options: &Options) -> Exit {
         confinement: report.to_json(),
         secrets,
         worker,
+        bee_worker,
         requests,
         keystore,
         naming,
@@ -769,6 +781,12 @@ pub fn run(options: &Options) -> Exit {
             }
             Ok(Event::JobDone(job, output)) => {
                 let outs = core.vault.job_done(job, output);
+                if let Flow::Exit(exit) = core.dispatch(outs) {
+                    break exit;
+                }
+            }
+            Ok(Event::BeeDone(id, reply)) => {
+                let outs = core.vault.bee_done(id, reply);
                 if let Flow::Exit(exit) = core.dispatch(outs) {
                     break exit;
                 }
@@ -1135,6 +1153,8 @@ struct Core {
     /// What `confine` reported (design 0017): the hello's `confinement`.
     confinement: serde_json::Value,
     worker: Worker,
+    /// The Bee thread: `nodes.bee_handoff`'s jobs (design 0013, 5.4c).
+    bee_worker: crate::bee::Worker,
     /// The core's requests to main: where main's responses go back to.
     requests: Arc<Requests>,
     /// The secrets file (design 0013): its drain starts with the hello's
@@ -2514,6 +2534,13 @@ impl Core {
                 Out::SendUnder { payload, id, epoch } => self.send_under(&payload, id, epoch),
                 Out::Job(id, job) => {
                     if self.worker.submit(id, job) {
+                        Flow::Continue
+                    } else {
+                        Flow::Exit(Exit::Internal)
+                    }
+                }
+                Out::BeeJob(id, job) => {
+                    if self.bee_worker.submit(id, job) {
                         Flow::Continue
                     } else {
                         Flow::Exit(Exit::Internal)

@@ -1464,3 +1464,42 @@ fn icacls(path: &Path, args: &[&str]) {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+/// `visit` lists every name as `names` does, and stops at the first
+/// `Break`, having seen no more than it was given.
+#[test]
+fn a_visit_sees_every_name_and_stops_when_told() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    for i in 0..300 {
+        std::fs::write(root.join(format!("f{i}")), b"x").unwrap();
+    }
+    let dir = top(&root);
+    let mut seen = Vec::new();
+    assert!(
+        dir.visit(&mut |name| {
+            seen.push(name.to_owned());
+            std::ops::ControlFlow::Continue(())
+        })
+        .unwrap()
+    );
+    let mut names = dir.names().unwrap();
+    names.sort();
+    seen.sort();
+    assert_eq!(seen, names);
+    assert_eq!(seen.len(), 301);
+    let mut count = 0;
+    assert!(
+        !dir.visit(&mut |_| {
+            count += 1;
+            if count == 7 {
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
+            }
+        })
+        .unwrap()
+    );
+    assert_eq!(count, 7);
+}

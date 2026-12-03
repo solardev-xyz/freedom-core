@@ -360,6 +360,19 @@ impl Dir {
         imp::names(self)
     }
 
+    /// The names in this one as they are read from its handle, a batch at
+    /// a time and never all at once: `each` sees every name but `.` and
+    /// `..`, and stops the listing by answering `Break`, so a caller with a
+    /// deadline stops between two names whatever the directory holds.
+    /// Whether the listing reached its end. A name removed or added while
+    /// it runs may or may not be seen, as `readdir` has it.
+    pub fn visit(
+        &self,
+        each: &mut dyn FnMut(&OsStr) -> std::ops::ControlFlow<()>,
+    ) -> io::Result<bool> {
+        imp::visit(self, each)
+    }
+
     /// This directory's identity, from its handle: on Unix its device and
     /// inode; on Windows its volume's serial number and file ID.
     pub fn identity(&self) -> io::Result<(u64, u128)> {
@@ -854,6 +867,25 @@ mod imp {
         entries(&dir.fd)
     }
 
+    pub fn visit(
+        dir: &Dir,
+        each: &mut dyn FnMut(&OsStr) -> std::ops::ControlFlow<()>,
+    ) -> io::Result<bool> {
+        use std::os::unix::ffi::OsStrExt;
+        // Its own descriptor (`openat` of "."), so its position is its own.
+        for entry in rustix::fs::Dir::read_from(&dir.fd)? {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            if each(OsStr::from_bytes(name)).is_break() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub fn identity_of(dir: &Dir) -> io::Result<(u64, u128)> {
         let (dev, ino) = identity(&dir.fd)?;
         Ok((dev, u128::from(ino)))
@@ -1217,6 +1249,13 @@ mod imp {
             .filter(|(_, attributes)| attributes.directory() && !attributes.reparse_point())
             .map(|(name, _)| name)
             .collect())
+    }
+
+    pub fn visit(
+        dir: &Dir,
+        each: &mut dyn FnMut(&OsStr) -> std::ops::ControlFlow<()>,
+    ) -> io::Result<bool> {
+        win::visit_dir(dir.handle.as_handle(), &mut |name, _| each(&name))
     }
 
     pub fn names(dir: &Dir) -> io::Result<Vec<OsString>> {

@@ -73,6 +73,12 @@ pub enum Deadline {
     Immediate,
     /// The vault queue's: 30 s from admission, queue time included.
     Vault,
+    /// A request that may wait on the OS key store's prompt, off the vault
+    /// queue (design 0013, "The helper": the requests' own deadlines, T5):
+    /// 70 s, so main's 60 s for the helper, its spawn and the relay fit
+    /// inside. `nodes.bee_handoff` and `nodes.bee_handoff_done` (PRF-7g),
+    /// and `nodes.adopt_bee_password` (PRF-7h).
+    KeyStore,
     /// A naming or chain session's: 120 s, or the caller's shorter
     /// `deadline_ms` where the method takes one (designs 0004 and 0005).
     Session,
@@ -154,6 +160,7 @@ impl Deadline {
         match self {
             Deadline::Immediate | Deadline::Idle | Deadline::Device => None,
             Deadline::Vault => Some(30_000),
+            Deadline::KeyStore => Some(70_000),
             Deadline::Session => Some(120_000),
             Deadline::Head => Some(360_000),
             Deadline::Steps => Some(120_000),
@@ -215,8 +222,8 @@ use Callers::{
     PageOrShell as PS, Shell as SHELL,
 };
 use Deadline::{
-    Device as DEVICE, Head as HEAD, Idle as IDLE, Immediate as NOW, Session as SESSION,
-    Steps as STEPS, Swarm as SWARM, Vault as VAULT,
+    Device as DEVICE, Head as HEAD, Idle as IDLE, Immediate as NOW, KeyStore as KEYSTORE,
+    Session as SESSION, Steps as STEPS, Swarm as SWARM, Vault as VAULT,
 };
 
 /// Every method, in `core.hello`'s capability order, then the `chain.*`
@@ -274,6 +281,12 @@ pub const METHODS: &[Method] = &[
     // Design 0008, "The sealed release": the Radicle node key, sealed to the
     // Radicle service. Main's own: no renderer channel reaches it.
     row("nodes.seal_radicle_key", SHELL, false, NOW),
+    // Design 0013, 5.4c (PRF-7g): Bee's keystore password handed to antd
+    // as a one-use file, and that file removed. Main's own, off the vault
+    // queue, under the key-store class. Neither writes 0001's identity
+    // data: the secrets file isn't the vault, and nothing reconciles them.
+    row("nodes.bee_handoff", SHELL, false, KEYSTORE),
+    row("nodes.bee_handoff_done", SHELL, false, KEYSTORE),
     row("keys.generate_mnemonic", CS, false, NOW),
     row("keys.validate_mnemonic", CS, false, NOW),
     row("keys.addresses", CS, false, NOW),
@@ -938,6 +951,7 @@ mod tests {
         let kinds = [
             Deadline::Immediate,
             Deadline::Vault,
+            Deadline::KeyStore,
             Deadline::Session,
             Deadline::Head,
             Deadline::Swarm,
@@ -957,6 +971,27 @@ mod tests {
         assert_eq!(
             Deadline::Steps.schema_value(),
             Deadline::Session.schema_value()
+        );
+    }
+
+    /// Design 0013, T5 (PRF-7g): the key-store class is 70 s, so main's
+    /// 60 s for the helper, its spawn and the relay fit inside; the Bee
+    /// methods off the vault queue carry it, and nothing else does yet.
+    #[test]
+    fn the_key_store_deadline_class() {
+        assert_eq!(Deadline::KeyStore.default_ms(), Some(70_000));
+        assert_eq!(Deadline::KeyStore.schema_value(), "70000");
+        let rows: Vec<(&str, Callers, bool)> = METHODS
+            .iter()
+            .filter(|m| m.deadline == Deadline::KeyStore)
+            .map(|m| (m.name, m.callers, m.mutates))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("nodes.bee_handoff", Callers::Shell, false),
+                ("nodes.bee_handoff_done", Callers::Shell, false),
+            ]
         );
     }
 

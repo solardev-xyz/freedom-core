@@ -55,7 +55,7 @@ mod delete;
 mod forget;
 mod lock;
 mod migrate;
-mod preconditions;
+pub(crate) mod preconditions;
 mod remove;
 mod store;
 

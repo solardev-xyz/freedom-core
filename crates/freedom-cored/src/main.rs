@@ -30,6 +30,7 @@
 
 mod accounts;
 mod approvals;
+mod bee;
 mod chain;
 mod clock;
 mod confine;
@@ -352,6 +353,7 @@ fn recover(data_dir: &std::path::Path, lock_dir: &std::path::Path) -> Exit {
         held: None,
         held_identity: None,
         files: prepared.gates,
+        antd_held: None,
     };
     let line = match journal::recover(data_dir, &gates) {
         Ok(journal::Recovered::Waiting { node, .. }) => {

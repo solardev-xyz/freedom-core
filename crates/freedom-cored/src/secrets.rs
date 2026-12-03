@@ -101,6 +101,8 @@ use fc_store::fsx::{self, Done};
 
 use crate::rng::OsRng;
 
+pub mod bee;
+
 /// The secrets file inside the identity directory.
 pub const SECRETS_FILE: &str = "secrets.json";
 /// Quick unlock's entry.

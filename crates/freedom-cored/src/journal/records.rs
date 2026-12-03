@@ -303,6 +303,7 @@ mod tests {
                 held: None,
                 held_identity: None,
                 files: files.clone(),
+                antd_held: None,
             }
         }
 
@@ -314,6 +315,7 @@ mod tests {
                 held: None,
                 held_identity: None,
                 files: RadicleGates::default(),
+                antd_held: None,
             }
         }
 
@@ -754,7 +756,9 @@ mod tests {
     /// current `--node-root`, which C2 creates before the plan (simulated
     /// here; `serve`'s setup does it). The plan finds it present and empty and grants
     /// it; recovery ends as it would with no root (`Corrupt` for a
-    /// committed Bee journal, the intent removed), and the empty root stays.
+    /// committed Bee journal, the intent removed), and the root stays, empty
+    /// but for the `antd.lock` recovery took to install under (design 0013,
+    /// 5.4c, after #570's round 4).
     /// A Radicle journal's home is the argument's: one gate file serves
     /// both.
     #[test]
@@ -769,7 +773,11 @@ mod tests {
             recover(&w.identity, &w.only_through(&prepared.gates)).unwrap(),
             finished("op", "bee", OpStatus::Corrupt)
         );
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        let left: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["antd.lock"]);
 
         let w = world();
         let root = w.base.join("bee");
