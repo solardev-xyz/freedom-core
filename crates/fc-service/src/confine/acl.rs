@@ -57,24 +57,31 @@
 //!   FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD`): no execute, no
 //!   `WRITE_DAC`, no `WRITE_OWNER`. `FILE_WRITE_ATTRIBUTES` is in it, for
 //!   libgit2's read-only objects (R9).
-//! - **The label:** Low, no write up (`S:(ML;OICI;NW;;;LW)`): every chosen
+//! - **The label:** Low, no write up (`ML`, `NW`, `LW`): every chosen
 //!   configuration runs at Low (T5).
-//! - **Each kind of entry gets them as inheritance would leave them:** the
-//!   grant's directory its own (`OICI`), the one entry Windows' propagation
-//!   would start from; a directory below it the same, marked inherited
-//!   (`OICIID`); a file marked inherited, without the inheritance flags a
-//!   file can't use (`ID`). So whatever Windows later propagates from the
-//!   grant's directory keeps them, and a file or directory made later in a
-//!   walked directory inherits them in the same form, which the walk then
-//!   finds done.
+//! - **Both marked inherited on every entry** (T10), in the form inheritance
+//!   leaves them: on the grant's directory and each directory below it
+//!   `(A;OICIID;0x1301df;;;G)` and `(ML;OICIID;NW;;;LW)`, on a file `ID`
+//!   alone, without the inheritance flags a file can't use. A file or
+//!   directory made later in a walked directory inherits them in the same
+//!   form, which the walk then finds done (where the parent's DACL lacks the
+//!   auto-inherited flag, `AI`, what it inherits isn't marked inherited, and
+//!   counts as done too). The grant's directory's entry is marked inherited
+//!   as well: a DACL written through `SetKernelObjectSecurity` with no entry
+//!   so marked, and without `AI`, isn't kept as written, since Windows marks
+//!   the entries that match the parent's inheritable ones inherited and
+//!   moves them after the rest (seen on windows-latest). So a change Windows
+//!   later propagates from above a grant drops G's entry from it, and the
+//!   next walk, finding the grant's directory without it, puts it back.
 //! - **Merged, nothing else changed:** G's entry is merged into each entry's
 //!   DACL, read from it and written back with every entry it held, in their
-//!   order, and its flags (`P`, `AI`). The grant's directory's own entry goes
-//!   after its explicit entries and before its inherited ones, Windows'
-//!   order; one marked inherited goes last, after any deny. A NULL DACL
-//!   already grants G everything, and an entry merged into it would take
-//!   that from everyone else, so it stays. The label is replaced by Low's;
-//!   nothing else in the SACL is touched.
+//!   order, and its flags (`P`, `AI`), G's entry last, after any deny. The
+//!   write asks for auto-inheritance (`AR`, `SE_DACL_AUTO_INHERIT_REQ`),
+//!   with which Windows keeps `AI` as read; without it,
+//!   `SetKernelObjectSecurity` drops `AI` (seen on windows-latest). A NULL
+//!   DACL already grants G everything, and an entry merged into it would
+//!   take that from everyone else, so it stays. The label is replaced by
+//!   Low's; nothing else in the SACL is touched.
 //! - **Set on each entry alone,** through its handle (`SetKernelObjectSecurity`,
 //!   which propagates nothing): Windows' own propagation
 //!   (`SetNamedSecurityInfoW`, `SetSecurityInfo`) wrote G's entry onto a
@@ -341,23 +348,19 @@ pub fn walk_with(grants: &[Grant<'_>], options: &WalkOptions) -> Walked {
 }
 
 /// What one kind of entry gets (T10): G's entry and the Low label, each as an
-/// SDDL entry, and whether G's entry is its own (`explicit`, the grant's
-/// directory's) or marked inherited.
+/// SDDL entry.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Form {
     ace: String,
     label: String,
-    explicit: bool,
 }
 
 /// The [`Form`] for each kind of entry.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Forms {
-    /// The grant's directory.
-    top: Form,
-    /// A directory below it.
+    /// The grant's directory, and each directory below it.
     directory: Form,
     /// A file below it.
     file: Form,
@@ -368,15 +371,13 @@ impl Forms {
     /// Each form for `g`, as this module spells it. The walk reads each back
     /// through Windows' own SDDL conversion before comparing.
     fn spelled(g: &GrantSid) -> Forms {
-        let form = |flags: &str, explicit| Form {
+        let form = |flags: &str| Form {
             ace: format!("(A;{flags};{GRANT_MASK:#x};;;{g})"),
             label: format!("(ML;{flags};NW;;;LW)"),
-            explicit,
         };
         Forms {
-            top: form("OICI", true),
-            directory: form("OICIID", false),
-            file: form("ID", false),
+            directory: form("OICIID"),
+            file: form("ID"),
         }
     }
 }
@@ -418,38 +419,29 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
     let (dacl_flags, dacl_entries) = sddl_entries(dacl)?;
     // A NULL DACL grants everyone everything, G included.
     let null = dacl_flags.contains("NO_ACCESS_CONTROL");
-    let dacl_done = null || dacl_entries.contains(&form.ace.as_str());
+    let ace = unmarked(&form.ace);
+    let dacl_done = null || dacl_entries.iter().any(|entry| unmarked(entry) == ace);
     let (label_flags, labels) = match part(b'S') {
         Some(body) => sddl_entries(body)?,
         None => ("", Vec::new()),
     };
-    let label_done = labels == [form.label.as_str()];
+    let label_done = matches!(labels.as_slice(), [only] if unmarked(only) == unmarked(&form.label));
     if dacl_done && label_done {
         return Ok(Plan::Done);
     }
     let mut sddl = String::with_capacity(current.len() + form.ace.len() + form.label.len() + 4);
     if !dacl_done {
-        // Its own entry after the explicit ones, before the inherited; one
-        // marked inherited last.
-        let at = if form.explicit {
-            dacl_entries
-                .iter()
-                .position(|entry| inherited(entry))
-                .unwrap_or(dacl_entries.len())
-        } else {
-            dacl_entries.len()
-        };
+        // `AR` keeps the auto-inherited flag as read; G's entry last, after
+        // every entry the DACL holds.
         sddl.push_str("D:");
+        if !dacl_flags.contains("AR") {
+            sddl.push_str("AR");
+        }
         sddl.push_str(dacl_flags);
-        for (index, entry) in dacl_entries.iter().enumerate() {
-            if index == at {
-                sddl.push_str(&form.ace);
-            }
+        for entry in &dacl_entries {
             sddl.push_str(entry);
         }
-        if at == dacl_entries.len() {
-            sddl.push_str(&form.ace);
-        }
+        sddl.push_str(&form.ace);
     }
     if !label_done {
         sddl.push_str("S:");
@@ -558,16 +550,31 @@ fn sddl_entries(body: &str) -> Result<(&str, Vec<&str>), Malformed> {
     Ok((flags, entries))
 }
 
-/// Whether an SDDL entry (`(A;OICIID;...)`) is marked inherited: `ID` among
-/// its flags, its second field, read two letters at a time.
+/// An SDDL entry with `ID`, the inherited mark, taken out of its flags (its
+/// second field, read two letters at a time). What a directory made in a
+/// walked one inherits is marked only where its parent's DACL has the
+/// auto-inherited flag (`AI`), which the walk's writes don't keep; marked
+/// or not, it is the same entry for the walk.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn inherited(entry: &str) -> bool {
-    let inner = entry
+fn unmarked(entry: &str) -> String {
+    let Some(inner) = entry
         .strip_prefix('(')
         .and_then(|inner| inner.strip_suffix(')'))
-        .unwrap_or(entry);
-    let flags = inner.split(';').nth(1).unwrap_or("");
-    flags.as_bytes().chunks(2).any(|pair| pair == b"ID")
+    else {
+        return entry.to_owned();
+    };
+    let mut fields = inner.splitn(3, ';');
+    let (Some(kind), Some(flags), Some(rest)) = (fields.next(), fields.next(), fields.next())
+    else {
+        return entry.to_owned();
+    };
+    let flags: String = flags
+        .as_bytes()
+        .chunks(2)
+        .filter(|pair| *pair != b"ID")
+        .map(|pair| String::from_utf8_lossy(pair))
+        .collect();
+    format!("({kind};{flags};{rest})")
 }
 
 #[cfg(test)]
@@ -746,24 +753,25 @@ mod tests {
 
     const G: &str = "S-1-9-1179796557-1-2-3-4";
 
-    /// Each kind of entry's form: the grant's directory its own entry, the
-    /// rest marked inherited, a file without the inheritance flags.
+    /// Each kind of entry's form: every one marked inherited, a file's
+    /// without the inheritance flags.
     #[test]
     fn each_kind_of_entry_has_its_form() {
         let forms = Forms::spelled(&g());
-        assert_eq!(forms.top.ace, format!("(A;OICI;0x1301df;;;{G})"));
-        assert_eq!(forms.top.label, "(ML;OICI;NW;;;LW)");
-        assert!(forms.top.explicit);
         assert_eq!(forms.directory.ace, format!("(A;OICIID;0x1301df;;;{G})"));
         assert_eq!(forms.directory.label, "(ML;OICIID;NW;;;LW)");
-        assert!(!forms.directory.explicit);
         assert_eq!(forms.file.ace, format!("(A;ID;0x1301df;;;{G})"));
         assert_eq!(forms.file.label, "(ML;ID;NW;;;LW)");
-        assert!(!forms.file.explicit);
     }
 
     fn write(sddl: String, dacl: bool, label: bool) -> Plan {
         Plan::Write { sddl, dacl, label }
+    }
+
+    /// `dacl` (SDDL) as the walk writes it: asking for auto-inheritance
+    /// (`AR`), so Windows keeps `AI`.
+    fn ar(dacl: &str) -> String {
+        dacl.replacen("D:", "D:AR", 1)
     }
 
     /// A file's entry marked inherited goes last, and its label is added;
@@ -775,48 +783,44 @@ mod tests {
         assert_eq!(
             plan(current, &forms.file),
             Ok(write(
-                format!("{current}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)"),
+                format!("{}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)", ar(&current)),
+                true,
+                true
+            ))
+        );
+        // `AR` once, however the DACL read.
+        assert_eq!(
+            plan("D:ARAI(A;ID;FA;;;SY)", &forms.file),
+            Ok(write(
+                format!("D:ARAI(A;ID;FA;;;SY)(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)"),
                 true,
                 true
             ))
         );
     }
 
-    /// The grant's directory's own entry goes after its explicit entries and
-    /// before its inherited ones; with none inherited, last.
+    /// A directory's entry goes last too, after explicit and inherited
+    /// entries alike, a deny among them, with the DACL's flags kept.
     #[test]
-    fn the_grant_s_directory_gains_its_own_entry_before_the_inherited() {
+    fn a_directory_gains_the_entry_last() {
         let forms = Forms::spelled(&g());
-        let ace = format!("(A;OICI;0x1301df;;;{G})");
-        assert_eq!(
-            plan("D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)", &forms.top),
-            Ok(write(
-                format!("D:AI{ace}(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)S:(ML;OICI;NW;;;LW)"),
-                true,
-                true
-            ))
-        );
-        assert_eq!(
-            plan(
-                "D:AI(D;OICI;FW;;;BG)(A;OICI;FA;;;SY)(A;OICIID;FA;;;BA)",
-                &forms.top
-            ),
-            Ok(write(
-                format!(
-                    "D:AI(D;OICI;FW;;;BG)(A;OICI;FA;;;SY){ace}(A;OICIID;FA;;;BA)S:(ML;OICI;NW;;;LW)"
-                ),
-                true,
-                true
-            ))
-        );
-        assert_eq!(
-            plan("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", &forms.top),
-            Ok(write(
-                format!("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA){ace}S:(ML;OICI;NW;;;LW)"),
-                true,
-                true
-            ))
-        );
+        let ace = format!("(A;OICIID;0x1301df;;;{G})");
+        for current in [
+            "D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)",
+            "D:AI(D;OICI;FW;;;BG)(A;OICI;FA;;;SY)(A;OICIID;FA;;;BA)",
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+            "D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+        ] {
+            assert_eq!(
+                plan(current, &forms.directory),
+                Ok(write(
+                    format!("{}{ace}S:(ML;OICIID;NW;;;LW)", ar(current)),
+                    true,
+                    true
+                )),
+                "{current}"
+            );
+        }
     }
 
     /// With the entry and the label there, nothing; with one of them, only
@@ -845,7 +849,7 @@ mod tests {
         // The label without the entry: the DACL alone.
         assert_eq!(
             plan("D:AI(A;ID;FA;;;SY)S:(ML;ID;NW;;;LW)", &forms.file),
-            Ok(write(format!("D:AI(A;ID;FA;;;SY){entry}"), true, false))
+            Ok(write(format!("D:ARAI(A;ID;FA;;;SY){entry}"), true, false))
         );
         // Another kind's form isn't this one's: a directory's entry on a
         // file, or an entry for another G, or with another mask.
@@ -858,10 +862,35 @@ mod tests {
             let current = format!("D:AI{other}S:(ML;ID;NW;;;LW)");
             assert_eq!(
                 plan(&current, &forms.file),
-                Ok(write(format!("D:AI{other}{entry}"), true, false)),
+                Ok(write(format!("D:ARAI{other}{entry}"), true, false)),
                 "{other}"
             );
         }
+    }
+
+    /// G's entry and the label count as there marked inherited or not, as a
+    /// directory made later under a walked one, whose DACL lost `AI`, has
+    /// them; another entry doesn't.
+    #[test]
+    fn the_entry_counts_marked_or_not() {
+        let forms = Forms::spelled(&g());
+        let unmarked_entry = format!("(A;OICI;0x1301df;;;{G})");
+        let done = format!("D:(A;OICI;FA;;;SY){unmarked_entry}S:(ML;OICI;NW;;;LW)");
+        assert_eq!(plan(&done, &forms.directory), Ok(Plan::Done));
+        let file_done = format!("D:(A;;FA;;;SY)(A;;0x1301df;;;{G})S:(ML;;NW;;;LW)");
+        assert_eq!(plan(&file_done, &forms.file), Ok(Plan::Done));
+        assert_eq!(unmarked("(A;OICIID;FA;;;SY)"), "(A;OICI;FA;;;SY)");
+        assert_eq!(unmarked("(A;ID;FA;;;SY)"), "(A;;FA;;;SY)");
+        assert_eq!(unmarked("(ML;OICIID;NW;;;LW)"), "(ML;OICI;NW;;;LW)");
+        // `ID` only as a whole flag: `CI` then `IO` is kept.
+        assert_eq!(unmarked("(A;CIIO;FA;;;SY)"), "(A;CIIO;FA;;;SY)");
+        // A conditional entry's expression is kept.
+        assert_eq!(
+            unmarked("(XA;ID;FA;;;WD;(Member_of {SID(BA)}))"),
+            "(XA;;FA;;;WD;(Member_of {SID(BA)}))"
+        );
+        // A directory's inheritance flags still differ from a file's.
+        assert_ne!(plan(&file_done, &forms.directory), Ok(Plan::Done));
     }
 
     /// A NULL DACL stays: it already grants G everything, and an entry merged
@@ -880,7 +909,7 @@ mod tests {
         assert_eq!(
             plan("D:", &forms.file),
             Ok(write(
-                format!("D:(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)"),
+                format!("D:AR(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)"),
                 true,
                 true
             ))
@@ -897,7 +926,7 @@ mod tests {
         assert_eq!(
             plan(&current, &forms.file),
             Ok(write(
-                format!("{current}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)"),
+                format!("{}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)", ar(&current)),
                 true,
                 true
             ))
@@ -940,11 +969,5 @@ mod tests {
             ])
         );
         assert_eq!(sddl_parts(""), Ok(Vec::new()));
-        assert!(inherited("(A;OICIID;FA;;;SY)"));
-        assert!(inherited("(A;ID;FA;;;SY)"));
-        assert!(!inherited("(A;OICI;FA;;;SY)"));
-        assert!(!inherited("(A;;FA;;;SY)"));
-        // `ID` only as a whole flag: `CI` then `IO` isn't it.
-        assert!(!inherited("(A;CIIO;FA;;;SY)"));
     }
 }

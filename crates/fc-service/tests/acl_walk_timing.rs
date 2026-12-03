@@ -12,6 +12,7 @@
 //! release build is no slower than this.
 
 #![cfg(windows)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -94,7 +95,9 @@ fn a_walk_of_100_000_entries_is_timed() {
             ..Walked::default()
         }
     );
-    dacl(&top, Some(&top_dacl));
+    // Its mark taken away, through its handle, with `AR` so its `AI`, if
+    // any, is kept.
+    dacl(&top, Some(&top_dacl.replacen("D:", "D:AR", 1)));
     let (resumed, resumed_time) = timed(&grant);
     assert_eq!(
         resumed,

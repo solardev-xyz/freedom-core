@@ -1,10 +1,16 @@
 //! The ACL walk of the restricted token's grants (design 0010, D4; its
 //! 2026-12-03 amendment, T6 and T10; the plan's WSB-3), on a real NTFS
 //! directory: every entry's DACL and label read back as SDDL through its own
-//! handle, a reparse point's own, never its target's. Windows only; T14's
-//! timing is `acl_walk_timing.rs`.
+//! handle, a reparse point's own, never its target's.
+//!
+//! Most grants sit in a directory whose DACL is auto-inherited (`AI`), as a
+//! user's profile is, so what is made in them has inherited entries; one
+//! test also walks the runner's temporary directory, whose entries Windows
+//! doesn't mark inherited. Windows only; T14's timing is
+//! `acl_walk_timing.rs`.
 
 #![cfg(windows)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
@@ -39,7 +45,8 @@ fn grant(path: &Path) -> Grant<'_> {
     }
 }
 
-/// G's entry with `flags`, as Windows writes it.
+/// G's entry with `flags`, as Windows writes it: `OICIID` on a directory
+/// (the grant's own included), `ID` on a file.
 fn ace(flags: &str, g: &GrantSid) -> String {
     format!("(A;{flags};0x1301df;;;{g})")
 }
@@ -47,6 +54,11 @@ fn ace(flags: &str, g: &GrantSid) -> String {
 /// The Low label with `flags`.
 fn label(flags: &str) -> String {
     format!("(ML;{flags};NW;;;LW)")
+}
+
+/// The flags of G's entry and label on `path`, by its kind.
+fn flags_for(path: &Path) -> &'static str {
+    if path.is_dir() { "OICIID" } else { "ID" }
 }
 
 /// `path`'s own DACL and label as SDDL: a reparse point's own, not its
@@ -98,32 +110,57 @@ fn acl_of(path: &Path) -> Acl {
     parse(&sddl(path))
 }
 
-/// Whether an SDDL entry is marked inherited.
-fn inherited(entry: &str) -> bool {
-    entry
-        .split(';')
-        .nth(1)
-        .is_some_and(|flags| flags.as_bytes().chunks(2).any(|pair| pair == b"ID"))
+/// Every path below `root`, `root` first, in a fixed order, each with its
+/// DACL and label.
+fn acls(root: &Path) -> Vec<(PathBuf, Acl)> {
+    every_path(root)
+        .into_iter()
+        .map(|path| {
+            let acl = acl_of(&path);
+            (path, acl)
+        })
+        .collect()
 }
 
-/// `after` is `before` with G's entry `ace` merged in at `at` and nothing
-/// else in the DACL changed, and with `label` as its only label.
-fn assert_merged(before: &Acl, after: &Acl, ace: &str, at: usize, label: &str, what: &str) {
+/// `after` is `before` with G's entry `ace` last and nothing else in the
+/// DACL changed, its flags (`P`, `AI`) included, and with `label` as its only
+/// label.
+fn assert_merged(before: &Acl, after: &Acl, ace: &str, label: &str, what: &str) {
     let mut expected = before.dacl.clone();
-    expected.insert(at, ace.to_owned());
+    expected.push(ace.to_owned());
     assert_eq!(after.dacl, expected, "{what}: {before:?} -> {after:?}");
-    assert_eq!(after.flags, before.flags, "{what}");
+    assert_eq!(after.flags, before.flags, "{what}: {before:?} -> {after:?}");
     assert_eq!(after.labels, [label.to_owned()], "{what}");
 }
 
-/// Where a grant's directory's own entry goes: before its first inherited
-/// entry, or last.
-fn own_place(before: &Acl) -> usize {
-    before
-        .dacl
-        .iter()
-        .position(|entry| inherited(entry))
-        .unwrap_or(before.dacl.len())
+/// Each of `before`'s paths as `assert_merged` has it, for `g`.
+fn assert_all_merged(before: &[(PathBuf, Acl)], g: &GrantSid) {
+    for (path, acl) in before {
+        let flags = flags_for(path);
+        assert_merged(
+            acl,
+            &acl_of(path),
+            &ace(flags, g),
+            &label(flags),
+            &path.display().to_string(),
+        );
+    }
+}
+
+/// A directory in `tmp` whose DACL is auto-inherited, as a user's profile
+/// is: protected, granting SYSTEM, Administrators and the user, so what is
+/// made in it inherits those entries, marked inherited.
+fn profile_like(tmp: &tempfile::TempDir) -> PathBuf {
+    let root = tmp.path().join("profile");
+    fs::create_dir(&root).unwrap();
+    protect(
+        &root,
+        &format!(
+            "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{})",
+            user()
+        ),
+    );
+    root
 }
 
 /// Makes each of `names` under `root`: a directory for a name ending in `/`,
@@ -170,18 +207,23 @@ fn protect(path: &Path, sddl: &str) {
     .unwrap();
 }
 
-/// Writes `dacl` (SDDL with a DACL alone) back to `path`'s own DACL,
-/// through its handle, so nothing propagates: a grant's directory's mark
+/// Writes `before`'s DACL back to `path`, through its handle, so nothing
+/// propagates, and with `AR` so its `AI` is kept: a grant's directory's mark
 /// taken away.
-fn restore_dacl(path: &Path, dacl: &str) {
+fn restore_dacl(path: &Path, before: &Acl) {
     let file = OpenOptions::new()
         .access_mode(READ_CONTROL | WRITE_DAC)
         .share_mode(7)
         .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
         .open(path)
         .unwrap();
-    let descriptor = SecurityDescriptor::from_sddl(dacl).unwrap();
+    let dacl = format!("D:AR{}{}", before.flags, before.dacl.concat());
+    let descriptor = SecurityDescriptor::from_sddl(&dacl).unwrap();
     set_kernel_object(file.as_handle(), &descriptor, info::DACL).unwrap();
+    assert_eq!(
+        (acl_of(path).flags, acl_of(path).dacl),
+        (before.flags.clone(), before.dacl.clone())
+    );
 }
 
 /// This process's user, as an SDDL SID.
@@ -251,18 +293,17 @@ fn g_prints_and_parses_as_windows_does() {
     assert_eq!(random.sid().to_string_sid().unwrap(), random.to_string());
 }
 
-/// A new, empty directory gains its own entry for G, before its inherited
-/// ones, and the Low label, and keeps every entry it had.
+/// A new, empty directory gains G's entry, last, and the Low label, and
+/// keeps every entry it had and its `AI`. What is made in it afterwards
+/// inherits both in the walk's own form, which a later walk finds done.
 #[test]
-fn a_new_directory_gains_its_own_entry_and_the_label() {
+fn a_new_directory_gains_the_entry_and_the_label() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("grant");
+    let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     let before = acl_of(&top);
-    assert!(
-        before.dacl.iter().any(|entry| inherited(entry)),
-        "{before:?}"
-    );
+    assert_eq!(before.flags, "AI");
+    assert!(!before.dacl.is_empty(), "{before:?}");
     let walked = acl::walk(&[grant(&top)]);
     assert_eq!(
         walked,
@@ -276,26 +317,18 @@ fn a_new_directory_gains_its_own_entry_and_the_label() {
     assert_merged(
         &before,
         &acl_of(&top),
-        &ace("OICI", &g),
-        own_place(&before),
-        &label("OICI"),
+        &ace("OICIID", &g),
+        &label("OICIID"),
         "the grant's directory",
     );
-    // What is made in it afterwards inherits both, in the walk's own form,
-    // so a later walk finds it done.
     make(&top, &["later/", "later/file"]);
-    assert!(acl_of(&top.join("later")).dacl.contains(&ace("OICIID", &g)));
-    assert_eq!(acl_of(&top.join("later")).labels, [label("OICIID")]);
-    assert!(
-        acl_of(&top.join("later").join("file"))
-            .dacl
-            .contains(&ace("ID", &g))
-    );
-    assert_eq!(
-        acl_of(&top.join("later").join("file")).labels,
-        [label("ID")]
-    );
-    restore_dacl(&top, &format!("D:{}{}", before.flags, before.dacl.concat()));
+    let later = acl_of(&top.join("later"));
+    assert!(later.dacl.contains(&ace("OICIID", &g)), "{later:?}");
+    assert_eq!(later.labels, [label("OICIID")]);
+    let file = acl_of(&top.join("later").join("file"));
+    assert!(file.dacl.contains(&ace("ID", &g)), "{file:?}");
+    assert_eq!(file.labels, [label("ID")]);
+    restore_dacl(&top, &before);
     assert_eq!(
         acl::walk(&[grant(&top)]),
         Walked {
@@ -307,15 +340,14 @@ fn a_new_directory_gains_its_own_entry_and_the_label() {
     );
 }
 
-/// Nested directories and files each gain G's entry marked inherited, and
-/// the label, after every entry they had; the grant's directory is written
-/// last, after everything below it, and each directory before what it
-/// holds.
+/// Nested directories and files each gain G's entry, last, and the label,
+/// keeping everything they had; the grant's directory is written last,
+/// after everything below it, and each directory before what it holds. The
+/// same in the runner's temporary directory, whose entries aren't marked
+/// inherited and whose DACLs have no `AI`.
 #[test]
 fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("grant");
-    fs::create_dir(&top).unwrap();
     let names = [
         "a.txt",
         "empty/",
@@ -324,69 +356,52 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
         "sub/deeper/",
         "sub/deeper/c.txt",
     ];
-    make(&top, &names);
-    let before: Vec<(PathBuf, Acl)> = every_path(&top)
-        .into_iter()
-        .map(|path| {
-            let acl = acl_of(&path);
-            (path, acl)
-        })
-        .collect();
-    let g = g_for(&top);
+    let root = profile_like(&tmp);
+    for parent in [root.clone(), tmp.path().to_path_buf()] {
+        let top = parent.join("grant");
+        fs::create_dir(&top).unwrap();
+        make(&top, &names);
+        let before = acls(&top);
+        let g = g_for(&top);
 
-    // Stopped before the last write: everything below has it, the grant's
-    // directory not yet.
-    let stopped = acl::walk_with(
-        &[grant(&top)],
-        &WalkOptions {
-            stop_after: Some(names.len() as u64),
-            ..WalkOptions::default()
-        },
-    );
-    assert_eq!(
-        stopped,
-        Walked {
-            changed: names.len() as u64,
-            stopped: Some(Stop::Seam),
-            ..Walked::default()
-        }
-    );
-    assert_eq!(acl_of(&top), before[0].1, "the grant's directory, first");
-    for (path, acl) in &before[1..] {
-        let directory = path.is_dir();
-        let flags = if directory { "OICIID" } else { "ID" };
-        assert_merged(
-            acl,
-            &acl_of(path),
-            &ace(flags, &g),
-            acl.dacl.len(),
-            &label(flags),
-            &path.display().to_string(),
+        // Stopped before the last write: everything below has it, the
+        // grant's directory not yet.
+        let stopped = acl::walk_with(
+            &[grant(&top)],
+            &WalkOptions {
+                stop_after: Some(names.len() as u64),
+                ..WalkOptions::default()
+            },
         );
-    }
+        assert_eq!(
+            stopped,
+            Walked {
+                changed: names.len() as u64,
+                stopped: Some(Stop::Seam),
+                ..Walked::default()
+            },
+            "{}",
+            top.display()
+        );
+        assert_eq!(acl_of(&top), before[0].1, "{}, first", top.display());
+        assert_all_merged(&before[1..], &g);
 
-    let finished = acl::walk(&[grant(&top)]);
-    assert_eq!(
-        finished,
-        Walked {
-            changed: 1,
-            skipped: names.len() as u64,
-            finished: true,
-            ..Walked::default()
-        }
-    );
-    assert_merged(
-        &before[0].1,
-        &acl_of(&top),
-        &ace("OICI", &g),
-        own_place(&before[0].1),
-        &label("OICI"),
-        "the grant's directory",
-    );
+        let finished = acl::walk(&[grant(&top)]);
+        assert_eq!(
+            finished,
+            Walked {
+                changed: 1,
+                skipped: names.len() as u64,
+                finished: true,
+                ..Walked::default()
+            }
+        );
+        assert_all_merged(&before, &g);
+    }
 
     // Each directory before what it holds: stopped after one write, the
     // directory has it, its file not yet.
-    let other = tmp.path().join("other");
+    let other = root.join("other");
     fs::create_dir(&other).unwrap();
     make(&other, &["only/", "only/file"]);
     let file_before = acl_of(&other.join("only").join("file"));
@@ -413,7 +428,8 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
 #[test]
 fn a_junction_and_a_hard_link_out_are_left_alone() {
     let tmp = tempfile::tempdir().unwrap();
-    let (top, outside) = (tmp.path().join("grant"), tmp.path().join("outside"));
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
     fs::create_dir(&top).unwrap();
     fs::create_dir(&outside).unwrap();
     make(&outside, &["linked", "canary", "inner/", "inner/file"]);
@@ -425,6 +441,8 @@ fn a_junction_and_a_hard_link_out_are_left_alone() {
     let junction_before = sddl(&top.join("junction"));
 
     let walked = acl::walk(&[grant(&top)]);
+    assert_eq!(snapshot(&outside), outside_before, "outside the grant");
+    assert_eq!(sddl(&top.join("junction")), junction_before, "the junction");
     assert_eq!(
         walked,
         Walked {
@@ -438,8 +456,6 @@ fn a_junction_and_a_hard_link_out_are_left_alone() {
             ..Walked::default()
         }
     );
-    assert_eq!(snapshot(&outside), outside_before, "outside the grant");
-    assert_eq!(sddl(&top.join("junction")), junction_before, "the junction");
     let g = g_for(&top);
     for name in ["twice-a", "sub/twice-b", "own.txt"] {
         let acl = acl_of(&top.join(name));
@@ -462,7 +478,7 @@ fn a_junction_and_a_hard_link_out_are_left_alone() {
 #[test]
 fn a_second_walk_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("grant");
+    let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["a", "b/", "b/c", "b/d/", "b/d/e"]);
     let top_before = acl_of(&top);
@@ -476,22 +492,22 @@ fn a_second_walk_changes_nothing() {
         }
     );
     let walked = snapshot(&top);
+    let second = acl::walk(&[grant(&top)]);
+    assert_eq!(snapshot(&top), walked, "after the second walk");
     assert_eq!(
-        acl::walk(&[grant(&top)]),
+        second,
         Walked {
             skipped: 1,
             finished: true,
             ..Walked::default()
         }
     );
-    assert_eq!(snapshot(&top), walked);
 
-    restore_dacl(
-        &top,
-        &format!("D:{}{}", top_before.flags, top_before.dacl.concat()),
-    );
+    restore_dacl(&top, &top_before);
+    let third = acl::walk(&[grant(&top)]);
+    assert_eq!(snapshot(&top), walked, "after the walk without the mark");
     assert_eq!(
-        acl::walk(&[grant(&top)]),
+        third,
         Walked {
             changed: 1,
             skipped: 5,
@@ -499,7 +515,6 @@ fn a_second_walk_changes_nothing() {
             ..Walked::default()
         }
     );
-    assert_eq!(snapshot(&top), walked);
 }
 
 /// A walk stopped halfway keeps what it did; the next one skips that,
@@ -507,9 +522,10 @@ fn a_second_walk_changes_nothing() {
 #[test]
 fn a_stopped_walk_resumes_and_finishes() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("grant");
+    let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["a", "b/", "b/c", "b/d/", "b/d/e", "f"]);
+    let g = g_for(&top).to_string();
     let half = acl::walk_with(
         &[grant(&top)],
         &WalkOptions {
@@ -528,7 +544,7 @@ fn a_stopped_walk_resumes_and_finishes() {
     let after_half = snapshot(&top);
     let done: Vec<&(PathBuf, String)> = after_half
         .iter()
-        .filter(|(_, sddl)| sddl.contains(&g_for(&top).to_string()))
+        .filter(|(_, sddl)| sddl.contains(&g))
         .collect();
     assert_eq!(done.len(), 3, "{after_half:#?}");
     let rest = acl::walk(&[grant(&top)]);
@@ -544,11 +560,7 @@ fn a_stopped_walk_resumes_and_finishes() {
     for (path, sddl_then) in done {
         assert_eq!(&sddl(path), sddl_then, "{}", path.display());
     }
-    assert!(
-        snapshot(&top)
-            .iter()
-            .all(|(_, sddl)| sddl.contains(&g_for(&top).to_string()))
-    );
+    assert!(snapshot(&top).iter().all(|(_, sddl)| sddl.contains(&g)));
 }
 
 /// The entries each DACL held are kept, in their order and with its flags:
@@ -558,7 +570,7 @@ fn a_stopped_walk_resumes_and_finishes() {
 #[test]
 fn existing_entries_are_kept() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("grant");
+    let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     let user = user();
     protect(
@@ -568,7 +580,7 @@ fn existing_entries_are_kept() {
     make(&top, &["plain", "own", "sub/", "labelled"]);
     protect(
         &top.join("own"),
-        &format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FR;;;BU)"),
+        &format!("D:PAI(A;;FA;;;{user})(A;;FA;;;SY)(A;;FR;;;BU)"),
     );
     let medium = SecurityDescriptor::from_sddl("S:(ML;;NW;;;ME)").unwrap();
     set_path(
@@ -579,13 +591,9 @@ fn existing_entries_are_kept() {
         },
     )
     .unwrap();
-    let before: Vec<(PathBuf, Acl)> = every_path(&top)
-        .into_iter()
-        .map(|path| {
-            let acl = acl_of(&path);
-            (path, acl)
-        })
-        .collect();
+    let before = acls(&top);
+    assert_eq!(before[0].1.flags, "PAI");
+    assert_eq!(acl_of(&top.join("own")).flags, "PAI");
     assert_eq!(acl_of(&top.join("labelled")).labels, ["(ML;;NW;;;ME)"]);
 
     let walked = acl::walk(&[grant(&top)]);
@@ -597,29 +605,7 @@ fn existing_entries_are_kept() {
             ..Walked::default()
         }
     );
-    let g = g_for(&top);
-    let (top_path, top_before) = &before[0];
-    assert_eq!(top_before.flags, "PAI");
-    assert_merged(
-        top_before,
-        &acl_of(top_path),
-        &ace("OICI", &g),
-        top_before.dacl.len(),
-        &label("OICI"),
-        "the grant's directory",
-    );
-    for (path, acl) in &before[1..] {
-        let flags = if path.is_dir() { "OICIID" } else { "ID" };
-        assert_merged(
-            acl,
-            &acl_of(path),
-            &ace(flags, &g),
-            acl.dacl.len(),
-            &label(flags),
-            &path.display().to_string(),
-        );
-    }
-    assert!(acl_of(&top.join("own")).flags.starts_with('P'));
+    assert_all_merged(&before, &g_for(&top));
 }
 
 /// An entry the walk can't write is refused, and the grant's directory
@@ -628,7 +614,7 @@ fn existing_entries_are_kept() {
 #[test]
 fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("grant");
+    let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["ok", "locked"]);
     let user = user();
@@ -664,7 +650,7 @@ fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
 #[test]
 fn the_bounds_stop_the_walk_unfinished() {
     let tmp = tempfile::tempdir().unwrap();
-    let top = tmp.path().join("grant");
+    let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(
         &top,
@@ -709,7 +695,8 @@ fn the_bounds_stop_the_walk_unfinished() {
 #[test]
 fn a_file_named_in_two_grants_gains_each_grant_s_entry() {
     let tmp = tempfile::tempdir().unwrap();
-    let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
+    let root = profile_like(&tmp);
+    let (one, two) = (root.join("one"), root.join("two"));
     fs::create_dir(&one).unwrap();
     fs::create_dir(&two).unwrap();
     make(&one, &["shared"]);
@@ -727,7 +714,7 @@ fn a_file_named_in_two_grants_gains_each_grant_s_entry() {
     assert!(shared.dacl.contains(&ace("ID", &g_for(&one))), "{shared:?}");
     assert!(shared.dacl.contains(&ace("ID", &g_for(&two))), "{shared:?}");
 
-    let (three, four) = (tmp.path().join("three"), tmp.path().join("four"));
+    let (three, four) = (root.join("three"), root.join("four"));
     fs::create_dir(&three).unwrap();
     fs::create_dir(&four).unwrap();
     make(&three, &["shared"]);

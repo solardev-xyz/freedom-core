@@ -68,7 +68,7 @@ pub(super) fn walk(grants: &[Grant<'_>], options: &WalkOptions) -> Walked {
     walker.decide_linked(&tops);
     if walker.walked.stopped.is_none() && walker.walked.refused == 0 {
         for top in tops.iter().flatten() {
-            walker.change(top.handle.as_handle(), true, &top.forms.top);
+            walker.change(top.handle.as_handle(), true, &top.forms.directory);
             if walker.walked.stopped.is_some() {
                 break;
             }
@@ -193,7 +193,7 @@ impl Walker<'_> {
                 return None;
             }
         };
-        match decide(handle.as_handle(), &forms.top) {
+        match decide(handle.as_handle(), &forms.directory) {
             Ok(Plan::Done) => {
                 self.walked.skipped += 1;
                 None
@@ -438,8 +438,9 @@ impl Walker<'_> {
     }
 
     /// Gives the entry `handle` is open on G's entry and the label in
-    /// `form`'s form, unless it has both (skipped). Opened only to read, it is
-    /// refused unless it has both. The test seam stops before a write.
+    /// `form`'s form, unless it has both (skipped), and reads it back: changed
+    /// only if it then has both. Opened only to read, it is refused unless it
+    /// has both. The test seam stops before a write.
     fn change(&mut self, handle: BorrowedHandle<'_>, writable: bool, form: &Form) {
         match decide(handle, form) {
             Ok(Plan::Done) => self.walked.skipped += 1,
@@ -455,9 +456,18 @@ impl Walker<'_> {
                     self.walked.stopped = Some(Stop::Seam);
                     return;
                 }
-                match write(handle, &sddl, dacl, label) {
-                    Ok(()) => self.walked.changed += 1,
-                    Err(error) => self.refuse("writing an entry's DACL and label", &error),
+                if let Err(error) = write(handle, &sddl, dacl, label) {
+                    self.refuse("writing an entry's DACL and label", &error);
+                    return;
+                }
+                // Counted only once it reads back with both.
+                match decide(handle, form) {
+                    Ok(Plan::Done) => self.walked.changed += 1,
+                    Ok(Plan::Write { .. }) => self.refuse_because(
+                        "an entry written, but not read back with G's entry and the label"
+                            .to_owned(),
+                    ),
+                    Err(why) => self.refuse_because(why),
                 }
             }
             Err(why) => self.refuse_because(why),
@@ -564,11 +574,9 @@ fn spelled_by_windows(g: &GrantSid) -> io::Result<Forms> {
         Ok(Form {
             ace: windows_spelling(b'D', info::DACL, &form.ace)?,
             label: windows_spelling(b'S', info::LABEL, &form.label)?,
-            explicit: form.explicit,
         })
     };
     Ok(Forms {
-        top: form(spelled.top)?,
         directory: form(spelled.directory)?,
         file: form(spelled.file)?,
     })
