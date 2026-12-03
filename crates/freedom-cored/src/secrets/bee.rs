@@ -41,10 +41,10 @@ pub const ENTRY: &str = "bee-keystore-password";
 pub const ENTRY_NEXT: &str = "bee-keystore-password.next";
 /// The binding member that holds `swarm.key`'s SHA-256.
 pub const DIGEST: &str = "keystore_sha256";
-/// The binding value of an entry for a node with no keystore yet. The
-/// design writes `null`, but fc-keystore's binding values are 1 to 128
-/// printable characters, so the core writes `none`, which no digest (64 hex
-/// digits) can equal.
+/// The binding value of an entry for a node with no keystore yet (design
+/// 0013, "The entry"): fc-keystore's binding values are 1 to 128 printable
+/// characters, so it is `none` (the design's first draft said `null`),
+/// which no digest (64 hex digits) can equal.
 pub const NO_KEYSTORE: &str = "none";
 
 /// `keys/swarm.key` as the core reads it now.
