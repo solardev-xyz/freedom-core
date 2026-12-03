@@ -1634,6 +1634,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("fc-sys-handles-{}", std::process::id()));
         let file = std::fs::File::create(&path).unwrap();
         let own = file.as_raw_handle().addr();
+        // Two more handles this test holds, so stable while it reads: the
+        // same file again, and a job.
+        let again = std::fs::File::open(&path).unwrap();
+        let job = kill_on_close_job();
         let table = handle_table(current_process_handle()).unwrap();
         assert!(table.len() > 1, "{table:?}");
         // Every value is a handle's: nonzero, a multiple of 4, and once
@@ -1649,12 +1653,22 @@ mod tests {
                 .all(|entry| entry.value != 0 && entry.value.is_multiple_of(4)),
             "{table:x?}"
         );
-        let mine = *table
-            .iter()
-            .find(|entry| entry.value == own)
-            .unwrap_or_else(|| panic!("{own:#x} in {table:x?}"));
+        let entry = |value: usize| {
+            *table
+                .iter()
+                .find(|entry| entry.value == value)
+                .unwrap_or_else(|| panic!("{value:#x} in {table:x?}"))
+        };
+        let mine = entry(own);
+        let reread = entry(again.as_raw_handle().addr());
+        let job_entry = entry(job.as_handle().as_raw_handle().addr());
         assert_eq!(mine.attributes & OBJ_INHERIT, 0, "{mine:x?}");
         assert_ne!(mine.granted_access, 0, "{mine:x?}");
+        // A file's two handles share a type index, which isn't a job's; each
+        // handle's access is its own (written, then read).
+        assert_eq!(mine.object_type_index, reread.object_type_index);
+        assert_ne!(mine.object_type_index, job_entry.object_type_index);
+        assert_ne!(mine.granted_access, reread.granted_access);
 
         let wanted = path.file_name().unwrap().to_owned();
         let mut types = std::collections::BTreeMap::<String, usize>::new();
@@ -1668,13 +1682,15 @@ mod tests {
             };
             let kind = kind.to_string_lossy().into_owned();
             *types.entry(kind.clone()).or_default() += 1;
-            // Files share this test's file's type index, and nothing else
-            // does.
-            assert_eq!(
-                kind == "File",
-                entry.object_type_index == mine.object_type_index,
-                "{kind} {entry:x?}"
-            );
+            // Another test's handle may have closed since the snapshot and
+            // its value gone to something else, so only this test's own are
+            // checked against their entries.
+            if entry.value == own {
+                assert_eq!(kind, "File");
+            }
+            if entry.value == job_entry.value {
+                assert_eq!(kind, "Job");
+            }
             if kind != "File" {
                 continue;
             }
@@ -1701,7 +1717,7 @@ mod tests {
             found.iter().any(|(value, _)| *value == own),
             "{own:#x} not named {wanted:?}: {found:?}"
         );
-        drop(file);
+        drop((file, again, job));
         std::fs::remove_file(&path).unwrap();
     }
 
