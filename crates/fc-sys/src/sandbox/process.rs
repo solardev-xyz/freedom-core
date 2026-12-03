@@ -868,55 +868,132 @@ fn nt_error(status: windows_sys::Win32::Foundation::NTSTATUS) -> io::Error {
     win32_error(code)
 }
 
-/// The handle values open in `process` (`NtQueryInformationProcess`,
-/// `ProcessHandleTable`, Windows 8.1 and later), which needs
-/// `PROCESS_QUERY_INFORMATION` (this process's pseudo-handle has it): the
-/// plan's H6 and WSB-4's handle check. Each value is a handle in that
-/// process; in this one, [`duplicate_inherited`] makes one a handle to ask
-/// [`object_type`] and [`object_name`] about.
+/// One handle a process holds, as [`handle_table`] reads it from the
+/// process's handle snapshot (`PROCESS_HANDLE_TABLE_ENTRY_INFO`).
 #[cfg(feature = "test-sandbox")]
-pub fn handle_table(process: BorrowedHandle<'_>) -> io::Result<Vec<u32>> {
-    let mut values = vec![0u32; 512];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandleEntry {
+    /// Its value in that process (`HandleValue`).
+    pub value: usize,
+    /// The access it grants (`GrantedAccess`).
+    pub granted_access: u32,
+    /// Its object's type, as an index that is the same for every object of
+    /// a type until the machine restarts (`ObjectTypeIndex`); [`object_type`]
+    /// names it.
+    pub object_type_index: u32,
+    /// Its attributes (`HandleAttributes`): [`OBJ_INHERIT`], and
+    /// `OBJ_PROTECT_CLOSE` (1).
+    pub attributes: u32,
+}
+
+/// [`HandleEntry::attributes`]' `OBJ_INHERIT`: the handle is inheritable.
+#[cfg(feature = "test-sandbox")]
+pub const OBJ_INHERIT: u32 = 0x2;
+
+/// `PROCESS_HANDLE_SNAPSHOT_INFORMATION`'s header (System Informer's phnt,
+/// `ntpsapi.h`; windows-sys has neither structure): the handle count, then a
+/// reserved word, each pointer-sized, then that many [`SnapshotEntry`]s. A
+/// layout mirror, read through `offset_of!` from the bytes the call wrote.
+#[cfg(feature = "test-sandbox")]
+#[repr(C)]
+struct SnapshotHeader {
+    number_of_handles: usize,
+    reserved: usize,
+}
+
+/// `PROCESS_HANDLE_TABLE_ENTRY_INFO` (phnt): one handle of the snapshot. A
+/// layout mirror, as [`SnapshotHeader`] is.
+#[cfg(feature = "test-sandbox")]
+#[repr(C)]
+struct SnapshotEntry {
+    handle_value: usize,
+    handle_count: usize,
+    pointer_count: usize,
+    granted_access: u32,
+    object_type_index: u32,
+    handle_attributes: u32,
+    reserved: u32,
+}
+
+// The mirrors' layout, field by field: pointer-sized words, then ULONGs.
+#[cfg(feature = "test-sandbox")]
+const _: () = {
+    use std::mem::offset_of;
+    let word = size_of::<usize>();
+    assert!(offset_of!(SnapshotHeader, number_of_handles) == 0);
+    assert!(offset_of!(SnapshotHeader, reserved) == word);
+    assert!(size_of::<SnapshotHeader>() == 2 * word);
+    assert!(offset_of!(SnapshotEntry, handle_value) == 0);
+    assert!(offset_of!(SnapshotEntry, handle_count) == word);
+    assert!(offset_of!(SnapshotEntry, pointer_count) == 2 * word);
+    assert!(offset_of!(SnapshotEntry, granted_access) == 3 * word);
+    assert!(offset_of!(SnapshotEntry, object_type_index) == 3 * word + 4);
+    assert!(offset_of!(SnapshotEntry, handle_attributes) == 3 * word + 8);
+    assert!(offset_of!(SnapshotEntry, reserved) == 3 * word + 12);
+    assert!(size_of::<SnapshotEntry>() == 3 * word + 16);
+};
+
+/// The handles open in `process`, with each one's access, type and
+/// attributes (`NtQueryInformationProcess`, `ProcessHandleInformation`,
+/// Windows 8 and later), which needs `PROCESS_QUERY_INFORMATION` (this
+/// process's pseudo-handle and a child's process handle have it): the
+/// plan's H6 and WSB-4's handle check. In this process,
+/// [`duplicate_inherited`] makes a value a handle to ask [`object_type`]
+/// and [`object_name`] about. `ERROR_INVALID_DATA` for a snapshot whose
+/// count runs past the bytes the call returned.
+#[cfg(feature = "test-sandbox")]
+pub fn handle_table(process: BorrowedHandle<'_>) -> io::Result<Vec<HandleEntry>> {
+    let mut words = vec![0usize; 4096];
     // The table may grow between a short call and the next, so a few tries.
     for _ in 0..8 {
-        match handle_table_into(process, &mut values)? {
-            Ok(count) => {
-                values.truncate(count);
-                return Ok(values);
+        match snapshot_into(process, &mut words)? {
+            Ok(returned) => {
+                let bytes: Vec<u8> = words
+                    .iter()
+                    .flat_map(|word| word.to_ne_bytes())
+                    .take(returned)
+                    .collect();
+                return parse_snapshot(&bytes);
             }
             Err(needed) => {
-                let more = (needed as usize / size_of::<u32>()).max(values.len() * 2) + 64;
-                values = vec![0u32; more];
+                let more = (needed as usize)
+                    .div_ceil(size_of::<usize>())
+                    .max(words.len() * 2)
+                    + 512;
+                words = vec![0usize; more];
             }
         }
     }
     Err(win32_error(ERROR_INSUFFICIENT_BUFFER))
 }
 
-/// One `NtQueryInformationProcess(ProcessHandleTable)` into `values`:
-/// `Ok(Ok(count))` for the values it wrote, `Ok(Err(bytes))` when `values`
+/// One `NtQueryInformationProcess(ProcessHandleInformation)` into `words`:
+/// `Ok(Ok(bytes))` for the bytes it wrote, `Ok(Err(bytes))` when `words`
 /// was short and the call asked for `bytes`.
 #[cfg(feature = "test-sandbox")]
 #[allow(unsafe_code)]
-fn handle_table_into(
+fn snapshot_into(
     process: BorrowedHandle<'_>,
-    values: &mut [u32],
+    words: &mut [usize],
 ) -> io::Result<Result<usize, u32>> {
-    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessHandleTable};
+    use windows_sys::Wdk::System::Threading::{
+        NtQueryInformationProcess, ProcessHandleInformation,
+    };
     use windows_sys::Win32::Foundation::{
         STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH,
     };
-    let bytes = u32::try_from(size_of_val(values)).map_err(|_| invalid_parameter())?;
+    let bytes = u32::try_from(size_of_val(words)).map_err(|_| invalid_parameter())?;
     let mut returned = 0u32;
-    // SAFETY: `values` is ours, `bytes` bytes long and aligned for the ULONGs
-    // the call writes, at most that many bytes of them; `returned` is ours,
-    // which the call writes. The process handle is open for its borrow; one
-    // without PROCESS_QUERY_INFORMATION fails the call.
+    // SAFETY: `words` is ours, `bytes` bytes long and aligned for a pointer,
+    // as the snapshot's pointer-sized fields need, borrowed mutably for the
+    // call, which writes at most that many bytes into it; `returned` is
+    // ours, which the call writes. The process handle is open for its
+    // borrow; one without PROCESS_QUERY_INFORMATION fails the call.
     let status = unsafe {
         NtQueryInformationProcess(
             process.as_raw_handle(),
-            ProcessHandleTable,
-            values.as_mut_ptr().cast(),
+            ProcessHandleInformation,
+            words.as_mut_ptr().cast(),
             bytes,
             &raw mut returned,
         )
@@ -926,8 +1003,50 @@ fn handle_table_into(
             Ok(Err(returned))
         }
         failure if failure < 0 => Err(nt_error(failure)),
-        _ => Ok(Ok((returned as usize / size_of::<u32>()).min(values.len()))),
+        _ => Ok(Ok((returned as usize).min(size_of_val(words)))),
     }
+}
+
+/// The handles a snapshot's bytes hold: the header's count of entries, each
+/// read field by field at the mirrors' offsets. `ERROR_INVALID_DATA` for
+/// bytes too short for the header, or for the count's entries.
+#[cfg(feature = "test-sandbox")]
+fn parse_snapshot(bytes: &[u8]) -> io::Result<Vec<HandleEntry>> {
+    use std::mem::offset_of;
+    use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
+    let invalid = || win32_error(ERROR_INVALID_DATA);
+    let word = |at: usize| {
+        bytes
+            .get(at..at.checked_add(size_of::<usize>())?)
+            .and_then(|field| field.try_into().ok())
+            .map(usize::from_ne_bytes)
+    };
+    let dword = |at: usize| {
+        bytes
+            .get(at..at.checked_add(size_of::<u32>())?)
+            .and_then(|field| field.try_into().ok())
+            .map(u32::from_ne_bytes)
+    };
+    let count = word(offset_of!(SnapshotHeader, number_of_handles)).ok_or_else(invalid)?;
+    let end = count
+        .checked_mul(size_of::<SnapshotEntry>())
+        .and_then(|entries| entries.checked_add(size_of::<SnapshotHeader>()))
+        .ok_or_else(invalid)?;
+    if end > bytes.len() {
+        return Err(invalid());
+    }
+    (0..count)
+        .map(|index| {
+            let at = size_of::<SnapshotHeader>() + index * size_of::<SnapshotEntry>();
+            Some(HandleEntry {
+                value: word(at + offset_of!(SnapshotEntry, handle_value))?,
+                granted_access: dword(at + offset_of!(SnapshotEntry, granted_access))?,
+                object_type_index: dword(at + offset_of!(SnapshotEntry, object_type_index))?,
+                attributes: dword(at + offset_of!(SnapshotEntry, handle_attributes))?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(invalid)
 }
 
 /// UTF-16 units of text an [`ObjectInfo`] has room for: more than a
@@ -1517,16 +1636,31 @@ mod tests {
         let own = file.as_raw_handle().addr();
         let table = handle_table(current_process_handle()).unwrap();
         assert!(table.len() > 1, "{table:?}");
+        // Every value is a handle's: nonzero, a multiple of 4, and once
+        // each. A count, an access mask or a type index read as a handle
+        // would break one of these.
+        let mut values: Vec<usize> = table.iter().map(|entry| entry.value).collect();
+        values.sort_unstable();
+        values.dedup();
+        assert_eq!(values.len(), table.len(), "a value twice: {table:x?}");
         assert!(
-            table.iter().any(|&value| value as usize == own),
-            "{own:#x} in {table:?}"
+            table
+                .iter()
+                .all(|entry| entry.value != 0 && entry.value.is_multiple_of(4)),
+            "{table:x?}"
         );
+        let mine = *table
+            .iter()
+            .find(|entry| entry.value == own)
+            .unwrap_or_else(|| panic!("{own:#x} in {table:x?}"));
+        assert_eq!(mine.attributes & OBJ_INHERIT, 0, "{mine:x?}");
+        assert_ne!(mine.granted_access, 0, "{mine:x?}");
 
         let wanted = path.file_name().unwrap().to_owned();
         let mut types = std::collections::BTreeMap::<String, usize>::new();
         let mut found = Vec::new();
-        for value in table {
-            let Ok(handle) = duplicate_inherited(value as usize) else {
+        for entry in table {
+            let Ok(handle) = duplicate_inherited(entry.value) else {
                 continue;
             };
             let Ok(kind) = object_type(handle.as_handle()) else {
@@ -1534,6 +1668,13 @@ mod tests {
             };
             let kind = kind.to_string_lossy().into_owned();
             *types.entry(kind.clone()).or_default() += 1;
+            // Files share this test's file's type index, and nothing else
+            // does.
+            assert_eq!(
+                kind == "File",
+                entry.object_type_index == mine.object_type_index,
+                "{kind} {entry:x?}"
+            );
             if kind != "File" {
                 continue;
             }
@@ -1546,7 +1687,7 @@ mod tests {
             if let Ok(Ok(name)) = receive.recv_timeout(Duration::from_secs(2)) {
                 let name = std::path::PathBuf::from(name);
                 if name.file_name() == Some(wanted.as_os_str()) {
-                    found.push((value, name));
+                    found.push((entry.value, name));
                 }
             }
         }
@@ -1557,11 +1698,115 @@ mod tests {
         .unwrap();
         assert!(types.contains_key("File"), "{types:?}");
         assert!(
-            found.iter().any(|(value, _)| *value as usize == own),
+            found.iter().any(|(value, _)| *value == own),
             "{own:#x} not named {wanted:?}: {found:?}"
         );
         drop(file);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A child created suspended holds nothing yet but what it inherited:
+    /// its handle table is exactly its handle list, each entry at the
+    /// parent's value, inheritable, with the parent's access and type.
+    #[cfg(feature = "test-sandbox")]
+    #[test]
+    fn a_suspended_child_s_handle_table_is_its_handle_list() {
+        let path = std::env::temp_dir().join(format!("fc-sys-snapshot-{}", std::process::id()));
+        let listed = std::fs::File::create(&path).unwrap();
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let job = kill_on_close_job();
+        let token = primary_token();
+        let mut attributes = AttributeList::new(
+            &[writer.as_handle(), listed.as_handle()],
+            &[job.as_handle()],
+            ChildProcesses::Restricted,
+        )
+        .unwrap();
+        let mut desktop = base_station_name();
+        desktop.push("\\");
+        desktop.push(thread_desktop_name().unwrap());
+        let child = spawn_child(
+            &token,
+            &child_environment("hang", &[]),
+            &std::env::temp_dir(),
+            &desktop,
+            Some(writer.as_handle()),
+            &mut attributes,
+        );
+        // Read the parent's entries before anything else changes them.
+        let parent = handle_table(current_process_handle()).unwrap();
+        let child = child.unwrap();
+        let table = handle_table(child.process()).unwrap();
+        child.terminate(1).unwrap();
+
+        let mut expected = vec![writer.as_raw_handle().addr(), listed.as_raw_handle().addr()];
+        expected.sort_unstable();
+        let mut values: Vec<usize> = table.iter().map(|entry| entry.value).collect();
+        values.sort_unstable();
+        assert_eq!(values, expected, "{table:x?}");
+        for entry in &table {
+            assert_eq!(entry.attributes & OBJ_INHERIT, OBJ_INHERIT, "{entry:x?}");
+            let own = parent
+                .iter()
+                .find(|own| own.value == entry.value)
+                .unwrap_or_else(|| panic!("{entry:x?} in {parent:x?}"));
+            assert_eq!(entry.granted_access, own.granted_access, "{entry:x?}");
+            assert_eq!(entry.object_type_index, own.object_type_index, "{entry:x?}");
+        }
+        drop(attributes);
+        drop((listed, writer));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A snapshot's bytes, as `ProcessHandleInformation` lays them out:
+    /// the header's `count`, then each entry `(value, access, type,
+    /// attributes)` with the counts and reserved words zero.
+    #[cfg(feature = "test-sandbox")]
+    fn snapshot_bytes(count: usize, entries: &[(usize, u32, u32, u32)]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend(count.to_ne_bytes());
+        bytes.extend(0usize.to_ne_bytes());
+        for &(value, access, kind, attributes) in entries {
+            bytes.extend(value.to_ne_bytes());
+            bytes.extend(7usize.to_ne_bytes());
+            bytes.extend(9usize.to_ne_bytes());
+            for field in [access, kind, attributes, 0] {
+                bytes.extend(field.to_ne_bytes());
+            }
+        }
+        bytes
+    }
+
+    #[cfg(feature = "test-sandbox")]
+    #[test]
+    fn a_snapshot_is_read_entry_by_entry_and_a_short_one_refused() {
+        use windows_sys::Win32::Foundation::ERROR_INVALID_DATA;
+        let entries = [(0x130, 0x0012_0196, 0x2a, 2), (0x140, 0x001f_0003, 0x15, 0)];
+        let read = parse_snapshot(&snapshot_bytes(2, &entries)).unwrap();
+        let expected: Vec<HandleEntry> = entries
+            .iter()
+            .map(
+                |&(value, granted_access, object_type_index, attributes)| HandleEntry {
+                    value,
+                    granted_access,
+                    object_type_index,
+                    attributes,
+                },
+            )
+            .collect();
+        assert_eq!(read, expected);
+        assert_eq!(parse_snapshot(&snapshot_bytes(0, &[])).unwrap(), vec![]);
+        let invalid = Some(ERROR_INVALID_DATA as i32);
+        // A count past the bytes, bytes too short for the header, and a count
+        // whose entries' size overflows.
+        for bytes in [
+            snapshot_bytes(3, &entries),
+            snapshot_bytes(2, &entries)[..55].to_vec(),
+            vec![0u8; 7],
+            snapshot_bytes(usize::MAX, &entries),
+        ] {
+            assert_eq!(parse_snapshot(&bytes).unwrap_err().raw_os_error(), invalid);
+        }
     }
 
     /// This process's pseudo-handle, borrowed: every right.

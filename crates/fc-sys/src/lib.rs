@@ -89,7 +89,7 @@
 //!     `DuplicateHandle` (an inherited value) and
 //!     `GetVolumeInformationByHandleW`; behind `test-sandbox`,
 //!     `OpenProcess`, `GetModuleHandleW`, `CreateNamedPipeW`,
-//!     `NtQueryInformationProcess` (`ProcessHandleTable`), `NtQueryObject`
+//!     `NtQueryInformationProcess` (`ProcessHandleInformation`), `NtQueryObject`
 //!     (a handle's type and name) and `RtlNtStatusToDosError`.
 //!
 //! On every other platform the crate holds only [`dpapi`]'s error map,
