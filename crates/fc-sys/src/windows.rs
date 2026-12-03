@@ -1301,6 +1301,15 @@ impl Job {
     }
 }
 
+/// The job's handle, borrowed: for a process created in the job
+/// (`PROC_THREAD_ATTRIBUTE_JOB_LIST`, [`crate::sandbox::process`]) and
+/// read back there.
+impl AsHandle for Job {
+    fn as_handle(&self) -> BorrowedHandle<'_> {
+        self.0.as_handle()
+    }
+}
+
 /// `IsProcessInJob` on two handles open for the call.
 #[allow(unsafe_code)]
 fn in_job(process: HANDLE, job: HANDLE) -> io::Result<bool> {

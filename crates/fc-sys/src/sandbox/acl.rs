@@ -168,7 +168,9 @@ impl SecurityDescriptor {
         Ok(SecurityDescriptor(descriptor))
     }
 
-    fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
+    /// The descriptor's address, valid while `self` lives: for a call that
+    /// reads it, such as [`super::desktop`]'s `SECURITY_ATTRIBUTES`.
+    pub(crate) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR {
         self.0.as_ptr()
     }
 

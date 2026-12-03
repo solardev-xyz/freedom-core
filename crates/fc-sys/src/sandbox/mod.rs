@@ -1,7 +1,8 @@
 //! The Windows calls behind the services' second confinement step (design
 //! 0010, D4: a restricted token, Chromium's model): the token, its SIDs and
-//! the security descriptors a relaunch writes. This is part 1 (the plan's
-//! WSB-1a); the desktop and the process calls (WSB-1b) sit beside it.
+//! the security descriptors a relaunch writes (the plan's WSB-1a), and the
+//! window station, desktop and process it starts its confined copy on and
+//! with (WSB-1b).
 //!
 //! - [`sid`]: SIDs as memory this crate owns, the well-known ones as static
 //!   data, a grant's SID G built from its sub-authorities (the plan's T6),
@@ -17,6 +18,30 @@
 //!   handle, their DACL and SACL, ACLs merged (`SetEntriesInAclW`), and
 //!   written to a path (`SetNamedSecurityInfoW`) or a handle
 //!   (`SetSecurityInfo`, `SetKernelObjectSecurity`).
+//! - [`desktop`]: a window station (`CreateWindowStationW`) and a desktop
+//!   on it (`CreateDesktopW`), each made with an [`acl::SecurityDescriptor`]
+//!   and closed on drop; the process's window station switched to one and
+//!   back (`GetProcessWindowStation`, `SetProcessWindowStation`), as
+//!   `CreateDesktopW` needs; and their names (`GetUserObjectInformationW`),
+//!   with the calling thread's desktop's (`GetThreadDesktop`).
+//! - [`process`]: an attribute list (`InitializeProcThreadAttributeList`,
+//!   `UpdateProcThreadAttribute`: the handle list, the job list, the
+//!   child-process policy; `DeleteProcThreadAttributeList` on drop); a
+//!   process created suspended under a [`token::Token`], with no console
+//!   (`CreateProcessAsUserW`), with owned process and thread handles; that
+//!   child resumed, waited for, read back and ended (`ResumeThread`,
+//!   `WaitForSingleObject`, `GetExitCodeProcess`, `IsProcessInJob`,
+//!   `TerminateProcess`); a handle's inheritance (`GetHandleInformation`,
+//!   `SetHandleInformation`); an inherited handle value adopted
+//!   (`DuplicateHandle`); and a volume's file system and flags from a
+//!   handle (`GetVolumeInformationByHandleW`).
+//!
+//! Behind the `test-sandbox` feature, the calls only the compatibility
+//! test (WSB-1c) makes, to check what a sandboxed child can't reach:
+//! `OpenProcess`, `OpenDesktopW`, `OpenWindowStationW`, `GetModuleHandleW`,
+//! a named pipe with default security (`CreateNamedPipeW`), and a process's
+//! handle table with each handle's type and name
+//! (`NtQueryInformationProcess`, `NtQueryObject`).
 //!
 //! **Nothing calls these yet:** the compatibility test (WSB-1c), then the
 //! relaunch (WSB-4), will. Like [`crate::dpapi`] before its user landed
@@ -26,10 +51,14 @@
 //! **Each FFI call** is one unsafe block with its `SAFETY` comment, behind a
 //! safe function. Every buffer a call fills is sized by the call itself and
 //! owned by a type that frees it: [`Local`] for what a call allocates with
-//! `LocalAlloc`, a zeroed vector for `GetTokenInformation`'s. Every error is
-//! an `io::Error` that keeps Windows' own code (`raw_os_error`).
+//! `LocalAlloc`, a zeroed vector for `GetTokenInformation`'s, and every
+//! handle by a type that closes it. Every error is an `io::Error` that keeps
+//! Windows' own code (`raw_os_error`); an NTSTATUS is mapped to its Win32
+//! code, as [`crate::windows`] does.
 
 pub mod acl;
+pub mod desktop;
+pub mod process;
 pub mod sid;
 pub mod token;
 
@@ -38,9 +67,10 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INVALID_DATA, ERROR_INVALID_NAME, LocalFree, WIN32_ERROR,
+    ERROR_INVALID_DATA, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, LocalFree, WIN32_ERROR,
 };
 use windows_sys::Win32::System::Memory::LocalSize;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::core::BOOL;
 
 /// Memory a call allocated with `LocalAlloc` and handed over: a security
@@ -147,6 +177,30 @@ fn status(code: WIN32_ERROR) -> io::Result<()> {
 /// it back.
 fn win32_error(code: WIN32_ERROR) -> io::Error {
     io::Error::from_raw_os_error(code as i32)
+}
+
+/// This process's pseudo-handle (`GetCurrentProcess`): valid for the
+/// process's life, and never closed.
+#[allow(unsafe_code)]
+fn current_process() -> windows_sys::Win32::Foundation::HANDLE {
+    // SAFETY: GetCurrentProcess takes nothing, reads no memory of ours, and
+    // returns a constant pseudo-handle that needs no closing.
+    unsafe { GetCurrentProcess() }
+}
+
+/// `ERROR_INVALID_PARAMETER`: input refused before any call.
+fn invalid_parameter() -> io::Error {
+    win32_error(ERROR_INVALID_PARAMETER)
+}
+
+/// `handle` from a call that returns NULL on failure, or the thread's last
+/// error, read right after the call.
+fn last_error_unless_null(handle: *mut c_void) -> io::Result<*mut c_void> {
+    if handle.is_null() {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(handle)
+    }
 }
 
 /// `text` as the NUL-terminated UTF-16 a `W` call reads.

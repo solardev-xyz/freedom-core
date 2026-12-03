@@ -34,12 +34,12 @@ use windows_sys::Win32::Security::{
     TokenPrimary, TokenPrivileges, TokenRestrictedSids, TokenSessionId, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, SetThreadToken,
+    GetCurrentThread, OpenProcessToken, OpenThreadToken, SetThreadToken,
 };
 
 use super::acl::AclRef;
 use super::sid::{MAX_SUB_AUTHORITIES, Sid};
-use super::{win32, win32_error};
+use super::{current_process, win32, win32_error};
 
 /// Access rights on a token's handle (winnt.h), each checked against
 /// windows-sys's at compile time.
@@ -367,14 +367,6 @@ impl Info {
             })
             .collect()
     }
-}
-
-/// This process's pseudo-handle (`GetCurrentProcess`), never closed.
-#[allow(unsafe_code)]
-fn current_process() -> HANDLE {
-    // SAFETY: GetCurrentProcess takes nothing, reads no memory of ours, and
-    // returns a constant pseudo-handle that needs no closing.
-    unsafe { GetCurrentProcess() }
 }
 
 /// The calling thread's pseudo-handle (`GetCurrentThread`), never closed.
