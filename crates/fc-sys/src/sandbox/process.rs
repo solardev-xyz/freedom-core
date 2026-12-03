@@ -1067,7 +1067,7 @@ fn text_in<T: ObjectClass>(info: &ObjectInfo<T>) -> io::Result<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::desktop::tests::station_and_desktop;
+    use crate::sandbox::desktop::tests::{base_station_name, station_and_desktop};
     use crate::sandbox::desktop::{process_window_station_name, thread_desktop_name};
     use crate::windows::{Job, Limits, file_id, limit};
     use std::io::{Read, Write};
@@ -1342,7 +1342,7 @@ mod tests {
     fn a_child_that_hangs_is_ended_and_its_code_read_back() {
         let job = kill_on_close_job();
         let token = primary_token();
-        let mut desktop = process_window_station_name().unwrap();
+        let mut desktop = base_station_name();
         desktop.push("\\");
         desktop.push(thread_desktop_name().unwrap());
         let mut attributes =

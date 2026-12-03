@@ -440,6 +440,15 @@ pub(super) mod tests {
         sid
     }
 
+    /// This process's window station while no switch is held: read under
+    /// the switches' lock, since tests run in parallel and another test's
+    /// switch would show through. (Never called while this thread holds an
+    /// [`Entered`], which holds the lock.)
+    pub(in crate::sandbox) fn base_station_name() -> OsString {
+        let _no_switch = STATION.lock().unwrap_or_else(PoisonError::into_inner);
+        process_window_station_name().unwrap()
+    }
+
     /// A protected DACL granting SYSTEM and this process's user every right,
     /// as the broker grants the user (and later G).
     fn user_security() -> SecurityDescriptor {
@@ -455,7 +464,7 @@ pub(super) mod tests {
     /// that the process's own window station is back afterwards.
     pub(in crate::sandbox) fn station_and_desktop(tag: &str) -> (WindowStation, Desktop, OsString) {
         let mut log = std::io::stderr();
-        let own = process_window_station_name().unwrap();
+        let own = base_station_name();
         let security = user_security();
         let name = format!("fc-sys-{}-{tag}", std::process::id());
         let mut station = WindowStation::create(None, &security).unwrap();
@@ -477,7 +486,7 @@ pub(super) mod tests {
         assert_eq!(process_window_station_name().unwrap(), station_name);
         let desktop = Desktop::create(&entered, OsStr::new(&name), &security).unwrap();
         entered.restore().unwrap();
-        assert_eq!(process_window_station_name().unwrap(), own);
+        assert_eq!(base_station_name(), own);
 
         assert_eq!(desktop.name().unwrap(), OsStr::new(&name));
         let path = station.desktop_path(&desktop).unwrap();
@@ -490,7 +499,7 @@ pub(super) mod tests {
 
     #[test]
     fn a_window_station_and_a_desktop_on_it_are_made_and_named() {
-        let own = process_window_station_name().unwrap();
+        let own = base_station_name();
         let (station, desktop, path) = station_and_desktop("names");
         writeln!(std::io::stderr(), "made {path:?}").unwrap();
         // Dropping the switch without `restore` switches back too. A second
@@ -504,10 +513,10 @@ pub(super) mod tests {
             let nested = station.enter().unwrap_err();
             assert_eq!(nested.raw_os_error(), Some(ERROR_BUSY as i32));
         }
-        assert_eq!(process_window_station_name().unwrap(), own);
+        assert_eq!(base_station_name(), own);
         drop(desktop);
         drop(station);
-        assert_eq!(process_window_station_name().unwrap(), own);
+        assert_eq!(base_station_name(), own);
     }
 
     #[test]
