@@ -412,7 +412,11 @@ repository code.
      init or clone a repository under the restricted token, since the
      token can't list the user's profile above the home (K2). The entry
      pins the git2-rs commit (`LIBGIT2_SYS_PIN`) and names the libgit2
-     commit (`LIBGIT2_PIN`) as the source. When a libgit2-sys release
+     commit (`LIBGIT2_PIN`) as the source. cargo-deny never matches an
+     advisory against a crate from git, so `services.yml`'s
+     radicled-deny job also checks the published libgit2-sys at the
+     fork's version, daily as well (`scripts/patched-advisories.py`). An
+     advisory there applies to the fork. When a libgit2-sys release
      carries the fix (upstream: libgit2/libgit2#7527 and #7528), the
      patch, deny.toml's `allow-git` entry and both pins go;
    - **zlib 1.4** (`libz-sys`, built from its own copy on every target:
