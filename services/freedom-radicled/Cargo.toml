@@ -164,8 +164,7 @@ fc-sys = { path = "../../crates/fc-sys" }
 #    every repository open, init and clone failed with "failed to resolve
 #    path ...: Access is denied". The commit keeps GetFullPathNameW's
 #    result when GetLongPathNameW is refused, provided the path exists.
-#    Upstream: the issue https://github.com/libgit2/libgit2/issues/7527 and
-#    the fix https://github.com/libgit2/libgit2/pull/7528.
+#    Upstream: the issue https://github.com/libgit2/libgit2/issues/7527.
 # 2. e519d7a7: libgit2's owner check trusts a path that Administrators
 #    owns when the user is an administrator, but it asks
 #    CheckTokenMembership, which counts only enabled groups. The token
@@ -176,8 +175,7 @@ fc-sys = { path = "../../crates/fc-sys" }
 #    elevate at will, and a deny-only membership is that account under UAC
 #    filtering or a restricted token. Any other owner is still refused, as
 #    owner validation stays on (src/main.rs).
-#    Upstream: the issue https://github.com/libgit2/libgit2/issues/7529 and
-#    the fix https://github.com/libgit2/libgit2/pull/7530.
+#    Upstream: the issue https://github.com/libgit2/libgit2/issues/7529.
 # Remove this patch once a libgit2-sys release carries both fixes, with
 # deny.toml's allow-git entry and the pins in scripts/third-party-notices.py.
 # heartwood's and libradicle's git2 resolve to it too: Cargo.lock has one
