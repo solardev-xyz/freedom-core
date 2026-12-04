@@ -371,8 +371,9 @@ publish job that runs no repository code.
      `an_import_after_reconcile_is_signed_and_seeded_and_the_process_exits`
      asserts it on Windows;
    - the fail-stop relayed through the broker as 71: `tests/memory.rs`'s
-     `the_backstop_ends_the_process_with_the_heap_exhausted` and
-     `a_libgit2_inflate_past_the_cap_exits_71_unanswered`;
+     `the_backstop_ends_the_process_with_the_heap_exhausted`, which starts
+     `serve`. (`a_libgit2_inflate_past_the_cap_exits_71_unanswered` covers
+     the import's own 71, on step 1 with no broker.);
    - the `token-compat verdict` line, from fc-service's `test
      (windows-latest)`, as above.
 
