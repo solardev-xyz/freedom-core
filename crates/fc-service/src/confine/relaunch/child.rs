@@ -195,7 +195,7 @@ fn facts(token: &Token) -> Result<Facts, String> {
             .privileges()
             .map_err(read("its privileges"))?
             .into_iter()
-            .map(|privilege| privilege.luid)
+            .map(|privilege| (privilege.luid, privilege.attributes))
             .collect(),
         level: token
             .integrity_level()

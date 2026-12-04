@@ -5,18 +5,19 @@
 //!
 //! - **The primary token** ([`primary`]), T4's shape for the set: restricted
 //!   with exactly the set's SIDs (each grant's G, Users, Everyone under S1,
-//!   W); at the level asked for; `SeChangeNotifyPrivilege` and no other
-//!   privilege; Everyone and Users present and enabled; every other group
-//!   deny-only; a default DACL of the user, SYSTEM and the process's G alone.
+//!   W); at the level asked for; `SeChangeNotifyPrivilege`, once and
+//!   enabled, and no other privilege; Everyone and Users present and enabled;
+//!   every other group deny-only; a default DACL of the user, SYSTEM and the
+//!   process's G alone.
 //! - **B's initial token** ([`initial`]), the same access as the broker's
 //!   own: restricted with every SID of the source token (its user, and each
 //!   of its groups but the integrity label) and the process's G and W, and
 //!   no other; each group as the source has it (enabled, deny-only or
 //!   disabled: the marker carries the source's groups that aren't enabled,
 //!   and the rest are); the same user and groups as the primary token, which
-//!   was made from the same source; `SeChangeNotifyPrivilege` alone; Medium;
-//!   T4's default DACL. Its impersonation level is read with it, in
-//!   `child.rs`.
+//!   was made from the same source; `SeChangeNotifyPrivilege` alone and
+//!   enabled; Medium; T4's default DACL. Its impersonation level is read with
+//!   it, in `child.rs`.
 
 use std::collections::BTreeSet;
 
@@ -27,6 +28,11 @@ pub(super) const DENY_ONLY: u32 = 0x0000_0010;
 /// `SeChangeNotifyPrivilege`'s LUID: bypass traverse checking, the one
 /// privilege `DISABLE_MAX_PRIVILEGE` leaves.
 pub(super) const CHANGE_NOTIFY: u64 = 23;
+
+/// A privilege's attribute (`SE_PRIVILEGE_ENABLED`): held and in force.
+/// `DISABLE_MAX_PRIVILEGE` keeps bypass traverse but doesn't enable it, and a
+/// source token can carry it disabled.
+pub(super) const PRIVILEGE_ENABLED: u32 = 0x0000_0002;
 
 /// `ACCESS_ALLOWED_ACE_TYPE`, and `GENERIC_ALL`: T4's default DACL's
 /// entries.
@@ -83,8 +89,8 @@ pub(super) struct Facts {
     pub(super) groups: Vec<(Vec<u8>, u32)>,
     pub(super) restricted: bool,
     pub(super) restricting: Vec<Vec<u8>>,
-    /// Its privileges' LUIDs.
-    pub(super) privileges: Vec<u64>,
+    /// Its privileges: each LUID and its attributes.
+    pub(super) privileges: Vec<(u64, u32)>,
     /// Its integrity level's label SID.
     pub(super) level: Vec<u8>,
     /// Its default DACL's entries, each its type, mask and SID; `None` for
@@ -114,15 +120,14 @@ fn set(sids: &[Vec<u8>]) -> BTreeSet<&[u8]> {
     sids.iter().map(Vec::as_slice).collect()
 }
 
-/// `SeChangeNotifyPrivilege`, and nothing else.
+/// `SeChangeNotifyPrivilege`, once and enabled, and nothing else.
 fn privileges(facts: &Facts, which: &str) -> Result<(), String> {
-    let held: BTreeSet<u64> = facts.privileges.iter().copied().collect();
-    if held != BTreeSet::from([CHANGE_NOTIFY]) {
-        return Err(format!(
-            "its {which} token's privileges aren't bypass traverse alone: {held:?}"
-        ));
+    match facts.privileges.as_slice() {
+        [(CHANGE_NOTIFY, attributes)] if attributes & PRIVILEGE_ENABLED != 0 => Ok(()),
+        held => Err(format!(
+            "its {which} token's privileges aren't bypass traverse alone and enabled: {held:?}"
+        )),
     }
-    Ok(())
 }
 
 /// T4's default DACL: the user, SYSTEM and `own`, each allowed
@@ -287,7 +292,7 @@ mod tests {
             ],
             restricted: true,
             restricting: vec![sid(G), sid(2), sid(W)],
-            privileges: vec![CHANGE_NOTIFY],
+            privileges: vec![(CHANGE_NOTIFY, 3)],
             level: sid(LOW),
             default_dacl: dacl(),
         }
@@ -324,7 +329,7 @@ mod tests {
                 sid(G),
                 sid(W),
             ],
-            privileges: vec![CHANGE_NOTIFY],
+            privileges: vec![(CHANGE_NOTIFY, 3)],
             level: sid(MEDIUM),
             default_dacl: dacl(),
         }
@@ -379,8 +384,16 @@ mod tests {
                 Box::new(|f: &mut Facts| f.privileges.clear()),
             ),
             (
+                "bypass traverse disabled",
+                Box::new(|f: &mut Facts| f.privileges[0].1 = 0),
+            ),
+            (
+                "bypass traverse twice",
+                Box::new(|f: &mut Facts| f.privileges.push((CHANGE_NOTIFY, 3))),
+            ),
+            (
                 "another privilege",
-                Box::new(|f: &mut Facts| f.privileges.push(19)),
+                Box::new(|f: &mut Facts| f.privileges.push((19, 0))),
             ),
             (
                 "Users deny-only",
@@ -497,8 +510,16 @@ mod tests {
                 Box::new(|f: &mut Facts| f.privileges.clear()),
             ),
             (
+                "bypass traverse disabled",
+                Box::new(|f: &mut Facts| f.privileges[0].1 = 0),
+            ),
+            (
+                "bypass traverse twice",
+                Box::new(|f: &mut Facts| f.privileges.push((CHANGE_NOTIFY, 3))),
+            ),
+            (
                 "another privilege",
-                Box::new(|f: &mut Facts| f.privileges.push(20)),
+                Box::new(|f: &mut Facts| f.privileges.push((20, 0))),
             ),
             ("Low", Box::new(|f: &mut Facts| f.level = sid(LOW))),
             (
