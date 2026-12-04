@@ -923,7 +923,7 @@ These wait for a RELEASING 5b Windows row on a real desktop, before the first si
 - **Files an elevated administrator made are owned by BUILTIN\\Administrators**, where that is the default owner: Windows Server, or a client with that policy. The restricted token holds the group deny-only, like any UAC-filtered admin token.
   - fc-sys's owner rule counts the group whenever the token holds it, enabled or deny-only (#589).
   - libgit2's ownership check counted only an enabled membership. freedom-radicled's libgit2 carries a patch that counts a deny-only one too, for an Administrators-owned path only (#587). Owner validation stays on, so another account's repository is still refused.
-- **libgit2's `p_realpath` lists every ancestor directory** (`GetLongPathNameW`), and the token can list nothing above its grants. freedom-radicled's libgit2 carries a patch that keeps `GetFullPathNameW`'s result when that call is refused and the path exists (#587; upstream libgit2/libgit2#7527, #7528).
+- **libgit2's `p_realpath` lists every ancestor directory** (`GetLongPathNameW`), and the token can list nothing above its grants. freedom-radicled's libgit2 carries a patch that keeps `GetFullPathNameW`'s result when that call is refused and the path exists (#587; upstream issue libgit2/libgit2#7527).
   - Both patches come from solardev-xyz's forks of libgit2 and git2-rs, through `[patch.crates-io]`, until a libgit2-sys release carries them.
   - cargo-deny doesn't match advisories against a git source. So `scripts/patched-advisories.py` checks each patched crate as the published crate at the same version, in services.yml's `radicled-deny` job.
 
