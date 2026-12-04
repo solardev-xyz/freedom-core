@@ -34,6 +34,7 @@ pub fn with_node<R>(
     seed: &[u8; 32],
     f: impl FnOnce(&mut libradicle::Embedded) -> R,
 ) -> R {
+    super::owned_as_main_owns();
     let mut bytes = *seed;
     let key = libradicle::HostKey::from_bytes(&mut bytes).unwrap();
     let mut node = libradicle::Embedded::start_with_key(
@@ -64,6 +65,7 @@ pub fn with_node<R>(
 /// what its home's `config.json` and address book name, through the
 /// hermetic gate: loopback only, or the test process ends. Not isolated.
 pub fn with_node_dialing<R>(home: &Path, seed: &[u8; 32], f: impl FnOnce() -> R) -> R {
+    super::owned_as_main_owns();
     let mut bytes = *seed;
     let key = libradicle::HostKey::from_bytes(&mut bytes).unwrap();
     let node = libradicle::Embedded::start_with_key(
