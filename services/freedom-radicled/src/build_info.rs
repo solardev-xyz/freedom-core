@@ -25,7 +25,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "a71f89296c6d8a8f83e7d9b4396903c928e4f198";
+pub const LIBRADICLE_COMMIT: &str = "78b75b628960f78e7997a716fdd4628bf5a80d6a";
 
 #[cfg(test)]
 mod tests {

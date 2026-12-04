@@ -225,18 +225,18 @@ fn relaunch() {
 /// as `process_init` sets it for the process: off for `serve`, on for the
 /// rest.
 ///
-/// - **`serve`** opens repositories only in its Radicle home, and keeps its
-///   git configuration in neither that nor its own `HOME`: both are its own
-///   storage under the user's profile, which on Windows only this process's
-///   G is granted (design 0010's 2026-12-03 amendment), so no other account
-///   can plant a repository there, and the check guards against nothing.
-///   It does refuse a home an elevated process made where Administrators is
-///   an administrator's default owner (Windows Server's default, or a
-///   client with that policy), an earlier, unconfined `serve` run elevated
-///   among them: the restricted token holds Administrators deny-only, so
-///   libgit2 refused every repository in it, and reconciliation answered
-///   `recovery_failed`. Elsewhere it changes nothing for the user's own
-///   files.
+/// - **`serve`** opens repositories only in its Radicle home. The home and
+///   the service's own `HOME` are its own storage under the user's
+///   profile, and on Windows the token reaches them only through this
+///   process's G (design 0010's 2026-12-03 amendment). No other account can
+///   plant a repository there, so the check guards nothing. It did refuse
+///   a home that an elevated process made where Administrators is an
+///   administrator's default owner (Windows Server's default, or a client
+///   with that policy), an earlier, unconfined `serve` run elevated among
+///   them. The restricted token holds Administrators deny-only, so libgit2
+///   refused every repository in such a home, and reconciliation answered
+///   `recovery_failed`. Elsewhere turning it off changes nothing for the
+///   user's own files.
 /// - **`import`** keeps it: it reads the user's working copy, whose owner
 ///   the check is for. So do `hold-lock`, which opens no repository, and
 ///   arguments `run` refuses.
