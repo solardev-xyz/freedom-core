@@ -78,9 +78,9 @@ fc-seal = { path = "../../crates/fc-seal" }
 # "Seeding and serving"): `Options::inventory`, set in memory over
 # `config.json`, with `relay` forced to `never` under `InventoryMode::None`,
 # which `rad.start` always passes. And libgit2's owner validation as
-# `process_init`'s argument (#45, `OwnerValidation`), which `serve` turns
-# off (src/main.rs, `owner_validation`). Pinned by commit until those
-# changes are released (deny.toml allows solardev-xyz).
+# `process_init`'s argument (#45, `OwnerValidation`), which every process
+# passes `On` (src/main.rs). Pinned by commit until those changes are
+# released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
 libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "9abfc11530d41fb6310d6333cde7cb4f86afd1f8", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
@@ -154,24 +154,36 @@ fc-sys = { path = "../../crates/fc-sys" }
 
 # libgit2-sys from solardev-xyz/git2-rs, branch `freedom/libgit2-sys-0.18.7`:
 # the published 0.18.7+1.9.6, with its libgit2 submodule moved to
-# solardev-xyz/libgit2's branch of the same name, libgit2 v1.9.6 plus one
-# commit (b1cbd17e). On Windows, libgit2's `p_realpath` calls
-# GetLongPathNameW, which looks up each name that may be a short (8.3)
-# name by listing its parent directory. `serve` runs under the restricted
-# token there (src/main.rs, `relaunch`). The token may traverse the
-# directories above the home but not list them: they are the user's
-# profile (0010's amendment, K2). So every repository open, init and
-# clone failed with "failed to resolve path ...: Access is denied". The
-# commit keeps GetFullPathNameW's result when GetLongPathNameW is refused,
-# provided the path exists.
-# Upstream: the issue https://github.com/libgit2/libgit2/issues/7527 and
-# the fix https://github.com/libgit2/libgit2/pull/7528.
-# Remove this patch once a libgit2-sys release carries the fix, with
+# solardev-xyz/libgit2's branch of the same name, libgit2 v1.9.6 plus two
+# commits. Both are for Windows, where `serve` runs under the restricted
+# token (src/main.rs, `relaunch`):
+# 1. b1cbd17e: libgit2's `p_realpath` calls GetLongPathNameW, which looks
+#    up each name that may be a short (8.3) name by listing its parent
+#    directory. The token may traverse the directories above the home but
+#    not list them: they are the user's profile (0010's amendment, K2). So
+#    every repository open, init and clone failed with "failed to resolve
+#    path ...: Access is denied". The commit keeps GetFullPathNameW's
+#    result when GetLongPathNameW is refused, provided the path exists.
+#    Upstream: the issue https://github.com/libgit2/libgit2/issues/7527 and
+#    the fix https://github.com/libgit2/libgit2/pull/7528.
+# 2. e519d7a7: libgit2's owner check trusts a path that Administrators
+#    owns when the user is an administrator, but it asks
+#    CheckTokenMembership, which counts only enabled groups. The token
+#    holds Administrators deny-only, so a home an elevated process made
+#    where Administrators is the default owner (Windows Server's default)
+#    was refused (`GIT_EOWNER`). The commit also trusts such a path when
+#    the token holds the group deny-only: an administrator account can
+#    elevate at will, and a deny-only membership is that account under UAC
+#    filtering or a restricted token. Any other owner is still refused, as
+#    owner validation stays on (src/main.rs).
+#    Upstream: the issue https://github.com/libgit2/libgit2/issues/7529 and
+#    the fix https://github.com/libgit2/libgit2/pull/7530.
+# Remove this patch once a libgit2-sys release carries both fixes, with
 # deny.toml's allow-git entry and the pins in scripts/third-party-notices.py.
 # heartwood's and libradicle's git2 resolve to it too: Cargo.lock has one
 # libgit2-sys.
 [patch.crates-io]
-libgit2-sys = { git = "https://github.com/solardev-xyz/git2-rs", rev = "89a7ed9541fe2979a53b27b221d4b1b3e0683a9e" }
+libgit2-sys = { git = "https://github.com/solardev-xyz/git2-rs", rev = "39fe2663a093959ad166f0325409d7d8f921cbfa" }
 
 # The core's workspace lints, copied: workspace lints don't cross workspaces.
 # Except `unsafe_code`, which is `deny` here, as in fc-sys, not `forbid`

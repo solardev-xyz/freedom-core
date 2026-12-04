@@ -408,18 +408,28 @@ repository code.
      `libgit2-sys` comes from the solardev-xyz/git2-rs fork
      (`[patch.crates-io]` in `Cargo.toml`): the published 0.18.7+1.9.6,
      with its libgit2 submodule on solardev-xyz/libgit2, which is v1.9.6
-     plus one change. On Windows, `p_realpath` keeps the full path when a
-     parent directory can't be listed. Without it, `serve` can't open,
-     init or clone a repository under the restricted token, since the
-     token can't list the user's profile above the home (K2). The entry
-     pins the git2-rs commit (`LIBGIT2_SYS_PIN`) and names the libgit2
-     commit (`LIBGIT2_PIN`) as the source. cargo-deny never matches an
-     advisory against a crate from git, so `services.yml`'s
+     plus two changes, both for `serve` under the restricted token on
+     Windows:
+     - `p_realpath` keeps the full path when a parent directory can't be
+       listed. Without it, `serve` can't open, init or clone a repository,
+       since the token can't list the user's profile above the home (K2).
+       Upstream: libgit2/libgit2#7527 and #7528.
+     - The owner check trusts a path that Administrators owns when the
+       token holds Administrators deny-only, as it already does when the
+       group is enabled. Without it, `serve` refuses every repository in
+       a home an elevated process made where Administrators is the
+       default owner (Windows Server's default). Owner validation stays
+       on, so any other owner is still refused. Upstream:
+       libgit2/libgit2#7529 and #7530.
+
+     The entry pins the git2-rs commit (`LIBGIT2_SYS_PIN`) and names the
+     libgit2 commit (`LIBGIT2_PIN`) as the source. cargo-deny never
+     matches an advisory against a crate from git, so `services.yml`'s
      radicled-deny job also checks the published libgit2-sys at the
      fork's version, daily as well (`scripts/patched-advisories.py`). An
      advisory there applies to the fork. When a libgit2-sys release
-     carries the fix (upstream: libgit2/libgit2#7527 and #7528), the
-     patch, deny.toml's `allow-git` entry and both pins go;
+     carries both fixes, the patch, deny.toml's `allow-git` entry and
+     both pins go;
    - **zlib 1.4** (`libz-sys`, built from its own copy on every target:
      `Cargo.toml` asks for `static`);
    - **SQLite 3.49.1** (`sqlite3-src`'s amalgamation), public domain, with

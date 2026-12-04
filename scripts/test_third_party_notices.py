@@ -154,6 +154,10 @@ class Binaries(unittest.TestCase):
                       libgit2.source)
         self.assertIn(f"solardev-xyz/git2-rs at commit {notices.LIBGIT2_SYS_PIN}",
                       libgit2.source)
+        # Both changes, each with the file it is in.
+        self.assertIn("with two changes", libgit2.label)
+        for changed in ["src/util/win32/posix_w32.c", "src/util/fs_path.c"]:
+            self.assertIn(changed, libgit2.source)
 
     def test_ipfsd_lists_sqlite(self):
         bundled = [notices.Native(*e) for e in notices.NATIVE["freedom-ipfsd"] if len(e) > 3]

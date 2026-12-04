@@ -2171,7 +2171,7 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 [[package]]
 name = "libgit2-sys"
 version = "0.18.7+1.9.6"
-source = "git+https://github.com/solardev-xyz/git2-rs?rev=89a7ed9541fe2979a53b27b221d4b1b3e0683a9e#89a7ed9541fe2979a53b27b221d4b1b3e0683a9e"
+source = "git+https://github.com/solardev-xyz/git2-rs?rev=39fe2663a093959ad166f0325409d7d8f921cbfa#39fe2663a093959ad166f0325409d7d8f921cbfa"
 dependencies = [
  "cc",
  "libc",

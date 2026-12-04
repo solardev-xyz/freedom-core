@@ -157,11 +157,11 @@ COLIBRI_PIN = "24d095198005e74bf3ed0a97d12d8fc7645aa93a"
 # The solardev-xyz/git2-rs commit freedom-radicled builds libgit2-sys from
 # (services/freedom-radicled/Cargo.toml's [patch.crates-io]), and the
 # solardev-xyz/libgit2 commit that commit's libgit2 submodule points at:
-# libgit2 v1.9.6 plus p_realpath's Windows fallback. The first fixes the
-# second. A new pin, even of the same version, fails until both are
-# re-checked.
-LIBGIT2_SYS_PIN = "89a7ed9541fe2979a53b27b221d4b1b3e0683a9e"
-LIBGIT2_PIN = "b1cbd17e04578116b1c4e005eff650bdbf21a8cf"
+# libgit2 v1.9.6 plus two Windows changes, p_realpath's fallback and the
+# owner check's deny-only Administrators. The first fixes the second. A new
+# pin, even of the same version, fails until both are re-checked.
+LIBGIT2_SYS_PIN = "39fe2663a093959ad166f0325409d7d8f921cbfa"
+LIBGIT2_PIN = "e519d7a746296041faf9578809993da59085991f"
 
 
 NATIVE = {
@@ -218,11 +218,12 @@ NATIVE = {
         # the linking exception doesn't cover: LGPL 2.1 section 6 asks that
         # recipients of a binary that links it statically can get its source
         # and relink it. libgit2-sys comes from solardev-xyz/git2-rs
-        # (LIBGIT2_SYS_PIN), whose libgit2 has one change, in
-        # src/util/win32/posix_w32.c: libgit2's own code, under its COPYING,
-        # so the source line names the changed libgit2's commit.
+        # (LIBGIT2_SYS_PIN), whose libgit2 has two changes, in
+        # src/util/win32/posix_w32.c and src/util/fs_path.c: libgit2's own
+        # code, under its COPYING, so the source line names the changed
+        # libgit2's commit.
         Native(
-            "libgit2 1.9.6 with one change (C library), with the code it "
+            "libgit2 1.9.6 with two changes (C library), with the code it "
             "bundles, built from libgit2-sys 0.18.7+1.9.6's copy in "
             "solardev-xyz/git2-rs",
             "GPL-2.0-only WITH LicenseRef-libgit2-linking-exception (libgit2's own linking exception, in its COPYING); "
@@ -230,9 +231,11 @@ NATIVE = {
             "LGPL-2.1-or-later among them",
             "crate:libgit2/COPYING",
             f"libgit2-sys 0.18.7+1.9.6 git:{LIBGIT2_SYS_PIN}",
-            "libgit2 1.9.6 is in the binary with one change: on Windows, "
-            "p_realpath keeps the full path when a parent directory can't be "
-            "listed (src/util/win32/posix_w32.c). The code it bundles, "
+            "libgit2 1.9.6 is in the binary with two changes, both on "
+            "Windows: p_realpath keeps the full path when a parent directory "
+            "can't be listed (src/util/win32/posix_w32.c), and the owner "
+            "check trusts a path Administrators owns when the token holds "
+            "that group deny-only (src/util/fs_path.c). The code it bundles, "
             "LibXDiff (deps/xdiff, LGPL-2.1-or-later) among them, is "
             "unmodified. Their source is "
             f"https://github.com/solardev-xyz/libgit2 at commit {LIBGIT2_PIN}, "

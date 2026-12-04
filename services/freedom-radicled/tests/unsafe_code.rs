@@ -66,7 +66,7 @@ fn one_statement_lifts_the_lint() {
             Path::new("src").join("main.rs"),
             format!("#[allow({})]", lint()),
             Some(
-                "let initialized = unsafe { libradicle::process_init(owner_validation) };"
+                "let initialized = unsafe { libradicle::process_init(libradicle::OwnerValidation::On) };"
                     .to_owned()
             ),
         )],

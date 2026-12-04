@@ -638,43 +638,54 @@ fn serve_runs_under_the_restricted_token() {
     assert!(!locks.contains("S-1-9-1179796557-"), "{locks}");
 }
 
+/// Every entry under `dir`, `dir` among them, links not followed (there are
+/// none).
+#[cfg(windows)]
+fn entries(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = vec![dir.to_path_buf()];
+    let mut at = 0;
+    while at < found.len() {
+        let path = found[at].clone();
+        at += 1;
+        if std::fs::symlink_metadata(&path).unwrap().is_dir() {
+            for entry in std::fs::read_dir(&path).unwrap() {
+                found.push(entry.unwrap().path());
+            }
+        }
+    }
+    found
+}
+
+/// `path`'s owner as SDDL: `O:BA` for Administrators, `O:LS` for
+/// LocalService.
+#[cfg(windows)]
+fn owner(path: &std::path::Path) -> String {
+    use fc_sys::sandbox::acl::{SecurityDescriptor, info};
+
+    SecurityDescriptor::of_path(path, info::OWNER)
+        .and_then(|descriptor| descriptor.to_sddl(info::OWNER))
+        .unwrap()
+}
+
 /// `serve` under the restricted token reconciles and reads a home that an
 /// elevated administrator made, where Administrators is an administrator's
 /// default owner (Windows Server's default, or a client with that policy):
 /// every file and directory in it is owned by `BUILTIN\Administrators`,
-/// which the token holds deny-only. libgit2's owner validation would refuse
-/// each repository (`GIT_EOWNER`, "not owned by current user"), and
-/// `rad.reconcile` would answer `recovery_failed`; `serve` turns it off
-/// (src/main.rs, `owner_validation`).
+/// which the token holds deny-only. libgit2's owner validation stays on
+/// (src/main.rs). libgit2 1.9.6 trusts a path Administrators owns only when
+/// `CheckTokenMembership` finds the group enabled, so it refused each
+/// repository (`GIT_EOWNER`, "not owned by current user"), and
+/// `rad.reconcile` answered `recovery_failed`. The libgit2 fork's second
+/// patch (Cargo.toml's `[patch.crates-io]`) trusts it when the token holds
+/// the group deny-only too.
 ///
 /// The test's own files are the user's (`owned_as_main_owns`), so it sets
 /// the owner itself, and checks it on every entry before serving.
 #[cfg(windows)]
 #[test]
 fn serve_reads_a_home_that_administrators_own_under_the_token() {
-    use fc_sys::sandbox::acl::{self as sacl, SecurityDescriptor, Update, info};
+    use fc_sys::sandbox::acl::{self as sacl, Update};
     use fc_sys::sandbox::sid::ADMINISTRATORS;
-
-    /// `dir` and everything under it, links not followed (there are none).
-    fn entries(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
-        let mut found = vec![dir.to_path_buf()];
-        let mut at = 0;
-        while at < found.len() {
-            let path = found[at].clone();
-            at += 1;
-            if std::fs::symlink_metadata(&path).unwrap().is_dir() {
-                for entry in std::fs::read_dir(&path).unwrap() {
-                    found.push(entry.unwrap().path());
-                }
-            }
-        }
-        found
-    }
-    let owner = |path: &std::path::Path| {
-        SecurityDescriptor::of_path(path, info::OWNER)
-            .and_then(|descriptor| descriptor.to_sddl(info::OWNER))
-            .unwrap()
-    };
 
     let dirs = Dirs::new();
     configure(&dirs.home, json!({}));
@@ -736,4 +747,62 @@ fn serve_reads_a_home_that_administrators_own_under_the_token() {
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
     // The storage the service read is still Administrators'.
     assert_eq!(owner(&storage), "O:BA");
+}
+
+/// `serve` under the restricted token still refuses a repository another
+/// account owns: owner validation stays on (src/main.rs), and the libgit2
+/// fork's second patch trusts only Administrators, the group the token
+/// holds deny-only. LocalService (`S-1-5-19`), neither the user nor
+/// Administrators, owns the repository's files (`icacls /setowner`, which
+/// takes an administrator's restore privilege, as CI's runner has). libgit2
+/// refuses the repository (`GIT_EOWNER`), and every repository would fail
+/// alike, so `rad.reconcile` answers `recovery_failed`, naming the
+/// ownership, and quarantines and deletes nothing (src/reconcile.rs,
+/// `failure`).
+#[cfg(windows)]
+#[test]
+fn serve_refuses_a_repository_another_account_owns_under_the_token() {
+    let dirs = Dirs::new();
+    configure(&dirs.home, json!({}));
+    let rid = fixture::repository(&dirs.home, &SEED, "planted");
+    let storage = fixture::storage_of(&dirs.home, rid);
+    let output = std::process::Command::new("icacls")
+        .arg(&storage)
+        .args(["/setowner", "*S-1-5-19", "/T", "/Q"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "icacls /setowner (run as an administrator): {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let all = entries(&storage);
+    for path in &all {
+        assert_eq!(owner(path), "O:LS", "{}", path.display());
+    }
+    assert!(
+        all.iter().any(|path| path.ends_with("HEAD")),
+        "the repository's files are among them: {all:?}"
+    );
+
+    let mut radicled = Radicled::serve(&dirs, &[]);
+    let hello = radicled.hello();
+    assert_relaunched(&hello["result"]["confinement"], "none");
+    let identity = radicled.call("rad.identity", sealed_to(&hello, &SEED));
+    assert!(identity["result"].is_object(), "{identity}");
+    let reconciled = radicled.call("rad.reconcile", json!({}));
+    assert_eq!(
+        reconciled["error"]["code"], "recovery_failed",
+        "{reconciled}"
+    );
+    let message = reconciled["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("the host's environment") && message.contains("ownership"),
+        "{reconciled}"
+    );
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    // Nothing was deleted, and the owner is unchanged.
+    assert!(storage.join("HEAD").is_file());
+    assert_eq!(owner(&storage), "O:LS");
 }

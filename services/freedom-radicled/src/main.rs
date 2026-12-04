@@ -29,12 +29,12 @@
 //!    process has one thread: libgit2's allocator and SQLite's allocation
 //!    wrappers, so that out of memory in either ends the process with 71
 //!    ([`oom`]; design 0010, "The memory cap"); libgit2's owner validation
-//!    off ([`owner_validation`]), since every repository `serve` opens is
-//!    in its own home; and libgit2's configuration search paths emptied
-//!    (libradicle item 9): no git configuration outside a repository
-//!    applies, and confinement, which leaves `/etc/gitconfig` unreadable,
-//!    fails no repository's open; then libgit2's object cache turned off
-//!    ([`reads::uncache`]), so that nothing a read loads outlives its walk;
+//!    on, as in every process; and libgit2's configuration search paths
+//!    emptied (libradicle item 9): no git configuration outside a
+//!    repository applies, and confinement, which leaves `/etc/gitconfig`
+//!    unreadable, fails no repository's open; then libgit2's object cache
+//!    turned off ([`reads::uncache`]), so that nothing a read loads
+//!    outlives its walk;
 //! 4. the arguments, `--network` among them;
 //! 5. the environment main cleared, checked ([`env`]);
 //! 6. the gate, `<lock-dir>/radicle-<sha256(canonical home)>.lock`, before
@@ -136,7 +136,6 @@ fn main() -> ExitCode {
     // Before any thread exists, and before libradicle's setup, which the
     // broker then never runs: it only relays.
     relaunch();
-    let owner_validation = owner_validation();
     // The process's one unsafe call (AGENTS.md rule 6, and Cargo.toml's
     // lints; tests/unsafe_code.rs holds the crate to it). libgit2's
     // allocator, owner validation and search paths, and SQLite's allocator,
@@ -144,6 +143,17 @@ fn main() -> ExitCode {
     // `clean_entry`, not before, so that libgit2's initialization, which
     // can open `/dev/urandom` for its seed, comes after the check for
     // inherited descriptors.
+    //
+    // Owner validation stays on in every process (`GIT_EOWNER`, "not owned
+    // by current user"): a repository another account planted in the home
+    // is refused. On Windows, `serve`'s restricted token holds
+    // Administrators deny-only, which libgit2 1.9.6 doesn't count, so it
+    // refused a home whose files Administrators owns: one an elevated
+    // process made where Administrators is an administrator's default
+    // owner (Windows Server's default). The libgit2 fork's second patch
+    // (Cargo.toml's `[patch.crates-io]`) trusts such a path when the token
+    // holds Administrators deny-only, as libgit2 already does for an
+    // elevated administrator; another owner is still refused.
     //
     // `remove_git_config_env`, the search paths' companion, isn't needed:
     // `serve` refuses every `GIT_*` variable (`env::check`) before anything
@@ -153,17 +163,16 @@ fn main() -> ExitCode {
     // can use libgit2 or SQLite, and before any use of SQLite at all. This
     // is its first and only call, and both hold: no other thread of this
     // program exists yet, and nothing has called libgit2 or SQLite. The
-    // panic hook, the entry's re-exec, hardening, the relaunch and the
-    // arguments' parse for `owner_validation`, all that runs before this,
-    // start no thread and touch neither library (the relaunch's broker
-    // waits for its child on this thread, and its child's read-back runs on
-    // it too), nothing runs before `main`, and every thread the process
-    // starts, logging's writer and reconciliation's among them, starts from
-    // `serve` or `serve_import`, after this returns. The process accepts
-    // ending at once, with exit 71 and nothing else run, at any allocation
-    // either library can't get (design 0010, "The memory cap"): main
-    // restarts it as after a crash.
-    let initialized = unsafe { libradicle::process_init(owner_validation) };
+    // panic hook, the entry's re-exec, hardening and the relaunch, all that
+    // runs before this, start no thread and touch neither library (the
+    // relaunch's broker waits for its child on this thread, and its child's
+    // read-back runs on it too), nothing runs before `main`, and every
+    // thread the process starts, logging's writer and reconciliation's
+    // among them, starts from `serve` or `serve_import`, after this
+    // returns. The process accepts ending at once, with exit 71 and nothing
+    // else run, at any allocation either library can't get (design 0010,
+    // "The memory cap"): main restarts it as after a crash.
+    let initialized = unsafe { libradicle::process_init(libradicle::OwnerValidation::On) };
     let exit = match initialized {
         Ok(git_config) => {
             // libgit2's object cache off, another process-wide option, set
@@ -219,32 +228,6 @@ fn relaunch() {
         &[home.as_path(), own_home.as_path()],
         fc_service::confine::SidSet::S1,
     );
-}
-
-/// libgit2's owner validation (`GIT_EOWNER`, "not owned by current user"),
-/// as `process_init` sets it for the process: off for `serve`, on for the
-/// rest.
-///
-/// - **`serve`** opens repositories only in its Radicle home. The home and
-///   the service's own `HOME` are its own storage under the user's
-///   profile, and on Windows the token reaches them only through this
-///   process's G (design 0010's 2026-12-03 amendment). No other account can
-///   plant a repository there, so the check guards nothing. It did refuse
-///   a home that an elevated process made where Administrators is an
-///   administrator's default owner (Windows Server's default, or a client
-///   with that policy), an earlier, unconfined `serve` run elevated among
-///   them. The restricted token holds Administrators deny-only, so libgit2
-///   refused every repository in such a home, and reconciliation answered
-///   `recovery_failed`. Elsewhere turning it off changes nothing for the
-///   user's own files.
-/// - **`import`** keeps it: it reads the user's working copy, whose owner
-///   the check is for. So do `hold-lock`, which opens no repository, and
-///   arguments `run` refuses.
-fn owner_validation() -> libradicle::OwnerValidation {
-    match args::parse(std::env::args_os().skip(1)) {
-        Some(Command::Serve { .. }) => libradicle::OwnerValidation::Off,
-        _ => libradicle::OwnerValidation::On,
-    }
 }
 
 fn run(
