@@ -1207,10 +1207,44 @@ pub fn volume_space(file: BorrowedHandle<'_>) -> io::Result<(u64, u64)> {
 const DIR_BUFFER_SIZE: usize = 64 * 1024;
 const _: () = assert!(DIR_BUFFER_SIZE <= u32::MAX as usize);
 
-/// Bytes for `FILE_ID_BOTH_DIR_INFO` entries, aligned as they are.
-#[repr(C, align(8))]
-struct DirBuffer([u8; DIR_BUFFER_SIZE]);
-const _: () = assert!(align_of::<FILE_ID_BOTH_DIR_INFO>() <= 8);
+/// The alignment `FILE_ID_BOTH_DIR_INFO` entries need.
+const DIR_ALIGN: usize = 8;
+const _: () = assert!(align_of::<FILE_ID_BOTH_DIR_INFO>() <= DIR_ALIGN);
+
+/// Bytes for `FILE_ID_BOTH_DIR_INFO` entries: [`DIR_BUFFER_SIZE`] of them,
+/// aligned as the entries need, in a heap allocation made zeroed where it
+/// lies. Never an array passed by value to `Box::new`: an unoptimized build
+/// makes that argument on the stack first, so each [`visit_dir`] a walk holds
+/// open while it is below took 64 KiB of the thread's stack, and
+/// `fc-service`'s ACL walk, which runs on a relaunched service's main thread
+/// (1 MiB on Windows), overflowed it some ten levels down a Radicle home's
+/// storage (design 0010, D4; the plan's WSB-7).
+struct DirBuffer {
+    bytes: Vec<u8>,
+    /// Where the aligned bytes start in `bytes`: below [`DIR_ALIGN`].
+    start: usize,
+}
+
+impl DirBuffer {
+    fn new() -> DirBuffer {
+        let bytes = vec![0u8; DIR_BUFFER_SIZE + DIR_ALIGN - 1];
+        let start = (DIR_ALIGN - bytes.as_ptr().addr() % DIR_ALIGN) % DIR_ALIGN;
+        DirBuffer { bytes, start }
+    }
+
+    /// The aligned bytes: all [`DIR_BUFFER_SIZE`] of them.
+    fn bytes(&self) -> &[u8] {
+        self.bytes
+            .get(self.start..self.start + DIR_BUFFER_SIZE)
+            .unwrap_or_default()
+    }
+
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        self.bytes
+            .get_mut(self.start..self.start + DIR_BUFFER_SIZE)
+            .unwrap_or_default()
+    }
+}
 
 #[allow(unsafe_code)]
 fn fill_dir(
@@ -1218,15 +1252,19 @@ fn fill_dir(
     class: FILE_INFO_BY_HANDLE_CLASS,
     buffer: &mut DirBuffer,
 ) -> io::Result<()> {
-    // SAFETY: `buffer` is DIR_BUFFER_SIZE bytes, aligned to 8 as the
-    // entries need, borrowed mutably for the call, which writes at most that
-    // many; the handle is open for its borrow, and one that isn't a
-    // directory's fails the call.
+    let bytes = buffer.bytes_mut();
+    if bytes.len() != DIR_BUFFER_SIZE || !bytes.as_ptr().addr().is_multiple_of(DIR_ALIGN) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: `bytes` is DIR_BUFFER_SIZE bytes, aligned to 8 as the entries
+    // need (both checked just above), borrowed mutably for the call, which
+    // writes at most that many; the handle is open for its borrow, and one
+    // that isn't a directory's fails the call.
     let ok = unsafe {
         GetFileInformationByHandleEx(
             dir.as_raw_handle(),
             class,
-            (&raw mut buffer.0).cast(),
+            bytes.as_mut_ptr().cast(),
             DIR_BUFFER_SIZE as u32,
         )
     };
@@ -1296,12 +1334,12 @@ pub fn list_dir(dir: BorrowedHandle<'_>) -> io::Result<Vec<(OsString, Attributes
         follow: false,
     };
     let own = nt_create(dir, &mut [], how, SHARE_ALL)?;
-    let mut buffer = Box::new(DirBuffer([0; DIR_BUFFER_SIZE]));
+    let mut buffer = DirBuffer::new();
     let mut names = Vec::new();
     let mut class = FileIdBothDirectoryRestartInfo;
     loop {
         match fill_dir(own.as_handle(), class, &mut buffer) {
-            Ok(()) => entries_in(&buffer.0, &mut names)?,
+            Ok(()) => entries_in(buffer.bytes(), &mut names)?,
             Err(e) if e.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) => return Ok(names),
             Err(e) => return Err(e),
         }
@@ -1326,13 +1364,13 @@ pub fn visit_dir(
         follow: false,
     };
     let own = nt_create(dir, &mut [], how, SHARE_ALL)?;
-    let mut buffer = Box::new(DirBuffer([0; DIR_BUFFER_SIZE]));
+    let mut buffer = DirBuffer::new();
     let mut class = FileIdBothDirectoryRestartInfo;
     loop {
         match fill_dir(own.as_handle(), class, &mut buffer) {
             Ok(()) => {
                 let mut batch = Vec::new();
-                entries_in(&buffer.0, &mut batch)?;
+                entries_in(buffer.bytes(), &mut batch)?;
                 for (name, attributes) in batch {
                     if each(name, attributes).is_break() {
                         return Ok(false);

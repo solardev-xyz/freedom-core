@@ -20,6 +20,10 @@ use serde_json::{Value, json};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_freedom-colibrid");
 
+/// The mechanism a process relaunched under the restricted token reports,
+/// its job in place (design 0010's 2026-12-03 amendment, T11).
+pub const RESTRICTED_TOKEN: &str = "restricted-token+job";
+
 /// The largest data frame main sends.
 const DATA_FRAME: usize = 64 << 10;
 
@@ -297,7 +301,10 @@ impl Colibrid {
         }
     }
 
-    /// The handshake.
+    /// The handshake. On Windows every process these suites start runs
+    /// relaunched under the restricted token (design 0010's 2026-12-03
+    /// amendment; WSB-5), so its report must say so: a broker that fell back
+    /// to step 1 (T12) fails whichever suite started it.
     pub fn hello(&mut self) -> Value {
         let id = self.request(
             "colibri.hello",
@@ -309,7 +316,16 @@ impl Colibrid {
                 && message["type"] == "response"
                 && message["id"] == id
             {
-                return message["result"].clone();
+                let result = message["result"].clone();
+                if cfg!(windows) {
+                    assert_eq!(
+                        result["confinement"]["mechanism"],
+                        RESTRICTED_TOKEN,
+                        "not relaunched under the restricted token: {result}; stderr: {}",
+                        self.stderr()
+                    );
+                }
+                return result;
             }
         }
         panic!("no hello reply; stderr: {}", self.stderr());

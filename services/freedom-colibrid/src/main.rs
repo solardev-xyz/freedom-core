@@ -4,7 +4,8 @@
 //! **`serve`, in order** (design 0010, "The recommendation", step 1):
 //! 1. the panic hook, before any other work, and the entry's one re-exec if
 //!    a descriptor is inherited ([`confine::clean_entry`]);
-//! 2. hardening, the arguments, and for a persistent process the gate,
+//! 2. hardening, the arguments, and on Windows the restricted token's
+//!    relaunch ([`relaunch`]); then for a persistent process the gate,
 //!    which creates the chain's directory;
 //! 3. **confinement** ([`confine::confine`]), while the process has one
 //!    thread: no network, the chain's directory read-write (nothing for a
@@ -24,6 +25,7 @@
 
 mod args;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,14 +53,42 @@ fn main() -> ExitCode {
     // Before anything opens a descriptor (0010, step 1).
     let entry = confine::clean_entry();
     fc_service::hardening::harden();
-    let exit = run(started, &entry);
+    let command = args::parse(std::env::args_os().skip(1));
+    // Before any thread, and before the gate (on Windows; elsewhere nothing).
+    relaunch(command.as_ref());
+    let exit = run(started, &entry, command);
     fc_service::exit::claim();
     log::finish(Duration::from_millis(500));
     ExitCode::from(exit.code())
 }
 
-fn run(started: Instant, entry: &confine::Entry) -> Exit {
-    let Some(command) = args::parse(std::env::args_os().skip(1)) else {
+/// The restricted token's relaunch (design 0010's 2026-12-03 amendment, D4;
+/// WSB-5), which each of colibrid's three processes opts into with S0, the
+/// set of an offline process: the persistent process with its chain's
+/// directory as main passed it, its one read-write grant; the private and
+/// checkpoint processes with none, so each gets a random G. On Windows a
+/// broker doesn't return from it: it exits with its relaunched child's exit
+/// code. It returns in that child, and in a broker that falls back to its
+/// own step 1. `hold-lock` and a usage error don't relaunch. Elsewhere it
+/// does nothing.
+fn relaunch(command: Option<&Command>) {
+    let grants: Vec<&Path> = match command {
+        Some(Command::Serve {
+            mode: Mode::Persistent { data_dir, .. },
+            ..
+        }) => vec![data_dir.as_path()],
+        Some(Command::Serve {
+            mode: Mode::Private,
+            ..
+        })
+        | Some(Command::Checkpoint { .. }) => Vec::new(),
+        Some(Command::HoldLock { .. }) | None => return,
+    };
+    confine::relaunch(NAMESPACE, &grants, confine::SidSet::S0);
+}
+
+fn run(started: Instant, entry: &confine::Entry, command: Option<Command>) -> Exit {
+    let Some(command) = command else {
         log::error(args::USAGE, json!({}));
         return Exit::Usage;
     };
