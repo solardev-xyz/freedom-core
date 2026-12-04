@@ -86,8 +86,9 @@ change that needs a newer core pins a freedom-core release (design 0001,
    commit's Windows CI (`test (windows-latest)` at the bump PR's head),
    the bump PR records:
    - `serve`'s step-2 report, which `serve_confined`'s
-     `the_hello_reports_the_confinement` writes to that job's summary
-     (`freedom-cored serve's confinement (windows)`):
+     `the_hello_reports_the_confinement` writes to that job's log
+     (`freedom-cored serve confinement (windows): REPORT {...}`) and its
+     summary:
      `restricted-token+job`, `files` `partial` with the gaps `acl_grants`
      and `attributes`, `exec` `partial` with `parent_process`, `ipc`
      `unavailable` with its reason, `network` `unavailable`, each of
