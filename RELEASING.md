@@ -319,6 +319,29 @@ publish job that runs no repository code.
    objects and packs written, an existing object written again), and
    Radicle's fetch, import and COB writes measured.
 
+   From `radicled-v0.4.0`, `serve` relaunches itself under the restricted
+   token on Windows, with S1 and its two grants, the home and its own
+   `HOME` (0010's Amendments, 2026-12-03; src/main.rs, `relaunch`), and
+   the import process stays on step 1. Its Windows rows, from the release
+   commit's CI (`freedom-radicled test (windows-latest)` in `services.yml`,
+   at the bump PR's head), each line copied into the bump PR:
+   - the step-2 report, as `tests/process.rs` prints it to the job's log
+     and summary (`freedom-radicled | rad.hello's report on Windows:
+     {...}`): the statuses above, `network` `none` in `direct` mode, and
+     `walk` `finished` with nothing `refused`;
+   - the probes under the token (`freedom-radicled | the restricted
+     token's probes on Windows: {...}`): a file of the user's alone outside
+     the grants refused, `localhost` resolved through `getaddrinfo`, and
+     NAT64 discovery's resolver list read as the unconfined test reads it;
+   - the import's report, still step 1's `job` (`tests/import.rs`), and
+     memory.rs's fail-stop relayed through the broker as 71;
+   - the `token-compat verdict` line, from fc-service's `test
+     (windows-latest)`, as above.
+
+   The dry run's Windows smoke test (`scripts/radicled-hello.py`, on the
+   release binary) logs that binary's own report: it must be the step-2
+   report too. A fallback to step 1 there, or in CI, is a finding.
+
 Failed runs, immutable releases and the tag ruleset work as for the core
 (above). Verify a download's provenance with:
 

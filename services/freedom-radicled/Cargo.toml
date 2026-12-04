@@ -142,9 +142,12 @@ tempfile = "3"
 # already in the graph.
 sqlite = "0.37"
 
-# tests/process.rs: the kernel's Landlock ABI, which the report must name
-# (design 0010, Tests: a silent downgrade fails).
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# tests/process.rs: on Linux, the kernel's Landlock ABI, which the report
+# must name (design 0010, Tests: a silent downgrade fails); on Windows, the
+# token's user and the ACLs that show what the restricted token's relaunch
+# grants (design 0010's 2026-12-03 amendment). Already in the graph, through
+# fc-service.
+[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
 fc-sys = { path = "../../crates/fc-sys" }
 
 # The core's workspace lints, copied: workspace lints don't cross workspaces.

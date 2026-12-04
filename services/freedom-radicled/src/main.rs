@@ -20,7 +20,11 @@
 //! recommendation", step 1):
 //! 1. the panic hook, before any other work, and the entry's one re-exec if
 //!    a descriptor is inherited (`fc_service::confine::clean_entry`);
-//! 2. hardening;
+//! 2. hardening, then, on Windows, the restricted token's relaunch
+//!    ([`relaunch`]; design 0010's 2026-12-03 amendment): the process main
+//!    started becomes a broker that relaunches this binary under the token
+//!    and relays its exit, and what follows runs in the relaunched process,
+//!    or in the broker itself, on step 1, if the relaunch falls back;
 //! 3. libradicle's process setup (`libradicle::process_init`), while the
 //!    process has one thread: libgit2's allocator and SQLite's allocation
 //!    wrappers, so that out of memory in either ends the process with 71
@@ -37,7 +41,9 @@
 //! 7. the home and the service's own `HOME` directory, opened;
 //! 8. **confinement** ([`confine`]), while the process has one thread: the
 //!    two directories read-write, with `refer`; the network policy; the lock
-//!    as the one descriptor it keeps;
+//!    as the one descriptor it keeps. Relaunched on Windows, it first walks
+//!    the two directories' ACLs, reverts to the token and lowers itself to
+//!    Low (`fc_service::confine::relaunch`);
 //! 9. only then logging's writer, the connection's threads and the
 //!    watchdogs: the handshake, `rad.hello`, and what follows.
 //!
@@ -53,7 +59,9 @@
 //! `stopped`.
 //!
 //! **No child processes:** libradicle is built with `no-spawn`, and the
-//! service starts none.
+//! service starts none. The one exception is `serve`'s relaunch on Windows,
+//! before anything else runs: the process main started starts this binary
+//! once, under the restricted token, and only waits for it.
 //!
 //! **Exit codes** (0001's, and 0008's): 0 after `rad.shutdown`, stdin EOF,
 //! the parent gone, or a failed start step answered first; 64 for usage,
@@ -124,6 +132,9 @@ fn main() -> ExitCode {
     // nothing needed dropping, or this is the one re-exec, or it failed.
     let entry = fc_service::confine::clean_entry();
     fc_service::hardening::harden();
+    // Before any thread exists, and before libradicle's setup, which the
+    // broker then never runs: it only relays.
+    relaunch();
     // The process's one unsafe call (AGENTS.md rule 6, and Cargo.toml's
     // lints; tests/unsafe_code.rs holds the crate to it). libgit2's
     // allocator and search paths, and SQLite's allocator, are process-wide
@@ -139,8 +150,10 @@ fn main() -> ExitCode {
     // can use libgit2 or SQLite, and before any use of SQLite at all. This
     // is its first and only call, and both hold: no other thread of this
     // program exists yet, and nothing has called libgit2 or SQLite. The
-    // panic hook, the entry's re-exec and hardening, all that runs before
-    // this, start no thread and touch neither library, nothing runs before
+    // panic hook, the entry's re-exec, hardening and the relaunch, all that
+    // runs before this, start no thread and touch neither library (the
+    // relaunch's broker waits for its child on this thread, and its child's
+    // read-back runs on it too), nothing runs before
     // `main`, and every thread the process starts, logging's writer and
     // reconciliation's among them, starts from `serve` or `serve_import`,
     // after this returns. The process accepts ending at once, with exit 71
@@ -176,6 +189,32 @@ fn main() -> ExitCode {
     fc_service::exit::claim();
     log::finish(Duration::from_millis(500));
     ExitCode::from(exit.code())
+}
+
+/// The restricted token's relaunch (design 0010's 2026-12-03 amendment;
+/// `fc_service::confine::relaunch`), on Windows, for `serve` alone: the
+/// import process stays on step 1, since its roots are the user's working
+/// copy, which the token can't read (T13), and `hold-lock` confines nothing.
+/// The set is S1, the verdict's for radicled: S0 breaks `getaddrinfo` of a
+/// remote name and `GetAdaptersAddresses`, which NAT64 discovery calls. The
+/// grants are the two read-write directories [`confine::Grant`] confines
+/// the process to, as main passed them: `--home` and the service's own
+/// `HOME`. Arguments or an environment that `run` refuses relaunch nothing:
+/// the process ends as before, with 64. Elsewhere the relaunch does
+/// nothing; the arguments and the environment are read on every OS all the
+/// same, so that every build checks this code.
+fn relaunch() {
+    let Some(Command::Serve { home, .. }) = args::parse(std::env::args_os().skip(1)) else {
+        return;
+    };
+    let Ok(own_home) = env::check(std::env::vars_os()) else {
+        return;
+    };
+    fc_service::confine::relaunch(
+        NAMESPACE,
+        &[home.as_path(), own_home.as_path()],
+        fc_service::confine::SidSet::S1,
+    );
 }
 
 fn run(
@@ -349,6 +388,7 @@ fn serve(
         "serving",
         json!({ "network": network.to_json(), "confinement": confinement }),
     );
+    testhooks::at_serving();
     // The repair units' watchdog: one thread for the service's lifetime. One
     // that can't be started fails the start, before any unit runs.
     let units = match units::UnitWatch::start(testhooks::unit_limit(units::UNIT_LIMIT)) {

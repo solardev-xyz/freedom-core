@@ -47,16 +47,11 @@ fn hello_names_this_starts_recipient_and_the_libradicle_it_links() {
         assert_eq!(confinement["files"], files, "{confinement}");
         assert_eq!(confinement["exec"], "enforced", "{confinement}");
     }
-    // Windows, step 1: the job and each mitigation, read back.
+    // Windows: relaunched under the restricted token (design 0010's
+    // 2026-12-03 amendment), on top of step 1's job and mitigations.
     if cfg!(windows) {
-        assert_eq!(confinement["mechanism"], "job", "{confinement}");
-        assert_eq!(confinement["exec"], "partial", "{confinement}");
-        assert_eq!(confinement["files"], "unavailable", "{confinement}");
-        assert_eq!(
-            confinement["mitigations"],
-            json!({ "dynamic_code": "set", "image_load": "set", "extension_points": "set" }),
-            "{confinement}"
-        );
+        assert_relaunched(confinement, "none");
+        record("rad.hello's report on Windows", confinement);
     }
     assert!(confinement.is_object(), "{confinement}");
     assert_memory_capped(confinement);
@@ -68,6 +63,66 @@ fn hello_names_this_starts_recipient_and_the_libradicle_it_links() {
         b.hello()["result"]["recipient"],
         hello["result"]["recipient"]
     );
+}
+
+/// `confinement`, a Windows report, is the restricted token's (design
+/// 0010's 2026-12-03 amendment, T11): `serve` relaunched itself under it
+/// (src/main.rs, `relaunch`), and its job and mitigations are step 1's, read
+/// back. `files` is `partial`, with the gaps whatever grants Users or
+/// Everyone leaves (`acl_grants`) and attributes inside the grants
+/// (`attributes`), never `blocked` or `unavailable`, which a relaunch that
+/// fell back to step 1 reports; `network` is step 1's (`network`); and the
+/// walk of the two grants' ACLs finished, refusing nothing. What main's
+/// `validConfinement` keeps of it passes (its mechanism and gaps match its
+/// patterns; it ignores `walk`).
+fn assert_relaunched(confinement: &Value, network: &str) {
+    assert_eq!(
+        confinement["mechanism"], "restricted-token+job",
+        "{confinement}"
+    );
+    assert_eq!(confinement["files"], "partial", "{confinement}");
+    assert_eq!(confinement["exec"], "partial", "{confinement}");
+    assert_eq!(confinement["ipc"], "unavailable", "{confinement}");
+    assert_eq!(confinement["network"], network, "{confinement}");
+    assert_eq!(
+        confinement["gaps"],
+        json!(["acl_grants", "attributes", "parent_process"]),
+        "{confinement}"
+    );
+    let reasons = confinement["reasons"].as_object().unwrap();
+    assert!(reasons.get("files").is_none(), "{confinement}");
+    assert!(
+        reasons["ipc"]
+            .as_str()
+            .is_some_and(|why| why.contains("restricted token")),
+        "{confinement}"
+    );
+    assert_eq!(
+        confinement["mitigations"],
+        json!({ "dynamic_code": "set", "image_load": "set", "extension_points": "set" }),
+        "{confinement}"
+    );
+    let walk = &confinement["walk"];
+    assert_eq!(walk["finished"], true, "{confinement}");
+    assert_eq!(walk["refused"], 0, "{confinement}");
+    assert_memory_capped(confinement);
+}
+
+/// Writes `what`, a report, to the job's log, past the test harness's
+/// capture, and with `$GITHUB_STEP_SUMMARY` set to the job's summary: the
+/// release records the step-2 report from its commit's Windows CI
+/// (RELEASING.md, 5a).
+fn record(what: &str, report: &Value) {
+    use std::io::Write as _;
+    let line = format!("freedom-radicled | {what}: {report}\n");
+    let _ = std::io::stderr().write_all(line.as_bytes());
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        let _ = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(format!("{what}: `{report}`\n\n").as_bytes()));
+    }
 }
 
 /// The sealed key, end to end: sealed to this start's recipient, opened
@@ -418,4 +473,130 @@ fn usage_errors_exit_64() {
         let mut radicled = Radicled::spawn(command);
         assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(64), "{args:?}");
     }
+}
+
+/// On Windows, `serve` runs relaunched under the restricted token (design
+/// 0010's 2026-12-03 amendment; src/main.rs, `relaunch`), and with what the
+/// verdict gave radicled, S1-L:
+/// - each of its two grants, the home and its own `HOME` as main passed
+///   them, carries its G's entry and the Low label, and the lock directory,
+///   which isn't a grant, neither;
+/// - a file of the user's alone, outside both grants, is refused, while one
+///   in its own `HOME` reads;
+/// - `getaddrinfo` (the DNS Client service) resolves `localhost` as it does
+///   for the test, and NAT64 discovery's resolver list (from
+///   `GetAdaptersAddresses` and the registry, which S0 would refuse) reads
+///   the same as the test's own: what Everyone, S1's, keeps working.
+#[cfg(windows)]
+#[test]
+fn serve_runs_under_the_restricted_token() {
+    use std::net::ToSocketAddrs as _;
+
+    use fc_service::confine::acl::GrantSid;
+    use fc_sys::sandbox::acl::{self as sacl, Dacl, Inheritance, SecurityDescriptor, Update, info};
+    use fc_sys::sandbox::token::Token;
+
+    // The gate's namespace (src/main.rs), in which each grant's G is derived.
+    const NAMESPACE: &str = "radicle";
+
+    let dirs = Dirs::new();
+    let root = dirs.own_home.parent().unwrap().to_path_buf();
+    // The canary: its DACL protected, granting the user's SID alone.
+    let canary = root.join("canary");
+    std::fs::write(&canary, b"canary").unwrap();
+    let user = Token::process()
+        .and_then(|token| token.user())
+        .and_then(|sid| sid.to_string_sid())
+        .unwrap();
+    let descriptor = SecurityDescriptor::from_sddl(&format!("D:P(A;;FA;;;{user})")).unwrap();
+    let Dacl::Acl(dacl) = descriptor.dacl().unwrap() else {
+        panic!("no DACL");
+    };
+    sacl::set_path(
+        &canary,
+        &Update {
+            dacl: Some((dacl, Inheritance::Protected)),
+            ..Update::default()
+        },
+    )
+    .unwrap();
+    assert!(std::fs::read(&canary).is_ok(), "the test reads its canary");
+    let inside = dirs.own_home.join("inside");
+    std::fs::write(&inside, b"inside").unwrap();
+
+    let probed = |read: &std::path::Path| {
+        let read = read.to_str().unwrap();
+        let mut radicled = Radicled::serve(
+            &dirs,
+            &[
+                ("FREEDOM_RADICLED_TEST_PROBE_READ", read),
+                ("FREEDOM_RADICLED_TEST_PROBE_RESOLVE", "1"),
+                ("FREEDOM_RADICLED_TEST_PROBE_RESOLVERS", "1"),
+            ],
+        );
+        let hello = radicled.hello();
+        assert_relaunched(&hello["result"]["confinement"], "none");
+        radicled.close_stdin();
+        assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+        radicled.stderr()
+    };
+    let log = probed(&canary);
+    let probe = |log: &str, name: &str| -> Value {
+        log.lines()
+            .filter(|line| line.contains("test hook: probe"))
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|line| line["probe"] == name)
+            .unwrap_or_else(|| panic!("no {name} probe in {log}"))
+    };
+    assert_eq!(probe(&log, "read")["outcome"], "permission denied", "{log}");
+
+    let mut localhost: Vec<String> = ("localhost", 0)
+        .to_socket_addrs()
+        .unwrap()
+        .map(|addr| addr.ip().to_string())
+        .collect();
+    localhost.sort();
+    localhost.dedup();
+    let resolve = probe(&log, "resolve");
+    assert_eq!(resolve["outcome"], "ok", "{log}");
+    assert_eq!(resolve["addrs"], json!(localhost), "{log}");
+    let resolvers: Vec<String> = fc_nat64::resolvers::learned("freedom-radicled")
+        .iter()
+        .map(|learned| format!("{learned:?}"))
+        .collect();
+    assert_eq!(
+        probe(&log, "resolvers")["resolvers"],
+        json!(resolvers),
+        "{log}"
+    );
+    record(
+        "the restricted token's probes on Windows",
+        &json!({
+            "read_outside": probe(&log, "read")["outcome"],
+            "resolve": resolve,
+            "resolvers": resolvers.len(),
+        }),
+    );
+
+    let log = probed(&inside);
+    assert_eq!(probe(&log, "read")["outcome"], "ok", "{log}");
+
+    // Each grant's entries, as the walk left them; none on the locks.
+    let sddl = |dir: &std::path::Path| {
+        SecurityDescriptor::of_path(dir, info::DACL | info::LABEL)
+            .and_then(|descriptor| descriptor.to_sddl(info::DACL | info::LABEL))
+            .unwrap()
+    };
+    for dir in [&dirs.home, &dirs.own_home] {
+        let g = GrantSid::of_path(NAMESPACE, dir).to_string();
+        let text = sddl(dir);
+        assert!(
+            text.contains(&format!("0x1301df;;;{g})")),
+            "{}: no entry for {g}: {text}",
+            dir.display()
+        );
+        assert!(text.contains(";NW;;;LW)"), "{}: {text}", dir.display());
+    }
+    let locks = sddl(&dirs.locks);
+    assert!(!locks.contains("S-1-9-1179796557-"), "{locks}");
 }
