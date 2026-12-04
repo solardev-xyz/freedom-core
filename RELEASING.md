@@ -244,6 +244,20 @@ publish job that runs no repository code.
        `parent_process`, `ipc` `unavailable` with its reason, `network` and
        `mitigations` as step 1's, and `walk` `finished`. A fallback to step 1
        (`files` `blocked` or `unavailable`) on CI is a finding;
+     - **freedom-ipfsd relaunches both processes** (WSB-6, S1-L), so its
+       Windows report is step 2's: the two lines starting `freedom-ipfsd
+       step-2 report`, the persistent process's in `direct` mode and the
+       ephemeral process's in `socks5` mode, that `tests/confinement.rs`
+       writes into the log and the summary of the job `freedom-ipfsd test
+       (windows-latest)` at the release commit, copied into the bump PR. The persistent process's `walk` has
+       written at least one entry (its new data directory), and neither has
+       refused one. The same job's `once_confined_*` tests pass under the
+       token: a file only the user is granted refused from the main thread,
+       a runtime worker and a blocking-pool thread; `cmd.exe` refused with
+       367 (the child-process policy); and the system's DNS configuration
+       and NAT64 discovery's OS resolvers read (`GetAdaptersAddresses`, the
+       Tcpip keys) and answering over UDP, with `FC_NAT64_TEST_OS_RESOLVERS`
+       set;
      - the relaunch itself, from fc-service's confinement test on Windows in
        the release commit's CI: the relaunched toy service's report
        (`confine relaunch-s0-libuv-job: REPORT {...}`) and the line

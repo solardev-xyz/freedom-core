@@ -22,14 +22,18 @@
 //! (`oom.rs`).
 //!
 //! **`serve`, in order** (design 0010, "The recommendation", step 1):
-//! 1. the panic hook, before any other work, and the entry's one re-exec if
-//!    a descriptor is inherited ([`confine::clean_entry`]);
+//! 1. the panic hook, before any other work; on Windows, the restricted
+//!    token's relaunch ([`relaunch`]; 0010's 2026-12-03 amendment), while
+//!    this is still the only thread; and the entry's one re-exec if a
+//!    descriptor is inherited ([`confine::clean_entry`]);
 //! 2. hardening, the arguments (`--network` among them) and, for the
 //!    persistent process, the gate, which creates the data directory;
 //! 3. **confinement** ([`confine::confine`]), while the process has one
 //!    thread: its data directory read-write (none for the ephemeral
 //!    process), NAT64's resolver files read-only, the network policy, and
-//!    the lock as the one descriptor it keeps;
+//!    the lock as the one descriptor it keeps. On Windows, in the relaunched
+//!    process, this is also where it walks its data directory's ACLs,
+//!    reverts to the restricted token and lowers itself to Low;
 //! 4. only then logging's writer, the runtime and the connection to main on
 //!    stdin and stdout, until it ends and every instance is torn down.
 //!    Lines before logging's writer are written directly.
@@ -60,6 +64,7 @@ mod service;
 mod stats;
 mod testhooks;
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -103,15 +108,18 @@ fn main() -> ExitCode {
     // SAFETY: `fail_stop_on_oom` must run before any thread starts and
     // before any SQLite use in the process. Both hold. It is the first call
     // in `main`, and Rust's runtime starts no thread before `main`, so this
-    // is the only thread. Nothing has used SQLite: the panic hook, the
-    // entry's re-exec, hardening and confinement come after this, as does
-    // every thread the process starts (logging's writer, the runtimes, the
-    // connection's) and every store it opens, all from `run`. The entry's
-    // re-exec runs `main` again in a new image, where the same holds. The
-    // one exception is the test hook above, in a test build alone and only
-    // when a test sets its variable: it opens and closes a store on this
-    // thread first, which this call then sees (the store's state lock) and
-    // refuses with `TooLate` before any FFI.
+    // is the only thread. Nothing has used SQLite: the panic hook, Windows'
+    // relaunch under the restricted token, the entry's re-exec, hardening
+    // and confinement come after this, as does every thread the process
+    // starts (logging's writer, the runtimes, the connection's) and every
+    // store it opens, all from `run`. The entry's re-exec runs `main` again
+    // in a new image, and the relaunch runs it in a new process, where the
+    // same holds; a relaunch that falls back to step 1 goes on below with
+    // this hook already installed. The one exception is the test hook
+    // above, in a test build alone and only when a test sets its variable:
+    // it opens and closes a store on this thread first, which this call
+    // then sees (the store's state lock) and refuses with `TooLate` before
+    // any FFI.
     let fail_stop = unsafe { freedom_ipfs_store::fail_stop_on_oom() };
     // First after it, before any other work (0007, "Panics").
     fc_service::panic::install();
@@ -127,11 +135,16 @@ fn main() -> ExitCode {
         log::finish(Duration::from_millis(500));
         return ExitCode::from(Exit::Confinement.code());
     }
+    // Parsed once, here: the relaunch needs the data directory.
+    let command = args::parse(std::env::args_os().skip(1));
+    // On Windows, `serve` relaunches under the restricted token, and this
+    // process relays the relaunched one's exit; elsewhere nothing.
+    relaunch(command.as_ref());
     // Before anything opens a descriptor (0010, step 1): returns only when
     // nothing needed dropping, or this is the one re-exec, or it failed.
     let entry = confine::clean_entry();
     fc_service::hardening::harden();
-    let exit = run(started, &entry);
+    let exit = run(started, &entry, command);
     // The process's exit is this thread's from here, unless a hook's or a
     // watchdog's has begun: that one ends the process first.
     fc_service::exit::claim();
@@ -139,8 +152,57 @@ fn main() -> ExitCode {
     ExitCode::from(exit.code())
 }
 
-fn run(started: Instant, entry: &confine::Entry) -> Exit {
-    let Some(command) = args::parse(std::env::args_os().skip(1)) else {
+/// The restricted token's relaunch on Windows (design 0010, D4; its
+/// 2026-12-03 amendment, T5 and T13), the one call fc-service's
+/// [`confine::relaunch`] asks of a service that opts in. Both `serve`
+/// processes opt in, with the set the amendment's verdict gives ipfsd:
+/// S1-L, G, Users and Everyone at Low, since without Everyone
+/// `GetAdaptersAddresses` fails, which the system's DNS configuration and
+/// NAT64 discovery both read ([`relaunched_grants`] gives the grants).
+/// `hold-lock`, which takes the gate for main's profile operations, and a
+/// usage error don't relaunch.
+///
+/// - **In the broker** (main's child) it returns only if a relaunch step
+///   was refused, or the relaunched process died in the loader or stopped
+///   its ACL walk unfinished: this process then serves on step 1, its
+///   report's `files` `blocked` (or `unavailable`) with the reason (T12).
+///   Otherwise it waits, and exits with the relaunched process's exit code.
+/// - **In the relaunched process** it returns once its token reads back as
+///   asked (or exits 77), and `main` goes on unchanged, under the broker's
+///   access until [`confined`].
+///
+/// Called while this is the process's only thread, as the relaunch requires
+/// (the out-of-memory hook and the panic hook before it start none).
+/// Elsewhere it does nothing.
+fn relaunch(command: Option<&Command>) {
+    if let Some(grants) = command.and_then(relaunched_grants) {
+        confine::relaunch(NAMESPACE, &grants, confine::SidSet::S1);
+    }
+}
+
+/// The read-write grants `command` relaunches with, exactly as main passed
+/// them: the persistent process's data directory, which it confines itself
+/// to (the gate makes it if it doesn't exist yet), and none for the
+/// ephemeral process, which gets a random G. `None` for `hold-lock`, which
+/// doesn't relaunch. The data directory is absolute (`args` refuses a
+/// relative one), so it names the same directory in the relaunched process,
+/// whose current directory differs.
+fn relaunched_grants(command: &Command) -> Option<Vec<&Path>> {
+    match command {
+        Command::Serve {
+            mode: Mode::Persistent { data_dir, .. },
+            ..
+        } => Some(vec![data_dir.as_path()]),
+        Command::Serve {
+            mode: Mode::Ephemeral,
+            ..
+        } => Some(Vec::new()),
+        Command::HoldLock { .. } => None,
+    }
+}
+
+fn run(started: Instant, entry: &confine::Entry, command: Option<Command>) -> Exit {
+    let Some(command) = command else {
         log::error(args::USAGE, json!({}));
         return Exit::Usage;
     };
@@ -279,7 +341,7 @@ fn serve(
         "serving",
         json!({ "kind": kind.name(), "network": network.to_json(), "confinement": confinement }),
     );
-    testhooks::after_confinement(runtime.handle());
+    testhooks::after_confinement(runtime.handle(), dns.as_ref());
     // Before anything of freedom-ipfs runs: the persistent process records
     // progress, the ephemeral one never does (0007, "Stats").
     let records_progress = matches!(kind, Kind::Persistent { .. });
@@ -329,4 +391,49 @@ fn serve(
     // start deadlines' timers. Joining nothing: the process exits next.
     runtime.shutdown_background();
     exit
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::ffi::OsString;
+
+    use super::*;
+
+    fn command(args: &[&str]) -> Command {
+        args::parse(args.iter().map(OsString::from)).unwrap()
+    }
+
+    /// Both `serve` processes relaunch, the persistent one with its data
+    /// directory as main passed it, the ephemeral one with no grant;
+    /// `hold-lock` doesn't.
+    #[test]
+    fn serve_relaunches_with_its_data_directory_and_hold_lock_doesn_t() {
+        let (data, locks) = if cfg!(windows) {
+            (r"C:\profile\ipfs", r"C:\locks")
+        } else {
+            ("/profile/ipfs", "/locks")
+        };
+        let persistent = command(&[
+            "serve",
+            "--data-dir",
+            data,
+            "--lock-dir",
+            locks,
+            "--network",
+            "direct",
+        ]);
+        assert_eq!(relaunched_grants(&persistent), Some(vec![Path::new(data)]));
+        let ephemeral = command(&["serve", "--ephemeral", "--network", "direct"]);
+        assert_eq!(relaunched_grants(&ephemeral), Some(Vec::new()));
+        let hold = command(&[
+            "hold-lock",
+            "--data-dir",
+            "profile/ipfs",
+            "--lock-dir",
+            "locks",
+        ]);
+        assert_eq!(relaunched_grants(&hold), None);
+    }
 }

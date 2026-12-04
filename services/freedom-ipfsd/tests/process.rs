@@ -59,6 +59,50 @@ fn usage_errors_exit_64() {
     }
 }
 
+/// `serve` with a relative `--data-dir` or `--lock-dir`, either one, is a
+/// usage error, exit 64, before anything starts: the usage line is all it
+/// writes, and neither directory is made, under its current directory or
+/// where the absolute one points. So on Windows nothing relaunches: the
+/// relaunched process would parse the same relative path from another
+/// current directory (its grant, or `System32`).
+#[test]
+fn a_relative_data_or_lock_directory_exits_64_before_anything_starts() {
+    let cwd = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new();
+    let (data, locks) = (dirs.data.to_str().unwrap(), dirs.locks.to_str().unwrap());
+    for (data_dir, lock_dir) in [("ipfs", locks), (data, "locks")] {
+        let mut command = std::process::Command::new(BIN);
+        command
+            .args(["serve", "--data-dir", data_dir, "--lock-dir", lock_dir])
+            .args(["--network", "direct"])
+            .current_dir(cwd.path())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let child = {
+            let _spawning = spawning();
+            command.spawn().unwrap()
+        };
+        let output = child.wait_with_output().unwrap();
+        let case = format!("--data-dir {data_dir} --lock-dir {lock_dir}");
+        assert_eq!(output.status.code(), Some(64), "{case}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let lines: Vec<serde_json::Value> = stderr
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1, "{case}: {stderr}");
+        assert!(
+            lines[0]["msg"]
+                .as_str()
+                .is_some_and(|msg| msg.starts_with("usage: freedom-ipfsd serve")),
+            "{case}: {stderr}"
+        );
+        assert_eq!(std::fs::read_dir(cwd.path()).unwrap().count(), 0, "{case}");
+        assert!(!dirs.data.exists() && !dirs.locks.exists(), "{case}");
+    }
+}
+
 #[test]
 fn the_gate_admits_one_owner() {
     let dirs = Dirs::new();

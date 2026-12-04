@@ -102,6 +102,19 @@
 //!   Windows) once confined, and logs whether it ran, or the spawn's error.
 //! - `FREEDOM_IPFSD_TEST_CONNECT=<port>` tries TCP to `127.0.0.1:<port>`
 //!   once confined.
+//! - `FREEDOM_IPFSD_TEST_SYSTEM_DNS=1` logs, once confined, where the
+//!   process's DNS configuration came from (`source`: `system`, `fallback`
+//!   with its `reason`, or `none` in `socks5` mode) and how many
+//!   nameservers it lists, and asks each one once for `ipv4only.arpa`'s
+//!   AAAA records over UDP (fc-nat64's query), counting those that
+//!   answered: on Windows that configuration is the system's, read through
+//!   `GetAdaptersAddresses`, which the report doesn't name.
+//! - `FREEDOM_IPFSD_TEST_NAT64_OS=1` logs, once confined, what NAT64
+//!   discovery's OS source lists now (`Discovery::os_source`, whatever
+//!   `FREEDOM_IPFSD_TEST_NAT64_RESOLVERS` says): the resolvers to ask, the
+//!   unaskable and the unreadable, and asks each of the first once, as
+//!   above. Discovery's own stats can't tell an OS that lists no resolver
+//!   from resolvers that answered with no prefix.
 //! - `FREEDOM_IPFSD_TEST_RESOLV_CONF=<path>` reads the process's DNS
 //!   configuration from that file, once confined, as `/etc/resolv.conf` is
 //!   read (Unix). With `FREEDOM_IPFSD_TEST_DNS_PORT=<port>`, a parsed
@@ -178,9 +191,10 @@ pub fn at_confinement_point() {
     }
 }
 
-/// Once confined, with the runtime built: the canary, exec and connect
-/// probes the variables ask for, each result logged.
-pub fn after_confinement(runtime: &tokio::runtime::Handle) {
+/// Once confined, with the runtime built: the canary, exec, connect, DNS
+/// and NAT64 probes the variables ask for, each result logged. `dns` is the
+/// process's DNS configuration, as read once confined.
+pub fn after_confinement(runtime: &tokio::runtime::Handle, dns: Option<&crate::dns::Dns>) {
     #[cfg(feature = "testhooks")]
     {
         use serde_json::json;
@@ -234,8 +248,88 @@ pub fn after_confinement(runtime: &tokio::runtime::Handle) {
                 json!({ "port": port, "connected": connected }),
             );
         }
+        if std::env::var_os("FREEDOM_IPFSD_TEST_SYSTEM_DNS").is_some() {
+            use freedom_ipfs_gateway::net::DnsSource;
+            let (source, reason) = match dns.map(|dns| &dns.source) {
+                None => ("none", None),
+                Some(DnsSource::System) => ("system", None),
+                Some(DnsSource::Fallback(why)) => ("fallback", Some(why.to_string())),
+                Some(DnsSource::Custom) => ("custom", None),
+                Some(_) => ("other", None),
+            };
+            let servers = dns.map(|dns| dns.config.servers()).unwrap_or_default();
+            let (answered, failures) = asked(&servers);
+            fc_service::log::info(
+                "system dns",
+                json!({
+                    "source": source,
+                    "reason": reason,
+                    "servers": servers.len(),
+                    "answered": answered,
+                    "failures": failures,
+                }),
+            );
+        }
+        if std::env::var_os("FREEDOM_IPFSD_TEST_NAT64_OS").is_some() {
+            use fc_nat64::resolvers::Learned;
+            let learned = (crate::nat64::Discovery::os_source())();
+            let ask: Vec<std::net::SocketAddr> = learned
+                .iter()
+                .filter_map(|resolver| match resolver {
+                    Learned::Ask(addr) => Some(*addr),
+                    _ => None,
+                })
+                .collect();
+            let count = |kind: fn(&Learned) -> bool| learned.iter().filter(|r| kind(r)).count();
+            let (answered, failures) = asked(&ask);
+            fc_service::log::info(
+                "nat64 os resolvers",
+                json!({
+                    "ask": ask.len(),
+                    "unaskable": count(|r| matches!(r, Learned::Unaskable(_))),
+                    "unreadable": count(|r| matches!(r, Learned::Unreadable)),
+                    "answered": answered,
+                    "failures": failures,
+                }),
+            );
+        }
     }
-    let _ = runtime;
+    let _ = (runtime, dns);
+}
+
+/// Asks each of `servers` once for `ipv4only.arpa`'s AAAA records over UDP
+/// (fc-nat64's query: two sends, a second each), all at once: how many
+/// answered (`NOERROR` or `NXDOMAIN`, with or without a prefix), and why
+/// each other one didn't, a fixed name.
+#[cfg(feature = "testhooks")]
+fn asked(servers: &[std::net::SocketAddr]) -> (usize, Vec<&'static str>) {
+    /// Every send allowed: a probe's own query, outside discovery.
+    struct Open;
+    impl fc_nat64::query::Gate for Open {
+        fn run(&self, send: &dyn Fn() -> std::io::Result<usize>) -> Option<std::io::Result<usize>> {
+            Some(send())
+        }
+    }
+    let results: Vec<Result<(), &'static str>> = std::thread::scope(|scope| {
+        let asking: Vec<_> = servers
+            .iter()
+            .zip(0x5a00_u16..)
+            .map(|(server, id)| {
+                scope.spawn(move || {
+                    fc_nat64::query::ask(*server, id, Duration::from_secs(1), 2, &Open)
+                        .map(drop)
+                        .map_err(|failure| failure.as_str())
+                })
+            })
+            .collect();
+        asking
+            .into_iter()
+            .map(|asked| asked.join().unwrap_or(Err("panicked")))
+            .collect()
+    });
+    let answered = results.iter().filter(|result| result.is_ok()).count();
+    let failures = results.into_iter().filter_map(Result::err).collect();
+    (answered, failures)
 }
 
 /// Holds the instance's teardown, as
