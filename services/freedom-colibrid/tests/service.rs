@@ -235,10 +235,35 @@ fn the_gate_is_held_for_the_process_life() {
 
 #[test]
 fn usage_errors_exit_64() {
+    // A relative directory, before anything starts: on Windows the relaunch
+    // would start the child in its grant's directory, where the same
+    // arguments name other directories.
+    let dirs = Dirs::new("usage");
+    let absolute = dirs.lock();
+    let absolute = absolute.to_str().unwrap();
     for args in [
         &["serve"][..],
         &["serve", "--chain", "1", "--data-dir", "/tmp"],
         &["checkpoint"],
+        &[
+            "serve",
+            "--chain",
+            "1",
+            "--data-dir",
+            "data",
+            "--lock-dir",
+            absolute,
+        ],
+        &[
+            "serve",
+            "--chain",
+            "1",
+            "--data-dir",
+            absolute,
+            "--lock-dir",
+            "locks",
+        ],
+        &["hold-lock", "--data-dir", "data", "--lock-dir", absolute],
     ] {
         let status = std::process::Command::new(common::BIN)
             .args(args)
