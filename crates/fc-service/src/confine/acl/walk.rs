@@ -6,8 +6,9 @@
 //!    as a walk finished it, or else listed and then changed, once
 //!    everything below it was; a file with several names only counted, and
 //!    the directories it is in left pending, each held open;
-//! 2. each file with several names, changed where every name was counted
-//!    inside the grants;
+//! 2. each file with several names, held open (pinned) since pass 1 counted
+//!    it, changed through that handle where every name was counted inside
+//!    the grants, its link count read again before and after the write;
 //! 3. once nothing was refused and no bound reached, each pending directory,
 //!    deepest first, through the handle it is held by, then each grant's
 //!    directory: its entry means the grant is done.
@@ -19,7 +20,11 @@
 //! grant, moved, deleted or replaced at its name. A directory's handle is held while
 //! everything below it is walked and until its own write, so the directories
 //! on the walk's path stay where they are; a pending directory's until pass
-//! 3 writes it. An open that meets a handle another process holds with
+//! 3 writes it; a file with several names through each of its names until
+//! pass 2 writes it, which keeps each counted name in place (on NTFS a
+//! pinned handle keeps only the name it was opened by in place, seen on
+//! windows-latest). At most one handle per name read is held at once:
+//! [`super::MAX_ENTRIES`] at worst, plus one per grant. An open that meets a handle another process holds with
 //! `DELETE`, or without sharing reading, fails, and the entry is refused,
 //! for the next walk.
 
@@ -39,7 +44,7 @@ use fc_sys::windows::{self as win, Create, Expect, OpenAt};
 
 use super::{
     Form, Forms, Grant, GrantSid, Hook, Malformed, Plan, Stop, WalkOptions, Walked, plan,
-    sddl_entries, sddl_parts,
+    restoring, sddl_entries, sddl_parts,
 };
 use crate::confine::Identity;
 
@@ -136,25 +141,24 @@ enum Below {
     Open,
 }
 
-/// A file with several names, decided once every grant has been walked.
+/// A file with several names, decided once every grant has been walked,
+/// held open (pinned) through each of its names pass 1 counts until pass 2
+/// writes it: none of those names can be renamed or deleted meanwhile. One
+/// handle wouldn't do: on NTFS a pinned handle keeps only the name it was
+/// opened by in place (seen on windows-latest).
 struct Linked {
     /// Its link count, as it read when met.
     links: u32,
     /// Its names counted inside the grants: each directory's identity, and
     /// the name in it.
     names: BTreeSet<(Identity, OsString)>,
-    /// Where to open it again, once per grant it was met in.
-    at: Vec<Place>,
-}
-
-/// One name of a file with several names, to open it again by.
-struct Place {
-    /// The grant's index.
-    grant: usize,
-    /// The names from that grant's directory, the file's last.
-    names: Vec<OsString>,
-    /// The identity of the directory that holds that name.
-    directory: Identity,
+    /// The grants it was met in, each once, with the names from that grant's
+    /// directory of the first of its names met there (for the test seam).
+    grants: Vec<(usize, Vec<OsString>)>,
+    /// A handle for each name counted, the first written through, and why
+    /// opening that one to write was refused, if it was.
+    handles: Vec<OwnedHandle>,
+    denied: Option<io::Error>,
 }
 
 /// A pending directory, held open (pinned) until pass 3 writes it.
@@ -404,7 +408,10 @@ impl Walker<'_> {
         } else if found.links > 1 {
             *pending = true;
             match identity(handle.as_handle()) {
-                Ok(identity) => self.count(parent, identity, found.links, name, path),
+                Ok(identity) => {
+                    let names = (found.links, name, path.as_slice());
+                    self.count(parent, identity, names, handle, denied);
+                }
                 Err(error) => self.refuse("reading a file's identity", &error),
             }
         } else {
@@ -418,29 +425,37 @@ impl Walker<'_> {
     }
 
     /// Counts the name `name` of the file `identity`, which has `links`
-    /// names, in `parent`'s directory, and where to open it again.
+    /// names, in `parent`'s directory (`names`: the link count, the name, and
+    /// the names to its directory), keeping the handle it was opened by
+    /// through that name, pinned, until pass 2.
     fn count(
         &mut self,
         parent: Parent<'_>,
         identity: Identity,
-        links: u32,
-        name: OsString,
-        path: &[OsString],
+        names: (u32, OsString, &[OsString]),
+        handle: OwnedHandle,
+        denied: Option<io::Error>,
     ) {
-        let file = self.linked.entry(identity).or_insert_with(|| Linked {
-            links,
-            names: BTreeSet::new(),
-            at: Vec::new(),
-        });
+        let (links, name, path) = names;
+        let file = match self.linked.entry(identity) {
+            std::collections::btree_map::Entry::Occupied(file) => {
+                let file = file.into_mut();
+                file.handles.push(handle);
+                file
+            }
+            std::collections::btree_map::Entry::Vacant(place) => place.insert(Linked {
+                links,
+                names: BTreeSet::new(),
+                grants: Vec::new(),
+                handles: vec![handle],
+                denied,
+            }),
+        };
         file.links = file.links.max(links);
-        if !file.at.iter().any(|place| place.grant == parent.grant) {
+        if !file.grants.iter().any(|(grant, _)| *grant == parent.grant) {
             let mut names = path.to_vec();
             names.push(name.clone());
-            file.at.push(Place {
-                grant: parent.grant,
-                names,
-                directory: parent.identity,
-            });
+            file.grants.push((parent.grant, names));
         }
         file.names.insert((parent.identity, name));
     }
@@ -449,9 +464,9 @@ impl Walker<'_> {
     /// in, where every name was counted inside the grants; skipped
     /// otherwise.
     fn decide_linked(&mut self, tops: &[Option<Top>]) {
-        for (identity, file) in std::mem::take(&mut self.linked) {
+        for file in std::mem::take(&mut self.linked).into_values() {
             let inside = file.names.len() as u64 >= u64::from(file.links);
-            for place in &file.at {
+            for (grant, names) in &file.grants {
                 if self.walked.stopped.is_some() {
                     return;
                 }
@@ -460,39 +475,64 @@ impl Walker<'_> {
                     self.walked.skipped += 1;
                     continue;
                 }
-                if let Some(Some(top)) = tops.get(place.grant) {
-                    self.change_linked(top, place, identity, file.links);
+                if let Some(Some(top)) = tops.get(*grant) {
+                    self.change_linked(top, &file, *grant, names);
                 }
             }
         }
     }
 
-    /// Opens the file `identity` with `links` names again at `place`, from
-    /// `top`'s directory, and changes it if it is still that file with those
-    /// names, in the directory it was met in.
-    fn change_linked(&mut self, top: &Top, place: &Place, identity: Identity, links: u32) {
-        let Some(opened) = self.reopen(top, &place.names) else {
+    /// Changes `file`, under `grant`, through the first handle it has been
+    /// held by since pass 1, each of its counted names held by one, so none
+    /// of them has moved. A link made meanwhile
+    /// isn't refused by sharing, so its link count is read again before the
+    /// write and after it: changed before, the file is refused; changed
+    /// after, the descriptor read before the write is written back, and the
+    /// file refused. Either way the next walk counts its names again.
+    fn change_linked(&mut self, top: &Top, file: &Linked, grant: usize, names: &[OsString]) {
+        let Some(handle) = file.handles.first().map(|handle| handle.as_handle()) else {
             return;
         };
-        if opened.directory != place.directory {
-            self.refuse_because(CHANGED.to_owned());
+        (self.hook)(Hook::Linked, grant, names);
+        match win::file_information(handle) {
+            Ok(found) if found.links == file.links => {}
+            Ok(_) => {
+                self.refuse_because(CHANGED.to_owned());
+                return;
+            }
+            Err(error) => {
+                self.refuse("reading a file's link count again", &error);
+                return;
+            }
+        }
+        let before = match read(handle) {
+            Ok(before) => before,
+            Err(why) => {
+                self.refuse_because(why);
+                return;
+            }
+        };
+        (self.hook)(Hook::LinkedWrite, grant, names);
+        let changed = self.walked.changed;
+        self.change(handle, file.denied.as_ref(), &top.forms.file);
+        if self.walked.changed == changed {
             return;
         }
-        match self::identity(opened.handle.as_handle()) {
-            Ok(again)
-                if again == identity
-                    && opened.found.links == links
-                    && !opened.found.directory() =>
-            {
-                self.change(
-                    opened.handle.as_handle(),
-                    opened.denied.as_ref(),
-                    &top.forms.file,
-                );
-            }
-            Ok(_) => self.refuse_because(CHANGED.to_owned()),
-            Err(error) => self.refuse("reading a file's identity again", &error),
+        let after = win::file_information(handle);
+        if matches!(&after, Ok(found) if found.links == file.links) {
+            return;
         }
+        // A link made during the write, maybe outside the grants: undone.
+        self.walked.changed -= 1;
+        let why = match (after, restore(handle, &before)) {
+            (_, Err(error)) => because(
+                "a file given a link during its write: writing its DACL and label back",
+                &error,
+            ),
+            (Err(error), Ok(())) => because("reading a file's link count after its write", &error),
+            (Ok(_), Ok(())) => format!("{CHANGED}: a link made during its write, undone"),
+        };
+        self.refuse_because(why);
     }
 
     /// Each pending directory, deepest first, through the handle that has
@@ -512,83 +552,6 @@ impl Walker<'_> {
                 pending.denied.as_ref(),
                 &top.forms.directory,
             );
-        }
-    }
-
-    /// Opens `names` again from `top`'s directory, name by name, following
-    /// nothing and each pinned, each but the last as a directory: the last
-    /// one, with the identity of the directory it is in. `None` once
-    /// something on the way is gone, replaced or refused, each refused: it
-    /// changed during the walk, and the next walk takes it as it then is.
-    fn reopen(&mut self, top: &Top, names: &[OsString]) -> Option<Reopened> {
-        let (last, directories) = names.split_last()?;
-        let mut held: Option<OwnedHandle> = None;
-        let mut directory = top.identity;
-        for name in directories {
-            let parent = held
-                .as_ref()
-                .map_or(top.handle.as_handle(), |handle| handle.as_handle());
-            let how = OpenAt {
-                access: 0,
-                create: Create::No,
-                expect: Expect::Directory,
-                follow: false,
-            };
-            let opened = match win::open_at_pinned(parent, name, how) {
-                Ok(opened) => opened,
-                Err(error) => {
-                    self.refuse("opening a directory again", &error);
-                    return None;
-                }
-            };
-            match (
-                win::file_information(opened.as_handle()),
-                identity(opened.as_handle()),
-            ) {
-                (Ok(found), Ok(again)) if found.directory() && !found.reparse_point() => {
-                    directory = again;
-                    held = Some(opened);
-                }
-                (Ok(_), Ok(_)) => {
-                    self.refuse_because(CHANGED.to_owned());
-                    return None;
-                }
-                (Err(error), _) | (_, Err(error)) => {
-                    self.refuse("reading a directory again", &error);
-                    return None;
-                }
-            }
-        }
-        let parent = held
-            .as_ref()
-            .map_or(top.handle.as_handle(), |handle| handle.as_handle());
-        let (handle, denied) = match open(parent, last) {
-            Opened::Change(handle) => (handle, None),
-            Opened::Read(handle, denied) => (handle, Some(denied)),
-            Opened::Gone => {
-                self.refuse_because(CHANGED.to_owned());
-                return None;
-            }
-            Opened::Refused(error) => {
-                self.refuse("opening an entry again", &error);
-                return None;
-            }
-        };
-        match win::file_information(handle.as_handle()) {
-            Ok(found) if !found.reparse_point() => Some(Reopened {
-                handle,
-                denied,
-                found,
-                directory,
-            }),
-            Ok(_) => {
-                self.refuse_because(CHANGED.to_owned());
-                None
-            }
-            Err(error) => {
-                self.refuse("reading an entry's attributes again", &error);
-                None
-            }
         }
     }
 
@@ -661,16 +624,6 @@ impl Walker<'_> {
     }
 }
 
-/// An entry opened again by its names ([`Walker::reopen`]).
-struct Reopened {
-    handle: OwnedHandle,
-    /// Why opening it to write was refused, if it was.
-    denied: Option<io::Error>,
-    found: win::FileInformation,
-    /// The identity of the directory it is in.
-    directory: Identity,
-}
-
 /// `step` and `error`'s Win32 code (or its kind, without one): never a path.
 fn because(step: &str, error: &io::Error) -> String {
     match error.raw_os_error() {
@@ -679,14 +632,30 @@ fn because(step: &str, error: &io::Error) -> String {
     }
 }
 
+/// The DACL and label of the entry `handle` is open on, as Windows writes
+/// them in SDDL.
+fn read(handle: BorrowedHandle<'_>) -> Result<String, String> {
+    let parts = info::DACL | info::LABEL;
+    SecurityDescriptor::of_handle(handle, ObjectKind::File, parts)
+        .and_then(|descriptor| descriptor.to_sddl(parts))
+        .map_err(|error| because("reading an entry's DACL and label", &error))
+}
+
 /// What the entry `handle` is open on needs for `form`, from its DACL and
 /// label as Windows writes them in SDDL.
 fn decide(handle: BorrowedHandle<'_>, form: &Form) -> Result<Plan, String> {
-    let parts = info::DACL | info::LABEL;
-    let current = SecurityDescriptor::of_handle(handle, ObjectKind::File, parts)
-        .and_then(|descriptor| descriptor.to_sddl(parts))
-        .map_err(|error| because("reading an entry's DACL and label", &error))?;
+    let current = read(handle)?;
     plan(&current, form).map_err(|Malformed(why)| format!("an entry's DACL and label: {why}"))
+}
+
+/// Writes `before` (`read`'s SDDL) back to the entry `handle` is open on,
+/// through the handle alone, as [`restoring`] spells it.
+fn restore(handle: BorrowedHandle<'_>, before: &str) -> io::Result<()> {
+    let (sddl, dacl) = restoring(before)
+        .map_err(|Malformed(why)| io::Error::new(io::ErrorKind::InvalidData, why.to_owned()))?;
+    let descriptor = SecurityDescriptor::from_sddl(&sddl)?;
+    let parts = info::LABEL | if dacl { info::DACL } else { 0 };
+    set_kernel_object(handle, &descriptor, parts)
 }
 
 /// Writes the parts `dacl` and `label` name of the descriptor `sddl` spells

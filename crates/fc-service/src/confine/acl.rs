@@ -101,17 +101,28 @@
 //!   before its listing until its own write, so every directory on the
 //!   walk's path stays where it is while the walk relies on it, and a
 //!   directory left pending (below) until pass 3 writes it, through that
-//!   same handle. A file with several names is opened again by its names in
-//!   pass 2, through directories held that way, and refused as changed
-//!   unless it and the directory that holds it are the ones it met. An open
-//!   that meets a handle another process holds with `DELETE`, or without
-//!   sharing reading, is refused, for the next walk.
+//!   same handle, and a file with several names through each of the names
+//!   it counts, until pass 2 writes it through the first, so none of those
+//!   names moves meanwhile (one handle keeps only the name it was opened by
+//!   in place, seen on windows-latest). At most one handle per name read is
+//!   held at once,
+//!   [`MAX_ENTRIES`] at worst, plus one per grant. An open that meets a
+//!   handle another process holds with `DELETE`, or without sharing reading,
+//!   is refused, for the next walk.
 //! - **A file with several names** is changed only when every name is inside
 //!   the grants. As main's own walk counts them (0010, "The recommendation",
 //!   step 2): its names are counted as the walk meets them, each directory's
 //!   identity and the name in it once, across every grant of the walk, and
 //!   compared with its link count once every grant has been walked. A file
-//!   with fewer names counted than it has is left as it is.
+//!   with fewer names counted than it has is left as it is. A new link isn't
+//!   refused by sharing, so the count is read again before the write and
+//!   after it: changed before, the file is refused; changed after, the
+//!   descriptor read before the write is written back and the file refused,
+//!   and the next walk counts its names again. What stays open is a link
+//!   made after that second read, which is a link made after the walk: the
+//!   design leaves that to the process that makes it, as main's walk does
+//!   (0010, "The race model"), since a process that can link the file can
+//!   read it.
 //! - **Children before their directory, the grant's directory last** (T10's
 //!   rule, kept at every level): a directory gets its entry only once
 //!   everything below it has it, with nothing refused, no bound reached, and
@@ -388,6 +399,11 @@ pub enum Hook {
     DirectoryWrite,
     /// A pending directory's write is next (pass 3).
     PendingWrite,
+    /// Pass 2 reaches a file with several names, held since pass 1.
+    Linked,
+    /// A file with several names: its write is next (pass 2), its link count
+    /// read again.
+    LinkedWrite,
 }
 
 /// [`walk_with`], calling `hook` at each [`Hook`] point with the grant's
@@ -500,8 +516,9 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
         sddl.push_str(&form.ace);
     }
     if !label_done {
+        // A NULL SACL (`NO_ACCESS_CONTROL`) holds no label; the new one does.
         sddl.push_str("S:");
-        sddl.push_str(label_flags);
+        sddl.push_str(&label_flags.replace("NO_ACCESS_CONTROL", ""));
         sddl.push_str(&form.label);
     }
     Ok(Plan::Write {
@@ -509,6 +526,48 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
         dacl: !dacl_done,
         label: !label_done,
     })
+}
+
+/// What writing `before` back takes (an entry's DACL and label as Windows
+/// writes them in SDDL, read before the walk's write): the descriptor's SDDL,
+/// and whether it holds the DACL. The DACL goes back with `AR`, so its `AI`
+/// is kept as it was; a NULL DACL, which no write sets and the walk never
+/// changes, isn't written. The label goes back, or none (an empty SACL;
+/// Windows reads that back as a NULL one, `S:NO_ACCESS_CONTROL`, which holds
+/// no label either). Only each part's flags are read, never its entries: a
+/// conditional entry's quoted text can spell any flag.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn restoring(before: &str) -> Result<(String, bool), Malformed> {
+    let parts = sddl_parts(before)?;
+    let part = |letter: u8| {
+        parts
+            .iter()
+            .find(|(found, _)| *found == letter)
+            .map(|(_, body)| *body)
+    };
+    let (dacl_flags, dacl_entries) = sddl_entries(part(b'D').ok_or(Malformed("no DACL"))?)?;
+    let (label_flags, labels) = match part(b'S') {
+        Some(body) => sddl_entries(body)?,
+        None => ("", Vec::new()),
+    };
+    let dacl = !dacl_flags.contains("NO_ACCESS_CONTROL");
+    let mut sddl = String::with_capacity(before.len() + 4);
+    if dacl {
+        sddl.push_str("D:");
+        if !dacl_flags.contains("AR") {
+            sddl.push_str("AR");
+        }
+        sddl.push_str(dacl_flags);
+        for entry in &dacl_entries {
+            sddl.push_str(entry);
+        }
+    }
+    sddl.push_str("S:");
+    sddl.push_str(&label_flags.replace("NO_ACCESS_CONTROL", ""));
+    for label in &labels {
+        sddl.push_str(label);
+    }
+    Ok((sddl, dacl))
 }
 
 /// The parts of SDDL text (`O:`, `G:`, `D:`, `S:`): each part's letter and
@@ -947,6 +1006,55 @@ mod tests {
         );
         // A directory's inheritance flags still differ from a file's.
         assert_ne!(plan(&file_done, &forms.directory), Ok(Plan::Done));
+    }
+
+    /// A NULL SACL, which writing back an empty one leaves, gains the label
+    /// without its `NO_ACCESS_CONTROL`.
+    #[test]
+    fn a_null_sacl_gains_the_label() {
+        let forms = Forms::spelled(&g());
+        let entry = format!("(A;ID;0x1301df;;;{G})");
+        assert_eq!(
+            plan(
+                &format!("D:AI(A;ID;FA;;;SY){entry}S:NO_ACCESS_CONTROL"),
+                &forms.file
+            ),
+            Ok(write("S:(ML;ID;NW;;;LW)".into(), false, true))
+        );
+    }
+
+    /// Writing back reads only each part's flags: a conditional entry whose
+    /// quoted text spells `NO_ACCESS_CONTROL` or `AR` still has its DACL
+    /// written, with `AR`, and its entries as written. A NULL DACL isn't
+    /// written; a missing or NULL SACL goes back empty.
+    #[test]
+    fn a_write_back_reads_only_each_part_s_flags() {
+        let tricky =
+            r#"(XA;;FR;;;WD;((@User.Title == "NO_ACCESS_CONTROL") || (@User.Title == "AR")))"#;
+        for (before, expected) in [
+            (
+                format!("D:AI{tricky}(A;ID;FA;;;SY)S:(ML;;NW;;;LW)"),
+                (format!("D:ARAI{tricky}(A;ID;FA;;;SY)S:(ML;;NW;;;LW)"), true),
+            ),
+            (
+                format!("D:PAI{tricky}S:NO_ACCESS_CONTROL"),
+                (format!("D:ARPAI{tricky}S:"), true),
+            ),
+            (format!("D:{tricky}"), (format!("D:AR{tricky}S:"), true)),
+            (
+                "D:ARAI(A;ID;FA;;;SY)".to_owned(),
+                ("D:ARAI(A;ID;FA;;;SY)S:".to_owned(), true),
+            ),
+            (
+                "D:NO_ACCESS_CONTROLS:(ML;;NW;;;LW)".to_owned(),
+                ("S:(ML;;NW;;;LW)".to_owned(), false),
+            ),
+        ] {
+            assert_eq!(restoring(&before), Ok(expected), "{before}");
+        }
+        for malformed in ["", "S:(ML;;NW;;;LW)", r#"D:AI(XA;;FA;;;WD;("a)"#] {
+            assert!(restoring(malformed).is_err(), "{malformed:?}");
+        }
     }
 
     /// A NULL DACL stays: it already grants G everything, and an entry merged
