@@ -423,14 +423,25 @@ fn token_sid<T: SidClass>(token: BorrowedHandle<'_>) -> io::Result<Box<TokenSid<
 
 /// Whether this process's user owns the file `file` is open on, read from
 /// the handle (`GetSecurityInfo`): its owner is the process token's user
-/// (`TokenUser`), or BUILTIN\Administrators when that group is the token's
-/// default owner (`TokenOwner`): an elevated administrator's token, whose
-/// new files Windows gives to the group rather than the user under the
-/// policy "Default owner for objects created by members of the
-/// Administrators group". Only an administrator can give a file to that
-/// group (short of the restore privilege, which could name the user just as
-/// well). No other group counts, not even a token's default owner, since
-/// another member could give a file to it.
+/// (`TokenUser`), or BUILTIN\Administrators when the user is an
+/// administrator, which its token holds that group for, in whatever state
+/// (`TokenGroups`):
+///
+/// - **enabled,** in an elevated administrator's token, whose new files
+///   Windows gives to the group rather than the user under the policy
+///   "Default owner for objects created by members of the Administrators
+///   group" (its `TokenOwner`);
+/// - **deny-only,** in UAC's filtered token, and in the restricted token a
+///   service or `freedom-cored serve` is relaunched under (design 0010's
+///   2026-12-03 amendment, T4). That token's default owner is its user,
+///   since a deny-only group can't own, so a relaunch from an elevated
+///   process reads the files its source made as its source does.
+///
+/// Only an administrator can give a file to that group, and one could give
+/// it to the user just as well (the restore privilege), so the group's
+/// files are no less the user's than the user's own. No other group counts,
+/// not even a token's default owner, since another member could give a
+/// file to it.
 ///
 /// `Err` when it can't tell: the handle lacks `READ_CONTROL`
 /// (`PermissionDenied`), or a token call fails. A file with no owner isn't
@@ -449,8 +460,15 @@ pub fn owned_by_current_user(file: BorrowedHandle<'_>) -> io::Result<bool> {
     if !equal_sid(owner, administrators()) {
         return Ok(false);
     }
-    let default_owner = token_sid::<TOKEN_OWNER>(token.as_handle())?;
-    Ok(equal_sid(default_owner.sid(), administrators()))
+    administrator()
+}
+
+/// Whether this process's token holds BUILTIN\Administrators, enabled,
+/// deny-only or disabled: its user is an administrator.
+fn administrator() -> io::Result<bool> {
+    use crate::sandbox::{sid, token};
+    let groups = token::Token::open_process(token::access::QUERY)?.groups()?;
+    Ok(groups.iter().any(|group| group.sid == sid::ADMINISTRATORS))
 }
 
 /// Whether a path component, in UTF-16, is one Win32 paths read as
@@ -1738,6 +1756,9 @@ mod tests {
             token_sid::<TOKEN_OWNER>(token.as_handle()).unwrap().sid(),
             administrators(),
         );
+        // An administrator's token holds the group, elevated or not.
+        let is_administrator = administrator().unwrap();
+        assert!(!to_administrators || is_administrator);
         // A file this process makes is its user's, whichever owner it got.
         let made = dir.join("made");
         std::fs::write(&made, b"x").unwrap();
@@ -1751,14 +1772,14 @@ mod tests {
         set_owner(&user, &user_sid());
         assert!(owned(&user).unwrap());
         // The Administrators group: read as the SID it is, and the user's
-        // only when it is the token's default owner.
+        // only when the user is an administrator.
         let administrators_owned = dir.join("administrators");
         std::fs::write(&administrators_owned, b"x").unwrap();
         set_owner(&administrators_owned, "S-1-5-32-544");
         let file = std::fs::File::open(&administrators_owned).unwrap();
         let descriptor = file_owner(file.as_handle()).unwrap();
         assert!(equal_sid(descriptor.owner().unwrap(), administrators()));
-        assert_eq!(owned(&administrators_owned).unwrap(), to_administrators);
+        assert_eq!(owned(&administrators_owned).unwrap(), is_administrator);
         // BUILTIN\Users, a group the user is in: not the user's.
         let users = dir.join("users");
         std::fs::write(&users, b"x").unwrap();
