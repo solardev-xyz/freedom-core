@@ -432,37 +432,40 @@ fn stdin_eof_ends_the_process() {
 #[test]
 fn usage_errors_exit_64() {
     let dirs = Dirs::new();
+    // Absolute, as main passes them: each case below is refused for its own
+    // reason (a relative path is `a_relative_serve_path_exits_64_before_anything_starts`'s).
+    let (home, locks) = (dirs.home.to_str().unwrap(), dirs.locks.to_str().unwrap());
     for args in [
         vec!["serve"],
         vec!["serve", "--home"],
         vec!["start"],
         vec!["serve", "--network", "direct"],
         // `--network`: required, and each form it refuses.
-        vec!["serve", "--home", "h", "--lock-dir", "l"],
+        vec!["serve", "--home", home, "--lock-dir", locks],
         vec![
             "serve",
             "--home",
-            "h",
+            home,
             "--lock-dir",
-            "l",
+            locks,
             "--network",
             "socks5:localhost:9150",
         ],
         vec![
             "serve",
             "--home",
-            "h",
+            home,
             "--lock-dir",
-            "l",
+            locks,
             "--network",
             "socks5:::1:9150",
         ],
         vec![
             "serve",
             "--home",
-            "h",
+            home,
             "--lock-dir",
-            "l",
+            locks,
             "--network",
             "socks5:127.0.0.1:0",
         ],
@@ -472,6 +475,40 @@ fn usage_errors_exit_64() {
         environment(&mut command, &dirs, &[]);
         let mut radicled = Radicled::spawn(command);
         assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(64), "{args:?}");
+    }
+    assert!(!dirs.locks.exists(), "the gate was touched");
+}
+
+/// A relative `--home` or `--lock-dir` is a usage error for `serve`, on
+/// every OS, before anything starts (src/args.rs): on Windows the relaunched
+/// process would parse it again from another current directory. It exits
+/// 64 with the usage line, and nothing is made where the path would lead,
+/// from the directory it was started in, nor the gate.
+#[test]
+fn a_relative_serve_path_exits_64_before_anything_starts() {
+    let dirs = Dirs::new();
+    let started_in = tempfile::tempdir().unwrap();
+    let (home, locks) = (dirs.home.to_str().unwrap(), dirs.locks.to_str().unwrap());
+    let relative = std::path::Path::new("R").join("1");
+    let relative = relative.to_str().unwrap();
+    for args in [
+        ["--home", relative, "--lock-dir", locks],
+        ["--home", home, "--lock-dir", "locks"],
+    ] {
+        let mut command = std::process::Command::new(BIN);
+        command
+            .arg("serve")
+            .args(args)
+            .args(["--network", "direct"])
+            .current_dir(started_in.path());
+        environment(&mut command, &dirs, &[]);
+        let mut radicled = Radicled::spawn(command);
+        assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(64), "{args:?}");
+        let log = radicled.stderr();
+        assert!(log.contains("usage: freedom-radicled serve"), "{log}");
+        let made: Vec<_> = std::fs::read_dir(started_in.path()).unwrap().collect();
+        assert!(made.is_empty(), "{args:?}: {made:?}");
+        assert!(!dirs.home.exists() && !dirs.locks.exists(), "{args:?}");
     }
 }
 
