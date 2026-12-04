@@ -976,12 +976,13 @@ mod imp {
             return Err(refused());
         }
         if let Resolve::Canonical(_) = resolve {
-            let resolved = std::fs::canonicalize(root)?;
+            // `canonicalize(root) == root`, asked without the volume's drive
+            // letter, which design 0010's restricted token (S0) refuses: a
+            // relaunched `freedom-cored serve` opens a Radicle home so.
+            let canonical = fc_sys::windows::resolves_to(root, root)?;
             let now =
                 open_path(root, false)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-            if resolved != root
-                || file_identity(handle.as_handle())? != file_identity(now.as_handle())?
-            {
+            if !canonical || file_identity(handle.as_handle())? != file_identity(now.as_handle())? {
                 return Err(io::Error::other(
                     "a node's root that isn't the directory at its canonical path",
                 ));

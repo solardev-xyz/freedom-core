@@ -36,6 +36,11 @@
 //!   reparse point is left alone, and a file with several names is changed
 //!   only when every name is inside the grants. [`windows::file_index`]
 //!   reads the same call;
+//! - [`windows::final_path_nt`]: a file's path as on disk, under its
+//!   volume's NT name (`GetFinalPathNameByHandleW`), which
+//!   [`windows::resolves_to`] compares with a canonical path: std's
+//!   `canonicalize`, which a process under design 0010's restricted token
+//!   can't use, for the gates' and the node roots' checks under the lock;
 //! - [`windows::volume_space`]: the free space on a directory's volume,
 //!   from its handle, for a profile's cross-device copy (design 0013, "The
 //!   move", PRF-9c);

@@ -512,6 +512,63 @@ fn usage_errors() {
     assert_eq!(status.code(), Some(64));
 }
 
+/// `serve` refuses a relative `--data-dir` or `--lock-dir` as a usage error
+/// (64), on every OS, before anything starts: on Windows its copy relaunched
+/// under the restricted token runs in another current directory and parses
+/// them again (design 0010's D4), where they would name other directories.
+/// Nothing is made where they name. `hold-lock` takes them as before.
+#[test]
+fn serve_refuses_a_relative_directory_before_anything_starts() {
+    use std::io::{BufRead, BufReader, Write};
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path();
+    let grant = cwd.join("freedom").display().to_string();
+    let absolute = |name: &str| cwd.join(name).display().to_string();
+    for (data, locks) in [
+        ("identity".to_owned(), absolute("locks")),
+        (absolute("identity"), "locks".to_owned()),
+        ("identity".to_owned(), "locks".to_owned()),
+    ] {
+        let mut serve = Command::new(BIN);
+        serve
+            .current_dir(cwd)
+            .args(["serve", "--data-dir", &data, "--lock-dir", &locks])
+            .args(["--grant-root", &grant])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = {
+            let _spawning = spawning();
+            serve.spawn().unwrap()
+        };
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(64), "{data} {locks}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("every directory absolute"), "{stderr}");
+        assert!(!stderr.contains("gate taken"), "{stderr}");
+        let made: Vec<_> = std::fs::read_dir(cwd).unwrap().collect();
+        assert!(made.is_empty(), "{data} {locks}: {made:?}");
+    }
+    let mut hold = Command::new(BIN);
+    hold.current_dir(cwd)
+        .args(["hold-lock", "--data-dir", "identity", "--lock-dir", "locks"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut hold = {
+        let _spawning = spawning();
+        hold.spawn().unwrap()
+    };
+    let mut line = String::new();
+    BufReader::new(hold.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line, "locked\n");
+    hold.stdin.take().unwrap().flush().unwrap();
+    assert!(hold.wait().unwrap().success());
+    assert!(cwd.join("identity").is_dir());
+}
+
 /// `serve`'s grant arguments (design 0017, C1): `--grant-root` required,
 /// each absolute and normalized, `--node-root` only as `bee=` or
 /// `radicle=`, each at most once, and `serve`'s alone. Anything else is a

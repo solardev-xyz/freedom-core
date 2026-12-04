@@ -989,7 +989,9 @@ fn a_replace_is_a_create_and_drops_the_old_blob_with_no_call() {
 }
 
 /// 0013's D7 test for DPAPI: after `serve` has confined itself (on
-/// Windows its job, which refuses it a child process), the `Unattended`
+/// Windows relaunched under the restricted token, whose S0 can't use DPAPI
+/// itself, as 0017 notes, with its job, which refuses it a child process;
+/// the helper runs as main's child, with main's token), the `Unattended`
 /// key is created, opened, replaced and forgotten through the helper.
 /// Through the secrets file, each `open` carries the blob the confined
 /// `serve` read from its own file, in a fresh helper; through
@@ -1003,7 +1005,7 @@ fn the_dpapi_key_works_after_serve_confines_itself() {
     let hello = main.start();
     let report = &hello["result"]["confinement"];
     if cfg!(windows) {
-        assert_eq!(report["mechanism"], "job", "{report}");
+        assert_eq!(report["mechanism"], "restricted-token+job", "{report}");
     }
     let probe = main
         .core()

@@ -77,14 +77,25 @@ pub struct Gate {
 
 impl Gate {
     /// The lock file's descriptor, which crosses `confine` (design 0017,
-    /// C2's `descriptors`): one on Unix, none elsewhere.
+    /// C2's `descriptors`): one on Unix; on Windows its handle's value, as
+    /// fc-service's gates give theirs, which only a process relaunched under
+    /// the restricted token reads: its handle check refuses a disk file it
+    /// holds and didn't register (design 0010's 2026-12-03 amendment).
+    /// Step 1 ignores it.
     pub fn descriptors(&self) -> Vec<i32> {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             vec![self.file.as_raw_fd()]
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            i32::try_from(self.file.as_raw_handle().addr())
+                .map(|value| vec![value])
+                .unwrap_or_default()
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = &self.file;
             Vec::new()

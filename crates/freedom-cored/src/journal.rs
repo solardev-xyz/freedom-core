@@ -62,7 +62,7 @@
 
 mod records;
 
-pub use records::{Prepared, RadicleGates, prepare};
+pub use records::{Prepared, RadicleGates, planned_roots, prepare};
 
 use std::fs::File;
 use std::io::{Read, Write};

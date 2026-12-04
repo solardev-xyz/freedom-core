@@ -9,7 +9,7 @@
 [package]
 name = "freedom-ipfsd"
 description = "The freedom-ipfs service process: IPFS nodes as owned instances, over stdin and stdout frames (design 0007)"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -93,8 +93,9 @@ freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev =
 tempfile = "3"
 
 # tests/confinement.rs: the kernel's Landlock ABI, which the report must name
-# (design 0010, Tests: a silent downgrade fails).
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+# (design 0010, Tests: a silent downgrade fails); on Windows, a canary's
+# DACL set to the user alone, which the restricted token must be refused.
+[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
 fc-sys = { path = "../../crates/fc-sys" }
 
 # A store confined to its directory completes a statement that spills past

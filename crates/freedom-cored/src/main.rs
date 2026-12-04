@@ -13,7 +13,10 @@
 //!
 //! `serve`'s `--grant-root`, `--user-data-dir` and `--node-root` are the
 //! directories of its grant (design 0017, C1): each absolute and
-//! normalized, each node kind at most once. `--grant-root` is required; a
+//! normalized, each node kind at most once. Its `--data-dir` and
+//! `--lock-dir` must be absolute too, which the other subcommands don't
+//! ask: on Windows `serve` relaunches itself, and its copy parses them again
+//! in another current directory (design 0010's D4). `--grant-root` is required; a
 //! `serve` without it is a usage error (64). The hello must name the same
 //! `grant_root` and `user_data_dir`, and `nodes.write_identity` the same
 //! node directory.
@@ -27,6 +30,8 @@
 //! anything opens a descriptor, inherited ones are dropped by one re-exec
 //! (`fc_service::confine::clean_entry`), and no thread starts before its
 //! confinement, logging's writer included (its lines are written directly).
+//! On Windows `serve` first relaunches itself under the restricted token
+//! ([`confine::relaunch`], design 0010's D4).
 
 mod accounts;
 mod approvals;
@@ -90,7 +95,7 @@ use std::time::{Duration, Instant};
 use exit::Exit;
 
 const USAGE: &str = "usage: freedom-cored <serve|hold-lock|recover> --data-dir <dir> --lock-dir <dir> [--parent-pid <pid>]; \
-     serve also: --grant-root <dir> [--user-data-dir <dir>] [--node-root bee=<dir>] [--node-root radicle=<dir>]";
+     serve also: --grant-root <dir> [--user-data-dir <dir>] [--node-root bee=<dir>] [--node-root radicle=<dir>], every directory absolute";
 
 struct Args {
     command: String,
@@ -105,6 +110,24 @@ struct Args {
 }
 
 impl Args {
+    /// `serve`'s identity directory, lock directory and Freedom root, each
+    /// absolute: `None` when one is missing or relative. On Windows the copy
+    /// `serve` relaunches under the restricted token runs in another
+    /// current directory and parses the same arguments (design 0010's D4),
+    /// where a relative path would name another directory, so `serve`
+    /// refuses one on every OS, as a usage error, before anything starts.
+    /// `--grant-root`, `--user-data-dir` and `--node-root` are absolute and
+    /// normalized already ([`grant_dir`]).
+    fn serve_dirs(&self) -> Option<(&std::path::Path, &std::path::Path, &std::path::Path)> {
+        let (data_dir, lock_dir, grant_root) = (
+            self.data_dir.as_deref()?,
+            self.lock_dir.as_deref()?,
+            self.grant_root.as_deref()?,
+        );
+        (data_dir.is_absolute() && lock_dir.is_absolute() && grant_root.is_absolute())
+            .then_some((data_dir, lock_dir, grant_root))
+    }
+
     /// Whether any of `serve`'s grant arguments was given.
     fn names_a_grant(&self) -> bool {
         self.grant_root.is_some()
@@ -186,6 +209,16 @@ fn main() -> ExitCode {
     let command = std::env::args_os()
         .nth(1)
         .and_then(|c| c.into_string().ok());
+    // `serve` on Windows (design 0017, "The order in serve", step 1; 0010's
+    // D4): relaunched under the restricted token before anything else, while
+    // it is one thread and before it opens a file. Arguments it can't take
+    // are left to `run`'s usage error. Elsewhere, nothing.
+    if command.as_deref() == Some("serve")
+        && let Some(args) = parse_args()
+        && let Some((data_dir, _, grant_root)) = args.serve_dirs()
+    {
+        confine::relaunch(data_dir, grant_root, &args.node_roots);
+    }
     if command.as_deref() == Some("keystore") {
         // No logging thread, no gate: one OS call and one line.
         return ExitCode::from(keystore::helper::run(std::env::args_os().skip(2)).code());
@@ -219,8 +252,10 @@ fn run(started: Instant, entry: &fc_service::confine::Entry) -> Exit {
         return Exit::Usage;
     };
     // The grant's arguments are `serve`'s alone, and `serve` needs its
-    // Freedom root.
-    if args.command != "serve" && args.names_a_grant() {
+    // Freedom root, and its directories absolute ([`Args::serve_dirs`]).
+    if args.command != "serve" && args.names_a_grant()
+        || args.command == "serve" && args.serve_dirs().is_none()
+    {
         log::error(USAGE, serde_json::json!({}));
         return Exit::Usage;
     }

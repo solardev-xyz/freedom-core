@@ -9,8 +9,17 @@
 //! vault's tightening) and later (node writes, a wipe, SQLite's first open)
 //! works confined. `hold-lock` and `recover` read what the hook
 //! `FREEDOM_CORED_TEST_CORE_CONFINED` names right after confining
-//! themselves. On Windows only the job confines (0010's D4): files, IPC and
-//! the network aren't checked there, and a child process is refused.
+//! themselves.
+//!
+//! On Windows `serve` relaunches itself under the restricted token (0010's
+//! D4 and its 2026-12-03 amendment: S0 at Low, mechanism B), so every case
+//! here, and every other suite's `serve`, runs relaunched: its report is
+//! the token's, and the same probes are refused outside its grant (with
+//! `ERROR_ACCESS_DENIED`; whatever grants Users would stay readable, and
+//! nothing here does), its network isn't (step 1 claims none), and a child
+//! process is refused. A refused relaunch and an unfinished walk each fall
+//! back to step 1 and serve. `hold-lock` and `recover` aren't relaunched
+//! (0010's T13): only their job confines them there.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -28,8 +37,30 @@ const TEST_METHODS: (&str, &str) = ("FREEDOM_CORED_TEST_METHODS", "1");
 const ABANDON: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-/// Where files, IPC and the network are confined (0017, "Per OS").
+/// Where `hold-lock` and `recover` are confined to their files (0017, "Per
+/// OS"): not on Windows, where they have the job alone (0010's T13).
 const CONFINES_FILES: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// Where `serve` is confined to its files: Linux and macOS (0017), and
+/// Windows, relaunched under the restricted token (0010's D4).
+const SERVE_CONFINES_FILES: bool = cfg!(any(target_os = "linux", target_os = "macos", windows));
+
+/// Where `serve`'s network is confined: not on Windows, where step 1 claims
+/// none and the token leaves it (0010's T11).
+const SERVE_CONFINES_NETWORK: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// `ERROR_ACCESS_DENIED`: what the restricted token answers outside the
+/// grant (Windows).
+const ACCESS_DENIED: i64 = 5;
+
+/// `ERROR_CHILD_PROCESS_BLOCKED`: a process the relaunch's child-process
+/// policy refuses (Windows).
+const CHILD_PROCESS_BLOCKED: i64 = 367;
+
+/// `ERROR_NOT_ENOUGH_QUOTA`: a process step 1's job refuses, past its one
+/// (Windows).
+#[cfg(windows)]
+const NOT_ENOUGH_QUOTA: i64 = 1816;
 
 fn s(path: &Path) -> &str {
     path.to_str().unwrap()
@@ -130,9 +161,75 @@ impl World {
     }
 }
 
+/// Whether main takes `report` as a hello's `confinement`, by
+/// freedom-browser's `validConfinement` (`src/main/core/service-client.js`
+/// on `integration/rust-core`), which `core-client.js` applies to the
+/// core's: a mechanism of `[a-z0-9+-]{1,64}`, each property a known status,
+/// at most 16 gaps of `[a-z_]{1,32}`, the reasons it keeps strings,
+/// `resolution` known or absent, and a `memory_cap`, where there is one,
+/// null or a safe integer. A key it doesn't know (`walk`) it ignores. Main
+/// refuses a hello whose report fails it.
+fn valid_confinement(report: &Value) -> bool {
+    const STATUSES: [&str; 5] = ["enforced", "partial", "unavailable", "blocked", "none"];
+    const RESOLUTIONS: [&str; 4] = ["system", "files_only", "resolv_conf", "fallback"];
+    // The reasons it keeps: the properties', resolution's and the cap's.
+    const KEPT: [&str; 6] = [
+        "files",
+        "exec",
+        "ipc",
+        "network",
+        "resolution",
+        "memory_cap",
+    ];
+    let Some(fields) = report.as_object() else {
+        return false;
+    };
+    let named = |text: &str, max: usize, allowed: &dyn Fn(u8) -> bool| {
+        (1..=max).contains(&text.len()) && text.bytes().all(allowed)
+    };
+    let mechanism = report["mechanism"].as_str().is_some_and(|mechanism| {
+        named(mechanism, 64, &|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'+' || b == b'-'
+        })
+    });
+    let statuses = ["files", "exec", "ipc", "network"].iter().all(|property| {
+        report[property]
+            .as_str()
+            .is_some_and(|status| STATUSES.contains(&status))
+    });
+    let gaps = fields.get("gaps").is_none_or(|gaps| {
+        gaps.as_array().is_some_and(|gaps| {
+            gaps.len() <= 16
+                && gaps.iter().all(|gap| {
+                    gap.as_str()
+                        .is_some_and(|gap| named(gap, 32, &|b| b.is_ascii_lowercase() || b == b'_'))
+                })
+        })
+    });
+    let reasons = fields.get("reasons").is_none_or(|reasons| {
+        reasons.as_object().is_some_and(|reasons| {
+            KEPT.iter()
+                .all(|name| reasons.get(*name).is_none_or(Value::is_string))
+        })
+    });
+    let resolution = match fields.get("resolution") {
+        None | Some(Value::Null) => true,
+        Some(resolution) => resolution
+            .as_str()
+            .is_some_and(|resolution| RESOLUTIONS.contains(&resolution)),
+    };
+    let memory_cap = match fields.get("memory_cap") {
+        None | Some(Value::Null) => true,
+        Some(cap) => cap.as_u64().is_some_and(|cap| cap < 1 << 53),
+    };
+    mechanism && statuses && gaps && reasons && resolution && memory_cap
+}
+
 /// The report `confine` gave, as the hello carries it, checked against
-/// what each OS's mechanisms give `serve`'s policy (0017, "Tests").
+/// what each OS's mechanisms give `serve`'s policy (0017, "Tests"), and
+/// against what main takes.
 fn check_report(report: &Value) {
+    assert!(valid_confinement(report), "main refuses it: {report}");
     let status = |property: &str| report[property].as_str().unwrap_or_default().to_owned();
     let gaps: Vec<&str> = report["gaps"]
         .as_array()
@@ -179,16 +276,45 @@ fn check_report(report: &Value) {
             assert_eq!(status(property), "enforced", "{property}: {report}");
         }
     } else if cfg!(windows) {
-        assert_eq!(report["mechanism"], "job", "{report}");
+        // Relaunched under the restricted token (0010's T11): files by the
+        // ACLs, with what grants Users and attributes and times inside the
+        // grant left; IPC not claimed; the network and the mitigations as
+        // step 1's; and the walk of the grants' ACLs finished.
+        assert_eq!(report["mechanism"], "restricted-token+job", "{report}");
+        assert_eq!(status("files"), "partial", "{report}");
+        assert!(gaps.contains(&"acl_grants"), "{report}");
+        assert!(gaps.contains(&"attributes"), "{report}");
+        assert!(!report["reasons"].as_object().unwrap().contains_key("files"));
         assert_eq!(status("exec"), "partial", "{report}");
         assert!(gaps.contains(&"parent_process"), "{report}");
-        for property in ["files", "ipc", "network"] {
-            assert_eq!(status(property), "unavailable", "{property}: {report}");
-        }
+        assert_eq!(status("ipc"), "unavailable", "{report}");
+        assert!(report["reasons"]["ipc"].is_string(), "{report}");
+        assert_eq!(status("network"), "unavailable", "{report}");
         for mitigation in ["dynamic_code", "image_load", "extension_points"] {
             assert_eq!(report["mitigations"][mitigation], "set", "{report}");
         }
+        assert_eq!(report["walk"]["finished"], true, "{report}");
+        assert!(report.get("memory_cap").is_none(), "{report}");
     }
+}
+
+/// `report`, step 1's on Windows with its `files` `blocked` as a broker
+/// that serves itself reports it (0010's T12), naming `why`: the job, the
+/// mitigations, and what main takes.
+#[cfg(windows)]
+fn check_fallback(report: &Value, why: &[&str]) {
+    assert!(valid_confinement(report), "main refuses it: {report}");
+    assert_eq!(report["mechanism"], "job", "{report}");
+    assert_eq!(report["files"], "blocked", "{report}");
+    let reason = report["reasons"]["files"].as_str().unwrap();
+    for part in why {
+        assert!(reason.contains(part), "{part}: {report}");
+    }
+    assert_eq!(report["exec"], "partial", "{report}");
+    for mitigation in ["dynamic_code", "image_load", "extension_points"] {
+        assert_eq!(report["mitigations"][mitigation], "set", "{report}");
+    }
+    assert!(report.get("walk").is_none(), "{report}");
 }
 
 #[test]
@@ -196,7 +322,24 @@ fn the_hello_reports_the_confinement() {
     let w = world();
     let mut core = w.spawn(&[]);
     let hello = w.hello(&mut core, &[]);
-    check_report(&hello["result"]["confinement"]);
+    let report = &hello["result"]["confinement"];
+    check_report(report);
+    // For a release's records (RELEASING.md): the report as this OS's CI
+    // gave it, in the job's summary.
+    if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(summary)
+            .unwrap();
+        writeln!(
+            file,
+            "\n**`freedom-cored serve`'s confinement ({}):** `{report}`\n",
+            std::env::consts::OS
+        )
+        .unwrap();
+    }
     core.close_stdin();
     assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
     assert!(core.stderr().contains("serve confined"));
@@ -449,7 +592,13 @@ fn probe(core: &mut Core, id: u64, params: Value) -> (bool, Option<i64>) {
 /// another profile's gate removed (C3); a TCP connect, a Unix-socket
 /// connect and an exec all fail. Inside the grant, each control works:
 /// the Freedom root, the identity directory and both node roots are read
-/// and written.
+/// and written. On Windows, under the restricted token, each file refusal
+/// is `ERROR_ACCESS_DENIED`; the TCP connect isn't refused (no network is
+/// claimed there); `NUL` is refused, as only S0 refuses it (0010's
+/// amendment: S1 opens it); and the exec, with pipes, is refused by the
+/// relaunch's child-process policy (`ERROR_CHILD_PROCESS_BLOCKED`). C3's
+/// Radicle gate file, locked through its handle while the lock directory is
+/// refused by path, is `node_writes_and_a_wipe_work_confined`'s.
 #[test]
 fn a_confined_serve_reaches_nothing_outside_its_grant() {
     let w = world();
@@ -501,19 +650,86 @@ fn a_confined_serve_reaches_nothing_outside_its_grant() {
             continue;
         }
         let (ok, errno) = probe(&mut core, next(), params.clone());
-        if CONFINES_FILES {
+        if params["op"] == "tcp" && !SERVE_CONFINES_NETWORK {
+            continue;
+        }
+        if SERVE_CONFINES_FILES {
             assert!(!ok, "outside the grant: {params}");
             assert!(errno.is_some(), "{params}");
+            if cfg!(windows) {
+                assert_eq!(errno, Some(ACCESS_DENIED), "{params}");
+            }
         }
     }
-    // No process of its own, on every OS: the job refuses it on Windows.
-    let (ok, _) = probe(&mut core, next(), json!({ "op": "exec", "path": BIN }));
+    // S0's mark: the null device, which S1 opens.
+    if cfg!(windows) {
+        let nul = json!({ "op": "read", "path": "NUL" });
+        let (ok, errno) = probe(&mut core, next(), nul);
+        assert!(!ok, "NUL opened: not S0");
+        assert_eq!(errno, Some(ACCESS_DENIED));
+    }
+    // No process of its own, on every OS: on Windows the relaunch's
+    // child-process policy refuses it, before the job would.
+    let (ok, errno) = probe(&mut core, next(), json!({ "op": "exec", "path": BIN }));
     assert!(!ok, "an exec worked");
-    if CONFINES_FILES {
+    if cfg!(windows) {
+        assert_eq!(errno, Some(CHILD_PROCESS_BLOCKED), "the exec's refusal");
+    }
+    if SERVE_CONFINES_FILES {
         assert!(w.other_lock.exists());
         assert!(!w.locks.join("made.lock").exists());
         assert!(!w.profile.join("made").exists());
     }
+    core.close_stdin();
+    assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
+}
+
+/// A relaunch refused from outside (0010's T12, forced at the creation by
+/// the test hook): the broker serves on step 1 itself, its report step 1's
+/// with `files` `blocked`, naming the call and its code, which main takes;
+/// it isn't relaunched, so `NUL` opens; and its job refuses a child, run
+/// with pipes, with the job's own error.
+#[cfg(windows)]
+#[test]
+fn a_refused_relaunch_serves_on_step_one() {
+    let w = world();
+    let refuse = ("FREEDOM_CORED_TEST_RELAUNCH_REFUSE", "create:5");
+    let mut core = w.spawn(&[TEST_METHODS, refuse]);
+    let hello = w.hello(&mut core, &[]);
+    check_fallback(
+        &hello["result"]["confinement"],
+        &["CreateProcessAsUserW", "Win32 error 5", "served on step 1"],
+    );
+    let (ok, _) = probe(&mut core, 2, json!({ "op": "read", "path": "NUL" }));
+    assert!(ok, "NUL refused: relaunched after all");
+    let (ok, errno) = probe(&mut core, 3, json!({ "op": "exec", "path": BIN }));
+    assert!(!ok, "an exec worked");
+    assert_eq!(errno, Some(NOT_ENOUGH_QUOTA), "the job's refusal");
+    core.close_stdin();
+    assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
+    assert!(core.stderr().contains("serve confined"));
+}
+
+/// A walk of the grants' ACLs that stops unfinished (0010's T14, stopped at
+/// once by the test hook): the relaunched `serve` exits before it touches
+/// stdio, and its broker serves this start on step 1, its `files`
+/// `blocked`, naming the walk. The next start finishes the walk and is
+/// relaunched.
+#[cfg(windows)]
+#[test]
+fn an_unfinished_walk_serves_on_step_one_and_the_next_start_relaunches() {
+    let w = world();
+    let mut core = w.spawn(&[("FREEDOM_CORED_TEST_WALK_BUDGET_ZERO", "1")]);
+    let hello = w.hello(&mut core, &[]);
+    check_fallback(
+        &hello["result"]["confinement"],
+        &["ACL walk", "unfinished", "served on step 1"],
+    );
+    core.close_stdin();
+    assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
+    let mut core = w.spawn(&[]);
+    let hello = w.hello(&mut core, &[]);
+    check_report(&hello["result"]["confinement"]);
     core.close_stdin();
     assert_eq!(core.exit_code(Duration::from_secs(5)), 0);
 }
@@ -583,7 +799,10 @@ fn b64(text: &str) -> String {
 
 /// `nodes.write_identity` for Bee and Radicle, into the node roots `serve`
 /// made before `confine` (C2), all confined: the Radicle switch, which
-/// removes the key files an older core left, and a wipe.
+/// removes the key files an older core left, and a wipe. Each Radicle write
+/// locks the home's gate file through the handle opened before `confine`
+/// (C3), while the lock directory is refused by its path (the probes
+/// above), on Windows under the restricted token too.
 #[test]
 fn node_writes_and_a_wipe_work_confined() {
     let w = world();
