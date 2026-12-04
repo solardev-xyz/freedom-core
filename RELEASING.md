@@ -323,6 +323,30 @@ publish job that runs no repository code.
        answer for the signed, hardened build;
      - Seatbelt's calls are private: a version where the profile no longer
        applies exits 77, and that release waits for a fix.
+   - **Windows, on a real desktop** (0010's "What CI can't show"): the
+     packaged browser installed per user, on each client version at hand
+     (10 22H2, 11 24H2, 11 25H2), with Defender's real-time scanning on,
+     once as a standard user and once as an administrator under UAC:
+     - main's log has each relaunched process's confinement line with
+       `restricted-token+job`, `files` `partial`, and `acl_grants` and
+       `attributes` among the gaps: freedom-cored `serve`, ipfsd's persistent process,
+       radicled's `serve`, and colibrid's process for each chain in use. A
+       private window adds ipfsd's ephemeral process and colibrid's private
+       one, and Myotis's checkpoint check adds colibrid's `checkpoint`
+       process (logged from freedom-browser#1434). A fallback to step 1 is
+       a finding;
+     - the browser works through each of them: the vault unlocked and a
+       message signed, a page through IPFS, a Radicle repository opened, and
+       an Ethereum read verified through Colibri;
+     - nothing shows on the user's desktop while the services start (no
+       window, console or taskbar entry). Defender, Smart App Control and
+       WDAC, where on, block or flag nothing; note what each did;
+     - the services keep working, or restart once and work, across sleep
+       and resume, a network change (another Wi-Fi network, a VPN turned
+       on and off), and twenty restarts of the browser;
+     - where at hand: the x64 build on Windows on ARM64, and an EDR product besides
+       Defender. Note what each did; a flag on the hidden desktop is a
+       finding to answer, not a pass.
    - **The packaged app on each OS,** started each way users start it (the
      desktop entry, a terminal, each Linux package format, macOS's Finder
      and Dock):
