@@ -344,9 +344,19 @@ publish job that runs no repository code.
      - the services keep working, or restart once and work, across sleep
        and resume, a network change (another Wi-Fi network, a VPN turned
        on and off), and twenty restarts of the browser;
-     - where at hand: the x64 build on Windows on ARM64, and an EDR product besides
-       Defender. Note what each did; a flag on the hidden desktop is a
-       finding to answer, not a pass.
+     - the networks 0010 lists: a home router's DHCP, an IPv6-only
+       network with DNS64, and on Windows 11 with DNS over HTTPS on,
+       radicled's NAT64 discovery and a Radicle fetch;
+     - a profile whose data directory is on FAT or exFAT: the walk skips
+       the volume and reports it under `acl_grants`, and the service runs;
+     - where at hand: the x64 build on Windows on ARM64, and an EDR product
+       besides Defender. Note what each did; a flag on the hidden desktop is
+       a finding to answer, not a pass.
+
+     Each case not run is recorded as not run, with its reason. Today's
+     Windows build is unsigned (freedom-browser's `release.yml`), so 0010's
+     signed per-user install is recorded as not run until it is signed;
+     Smart App Control's verdict on the unsigned build is still noted.
    - **The packaged app on each OS,** started each way users start it (the
      desktop entry, a terminal, each Linux package format, macOS's Finder
      and Dock):
