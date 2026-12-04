@@ -101,10 +101,11 @@
 //!   before its listing until its own write, so every directory on the
 //!   walk's path stays where it is while the walk relies on it, and a
 //!   directory left pending (below) until pass 3 writes it, through that
-//!   same handle, and a file with several names from the first of them it
-//!   counts until pass 2 writes it, through that handle too: renaming or
-//!   deleting any of its names needs `DELETE` on the file, so none of them
-//!   moves meanwhile. At most one handle per name read is held at once,
+//!   same handle, and a file with several names through each of the names
+//!   it counts, until pass 2 writes it through the first, so none of those
+//!   names moves meanwhile (one handle keeps only the name it was opened by
+//!   in place, seen on windows-latest). At most one handle per name read is
+//!   held at once,
 //!   [`MAX_ENTRIES`] at worst, plus one per grant. An open that meets a
 //!   handle another process holds with `DELETE`, or without sharing reading,
 //!   is refused, for the next walk.
@@ -503,8 +504,9 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
         sddl.push_str(&form.ace);
     }
     if !label_done {
+        // A NULL SACL (`NO_ACCESS_CONTROL`) holds no label; the new one does.
         sddl.push_str("S:");
-        sddl.push_str(label_flags);
+        sddl.push_str(&label_flags.replace("NO_ACCESS_CONTROL", ""));
         sddl.push_str(&form.label);
     }
     Ok(Plan::Write {
@@ -950,6 +952,21 @@ mod tests {
         );
         // A directory's inheritance flags still differ from a file's.
         assert_ne!(plan(&file_done, &forms.directory), Ok(Plan::Done));
+    }
+
+    /// A NULL SACL, which writing back an empty one leaves, gains the label
+    /// without its `NO_ACCESS_CONTROL`.
+    #[test]
+    fn a_null_sacl_gains_the_label() {
+        let forms = Forms::spelled(&g());
+        let entry = format!("(A;ID;0x1301df;;;{G})");
+        assert_eq!(
+            plan(
+                &format!("D:AI(A;ID;FA;;;SY){entry}S:NO_ACCESS_CONTROL"),
+                &forms.file
+            ),
+            Ok(write("S:(ML;ID;NW;;;LW)".into(), false, true))
+        );
     }
 
     /// A NULL DACL stays: it already grants G everything, and an entry merged

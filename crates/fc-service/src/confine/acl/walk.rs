@@ -20,10 +20,11 @@
 //! grant, moved, deleted or replaced at its name. A directory's handle is held while
 //! everything below it is walked and until its own write, so the directories
 //! on the walk's path stay where they are; a pending directory's until pass
-//! 3 writes it; a file with several names until pass 2 writes it, which
-//! keeps every one of its names in place, since renaming or deleting any of
-//! them needs `DELETE` on the file. At most one handle per name read is held
-//! at once: [`super::MAX_ENTRIES`] at worst, plus one per grant. An open that meets a handle another process holds with
+//! 3 writes it; a file with several names through each of its names until
+//! pass 2 writes it, which keeps each counted name in place (on NTFS a
+//! pinned handle keeps only the name it was opened by in place, seen on
+//! windows-latest). At most one handle per name read is held at once:
+//! [`super::MAX_ENTRIES`] at worst, plus one per grant. An open that meets a handle another process holds with
 //! `DELETE`, or without sharing reading, fails, and the entry is refused,
 //! for the next walk.
 
@@ -140,8 +141,10 @@ enum Below {
 }
 
 /// A file with several names, decided once every grant has been walked,
-/// held open (pinned) from the first of its names pass 1 counts until pass 2
-/// writes it: no name of it can be renamed or deleted meanwhile.
+/// held open (pinned) through each of its names pass 1 counts until pass 2
+/// writes it: none of those names can be renamed or deleted meanwhile. One
+/// handle wouldn't do: on NTFS a pinned handle keeps only the name it was
+/// opened by in place (seen on windows-latest).
 struct Linked {
     /// Its link count, as it read when met.
     links: u32,
@@ -151,9 +154,9 @@ struct Linked {
     /// The grants it was met in, each once, with the names from that grant's
     /// directory of the first of its names met there (for the test seam).
     grants: Vec<(usize, Vec<OsString>)>,
-    /// The handle it is held by, and why opening it to write was refused,
-    /// if it was.
-    handle: OwnedHandle,
+    /// A handle for each name counted, the first written through, and why
+    /// opening that one to write was refused, if it was.
+    handles: Vec<OwnedHandle>,
     denied: Option<io::Error>,
 }
 
@@ -419,8 +422,8 @@ impl Walker<'_> {
 
     /// Counts the name `name` of the file `identity`, which has `links`
     /// names, in `parent`'s directory (`names`: the link count, the name, and
-    /// the names to its directory). The first of its names met keeps the
-    /// handle it was opened by, pinned, until pass 2; another is closed.
+    /// the names to its directory), keeping the handle it was opened by
+    /// through that name, pinned, until pass 2.
     fn count(
         &mut self,
         parent: Parent<'_>,
@@ -430,13 +433,20 @@ impl Walker<'_> {
         denied: Option<io::Error>,
     ) {
         let (links, name, path) = names;
-        let file = self.linked.entry(identity).or_insert_with(|| Linked {
-            links,
-            names: BTreeSet::new(),
-            grants: Vec::new(),
-            handle,
-            denied,
-        });
+        let file = match self.linked.entry(identity) {
+            std::collections::btree_map::Entry::Occupied(file) => {
+                let file = file.into_mut();
+                file.handles.push(handle);
+                file
+            }
+            std::collections::btree_map::Entry::Vacant(place) => place.insert(Linked {
+                links,
+                names: BTreeSet::new(),
+                grants: Vec::new(),
+                handles: vec![handle],
+                denied,
+            }),
+        };
         file.links = file.links.max(links);
         if !file.grants.iter().any(|(grant, _)| *grant == parent.grant) {
             let mut names = path.to_vec();
@@ -468,14 +478,17 @@ impl Walker<'_> {
         }
     }
 
-    /// Changes `file`, under `grant`, through the handle it has been held by
-    /// since pass 1, so none of its names has moved. A link made meanwhile
+    /// Changes `file`, under `grant`, through the first handle it has been
+    /// held by since pass 1, each of its counted names held by one, so none
+    /// of them has moved. A link made meanwhile
     /// isn't refused by sharing, so its link count is read again before the
     /// write and after it: changed before, the file is refused; changed
     /// after, the descriptor read before the write is written back, and the
     /// file refused. Either way the next walk counts its names again.
     fn change_linked(&mut self, top: &Top, file: &Linked, grant: usize, names: &[OsString]) {
-        let handle = file.handle.as_handle();
+        let Some(handle) = file.handles.first().map(|handle| handle.as_handle()) else {
+            return;
+        };
         (self.hook)(Hook::Linked, grant, names);
         match win::file_information(handle) {
             Ok(found) if found.links == file.links => {}
@@ -643,8 +656,10 @@ fn restore(handle: BorrowedHandle<'_>, before: &str) -> io::Result<()> {
         sddl.push_str(dacl);
         written |= info::DACL;
     }
+    // An empty SACL takes the label away; Windows reads it back as a NULL
+    // one (`S:NO_ACCESS_CONTROL`), which holds no label either.
     sddl.push_str("S:");
-    sddl.push_str(part(b'S').unwrap_or(""));
+    sddl.push_str(&part(b'S').unwrap_or("").replace("NO_ACCESS_CONTROL", ""));
     let descriptor = SecurityDescriptor::from_sddl(&sddl)?;
     set_kernel_object(handle, &descriptor, written)
 }

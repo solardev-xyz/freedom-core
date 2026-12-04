@@ -905,9 +905,8 @@ fn a_pending_directory_replaced_mid_walk_is_not_marked() {
 
 /// A file with two names in the grant, the other one renamed out of the
 /// grant when pass 2 reaches the file (the walk's hook): the walk holds the
-/// file open pinned from pass 1 until its write, and a rename of any of its
-/// names needs `DELETE` on the file, so the rename is refused, and nothing
-/// outside the grant gains G.
+/// file open pinned through each of its names from pass 1 until its write,
+/// so the rename is refused, and nothing outside the grant gains G.
 #[test]
 fn a_name_of_a_linked_file_moved_out_mid_walk_takes_no_entry_out() {
     let tmp = tempfile::tempdir().unwrap();
@@ -976,7 +975,13 @@ fn a_link_made_outside_mid_walk_is_undone() {
         Vec::<PathBuf>::new(),
         "G outside the grant: {walked:?}"
     );
-    assert_eq!(sddl(&outside.join("three")), file_before, "{walked:?}");
+    // Its DACL and label as they were (an empty SACL reads back as a NULL
+    // one, which holds no label either).
+    assert_eq!(
+        acl_of(&outside.join("three")),
+        parse(&file_before),
+        "{walked:?}"
+    );
     assert!(!walked.finished, "{walked:?}");
     assert_eq!(walked.refused, 1, "{walked:?}");
 
