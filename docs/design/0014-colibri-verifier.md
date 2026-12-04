@@ -73,7 +73,7 @@ freedom-core #279 (merged) and #286 (in review) carry the core's side of these r
 - **Calls through Colibri:** `eth_call`, `eth_estimateGas`, and the ENS, reverse and NameNFT lookups made of them. They stay out until upstream meets the condition in [Calls and ENS](#calls-and-ens).
 - **A local or hybrid prover, OP-Stack chains, and mobile.** Mobile links Colibri in-process through its own bindings.
 - **Myotis.** It is already a separate process.
-- **Confining the service on Windows beyond 0010's first step.** Files and network stay `unavailable` there until 0010's WIN-2.
+- **Network confinement on Windows.** From colibrid-v0.2.0 each process relaunches under 0010's restricted token (WSB-5), so files are confined there by ACLs. `network` stays `unavailable` on Windows, which has no per-process network rule without AppContainer (0010's 2026-12-03 amendment).
 
 ## Today
 
@@ -162,7 +162,7 @@ A second attacker is a public `eth_rpc` host or a lying prover whose answer Coli
 
 | Threat | Today: WASM workers in main | With `freedom-colibrid` |
 |---|---|---|
-| A memory error the input triggers | stays inside the instance's linear memory; WASM can't run injected native code; an access past that memory is a trap | native code: it can be taken over. The process boundary and 0010 contain it: no socket of its own, no file but its cache, no new process, no local IPC but main's pipe. On Windows only "no new process" until WIN-2. What it keeps is main's fetch contract ([below](#what-a-taken-over-verifier-keeps)) |
+| A memory error the input triggers | stays inside the instance's linear memory; WASM can't run injected native code; an access past that memory is a trap | native code: it can be taken over. The process boundary and 0010 contain it: no socket of its own, no file but its cache, no new process, no local IPC but main's pipe. On Windows (colibrid-v0.2.0, the restricted token): no file but its cache, by ACLs, and no new process; sockets and local IPC aren't confined there (0010's amendment). What it keeps is main's fetch contract ([below](#what-a-taken-over-verifier-keeps)) |
 | The verifier crashes | main survives only because of a V8 flag. #453 killed the browser before it, and an Electron change could again | the service exits; main and the core run on |
 | Memory | up to 2 GiB of WASM memory per worker inside main's address space | a budget per process; running out kills the service |
 | CPU | a spinning step holds a core in main's process until the deadline plus 1 s; network waits hold their slot up to 60 s more | the same kill, of a process at lower priority; network waits end at the deadline |

@@ -27,8 +27,11 @@
 //!   with one call, [`relaunch()`], first thing in `main`, which relaunches it
 //!   under the token; in the relaunched process `confine` walks [`acl`]'s
 //!   grants, reverts to the token, checks its handle table, lowers itself to
-//!   Low, applies step 1, and reports `restricted-token+job`. No service
-//!   opts in yet.
+//!   Low, applies step 1, and reports `restricted-token+job`. The services'
+//!   long-running processes opt in (WSB-5–8): colibrid's three, ipfsd's
+//!   two, radicled's `serve` and `freedom-cored serve`. Import processes,
+//!   `hold-lock`, the core's other subcommands and its key-store helper
+//!   stay on step 1 (0010's T13).
 //! - **Elsewhere:** nothing is applied, and every property is
 //!   `unavailable`.
 //!

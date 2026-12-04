@@ -4,7 +4,7 @@
 - **D1:** confinement is adopted.
 - **D2:** a service runs without a mechanism the OS lacks, and reports it, per property.
 - **D3:** macOS gets a self-applied Seatbelt profile, through FFI.
-- **D4:** Windows gets the job object and the mitigation policies now. A restricted token with a relaunch follows once a spike qualifies it, and AppContainer only if that fails. The spike qualified the token on 2026-12-03 ([Amendments](#amendments)).
+- **D4:** Windows gets the job object and the mitigation policies now. A restricted token with a relaunch follows once a spike qualifies it, and AppContainer only if that fails. The spike qualified the token on 2026-12-03, and it is built (WSB-3–8) and released for every long-running service process ([as built](#2026-12-04-as-built-wsb-38)).
 - **D5:** the Radicle import runs in a one-shot import process, which reconciles the home first and reads only the checked repository roots.
 - **D6:** the `landlock` and `seccompiler` crates, pinned exactly.
 - **D7:** `freedom-cored` is confined too, in a later design.
@@ -28,7 +28,7 @@
 - **The decision** (D1): each service confines itself once at startup, after it has taken its lock, and before it starts a second thread or reads any untrusted input:
   - **Linux:** Landlock for files, and for TCP ports where the kernel has them, plus a seccomp filter that refuses process creation, local sockets, the file calls Landlock doesn't check, and other syscalls the service never makes;
   - **macOS:** a Seatbelt profile with the same paths;
-  - **Windows:** a job object that allows no child process, plus process mitigation policies. Confining file reads needs a relaunch under a restricted token, the next step once a spike qualifies it, or AppContainer if that fails (D4). The spike qualified the token on 2026-12-03 ([Amendments](#amendments)).
+  - **Windows:** a job object that allows no child process, plus process mitigation policies. Confining file reads needs a relaunch under a restricted token, the next step once a spike qualifies it, or AppContainer if that fails (D4). The spike qualified the token on 2026-12-03, and it is built (WSB-3–8) and released for every long-running service process ([as built](#2026-12-04-as-built-wsb-38)).
 - **A memory cap,** decided 2026-11-25 (0007's question 9, 0008's question 10): 2 GiB of private memory per service process, set in the same step: `RLIMIT_DATA` on Linux, the job's memory limit on Windows, none on macOS. Any out-of-memory then ends the process, which main restarts as after a crash ([The memory cap](#the-memory-cap)).
 - **The network policy becomes fixed per process:** main passes it at spawn, and a change starts a new process. 0007 and 0008 change to match ([The network policy and the lifecycle](#the-network-policy-and-the-lifecycle)).
 - **What it protects,** on Linux and macOS: the node secrets of other components, the user's other files, and the user's local services, from a compromised service. On Windows the first step only refuses child processes (D4).
@@ -361,7 +361,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
 
 "Small" and "cheap" are estimates until the [measurements](#tests) before shipping.
 
-**Amended 2026-12-03:** the restricted token's row is qualified ([Amendments](#amendments)), and follows in WSB-3–8: the ACL walk (WSB-3), the relaunch (WSB-4), then each process opting in (colibrid, ipfsd, radicled and `serve`, WSB-5–8). Until a process opts in, it has the job and mitigations row. Its reach "by ACLs" is reported as `files` `partial`, with the gaps `acl_grants` and `attributes`. Its local IPC isn't claimed: `ipc` stays `unavailable`, since Everyone reaches user-scope DPAPI and named pipes with default security (T11).
+**Amended 2026-12-03:** the restricted token's row is qualified ([Amendments](#amendments)), and is built: the ACL walk (WSB-3), the relaunch (WSB-4), then each process opting in (colibrid, ipfsd, radicled and `serve`, WSB-5–8; [as built](#2026-12-04-as-built-wsb-38)). A process that doesn't opt in (T13), or one that falls back to step 1, has the job and mitigations row. Its reach "by ACLs" is reported as `files` `partial`, with the gaps `acl_grants` and `attributes`. Its local IPC isn't claimed: `ipc` stays `unavailable`, since Everyone reaches user-scope DPAPI and named pipes with default security (T11).
 
 ## The recommendation
 
@@ -424,7 +424,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
      - **Minimum ABIs:** `freedom-ipfsd` uses ABI 1 and up. `freedom-radicled` needs ABI 2: below it, it applies no Landlock rules and reports `files` as `unavailable`, with the reason.
    - The seccomp denylist above, answering `EPERM` (`ENOSYS` for `clone3`), behind the ABI guard.
 3. **macOS:** a Seatbelt profile with the same paths and rules, self-applied through FFI (D3), so all three OSes work the same way. It passes the qualification gate before each release. No memory cap: macOS has no reliable per-process one ([The memory cap](#the-memory-cap)).
-4. **Windows:** the job object, with its memory limit ([The memory cap](#the-memory-cap)), and the mitigation policies, self-applied, each detected on its own ([Windows](#windows)). `files` and `ipc` are `unavailable`, and so is `network` in `socks5` mode: nothing in this step names a port. File confinement follows with a restricted token, once its spike qualifies (D4). **Amended 2026-12-03:** the spike qualified the token ([Amendments](#amendments)). It follows as steps of its own, WSB-3–8: the ACL walk, the relaunch, and each process opting in. Until a process opts in, this step is what it gets.
+4. **Windows:** the job object, with its memory limit ([The memory cap](#the-memory-cap)), and the mitigation policies, self-applied, each detected on its own ([Windows](#windows)). `files` and `ipc` are `unavailable`, and so is `network` in `socks5` mode: nothing in this step names a port. File confinement follows with a restricted token, once its spike qualifies (D4). **Amended 2026-12-03:** the spike qualified the token ([Amendments](#amendments)). It is built as steps of its own, WSB-3–8: the ACL walk, the relaunch, and each process opting in ([as built](#2026-12-04-as-built-wsb-38)). A process that doesn't opt in (T13), or that falls back, gets this step.
 5. **Reporting:** `ipfs.hello` and `rad.hello` gain `confinement`, one status per property:
 
    ```jsonc
@@ -899,3 +899,32 @@ These wait for a RELEASING 5b Windows row on a real desktop, before the first si
 - **This design:** the status's D4 and the summary point here. [Windows](#windows): step 1's `parent_process` gap stays; step 1's handle reasoning becomes B's handle-table check; each restricted-token bullet states what was decided. [In all](#in-all): the token's row follows in WSB-3–8. The recommendation's step 4: likewise. Later: the restricted token leaves the list. [Tests](#tests), Windows: `token_compat` re-records on every run. [Decisions](#decisions), D4: qualified.
 - **0017:** `serve` takes S0-L under B in WSB-8, with K5's DPAPI result and the key-store helper as found above.
 - **RELEASING.md,** freedom-ipfsd's step 5a (which freedom-radicled's release follows): a release's confinement results include `token_compat`'s verdict line from the release commit's Windows CI.
+
+### 2026-12-04, as built (WSB-3–8)
+
+**Built and released.** Each long-running service process relaunches itself under the restricted token, mechanism B, with the set the verdict gave it:
+
+| Process | Set | PR | Release |
+|---|---|---|---|
+| colibrid: persistent, private, checkpoint | S0-L | #586 | colibrid-v0.2.0 |
+| ipfsd: persistent, ephemeral | S1-L | #588 | ipfsd-v0.6.0 |
+| radicled `serve` | S1-L | #587 | radicled-v0.4.0 |
+| `freedom-cored serve` | S0-L | #589 | cored-v0.39.0 |
+
+- The walk is #584, with #590 (a directory listed through a heap buffer: the walk's 64 KiB stack array overflowed a debug build's main thread). The relaunch is #585.
+- freedom-browser's integration branch pins all four (WSB-9), with fixtures for each step-2 report.
+- T13's scope is unchanged: import processes, `hold-lock`, the core's other subcommands and its key-store helper stay on step 1.
+- AppContainer isn't needed.
+
+**Relative paths are refused.** The relaunched process's current directory is its first grant, or System32 without one. So a relative path argument would mean something else after the relaunch. Every opting-in process refuses a relative data or lock directory, or Radicle home, with exit 64, on every OS, before the relaunch (#591 and the WSB-6–8 PRs). Main passes absolute paths everywhere.
+
+**Found under the token, and fixed:**
+- **`std::fs::canonicalize` is refused under S0.** Its DOS form needs a drive-letter lookup. `fc_sys::windows::resolves_to` gives the same answer from the NT path (`GetFinalPathNameByHandleW`), in fc-service's gate and fc-store's anchor (#589). S1 isn't affected.
+- **Files an elevated administrator made are owned by BUILTIN\\Administrators**, where that is the default owner: Windows Server, or a client with that policy. The restricted token holds the group deny-only, like any UAC-filtered admin token.
+  - fc-sys's owner rule counts the group whenever the token holds it, enabled or deny-only (#589).
+  - libgit2's ownership check counted only an enabled membership. freedom-radicled's libgit2 carries a patch that counts a deny-only one too, for an Administrators-owned path only (#587). Owner validation stays on, so another account's repository is still refused.
+- **libgit2's `p_realpath` lists every ancestor directory** (`GetLongPathNameW`), and the token can list nothing above its grants. freedom-radicled's libgit2 carries a patch that keeps `GetFullPathNameW`'s result when that call is refused and the path exists (#587; upstream libgit2/libgit2#7527, #7528).
+  - Both patches come from solardev-xyz's forks of libgit2 and git2-rs, through `[patch.crates-io]`, until a libgit2-sys release carries them.
+  - cargo-deny doesn't match advisories against a git source. So `scripts/patched-advisories.py` checks each patched crate as the published crate at the same version, in services.yml's `radicled-deny` job.
+
+**Release records.** GitHub's API doesn't return job summaries. So each Windows suite also writes its step-2 report to the job's log, and RELEASING's 5a and step 5 rows name those lines.

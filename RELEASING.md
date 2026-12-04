@@ -159,8 +159,9 @@ publish job that runs no repository code.
    why its own files cover it. The archives also ship
    `THIRD-PARTY-NOTICES-rust-std.html` from the toolchain that built them.
 1. **Bump the version** in a PR: `version` in
-   `services/freedom-ipfsd/Cargo.toml`, and its own `Cargo.lock`
-   (`cargo check` in `services/freedom-ipfsd`). `ipfs.hello` reports it as
+   `services/freedom-ipfsd/Cargo.toml`, and its own `Cargo.lock`'s line
+   for the package, by hand; then `cargo metadata --locked --offline
+   --format-version 1` in `services/freedom-ipfsd` must pass. `ipfs.hello` reports it as
    `service_version`, and it is independent of the core's version.
 2. **Tag the merged commit on `main`** once its CI is green and the bump PR
    records a result for every item in step 5a:
@@ -168,7 +169,8 @@ publish job that runs no repository code.
    tag equal to `ipfsd-v` + that version publishes.
 3. **The workflow** builds every target, smoke-tests the four native builds
    (usage exits 64), and checks that each Linux binary needs glibc 2.17 at
-   most and no library but glibc's and `libgcc_s`. Then the publish job
+   most, no library but glibc's and `libgcc_s`, and exactly one program
+   interpreter, the architecture's standard glibc loader. Then the publish job
    assembles `SHA256SUMS`, attests every archive and `SHA256SUMS`, and
    publishes.
    - **Linux links glibc 2.17 dynamically** (design 0007, open question 6).
