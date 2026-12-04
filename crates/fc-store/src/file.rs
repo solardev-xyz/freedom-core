@@ -33,9 +33,9 @@ pub enum Read {
 /// and no more than `bound` bytes. On Windows the owner is read from the
 /// handle too (freedom-core#360), so a file another account planted in a
 /// split root (`--profile-dir`) reads as unreadable, as does one whose
-/// owner can't be read; an elevated administrator's own files, which
-/// Windows may give to the Administrators group, count as the user's
-/// (`fc_sys::windows::owned_by_current_user`). A file the user owns that
+/// owner can't be read; an administrator's files owned by the
+/// Administrators group, as an elevated run's may be, count as the user's,
+/// under 0010's restricted token too (`fc_sys::windows::owned_by_current_user`). A file the user owns that
 /// another account may still edit is 0001's owner-only DACL follow-up.
 pub fn read_file(path: &Path, bound: usize) -> Read {
     let Some(file) = open_owned(path) else {

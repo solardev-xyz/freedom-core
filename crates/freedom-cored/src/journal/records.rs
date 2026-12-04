@@ -135,6 +135,22 @@ impl RecordPlan {
     }
 }
 
+/// Every root [`plan`] names for the records in `identity_dir`, in the
+/// order [`prepare`] grants them: each Bee root, then each Radicle home.
+/// Read-only, as [`plan`] is. `serve`'s relaunch under the restricted token
+/// takes them as grants (design 0010's D4; 0017, C6), in its broker and
+/// again in the relaunched process, before anything else runs, so both
+/// derive the same SIDs. A planned home whose gate file then opens at
+/// another home is named here all the same: [`prepare`] doesn't grant it,
+/// and the relaunch's grant of it reaches nothing recovery uses.
+pub fn planned_roots(identity_dir: &Path) -> Vec<PathBuf> {
+    let RecordPlan { grant, homes } = plan(identity_dir);
+    grant
+        .into_iter()
+        .chain(homes.into_iter().map(|planned| planned.home))
+        .collect()
+}
+
 /// A directory at `root`, links followed: what recovery's `Resolve::Follow`
 /// opens. Missing, a dangling link, or anything else: not one.
 fn followed_dir(root: &Path) -> bool {
@@ -498,6 +514,29 @@ mod tests {
                 "{node}"
             );
         }
+    }
+
+    /// [`planned_roots`] names what [`prepare`] grants, in its order, and
+    /// reads only: a committed Radicle journal's missing home is named, not
+    /// made (its gate file's open makes it, later, in `prepare`).
+    #[test]
+    fn planned_roots_name_the_grant_and_make_nothing() {
+        let w = world();
+        assert!(planned_roots(&w.identity).is_empty());
+        std::fs::create_dir(w.base.join("bee")).unwrap();
+        committed(&w, "op", "bee", &w.base.join("bee"), true);
+        let before = w.tree();
+        assert_eq!(planned_roots(&w.identity), w.at(&["bee"]));
+        assert_eq!(w.tree(), before, "planning changed something");
+        assert_eq!(planned_roots(&w.identity), w.prepare(None).grant);
+
+        let w = world();
+        committed(&w, "op", "radicle", &w.base.join("gone/home"), false);
+        let before = w.tree();
+        assert_eq!(planned_roots(&w.identity), w.at(&["gone/home"]));
+        assert_eq!(w.tree(), before, "planning changed something");
+        assert!(!w.base.join("gone").exists());
+        assert_eq!(planned_roots(&w.identity), w.prepare(None).grant);
     }
 
     /// A committed journal, root gone with its parent: Bee's isn't made or

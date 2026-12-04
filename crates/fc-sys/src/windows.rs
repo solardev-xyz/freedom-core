@@ -38,11 +38,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_DISPOSITION_FLAG_DELETE,
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
-    FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileAttributeTagInfo, FileDispositionInfo, FileDispositionInfoEx,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo, GetDriveTypeW,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, SYNCHRONIZE,
-    SetFileInformationByHandle, WriteFile,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileDispositionInfo,
+    FileDispositionInfoEx, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileIdInfo,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, SYNCHRONIZE, SetFileInformationByHandle, VOLUME_NAME_NT, WriteFile,
 };
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
@@ -189,6 +189,128 @@ pub fn file_id(file: BorrowedHandle<'_>) -> io::Result<(u64, u128)> {
         info.VolumeSerialNumber,
         u128::from_le_bytes(info.FileId.Identifier),
     ))
+}
+
+/// The longest path [`final_path_nt`] reads, in UTF-16 units: Windows'
+/// own bound on a path, `NUL` included.
+const MAX_FINAL_PATH: usize = 32_768;
+
+/// The path of the file `file` is open on, as it is on disk (long names,
+/// each in its own case) and under its volume's NT device name, such as
+/// `\Device\HarddiskVolume3\Users\…` (`GetFinalPathNameByHandleW`,
+/// `FILE_NAME_NORMALIZED | VOLUME_NAME_NT`). The DOS form std's
+/// `canonicalize` asks for looks the volume's drive letter up, which a
+/// process under design 0010's restricted token with S0 is refused (error 5,
+/// seen on windows-latest); this form needs no lookup.
+#[allow(unsafe_code)]
+pub fn final_path_nt(file: BorrowedHandle<'_>) -> io::Result<Vec<u16>> {
+    let mut buffer: Vec<u16> = vec![0; 512];
+    loop {
+        let capacity = u32::try_from(buffer.len()).map_err(|_| too_long())?;
+        // SAFETY: `buffer` holds `capacity` UTF-16 units, borrowed mutably
+        // for the call, which writes at most that many, its NUL included;
+        // the handle is open for its borrow, and one that isn't a file's
+        // fails the call.
+        let written = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                capacity,
+                FILE_NAME_NORMALIZED | VOLUME_NAME_NT,
+            )
+        };
+        if written == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let written = usize::try_from(written).map_err(|_| too_long())?;
+        // The path's length without its NUL when it fit, or the room it
+        // needs with its NUL when it didn't.
+        if written < buffer.len() {
+            buffer.truncate(written);
+            return Ok(buffer);
+        }
+        if written > MAX_FINAL_PATH {
+            return Err(too_long());
+        }
+        buffer.resize(written, 0);
+    }
+}
+
+fn too_long() -> io::Error {
+    io::Error::other("a final path longer than Windows allows")
+}
+
+/// Whether `path`, opened following links, resolves to `canonical`: what
+/// `std::fs::canonicalize(path)? == canonical` says, where `canonical` is
+/// that call's form of a path on a lettered volume (`\\?\X:\…`), but
+/// read through [`final_path_nt`], so a process under design 0010's
+/// restricted token can ask it. The path below the volume must be
+/// `canonical`'s, unit for unit (both are the on-disk names), and the
+/// volume `canonical`'s drive root's. A `canonical` of another form (a
+/// UNC path, a volume GUID path) is asked of `canonicalize` itself.
+/// `NotFound` when `path` is missing, as `canonicalize`'s.
+pub fn resolves_to(path: &std::path::Path, canonical: &std::path::Path) -> io::Result<bool> {
+    let wide: Vec<u16> = canonical.as_os_str().encode_wide().collect();
+    let Some((root, below)) = verbatim_disk(&wide) else {
+        return Ok(std::fs::canonicalize(path)? == canonical);
+    };
+    let opened = final_path_nt(open_to_query(path)?.as_handle())?;
+    let Some((volume, opened_below)) = split_volume(&opened) else {
+        return Ok(false);
+    };
+    if opened_below != below {
+        return Ok(false);
+    }
+    use std::os::windows::ffi::OsStringExt as _;
+    let root = OsString::from_wide(&root);
+    let root = final_path_nt(open_to_query(std::path::Path::new(&root))?.as_handle())?;
+    Ok(split_volume(&root).is_some_and(|(root_volume, _)| root_volume == volume))
+}
+
+/// `path` opened with no access asked, following links, a directory as
+/// much as a file: as std's `canonicalize` opens it.
+fn open_to_query(path: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(flags::BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// `\\?\X:\rest`, std's canonical form on a lettered volume: its drive
+/// root `\\?\X:\` and the path below the volume, `\rest` (`\` for the
+/// root itself).
+fn verbatim_disk(wide: &[u16]) -> Option<(Vec<u16>, &[u16])> {
+    const BACKSLASH: u16 = b'\\' as u16;
+    match wide {
+        [BACKSLASH, BACKSLASH, q, BACKSLASH, letter, colon, rest @ ..]
+            if *q == u16::from(b'?')
+                && *colon == u16::from(b':')
+                && u8::try_from(*letter).is_ok_and(|letter| letter.is_ascii_alphabetic())
+                && rest.first() == Some(&BACKSLASH) =>
+        {
+            Some((wide[..7].to_vec(), &wide[6..]))
+        }
+        _ => None,
+    }
+}
+
+/// An NT path `\Device\Name\rest` split into its volume, `\Device\Name`,
+/// and the path below it, `\rest` (`\` for the volume's root).
+fn split_volume(nt: &[u16]) -> Option<(&[u16], &[u16])> {
+    const ROOT: &[u16] = &[b'\\' as u16];
+    let backslash = u16::from(b'\\');
+    if nt.first() != Some(&backslash) {
+        return None;
+    }
+    let second = nt.iter().skip(1).position(|&unit| unit == backslash)? + 1;
+    let third = nt
+        .iter()
+        .skip(second + 1)
+        .position(|&unit| unit == backslash)
+        .map_or(nt.len(), |at| at + second + 1);
+    let below = &nt[third..];
+    Some((&nt[..third], if below.is_empty() { ROOT } else { below }))
 }
 
 /// [`file_id`] as every file system gives it (`GetFileInformationByHandle`):
@@ -423,14 +545,25 @@ fn token_sid<T: SidClass>(token: BorrowedHandle<'_>) -> io::Result<Box<TokenSid<
 
 /// Whether this process's user owns the file `file` is open on, read from
 /// the handle (`GetSecurityInfo`): its owner is the process token's user
-/// (`TokenUser`), or BUILTIN\Administrators when that group is the token's
-/// default owner (`TokenOwner`): an elevated administrator's token, whose
-/// new files Windows gives to the group rather than the user under the
-/// policy "Default owner for objects created by members of the
-/// Administrators group". Only an administrator can give a file to that
-/// group (short of the restore privilege, which could name the user just as
-/// well). No other group counts, not even a token's default owner, since
-/// another member could give a file to it.
+/// (`TokenUser`), or BUILTIN\Administrators when the user is an
+/// administrator, which its token holds that group for, in whatever state
+/// (`TokenGroups`):
+///
+/// - **enabled,** in an elevated administrator's token, whose new files
+///   Windows gives to the group rather than the user under the policy
+///   "Default owner for objects created by members of the Administrators
+///   group" (its `TokenOwner`);
+/// - **deny-only,** in UAC's filtered token, and in the restricted token a
+///   service or `freedom-cored serve` is relaunched under (design 0010's
+///   2026-12-03 amendment, T4). That token's default owner is its user,
+///   since a deny-only group can't own, so a relaunch from an elevated
+///   process reads the files its source made as its source does.
+///
+/// Only an administrator can give a file to that group, and one could give
+/// it to the user just as well (the restore privilege), so the group's
+/// files are no less the user's than the user's own. No other group counts,
+/// not even a token's default owner, since another member could give a
+/// file to it.
 ///
 /// `Err` when it can't tell: the handle lacks `READ_CONTROL`
 /// (`PermissionDenied`), or a token call fails. A file with no owner isn't
@@ -449,8 +582,15 @@ pub fn owned_by_current_user(file: BorrowedHandle<'_>) -> io::Result<bool> {
     if !equal_sid(owner, administrators()) {
         return Ok(false);
     }
-    let default_owner = token_sid::<TOKEN_OWNER>(token.as_handle())?;
-    Ok(equal_sid(default_owner.sid(), administrators()))
+    administrator()
+}
+
+/// Whether this process's token holds BUILTIN\Administrators, enabled,
+/// deny-only or disabled: its user is an administrator.
+fn administrator() -> io::Result<bool> {
+    use crate::sandbox::{sid, token};
+    let groups = token::Token::open_process(token::access::QUERY)?.groups()?;
+    Ok(groups.iter().any(|group| group.sid == sid::ADMINISTRATORS))
 }
 
 /// Whether a path component, in UTF-16, is one Win32 paths read as
@@ -1672,6 +1812,62 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// `resolves_to` answers as `std::fs::canonicalize(path)? == canonical`
+    /// does: for a directory, one below it, a junction to it (followed), the
+    /// drive's root, a canonical path in another form, and a missing path
+    /// (`NotFound`). The path below the volume comes back as on disk.
+    #[test]
+    fn a_path_resolves_to_its_canonical_form_as_canonicalize_says() {
+        let dir = std::env::temp_dir().join(format!("fc-sys-resolves-{}", std::process::id()));
+        let sub = dir.join("Sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let junction = dir.join("junction");
+        let made = std::process::Command::new(
+            std::path::Path::new(&root).join("System32").join("cmd.exe"),
+        )
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&sub)
+        .output()
+        .unwrap();
+        assert!(made.status.success(), "mklink /J: {made:?}");
+        let canonical_dir = std::fs::canonicalize(&dir).unwrap();
+        let canonical_sub = std::fs::canonicalize(&sub).unwrap();
+        let drive =
+            std::path::PathBuf::from(format!("{}\\", &canonical_dir.to_str().unwrap()[..6]));
+        let canonical_drive = std::fs::canonicalize(&drive).unwrap();
+        // What `final_path_nt` gives below the volume is what
+        // `canonicalize` gives below the drive.
+        let opened = final_path_nt(open_to_query(&sub).unwrap().as_handle()).unwrap();
+        let (_, below) = split_volume(&opened).unwrap();
+        let wide: Vec<u16> = canonical_sub.as_os_str().encode_wide().collect();
+        assert_eq!(below, &wide[6..]);
+        let not_verbatim = std::path::PathBuf::from(&canonical_dir.to_str().unwrap()[4..]);
+        let lower = sub.parent().unwrap().join("sub");
+        for path in [&dir, &sub, &junction, &drive, &lower] {
+            for canonical in [
+                &canonical_dir,
+                &canonical_sub,
+                &canonical_drive,
+                &not_verbatim,
+            ] {
+                assert_eq!(
+                    resolves_to(path, canonical).unwrap(),
+                    std::fs::canonicalize(path).unwrap() == *canonical,
+                    "{} against {}",
+                    path.display(),
+                    canonical.display()
+                );
+            }
+        }
+        assert!(resolves_to(&junction, &canonical_sub).unwrap());
+        assert!(!resolves_to(&dir.join("junction"), &canonical_dir.join("junction")).unwrap());
+        let missing = resolves_to(&dir.join("missing"), &canonical_dir).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A directory opened with `open_at_pinned` can't be renamed while the
     /// handle is open, and can once it is closed; one opened with `open_at`
     /// can be renamed while open. What a rename of the pinned directory's
@@ -1776,6 +1972,9 @@ mod tests {
             token_sid::<TOKEN_OWNER>(token.as_handle()).unwrap().sid(),
             administrators(),
         );
+        // An administrator's token holds the group, elevated or not.
+        let is_administrator = administrator().unwrap();
+        assert!(!to_administrators || is_administrator);
         // A file this process makes is its user's, whichever owner it got.
         let made = dir.join("made");
         std::fs::write(&made, b"x").unwrap();
@@ -1789,14 +1988,14 @@ mod tests {
         set_owner(&user, &user_sid());
         assert!(owned(&user).unwrap());
         // The Administrators group: read as the SID it is, and the user's
-        // only when it is the token's default owner.
+        // only when the user is an administrator.
         let administrators_owned = dir.join("administrators");
         std::fs::write(&administrators_owned, b"x").unwrap();
         set_owner(&administrators_owned, "S-1-5-32-544");
         let file = std::fs::File::open(&administrators_owned).unwrap();
         let descriptor = file_owner(file.as_handle()).unwrap();
         assert!(equal_sid(descriptor.owner().unwrap(), administrators()));
-        assert_eq!(owned(&administrators_owned).unwrap(), to_administrators);
+        assert_eq!(owned(&administrators_owned).unwrap(), is_administrator);
         // BUILTIN\Users, a group the user is in: not the user's.
         let users = dir.join("users");
         std::fs::write(&users, b"x").unwrap();

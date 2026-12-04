@@ -39,7 +39,8 @@ change that needs a newer core pins a freedom-core release (design 0001,
    dependency selections, so don't use it here.)
    `find . -name Cargo.lock -not -path '*/target/*'` lists them all.
    `core.hello` reports this version as `core_version`.
-2. **Tag the merged commit on `main`** once its CI is green:
+2. **Tag the merged commit on `main`** once its CI is green and the bump
+   PR records step 5's Windows results:
    `git tag cored-vX.Y.Z <commit> && git push origin cored-vX.Y.Z`. Only a
    tag push publishes, and only if the tag equals `cored-v` + the workspace
    version. The service binaries get their own tags (`ipfsd-v*`,
@@ -80,6 +81,22 @@ change that needs a newer core pins a freedom-core release (design 0001,
    names keep `vX.Y.Z` (the table above), so from the first `cored-v*` release
    on, the fetch script derives them from the tag without its `cored-`
    prefix.
+5. **Confinement on Windows, before the tag** (design 0017, "Windows: the
+   relaunch, as built"; 0010's Amendments, 2026-12-03). From the release
+   commit's Windows CI (`test (windows-latest)` at the bump PR's head),
+   the bump PR records:
+   - `serve`'s step-2 report, which `serve_confined`'s
+     `the_hello_reports_the_confinement` writes to that job's summary
+     (`freedom-cored serve's confinement (windows)`):
+     `restricted-token+job`, `files` `partial` with the gaps `acl_grants`
+     and `attributes`, `exec` `partial` with `parent_process`, `ipc`
+     `unavailable` with its reason, `network` `unavailable`, each of
+     `mitigations` `set`, and `walk` `finished`. A fallback to step 1 on CI
+     (`files` `blocked` or `unavailable`) is a finding;
+   - the restricted token's verdict: the `token-compat verdict` line that
+     fc-service's `token_compat` test prints in the same job. A verdict
+     that differs from the amendment's, in the mechanism or in `serve`'s
+     configuration (S0-L), is a finding.
 
 **If a run fails:** a failed build publishes nothing. If the publish job fails
 after creating the draft, check that the release is still a **draft**, delete
