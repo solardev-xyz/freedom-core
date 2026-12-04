@@ -101,7 +101,7 @@ fn hello_reports_the_policy_and_the_confinement_the_kernel_offers() {
             step_2(confinement, "none");
             let walk = &confinement["walk"];
             assert!(walk["changed"].as_u64().unwrap() >= 1, "{confinement}");
-            summarize("the persistent process, `direct`", confinement);
+            summarize("the persistent process in direct mode", confinement);
         }
         _ => assert!(confinement.is_object(), "{confinement}"),
     }
@@ -135,7 +135,7 @@ fn hello_reports_the_policy_and_the_confinement_the_kernel_offers() {
         assert!(confinement["reasons"]["network"].is_string(), "{hello}");
         assert_eq!(confinement["walk"]["changed"], 0, "{hello}");
         assert_eq!(confinement["walk"]["skipped"], 0, "{hello}");
-        summarize("the ephemeral process, `socks5`", confinement);
+        summarize("the ephemeral process in socks5 mode", confinement);
     }
     // Its names go to the proxy: no DNS configuration is read.
     assert!(result["confinement"].get("resolution").is_none(), "{hello}");
@@ -188,16 +188,19 @@ fn step_2(confinement: &Value, network: &str) {
     assert!(walk.get("stopped").is_none(), "{confinement}");
 }
 
-/// Appends `confinement`, step 2's report as `hello` gave it, to the job's
-/// summary when CI has one (`$GITHUB_STEP_SUMMARY`): a release copies it
-/// from there (RELEASING.md, freedom-ipfsd's 5a), so a summary that can't
-/// take it fails the test.
+/// Writes `confinement`, step 2's report as `hello` gave it, to the test's
+/// own stderr, past the harness's capture, so the job's log shows it, and
+/// appends it to the job's summary when CI has one (`$GITHUB_STEP_SUMMARY`):
+/// a release copies it from either (RELEASING.md, freedom-ipfsd's 5a), so a
+/// summary that can't take it fails the test.
 fn summarize(process: &str, confinement: &Value) {
     use std::io::Write;
+    let line = format!("freedom-ipfsd step-2 report, {process}: {confinement}");
+    let _ = writeln!(std::io::stderr(), "{line}");
     let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") else {
         return;
     };
-    let line = format!("freedom-ipfsd step-2 report, {process}: `{confinement}`\n\n");
+    let line = format!("`{line}`\n\n");
     std::fs::OpenOptions::new()
         .append(true)
         .create(true)

@@ -246,10 +246,10 @@ publish job that runs no repository code.
        (`files` `blocked` or `unavailable`) on CI is a finding;
      - **freedom-ipfsd relaunches both processes** (WSB-6, S1-L), so its
        Windows report is step 2's: the two lines starting `freedom-ipfsd
-       step-2 report`, the persistent process's in `direct` and the
-       ephemeral process's in `socks5`, that `tests/confinement.rs` writes
-       into the job summary of `freedom-ipfsd test (windows-latest)` at the
-       release commit, copied into the bump PR. The persistent process's `walk` has
+       step-2 report`, the persistent process's in `direct` mode and the
+       ephemeral process's in `socks5` mode, that `tests/confinement.rs`
+       writes into the log and the summary of the job `freedom-ipfsd test
+       (windows-latest)` at the release commit, copied into the bump PR. The persistent process's `walk` has
        written at least one entry (its new data directory), and neither has
        refused one. The same job's `once_confined_*` tests pass under the
        token: a file only the user is granted refused from the main thread,
