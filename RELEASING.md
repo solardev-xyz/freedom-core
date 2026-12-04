@@ -478,7 +478,8 @@ publish job that runs no repository code.
    `services/freedom-colibrid/Cargo.toml`, and its own `Cargo.lock`. The
    C core's version (196611, `colibri.hello`'s `client_version`) is the
    pin's, independent of the service's.
-2. **Tag the merged commit on `main`** once its CI is green:
+2. **Tag the merged commit on `main`** once its CI is green and the bump PR
+   records a result for every item in step 5a (below):
    `git tag colibrid-vX.Y.Z <commit> && git push origin colibrid-vX.Y.Z`.
    Only a tag equal to `colibrid-v` + that version publishes.
 3. **The workflow.** The first job checks the tag and the notices. Then each
@@ -522,3 +523,27 @@ publish job that runs no repository code.
 
 4. **Pin it in freedom-browser** (COL-5): the tag, plus the SHA-256 of the
    release's `SHA256SUMS`, as for the other services.
+5. **Confinement on Windows, before shipping** (design 0010's Amendments,
+   2026-12-03). From colibrid-v0.2.0 each of its three processes, the
+   persistent, private and checkpoint ones, relaunches under the restricted
+   token with S0 (WSB-5).
+
+   **5a. Before the tag.** From CI at the bump PR's head, on source builds,
+   copied into the bump PR:
+   - **the step-2 report** of each process, as the service's own Windows
+     suite prints it: `tests/confinement.rs` in `freedom-colibrid replay
+     (windows-latest)` (`colibrid.yml`), one line per start,
+     `colibrid confinement <process>: REPORT {...}`, in the job's log and
+     its summary. Each reads `restricted-token+job`, `files` `partial` with
+     the gaps `acl_grants` and `attributes`, `exec` `partial` with
+     `parent_process`, `ipc` `unavailable` with its reason, `network`
+     `unavailable` (offline, step 1's), each of `mitigations` `set`,
+     `memory_cap` 2 GiB, and `walk` `finished` with nothing refused: entries
+     written at the persistent process's first start, none at its second,
+     and none for the private and checkpoint processes, which have no
+     grant. The suite fails on a fallback to step 1 (`files` `blocked` or
+     `unavailable`), and such a fallback is a finding;
+   - **the restricted token's verdict:** the `token-compat verdict` line
+     that fc-service's `token_compat` test prints in `test (windows-latest)`
+     (`ci.yml`) at the same commit. A verdict that differs from the
+     amendment's for colibrid (S0-L, mechanism B) is a finding.
