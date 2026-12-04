@@ -193,18 +193,57 @@ pub fn file_id(file: BorrowedHandle<'_>) -> io::Result<(u64, u128)> {
 
 /// [`file_id`] as every file system gives it (`GetFileInformationByHandle`):
 /// the volume's 32-bit serial number and the 64-bit file index, widened.
-#[allow(unsafe_code)]
 pub fn file_index(file: BorrowedHandle<'_>) -> io::Result<(u64, u128)> {
+    let info = file_information(file)?;
+    Ok((info.volume, info.index))
+}
+
+/// What [`file_information`] reads from a handle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileInformation {
+    /// The `FILE_ATTRIBUTE_*` bits.
+    pub attributes: u32,
+    /// The volume's 32-bit serial number, widened, as [`file_index`] has it.
+    pub volume: u64,
+    /// The 64-bit file index, widened, as [`file_index`] has it.
+    pub index: u128,
+    /// How many names the file has (`nNumberOfLinks`): more than one for a
+    /// file with hard links.
+    pub links: u32,
+}
+
+impl FileInformation {
+    /// A directory, a junction or a directory symlink included.
+    pub fn directory(self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    /// A reparse point: a symlink, a junction, or another.
+    pub fn reparse_point(self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+}
+
+/// The attributes, identity and name count of what `file` is open on
+/// (`GetFileInformationByHandle`), in one call: the ACL walk of the
+/// restricted token's grants (design 0010, D4; the plan's WSB-3) reads
+/// whether an entry is a directory or a reparse point, and how many names a
+/// file has, from the handle it opened. The handle needs
+/// `FILE_READ_ATTRIBUTES`, which every [`open_at`] handle has.
+#[allow(unsafe_code)]
+pub fn file_information(file: BorrowedHandle<'_>) -> io::Result<FileInformation> {
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `info` is a whole BY_HANDLE_FILE_INFORMATION, borrowed mutably
     // for the call, which writes only it; the handle is open for its
     // borrow, and one that isn't a file's fails the call.
     let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) };
     win32(ok)?;
-    Ok((
-        u64::from(info.dwVolumeSerialNumber),
-        (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
-    ))
+    Ok(FileInformation {
+        attributes: info.dwFileAttributes,
+        volume: u64::from(info.dwVolumeSerialNumber),
+        index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
+        links: info.nNumberOfLinks,
+    })
 }
 
 /// A SID that stays valid while `'a` lasts: the owner in a security
@@ -578,13 +617,25 @@ fn nt_error(status: NTSTATUS) -> io::Error {
     io::Error::from_raw_os_error(code as i32)
 }
 
+/// What [`nt_create`] shares with other opens: reading, writing and
+/// deletion, as std's opens do.
+const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+/// What [`open_at_pinned`] shares: reading and writing, not deletion.
+const SHARE_NO_DELETE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+
 /// `NtCreateFile` of `wide` relative to `parent`, as `how` says, sharing
-/// reading, writing and deletion as std's opens do. A file or directory
-/// made inherits its parent's ACL, as `CreateFileW` and `CreateDirectoryW`
+/// `share` (`SHARE_ALL`, or `SHARE_NO_DELETE`). A file or directory made
+/// inherits its parent's ACL, as `CreateFileW` and `CreateDirectoryW`
 /// without security attributes do. An empty `wide` opens `parent`'s file or
 /// directory again, as a handle of its own (as `ReOpenFile` does).
 #[allow(unsafe_code)]
-fn nt_create(parent: BorrowedHandle<'_>, wide: &mut [u16], how: OpenAt) -> io::Result<OwnedHandle> {
+fn nt_create(
+    parent: BorrowedHandle<'_>,
+    wide: &mut [u16],
+    how: OpenAt,
+    share: u32,
+) -> io::Result<OwnedHandle> {
     let Some(bytes) = wide
         .len()
         .checked_mul(2)
@@ -638,7 +689,7 @@ fn nt_create(parent: BorrowedHandle<'_>, wide: &mut [u16], how: OpenAt) -> io::R
             &raw mut status_block,
             std::ptr::null(),
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            share,
             disposition,
             options,
             std::ptr::null(),
@@ -667,7 +718,31 @@ fn nt_create(parent: BorrowedHandle<'_>, wide: &mut [u16], how: OpenAt) -> io::R
 ///   `AlreadyExists`, `NotADirectory`, `IsADirectory`, and so on.
 pub fn open_at(parent: BorrowedHandle<'_>, name: &OsStr, how: OpenAt) -> io::Result<OwnedHandle> {
     let mut wide = plain_component(name)?;
-    nt_create(parent, &mut wide, how)
+    nt_create(parent, &mut wide, how, SHARE_ALL)
+}
+
+/// [`open_at`], sharing reading and writing but not deletion (no
+/// `FILE_SHARE_DELETE`): while the handle is open, no other open may ask for
+/// `DELETE`, which a rename, a move and a deletion all need, so what it is
+/// open on stays at its name and can't be replaced there. It adds
+/// `FILE_READ_DATA` (a directory's `FILE_LIST_DIRECTORY`) to `how.access`:
+/// Windows counts an open's sharing only when it asks for data or `DELETE`
+/// access, so a handle without either would pin nothing (seen on
+/// windows-latest). An open that meets a handle already open with `DELETE`,
+/// or one that doesn't share reading, fails (`ERROR_SHARING_VIOLATION`).
+/// The ACL walk of the restricted token's grants holds each directory on its
+/// path this way (design 0010, D4; the plan's WSB-3).
+pub fn open_at_pinned(
+    parent: BorrowedHandle<'_>,
+    name: &OsStr,
+    how: OpenAt,
+) -> io::Result<OwnedHandle> {
+    let mut wide = plain_component(name)?;
+    let how = OpenAt {
+        access: how.access | access::READ_DATA,
+        ..how
+    };
+    nt_create(parent, &mut wide, how, SHARE_NO_DELETE)
 }
 
 /// Opens the directory `name` in the directory `parent` is open on, making
@@ -1080,7 +1155,7 @@ pub fn list_dir(dir: BorrowedHandle<'_>) -> io::Result<Vec<(OsString, Attributes
         expect: Expect::Directory,
         follow: false,
     };
-    let own = nt_create(dir, &mut [], how)?;
+    let own = nt_create(dir, &mut [], how, SHARE_ALL)?;
     let mut buffer = Box::new(DirBuffer([0; DIR_BUFFER_SIZE]));
     let mut names = Vec::new();
     let mut class = FileIdBothDirectoryRestartInfo;
@@ -1110,7 +1185,7 @@ pub fn visit_dir(
         expect: Expect::Directory,
         follow: false,
     };
-    let own = nt_create(dir, &mut [], how)?;
+    let own = nt_create(dir, &mut [], how, SHARE_ALL)?;
     let mut buffer = Box::new(DirBuffer([0; DIR_BUFFER_SIZE]));
     let mut class = FileIdBothDirectoryRestartInfo;
     loop {
@@ -1506,6 +1581,111 @@ mod tests {
         std::fs::rename(&one, &renamed).unwrap();
         assert_eq!(ids(&renamed), (id, index));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `file_information` reads a file's names (one, then two with a hard
+    /// link, on both names), the same identity as `file_index`, and whether
+    /// it is a directory or a reparse point, from the handle.
+    #[test]
+    fn a_file_s_names_and_attributes_are_read_from_its_handle() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsHandle;
+        let dir = std::env::temp_dir().join(format!("fc-sys-file-info-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let one = dir.join("one");
+        std::fs::write(&one, b"one").unwrap();
+        let read = |path: &std::path::Path| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(flags::BACKUP_SEMANTICS | flags::OPEN_REPARSE_POINT)
+                .open(path)
+                .unwrap();
+            (
+                file_information(file.as_handle()).unwrap(),
+                file_index(file.as_handle()).unwrap(),
+            )
+        };
+        let (info, index) = read(&one);
+        assert_eq!(info.links, 1);
+        assert_eq!((info.volume, info.index), index);
+        assert!(!info.directory() && !info.reparse_point(), "{info:?}");
+        std::fs::hard_link(&one, dir.join("two")).unwrap();
+        assert_eq!(read(&one).0.links, 2);
+        assert_eq!(read(&dir.join("two")).0, read(&one).0);
+        let (dir_info, _) = read(&dir);
+        assert!(
+            dir_info.directory() && !dir_info.reparse_point(),
+            "{dir_info:?}"
+        );
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let junction = dir.join("junction");
+        let made = std::process::Command::new(
+            std::path::Path::new(&root).join("System32").join("cmd.exe"),
+        )
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&dir)
+        .output()
+        .unwrap();
+        assert!(made.status.success(), "mklink /J: {made:?}");
+        let (link, _) = read(&junction);
+        assert!(link.reparse_point() && link.directory(), "{link:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A directory opened with `open_at_pinned` can't be renamed while the
+    /// handle is open, and can once it is closed; one opened with `open_at`
+    /// can be renamed while open. What a rename of the pinned directory's
+    /// parent does is logged, not asserted: the ACL walk pins every
+    /// directory on its path, so it doesn't rely on it.
+    #[test]
+    fn a_pinned_directory_stays_at_its_name() {
+        use std::io::Write as _;
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = std::env::temp_dir().join(format!("fc-sys-pinned-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("parent").join("child")).unwrap();
+        let open_parent = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(flags::BACKUP_SEMANTICS)
+                .open(base.join("parent"))
+                .unwrap()
+        };
+        let how = OpenAt {
+            access: 0,
+            create: Create::No,
+            expect: Expect::Directory,
+            follow: false,
+        };
+        let parent = open_parent();
+        let pinned = open_at_pinned(parent.as_handle(), OsStr::new("child"), how).unwrap();
+        drop(parent);
+        let refused = std::fs::rename(base.join("parent").join("child"), base.join("moved"));
+        assert!(refused.is_err(), "a pinned directory was renamed");
+        let parent_renamed = std::fs::rename(base.join("parent"), base.join("parent-moved"));
+        writeln!(
+            std::io::stderr(),
+            "the parent of a pinned directory, renamed: {parent_renamed:?}"
+        )
+        .unwrap();
+        if parent_renamed.is_ok() {
+            std::fs::rename(base.join("parent-moved"), base.join("parent")).unwrap();
+        }
+        drop(pinned);
+        std::fs::rename(base.join("parent").join("child"), base.join("moved")).unwrap();
+        let parent = open_parent();
+        let shared = open_at(parent.as_handle(), OsStr::new("moved"), how);
+        assert!(
+            shared.is_err(),
+            "the moved directory isn't in the parent any more"
+        );
+        std::fs::create_dir(base.join("parent").join("again")).unwrap();
+        let shared = open_at(parent.as_handle(), OsStr::new("again"), how).unwrap();
+        std::fs::rename(base.join("parent").join("again"), base.join("again")).unwrap();
+        drop((shared, parent));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// Makes the SID `sid` (`S-1-...`) `path`'s owner (`icacls /setowner`),

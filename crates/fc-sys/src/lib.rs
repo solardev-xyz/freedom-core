@@ -27,6 +27,15 @@
 //!   renamed, deleted or listed relative to its directory's handle, and a
 //!   reparse point opened itself and refused (design 0013, "Windows handle
 //!   I/O (#963)");
+//! - [`windows::open_at_pinned`]: [`windows::open_at`] without sharing
+//!   deletion, so what is open stays at its name while the handle is (the
+//!   ACL walk's directories, design 0010, D4; the plan's WSB-3);
+//! - [`windows::file_information`]: an entry's attributes, identity and
+//!   name count from its handle, for `fc-service`'s ACL walk of the
+//!   restricted token's grants (design 0010, D4; the plan's WSB-3): a
+//!   reparse point is left alone, and a file with several names is changed
+//!   only when every name is inside the grants. [`windows::file_index`]
+//!   reads the same call;
 //! - [`windows::volume_space`]: the free space on a directory's volume,
 //!   from its handle, for a profile's cross-device copy (design 0013, "The
 //!   move", PRF-9c);
