@@ -39,6 +39,10 @@ mod macos;
 #[path = "confine/windows.rs"]
 mod windows;
 
+#[cfg(windows)]
+#[path = "confine/relaunch.rs"]
+mod relaunch;
+
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[path = "confine/gate_file.rs"]
 mod gate_file;
@@ -1041,6 +1045,7 @@ mod linux {
             resolution: None,
             mitigations: Default::default(),
             memory_cap: value.get("memory_cap").map(serde_json::Value::as_u64),
+            walk: None,
         }
     }
 

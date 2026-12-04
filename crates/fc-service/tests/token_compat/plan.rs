@@ -443,6 +443,14 @@ pub fn find(id: &str) -> Option<&'static Check> {
 /// The process kinds the verdict is for.
 pub const KINDS: [&str; 4] = ["colibrid", "serve", "ipfsd", "radicled"];
 
+/// The configurations the amendment chose (its verdict), each with the
+/// process kinds it was chosen for: S0-L for the offline ones, S1-L for the
+/// networked ones. The relaunch builds them (WSB-4).
+pub const CHOSEN: [(&str, [&str; 2]); 2] = [
+    ("S0-L", ["colibrid", "serve"]),
+    ("S1-L", ["ipfsd", "radicled"]),
+];
+
 /// Required of every process (§2a's verdict): H2–H3 under A, H5 under B.
 const OFFLINE: &[&str] = &[
     "P1", "P2", "P3", "P4", "W1", "W2", "H1", "H4", "D1", "D2", "D3", "D4", "K1", "K2", "K3",
@@ -1040,6 +1048,32 @@ impl Store {
             "h5": h5,
             "kinds": kinds,
         })
+    }
+
+    /// The amendment's chosen configurations, as assertions (WSB-4; §2a's
+    /// "The record"): each of [`CHOSEN`] meets its process kinds' required
+    /// checks, and B-S1's H5 passes, so mechanism B holds. Each reason it
+    /// doesn't. The whole matrix is still recorded.
+    pub fn chosen_failures(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        for (run, kinds) in CHOSEN {
+            for kind in kinds {
+                let (qual, why) = self.qualifies(run, kind);
+                if qual != Qual::Pass {
+                    failures.push(format!(
+                        "{run}, chosen for {kind}, is {}: {}",
+                        qual.name(),
+                        why.join(", ")
+                    ));
+                }
+            }
+        }
+        if !self.h5_passed() {
+            failures.push(
+                "B-S1's H5 doesn't pass: mechanism B's initial token and revert (T7)".to_owned(),
+            );
+        }
+        failures
     }
 
     /// §2a's "What fails CI", for the runs `planned`: each reason.

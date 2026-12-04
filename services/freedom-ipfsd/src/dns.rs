@@ -99,6 +99,7 @@ mod tests {
             resolution: None,
             mitigations: Default::default(),
             memory_cap: None,
+            walk: None,
         }
     }
 

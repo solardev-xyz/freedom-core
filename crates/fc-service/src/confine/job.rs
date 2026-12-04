@@ -19,9 +19,14 @@
 //! - **`memory_cap`:** the job's memory limit as read back, where the policy
 //!   asks for one; null, with the job's reason, where something outside
 //!   refused the job (design 0010, "The memory cap").
+//!
+//! Under the restricted token's relaunch (design 0010's 2026-12-03
+//! amendment, T11), [`restricted`] makes the relaunched process's report
+//! from step 1's, and [`fallen_back`] a broker's that serves itself (T12).
 
 use std::collections::BTreeMap;
 
+use super::acl::Walked;
 use super::{Mitigation, Network, Report, Status};
 
 /// The gap `exec` leaves with the job in place: a process created with
@@ -34,6 +39,23 @@ pub const LATER_STEP: &str =
 
 /// Why `network` is `unavailable` on Windows in `socks5` mode.
 pub const NO_NETWORK_RULE: &str = "no per-process network rule on Windows without AppContainer; the service's gate enforces the policy";
+
+/// The mechanism a relaunched process reports, its job in place (design
+/// 0010's 2026-12-03 amendment, T11); `restricted-token` where something
+/// outside refused its job.
+pub const RESTRICTED_TOKEN: &str = "restricted-token+job";
+
+/// `files`' gap under the restricted token (T11): whatever grants Users (and
+/// Everyone, under S1) stays readable, as does a volume without ACLs.
+pub const ACL_GRANTS: &str = "acl_grants";
+
+/// `files`' other gap under the restricted token (T11): attributes and times
+/// inside the read-write grants, which G's entry allows
+/// (`FILE_WRITE_ATTRIBUTES`, for libgit2's read-only objects: R9, D5).
+pub const ATTRIBUTES: &str = "attributes";
+
+/// Why `ipc` stays `unavailable` under the restricted token (T11).
+pub const IPC_THROUGH_ACLS: &str = "the restricted token limits local IPC only through each object's ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)";
 
 /// How the job went.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,7 +140,46 @@ pub fn report(
         resolution: None,
         mitigations: applied,
         memory_cap,
+        walk: None,
     }
+}
+
+/// The report of a process relaunched under the restricted token (T11):
+/// step 1's, with `files` `partial` (its gaps [`ACL_GRANTS`] and
+/// [`ATTRIBUTES`]), `ipc`'s reason [`IPC_THROUGH_ACLS`], the mechanism
+/// [`RESTRICTED_TOKEN`], and the walk's summary, for main's log. Its
+/// caller derived it: the token read back restricted and Low, G's entry on
+/// every grant (the walk finished), and the desktop its broker made.
+pub fn restricted(
+    network: Network,
+    memory_cap: Option<u64>,
+    job: &JobOutcome,
+    mitigations: &[(&'static str, MitigationOutcome)],
+    walked: Walked,
+) -> Report {
+    let mut report = report(network, memory_cap, job, mitigations);
+    report.mechanism = match job {
+        JobOutcome::Limited { .. } => RESTRICTED_TOKEN,
+        JobOutcome::Blocked(_) => "restricted-token",
+    }
+    .into();
+    report.files = Status::Partial;
+    report.reasons.remove("files");
+    report.reasons.insert("ipc", IPC_THROUGH_ACLS.to_owned());
+    let mut gaps = vec![ACL_GRANTS, ATTRIBUTES];
+    gaps.append(&mut report.gaps);
+    report.gaps = gaps;
+    report.walk = Some(walked);
+    report
+}
+
+/// Step 1's `report` for a broker that serves itself (T12): `files` as
+/// `status` says (`blocked`, or `unavailable` where the OS lacks an
+/// attribute), with `reason`.
+pub fn fallen_back(mut report: Report, status: Status, reason: &str) -> Report {
+    report.files = status;
+    report.reasons.insert("files", reason.to_owned());
+    report
 }
 
 #[cfg(test)]
@@ -201,6 +262,65 @@ mod tests {
         assert!(report.gaps.is_empty());
         // The mitigations stand on their own.
         assert!(report.mitigations.values().all(|m| *m == Mitigation::Set));
+    }
+
+    /// Under the restricted token (T11): `files` partial with its two gaps
+    /// before `exec`'s, `ipc`'s reason the ACLs, the walk's summary in the
+    /// JSON, and the rest as step 1's.
+    #[test]
+    fn the_restricted_token_s_report_names_its_gaps_and_the_walk() {
+        let walked = Walked {
+            changed: 3,
+            finished: true,
+            ..Walked::default()
+        };
+        let cap = crate::confine::MEMORY_CAP;
+        let limited = JobOutcome::Limited {
+            job_memory: Some(cap),
+        };
+        let json = restricted(
+            Network::Offline,
+            Some(cap),
+            &limited,
+            &all_set(),
+            walked.clone(),
+        )
+        .to_json();
+        assert_eq!(json["mechanism"], "restricted-token+job");
+        assert_eq!(json["files"], "partial");
+        assert_eq!(json["exec"], "partial");
+        assert_eq!(json["ipc"], "unavailable");
+        assert_eq!(json["network"], "unavailable");
+        assert_eq!(
+            json["gaps"],
+            json!(["acl_grants", "attributes", "parent_process"])
+        );
+        assert!(json["reasons"].get("files").is_none());
+        assert_eq!(json["reasons"]["ipc"], IPC_THROUGH_ACLS);
+        assert_eq!(json["reasons"]["network"], NO_NETWORK_RULE);
+        assert_eq!(json["memory_cap"], json!(2_147_483_648_u64));
+        assert_eq!(json["walk"]["changed"], 3);
+        assert_eq!(json["walk"]["finished"], true);
+        assert_eq!(json["mitigations"]["image_load"], "set");
+        // Its job refused: no `job` in the mechanism, `exec` blocked.
+        let refused = JobOutcome::Blocked("nesting refused".into());
+        let report = restricted(Network::Direct, None, &refused, &all_set(), walked);
+        assert_eq!(report.mechanism, "restricted-token");
+        assert_eq!(report.exec, Status::Blocked);
+        assert_eq!(report.gaps, ["acl_grants", "attributes"]);
+    }
+
+    /// A broker that serves itself (T12): step 1's report, `files` as the
+    /// fallback says, with its reason; no walk.
+    #[test]
+    fn a_fallback_reports_files_with_its_reason() {
+        let step1 = report(Network::Direct, None, &LIMITED, &all_set());
+        let json = fallen_back(step1, Status::Blocked, "refused at CreateDesktopW").to_json();
+        assert_eq!(json["mechanism"], "job");
+        assert_eq!(json["files"], "blocked");
+        assert_eq!(json["reasons"]["files"], "refused at CreateDesktopW");
+        assert_eq!(json["reasons"]["ipc"], LATER_STEP);
+        assert!(json.get("walk").is_none());
     }
 
     #[test]

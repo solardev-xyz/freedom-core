@@ -8,6 +8,9 @@
 //! inside it, and its limit holds even though the outer job lets children
 //! break away. One case runs with no outer job, as a service started from a
 //! terminal would.
+//!
+//! Then the restricted token's relaunch, through a toy service
+//! (`relaunch.rs`).
 
 #![allow(
     clippy::print_stdout,
@@ -30,7 +33,7 @@ const CASE: &str = "FC_CONFINE_CASE";
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 
 /// libuv's job for each child it spawns (`uv__init_global_job_handle`).
-const LIBUV_JOB: Limits = Limits {
+pub(crate) const LIBUV_JOB: Limits = Limits {
     flags: limit::BREAKAWAY_OK
         | limit::SILENT_BREAKAWAY_OK
         | limit::DIE_ON_UNHANDLED_EXCEPTION
@@ -60,6 +63,12 @@ const MITIGATIONS: [(&str, sys::Mitigation, u32); 3] = [
 
 pub fn main() {
     if let Ok(case) = std::env::var(CASE) {
+        // The relaunch's toy service relaunches itself before anything else
+        // (crate::relaunch).
+        if case == crate::relaunch::CASE {
+            crate::relaunch::toy();
+            return;
+        }
         child(&case);
         return;
     }
@@ -344,7 +353,7 @@ fn parent() {
         ("gate-file", Some(&outer)),
         ("forced", Some(&outer)),
     ];
-    let mut failed = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
     for (case, outer) in cases {
         let lines = run(case, outer);
         let complete =
@@ -353,9 +362,11 @@ fn parent() {
             eprintln!("confine {case}: {line}");
         }
         if !complete || lines.iter().any(|line| line.starts_with("FAIL")) {
-            failed.push(case);
+            failed.push(case.to_owned());
         }
     }
+    // The restricted token's relaunch (design 0010's 2026-12-03 amendment).
+    failed.extend(crate::relaunch::parent());
     assert!(failed.is_empty(), "confine: failed cases {failed:?}");
-    eprintln!("confine: {} cases passed", cases.len());
+    eprintln!("confine: every case passed");
 }

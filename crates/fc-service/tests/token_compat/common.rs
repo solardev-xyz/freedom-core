@@ -2,11 +2,10 @@
 //! format, the grant SID G, and the access masks the test names.
 
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
+use fc_service::confine::acl::GrantSid;
 use fc_sys::sandbox::sid::Sid;
-use sha2::{Digest, Sha256};
 
 /// Set in hop 1 and the probe: which role this process plays. Unset in hop
 /// 0, the test as CI runs it.
@@ -112,24 +111,10 @@ pub mod mask {
     pub const DESKTOP_READOBJECTS: u32 = 0x0001;
 }
 
-/// G as T6 derives it, in [`NAMESPACE`]: S-1-9-1179796557-a-b-c-d, with
-/// a–d the first 16 bytes (big-endian words) of SHA-256 over
-/// `freedom-sandbox/1`, a NUL, the namespace, a NUL, and the grant path as
-/// UTF-16LE. The exact encoding is WSB-3's to fix; here it only has to be
-/// stable per path and differ between paths.
+/// G as production derives it (`fc_service::confine::acl::GrantSid`,
+/// WSB-3's encoding), in [`NAMESPACE`], for the grant at `path`.
 pub fn grant_sid(path: &Path) -> Sid {
-    let mut hash = Sha256::new();
-    hash.update(b"freedom-sandbox/1\0");
-    hash.update(NAMESPACE.as_bytes());
-    hash.update(b"\0");
-    for unit in path.as_os_str().encode_wide() {
-        hash.update(unit.to_le_bytes());
-    }
-    let digest = hash.finalize();
-    let word = |at: usize| {
-        u32::from_be_bytes([digest[at], digest[at + 1], digest[at + 2], digest[at + 3]])
-    };
-    Sid::grant([word(0), word(4), word(8), word(12)])
+    GrantSid::of_path(NAMESPACE, path).sid()
 }
 
 /// A SID as Windows prints it, or its debug form if that fails.

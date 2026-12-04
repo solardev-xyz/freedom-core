@@ -585,6 +585,42 @@ fn a_stopped_walk_resumes_and_finishes() {
     assert!(snapshot(&top).iter().all(|(_, sddl)| sddl.contains(&g)));
 }
 
+/// A walk whose deadline has come (the relaunch's time budget, T14) stops
+/// before it writes, unfinished, and changes nothing; the next walk
+/// finishes.
+#[test]
+fn a_walk_past_its_deadline_stops_and_the_next_finishes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a", "b/", "b/c"]);
+    let before = snapshot(&top);
+    let stopped = acl::walk_with(
+        &[grant(&top)],
+        &WalkOptions {
+            deadline: Some(std::time::Instant::now()),
+            ..WalkOptions::default()
+        },
+    );
+    assert_eq!(
+        stopped,
+        Walked {
+            stopped: Some(Stop::Budget),
+            ..Walked::default()
+        }
+    );
+    assert_eq!(snapshot(&top), before);
+    let rest = acl::walk(&[grant(&top)]);
+    assert_eq!(
+        rest,
+        Walked {
+            changed: 4,
+            finished: true,
+            ..Walked::default()
+        }
+    );
+}
+
 /// The entries each DACL held are kept, in their order and with its flags:
 /// a protected DACL of explicit entries with a deny first, a file's own
 /// protected DACL, and inherited ones. An existing label is replaced by
@@ -730,6 +766,7 @@ fn the_bounds_stop_the_walk_unfinished() {
             WalkOptions {
                 max_entries: 5,
                 max_levels: 4,
+                deadline: None,
                 stop_after: None,
             },
             None,

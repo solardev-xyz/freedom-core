@@ -100,11 +100,22 @@ impl OpenDir {
         &self.dir
     }
 
-    /// Its descriptor, for [`super::Policy::descriptors`].
-    #[cfg(unix)]
+    /// Its descriptor, for [`super::Policy::descriptors`]: on Windows its
+    /// handle's value, which the relaunched process's handle check
+    /// tolerates (-1 for one that doesn't fit, which the check then
+    /// refuses).
+    #[cfg(any(unix, windows))]
     pub fn descriptor(&self) -> i32 {
-        use std::os::fd::AsRawFd as _;
-        self.dir.as_raw_fd()
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd as _;
+            self.dir.as_raw_fd()
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle as _;
+            i32::try_from(self.dir.as_raw_handle().addr()).unwrap_or(-1)
+        }
     }
 }
 

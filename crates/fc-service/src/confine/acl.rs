@@ -4,8 +4,8 @@
 //! Windows. A restricted token opens only what both its own SIDs and its
 //! restricting SIDs are granted, so a service relaunched under one reaches
 //! its data directory only through an entry for a SID it restricts with: G.
-//! Nothing calls the walk yet: the relaunch does (the plan's WSB-4), before
-//! the child reverts to its restricted token.
+//! The relaunch (`super::relaunch`, the plan's WSB-4) calls the walk in the
+//! relaunched child, before it reverts to its restricted token.
 //!
 //! # G
 //!
@@ -138,7 +138,9 @@
 //!   [`MAX_ENTRIES`] names read below the grants' directories together, at
 //!   most [`MAX_LEVELS`] levels below each. Past either it stops,
 //!   unfinished. A grant with more entries than that is finished by later
-//!   walks, which skip what the earlier ones finished.
+//!   walks, which skip what the earlier ones finished. The relaunch also
+//!   gives it a deadline ([`WalkOptions::deadline`], T14), which stops it
+//!   the same way.
 //! - **A volume without persistent ACLs** (FAT, exFAT) is left alone and
 //!   counted ([`Walked::without_acls`]): a token protects nothing there, and
 //!   the report says so under `files`' gap `acl_grants` (T11).
@@ -152,6 +154,7 @@
 
 use std::fmt;
 use std::path::Path;
+use std::time::Instant;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -340,16 +343,24 @@ pub enum Stop {
     Entries,
     /// A name more than [`WalkOptions::max_levels`] levels down.
     Levels,
+    /// [`WalkOptions::deadline`] came: the relaunch's time budget, so main's
+    /// hello deadline holds (design 0010's 2026-12-03 amendment, T14).
+    Budget,
     /// The test seam: [`WalkOptions::stop_after`] entries written.
     Seam,
 }
 
-/// The walk's bounds, and a test seam. Production passes the default:
-/// [`MAX_ENTRIES`], [`MAX_LEVELS`], no seam.
+/// The walk's bounds, and a test seam. The default: [`MAX_ENTRIES`],
+/// [`MAX_LEVELS`], no deadline, no seam. The relaunch passes a deadline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkOptions {
     pub max_entries: u64,
     pub max_levels: usize,
+    /// Stop at this instant, before the next name read or entry written:
+    /// the relaunched child's time budget (`relaunch::WALK_BUDGET` from its
+    /// start). A walk stopped so is resumable as any other. `None`: no
+    /// deadline.
+    pub deadline: Option<Instant>,
     /// Stop once this many entries have been written, before the next
     /// write: a walk cut off halfway.
     #[doc(hidden)]
@@ -361,6 +372,7 @@ impl Default for WalkOptions {
         WalkOptions {
             max_entries: MAX_ENTRIES,
             max_levels: MAX_LEVELS,
+            deadline: None,
             stop_after: None,
         }
     }

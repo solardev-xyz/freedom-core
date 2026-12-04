@@ -22,10 +22,13 @@
 //!   process, nested in any job the process is in already (libuv's, under
 //!   main), and the process mitigation policies, each set, then read back
 //!   ([`windows`], its report from [`job`]). Files and local IPC need a
-//!   restricted token, a later step, so both are `unavailable`. [`acl`]
-//!   holds that step's grant SID G and the walk that gives it an entry on
-//!   each read-write grant (design 0010's 2026-12-03 amendment, T6 and T10),
-//!   which nothing calls yet.
+//!   restricted token, so on step 1 alone both are `unavailable`. Step 2 is
+//!   that token (design 0010's 2026-12-03 amendment): a service opts in
+//!   with one call, [`relaunch()`], first thing in `main`, which relaunches it
+//!   under the token; in the relaunched process `confine` walks [`acl`]'s
+//!   grants, reverts to the token, checks its handle table, lowers itself to
+//!   Low, applies step 1, and reports `restricted-token+job`. No service
+//!   opts in yet.
 //! - **Elsewhere:** nothing is applied, and every property is
 //!   `unavailable`.
 //!
@@ -65,6 +68,7 @@ mod job;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+pub mod relaunch;
 #[cfg(target_os = "linux")]
 mod resolver;
 // Generated and tested on every OS; applied on macOS.
@@ -75,6 +79,10 @@ pub mod seccomp;
 mod windows;
 
 pub use dir::{Identity, OpenDir};
+pub use relaunch::{
+    Flaw, LOADER_STATUSES, MARKER, RelaunchOptions, SidSet, Step, WALK_BUDGET, WALK_TAG, relaunch,
+    relaunch_with,
+};
 
 /// What a service may use once confined.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +117,9 @@ pub struct Policy {
     /// and keeps: the lock ([`crate::gate::Gate::descriptors`]), and any
     /// directory it holds open. Every other descriptor above stderr is
     /// [`Invalid::Descriptor`], whatever its type. Empty for the ephemeral
-    /// IPFS process. Unix descriptor numbers; unused on Windows.
+    /// IPFS process. Unix descriptor numbers; on Windows, handle values,
+    /// which only the relaunched process's handle check reads ([`relaunch()`]:
+    /// a disk file or directory it holds and didn't register is refused).
     pub descriptors: Vec<i32>,
     /// Whether the service looks interfaces up by name (`SIOCGIFINDEX`, the
     /// one `ioctl` this adds to the allowlist): NAT64 discovery's link-local
@@ -260,7 +270,7 @@ pub enum Mitigation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
     /// `landlock-<abi>+seccomp`, `landlock-<abi>`, `seccomp`, `seatbelt`,
-    /// `job` or `none`.
+    /// `restricted-token+job` (or `restricted-token`), `job` or `none`.
     pub mechanism: String,
     /// Outside the grant, no file is read or written; outside the
     /// read-write grant, none is truncated; and no file's mode, owner,
@@ -300,6 +310,12 @@ pub struct Report {
     /// the JSON, when the policy asks for none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_cap: Option<Option<u64>>,
+    /// On Windows, in a process relaunched under the restricted token: what
+    /// the walk that gave each read-write grant its G's entry did (design
+    /// 0010's 2026-12-03 amendment, T11), for main's log. `None`, left out
+    /// of the JSON, everywhere else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub walk: Option<acl::Walked>,
 }
 
 impl Report {
@@ -371,6 +387,10 @@ pub struct Options {
     /// Set no mitigation, as if each had failed with this Win32 error; each
     /// is still read back.
     pub mitigation_error: Option<i32>,
+    /// The relaunched process's walk budget instead of
+    /// [`relaunch::WALK_BUDGET`]: zero stops the walk before it writes
+    /// anything, unfinished, and its broker serves on step 1 (D2).
+    pub walk_budget: Option<std::time::Duration>,
     /// Pretend setting `RLIMIT_DATA` failed with this errno: something
     /// outside refused the memory cap (Linux).
     pub rlimit_errno: Option<i32>,
@@ -447,9 +467,10 @@ impl Entry {
 ///
 /// Elsewhere it does nothing. **On Windows** a handle is inherited only if
 /// it was made inheritable and the parent asked; with `files` and `ipc`
-/// `unavailable` there, the report claims nothing an inherited handle could
-/// undo, and the restricted token's relaunch (a later step) passes only
-/// stdio and the lock (design 0010, "Windows").
+/// `unavailable` on step 1, the report claims nothing an inherited handle
+/// could undo, and the restricted token's relaunch passes only stdio and
+/// checks the relaunched process's handle table at its revert point
+/// ([`relaunch()`]; design 0010's 2026-12-03 amendment).
 pub fn clean_entry() -> Entry {
     #[cfg(target_os = "linux")]
     {
@@ -549,6 +570,7 @@ fn unconfined(why: &str) -> Report {
         resolution: None,
         mitigations: BTreeMap::new(),
         memory_cap: None,
+        walk: None,
     }
 }
 

@@ -106,8 +106,8 @@ pub struct Gate {
 
 impl Gate {
     /// The descriptors the gate holds open, which cross `confine`
-    /// ([`crate::confine::Policy::descriptors`]): the lock's, on Unix.
-    /// Empty elsewhere.
+    /// ([`crate::confine::Policy::descriptors`]): the lock's, its descriptor
+    /// on Unix and its handle's value on Windows.
     pub fn descriptors(&self) -> Vec<i32> {
         descriptors(self.holder.file())
     }
@@ -146,14 +146,25 @@ impl Drop for SharedLock {
     }
 }
 
-/// `file`'s descriptor, which crosses `confine`, on Unix; none elsewhere.
+/// `file`'s descriptor, which crosses `confine`: on Unix its number; on
+/// Windows its handle's value, which the relaunched process's handle check
+/// tolerates (design 0010's 2026-12-03 amendment, "For WSB-4"); none
+/// elsewhere. A value that doesn't fit is left out, and the check then
+/// refuses the handle.
 fn descriptors(file: &File) -> Vec<i32> {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
         vec![file.as_raw_fd()]
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        i32::try_from(file.as_raw_handle().addr())
+            .map(|value| vec![value])
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = file;
         Vec::new()
@@ -272,8 +283,8 @@ impl GateFile {
     }
 
     /// The descriptor of the open file, which crosses `confine`
-    /// ([`crate::confine::Policy::descriptors`]), on Unix: the same one
-    /// every gate taken through it holds. Empty elsewhere.
+    /// ([`crate::confine::Policy::descriptors`]): the same one every gate
+    /// taken through it holds. On Windows, its handle's value.
     pub fn descriptors(&self) -> Vec<i32> {
         descriptors(&self.opened.file)
     }

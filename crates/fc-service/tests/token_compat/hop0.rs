@@ -1,6 +1,7 @@
 //! Hop 0: the CI process (§2a "The hops", "The record"). It logs the
 //! runner's facts, starts hop 1 under a token that stands in for a standard
-//! user's main, records every run's lines, and fails for §2a's list alone.
+//! user's main, records every run's lines, and fails for §2a's list, and for
+//! the amendment's chosen configurations no longer qualifying (WSB-4).
 //!
 //! The record, on stderr (the job log keeps it): the runner's facts, one
 //! `token-compat {...}` line per run and check, then `token-compat verdict
@@ -99,6 +100,8 @@ pub fn main() {
 
     let planned: Vec<&str> = RUNS.iter().map(|plan| plan.id).collect();
     let mut failures = store.ci_failures(&planned);
+    // WSB-4: the chosen configurations must still qualify, and B's H5 pass.
+    failures.extend(store.chosen_failures());
     if let Some(fatal) = &fatal {
         failures.insert(0, format!("hop 1 stopped: {fatal}"));
     }

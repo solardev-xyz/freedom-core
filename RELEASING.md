@@ -236,7 +236,20 @@ publish job that runs no repository code.
        result and the Mach rights held at the confinement point;
      - Windows's report: `job`, `exec` `partial` with the gap
        `parent_process` (0010, "Windows"), `files` and `ipc` `unavailable`,
-       and each of `mitigations` `set`;
+       and each of `mitigations` `set`. Once the service relaunches under
+       the restricted token (0010's Amendments, 2026-12-03; WSB-5 to WSB-8),
+       its step-2 report instead, as its own Windows suite prints it from
+       the release commit's CI: `restricted-token+job`, `files` `partial`
+       with the gaps `acl_grants` and `attributes`, `exec` `partial` with
+       `parent_process`, `ipc` `unavailable` with its reason, `network` and
+       `mitigations` as step 1's, and `walk` `finished`. A fallback to step 1
+       (`files` `blocked` or `unavailable`) on CI is a finding;
+     - the relaunch itself, from fc-service's confinement test on Windows in
+       the release commit's CI: the relaunched toy service's report
+       (`confine relaunch-s0-libuv-job: REPORT {...}`) and the line
+       `confine: every case passed`, which covers each forced fallback, the
+       relayed exit codes, the handle check's refusals and the window
+       station's DACL;
      - fc-service's confinement test on Windows: `cmd.exe` refused, inside a
        job made as libuv makes one and with none;
      - the restricted token's verdict (0010's Amendments, 2026-12-03): the

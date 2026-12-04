@@ -611,6 +611,7 @@ fn derive(policy: &Policy, landlock: &Landlock, seccomp: &Installed) -> Report {
         resolution: None,
         mitigations: BTreeMap::new(),
         memory_cap: None,
+        walk: None,
     }
 }
 
