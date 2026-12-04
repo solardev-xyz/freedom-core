@@ -288,8 +288,8 @@ Built 2026-12-04 in WSB-8, on WSB-4's relaunch (`fc_service::confine::relaunch`,
   - a forced refusal and a walk stopped at once each serving on step 1, the next start relaunched;
   - every other suite against the relaunched `serve`, the key-store tests among them.
 - **What stays open:**
-  - **C6 trusts the records,** on every OS: a compromised `serve` that writes a record naming another directory has that directory granted at its next start, as C6 already allows under Landlock and Seatbelt. On Windows the walk also leaves G's entries there, lasting, though they serve only a token restricted with that G, which only a start whose records name the directory has.
-  - **A record changed between the broker's read and the relaunched process's** gives the latter other grants, and it exits 77. Only a holder of the identity directory's gate changes a record, and main runs none beside `serve`.
+  - **C6 trusts the records,** on every OS: a compromised `serve` that writes a record naming another directory has that directory granted at its next start, as C6 already allows under Landlock and Seatbelt. So does a compromised main or any other same-user process, which can rewrite the journal without taking the gate (both are non-goals). On Windows the walk also leaves G's entries there, lasting, though they serve only a token restricted with that G, which only a start whose records name the directory has.
+  - **A record changed between the broker's read and the relaunched process's** gives the latter other grants, and it exits 77. Among the core's own processes only a holder of the identity directory's gate changes a record, and main runs none beside `serve`. The gate binds only those cooperating writers: a compromised main or another same-user process can rewrite a record without it, and so cause this exit (non-goals).
   - **The first starts beside a large Radicle home** walk it for up to 6 s each, serving on step 1 meanwhile, until the walk is done (0010's T14).
 
 ## Decisions

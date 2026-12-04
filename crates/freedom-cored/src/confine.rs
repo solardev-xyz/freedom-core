@@ -117,8 +117,12 @@ pub const RELAUNCH_NAMESPACE: &str = fc_service::gate::PROFILE_NAMESPACE;
 ///
 /// The broker and the relaunched process each call it before anything
 /// else, and must agree: the relaunched process refuses a token whose SIDs
-/// aren't its grants' (exit 77). Only a holder of the identity directory's
-/// gate changes its records, and main runs none beside `serve`. Every path
+/// aren't its grants' (exit 77). Among the core's own processes only a
+/// holder of the identity directory's gate changes its records, and main
+/// runs none beside `serve`. The gate binds only those cooperating writers:
+/// a compromised main or another same-user process (0017's non-goals) can
+/// rewrite a record without it, making the two reads differ (exit 77) or
+/// naming another directory for the next start's grant. Every path
 /// is absolute: `serve` refuses a relative one before it gets here, since
 /// the relaunched process runs in another current directory.
 pub fn relaunch_grants(
