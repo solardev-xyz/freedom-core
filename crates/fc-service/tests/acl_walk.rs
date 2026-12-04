@@ -990,3 +990,61 @@ fn a_link_made_outside_mid_walk_is_undone() {
     assert_eq!(again.linked_outside, 1, "{again:?}");
     assert_eq!(entries_with_g(&outside, &g), Vec::<PathBuf>::new());
 }
+
+/// As above, with an explicit conditional entry on the file whose quoted
+/// text spells `NO_ACCESS_CONTROL` and `AR`: the write-back reads only the
+/// DACL's flags, so it still writes the DACL back, `AI` included, and
+/// nothing outside the grant keeps G.
+#[test]
+fn a_link_made_outside_mid_walk_is_undone_whatever_its_entries_say() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["a/", "a/one", "b/"]);
+    let one = top.join("a").join("one");
+    let inherited = acl_of(&one);
+    assert!(inherited.flags.contains("AI"), "{inherited:?}");
+    let tricky = r#"(XA;;FR;;;WD;((@User.Title == "NO_ACCESS_CONTROL") || (@User.Title == "AR")))"#;
+    {
+        let file = OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC)
+            .share_mode(7)
+            .open(&one)
+            .unwrap();
+        let dacl = format!("D:AR{}{tricky}{}", inherited.flags, inherited.dacl.concat());
+        let descriptor = SecurityDescriptor::from_sddl(&dacl).unwrap();
+        set_kernel_object(file.as_handle(), &descriptor, info::DACL).unwrap();
+    }
+    fs::hard_link(&one, top.join("b").join("two")).unwrap();
+    let file_before = sddl(&one);
+    assert!(
+        file_before.contains("NO_ACCESS_CONTROL") && file_before.contains("\"AR\""),
+        "{file_before}"
+    );
+    let mut linked: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, _| {
+            if hook == Hook::LinkedWrite && linked.is_none() {
+                linked = Some(fs::hard_link(&one, outside.join("three")));
+            }
+        },
+    );
+    let g = g_for(&top);
+    assert!(matches!(linked, Some(Ok(()))), "{linked:?}");
+    assert_eq!(
+        entries_with_g(&outside, &g),
+        Vec::<PathBuf>::new(),
+        "G outside the grant: {walked:?}"
+    );
+    assert_eq!(
+        acl_of(&outside.join("three")),
+        parse(&file_before),
+        "{walked:?}"
+    );
+    assert!(!walked.finished, "{walked:?}");
+    assert_eq!(walked.refused, 1, "{walked:?}");
+}

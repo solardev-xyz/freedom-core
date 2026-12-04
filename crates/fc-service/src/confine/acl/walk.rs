@@ -43,7 +43,7 @@ use fc_sys::windows::{self as win, Create, Expect, OpenAt};
 
 use super::{
     Form, Forms, Grant, GrantSid, Hook, Malformed, Plan, Stop, WalkOptions, Walked, plan,
-    sddl_entries, sddl_parts,
+    restoring, sddl_entries, sddl_parts,
 };
 use crate::confine::Identity;
 
@@ -633,35 +633,13 @@ fn decide(handle: BorrowedHandle<'_>, form: &Form) -> Result<Plan, String> {
 }
 
 /// Writes `before` (`read`'s SDDL) back to the entry `handle` is open on,
-/// through the handle alone: its DACL with `AR`, so its `AI` is kept as it
-/// was (a NULL DACL, which no write sets, stays as the walk left it, since
-/// the walk never changes one), and its label, or none (an empty SACL).
+/// through the handle alone, as [`restoring`] spells it.
 fn restore(handle: BorrowedHandle<'_>, before: &str) -> io::Result<()> {
-    let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
-    let parts = sddl_parts(before).map_err(|Malformed(why)| invalid(why))?;
-    let part = |letter: u8| {
-        parts
-            .iter()
-            .find(|(found, _)| *found == letter)
-            .map(|(_, body)| *body)
-    };
-    let dacl = part(b'D').ok_or_else(|| invalid("no DACL"))?;
-    let mut sddl = String::new();
-    let mut written = info::LABEL;
-    if !dacl.contains("NO_ACCESS_CONTROL") {
-        sddl.push_str("D:");
-        if !dacl.contains("AR") {
-            sddl.push_str("AR");
-        }
-        sddl.push_str(dacl);
-        written |= info::DACL;
-    }
-    // An empty SACL takes the label away; Windows reads it back as a NULL
-    // one (`S:NO_ACCESS_CONTROL`), which holds no label either.
-    sddl.push_str("S:");
-    sddl.push_str(&part(b'S').unwrap_or("").replace("NO_ACCESS_CONTROL", ""));
+    let (sddl, dacl) = restoring(before)
+        .map_err(|Malformed(why)| io::Error::new(io::ErrorKind::InvalidData, why.to_owned()))?;
     let descriptor = SecurityDescriptor::from_sddl(&sddl)?;
-    set_kernel_object(handle, &descriptor, written)
+    let parts = info::LABEL | if dacl { info::DACL } else { 0 };
+    set_kernel_object(handle, &descriptor, parts)
 }
 
 /// Writes the parts `dacl` and `label` name of the descriptor `sddl` spells

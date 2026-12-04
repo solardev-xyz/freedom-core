@@ -516,6 +516,48 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
     })
 }
 
+/// What writing `before` back takes (an entry's DACL and label as Windows
+/// writes them in SDDL, read before the walk's write): the descriptor's SDDL,
+/// and whether it holds the DACL. The DACL goes back with `AR`, so its `AI`
+/// is kept as it was; a NULL DACL, which no write sets and the walk never
+/// changes, isn't written. The label goes back, or none (an empty SACL;
+/// Windows reads that back as a NULL one, `S:NO_ACCESS_CONTROL`, which holds
+/// no label either). Only each part's flags are read, never its entries: a
+/// conditional entry's quoted text can spell any flag.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn restoring(before: &str) -> Result<(String, bool), Malformed> {
+    let parts = sddl_parts(before)?;
+    let part = |letter: u8| {
+        parts
+            .iter()
+            .find(|(found, _)| *found == letter)
+            .map(|(_, body)| *body)
+    };
+    let (dacl_flags, dacl_entries) = sddl_entries(part(b'D').ok_or(Malformed("no DACL"))?)?;
+    let (label_flags, labels) = match part(b'S') {
+        Some(body) => sddl_entries(body)?,
+        None => ("", Vec::new()),
+    };
+    let dacl = !dacl_flags.contains("NO_ACCESS_CONTROL");
+    let mut sddl = String::with_capacity(before.len() + 4);
+    if dacl {
+        sddl.push_str("D:");
+        if !dacl_flags.contains("AR") {
+            sddl.push_str("AR");
+        }
+        sddl.push_str(dacl_flags);
+        for entry in &dacl_entries {
+            sddl.push_str(entry);
+        }
+    }
+    sddl.push_str("S:");
+    sddl.push_str(&label_flags.replace("NO_ACCESS_CONTROL", ""));
+    for label in &labels {
+        sddl.push_str(label);
+    }
+    Ok((sddl, dacl))
+}
+
 /// The parts of SDDL text (`O:`, `G:`, `D:`, `S:`): each part's letter and
 /// its text after the colon, in order. A part starts at a colon outside
 /// every entry's parentheses and quotes (a conditional entry's expression
@@ -967,6 +1009,40 @@ mod tests {
             ),
             Ok(write("S:(ML;ID;NW;;;LW)".into(), false, true))
         );
+    }
+
+    /// Writing back reads only each part's flags: a conditional entry whose
+    /// quoted text spells `NO_ACCESS_CONTROL` or `AR` still has its DACL
+    /// written, with `AR`, and its entries as written. A NULL DACL isn't
+    /// written; a missing or NULL SACL goes back empty.
+    #[test]
+    fn a_write_back_reads_only_each_part_s_flags() {
+        let tricky =
+            r#"(XA;;FR;;;WD;((@User.Title == "NO_ACCESS_CONTROL") || (@User.Title == "AR")))"#;
+        for (before, expected) in [
+            (
+                format!("D:AI{tricky}(A;ID;FA;;;SY)S:(ML;;NW;;;LW)"),
+                (format!("D:ARAI{tricky}(A;ID;FA;;;SY)S:(ML;;NW;;;LW)"), true),
+            ),
+            (
+                format!("D:PAI{tricky}S:NO_ACCESS_CONTROL"),
+                (format!("D:ARPAI{tricky}S:"), true),
+            ),
+            (format!("D:{tricky}"), (format!("D:AR{tricky}S:"), true)),
+            (
+                "D:ARAI(A;ID;FA;;;SY)".to_owned(),
+                ("D:ARAI(A;ID;FA;;;SY)S:".to_owned(), true),
+            ),
+            (
+                "D:NO_ACCESS_CONTROLS:(ML;;NW;;;LW)".to_owned(),
+                ("S:(ML;;NW;;;LW)".to_owned(), false),
+            ),
+        ] {
+            assert_eq!(restoring(&before), Ok(expected), "{before}");
+        }
+        for malformed in ["", "S:(ML;;NW;;;LW)", r#"D:AI(XA;;FA;;;WD;("a)"#] {
+            assert!(restoring(malformed).is_err(), "{malformed:?}");
+        }
     }
 
     /// A NULL DACL stays: it already grants G everything, and an entry merged
