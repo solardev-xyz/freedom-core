@@ -384,7 +384,17 @@
 //!   `SWARM_MINE_BLOCK`, `SWARM_HOLD`'s marker and release, and `SWAP`'s
 //!   replacement), and with `SWAP` renames across directories (`refer`),
 //!   since its replacement is renamed in from elsewhere. So every hook
-//!   works confined; without these variables, nothing is added.
+//!   works confined; without these variables, nothing is added. On
+//!   Windows, `serve`'s relaunch under the restricted token takes the same
+//!   directories as grants (design 0010's D4), so the relaunched `serve`
+//!   reaches them too.
+//! - `FREEDOM_CORED_TEST_RELAUNCH_REFUSE` (`<step>:<Win32 code>`, a step by
+//!   fc-service's `Step::name`): `serve`'s relaunch broker pretends that
+//!   step was refused with that code (fc-service's D2 seam), so it serves
+//!   on step 1 itself, its `files` `blocked` (Windows).
+//! - `FREEDOM_CORED_TEST_WALK_BUDGET_ZERO`: the relaunched `serve`'s ACL
+//!   walk stops before it writes anything, unfinished, so its broker serves
+//!   this start on step 1 (fc-service's `Options::walk_budget`; Windows).
 
 use std::time::Duration;
 
@@ -1306,6 +1316,45 @@ pub fn core_hook_grant() -> (Vec<std::path::PathBuf>, bool) {
 #[cfg(not(feature = "testhooks"))]
 pub fn core_hook_grant() -> (Vec<std::path::PathBuf>, bool) {
     (Vec::new(), false)
+}
+
+/// `FREEDOM_CORED_TEST_RELAUNCH_REFUSE`'s forced refusal, for `serve`'s
+/// relaunch; anything malformed is none.
+#[cfg(feature = "testhooks")]
+pub fn relaunch_options() -> fc_service::confine::RelaunchOptions {
+    let refuse = std::env::var("FREEDOM_CORED_TEST_RELAUNCH_REFUSE")
+        .ok()
+        .and_then(|spec| {
+            let (name, code) = spec.split_once(':')?;
+            let step = fc_service::confine::Step::ALL
+                .into_iter()
+                .find(|step| step.name() == name)?;
+            Some((step, code.parse().ok()?))
+        });
+    fc_service::confine::RelaunchOptions {
+        refuse,
+        ..fc_service::confine::RelaunchOptions::default()
+    }
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn relaunch_options() -> fc_service::confine::RelaunchOptions {
+    fc_service::confine::RelaunchOptions::default()
+}
+
+/// `FREEDOM_CORED_TEST_WALK_BUDGET_ZERO`'s walk budget, for `confine`.
+#[cfg(feature = "testhooks")]
+pub fn confine_options() -> fc_service::confine::Options {
+    fc_service::confine::Options {
+        walk_budget: std::env::var_os("FREEDOM_CORED_TEST_WALK_BUDGET_ZERO")
+            .map(|_| Duration::ZERO),
+        ..fc_service::confine::Options::default()
+    }
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn confine_options() -> fc_service::confine::Options {
+    fc_service::confine::Options::default()
 }
 
 #[cfg(feature = "testhooks")]

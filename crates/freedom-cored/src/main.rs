@@ -27,6 +27,8 @@
 //! anything opens a descriptor, inherited ones are dropped by one re-exec
 //! (`fc_service::confine::clean_entry`), and no thread starts before its
 //! confinement, logging's writer included (its lines are written directly).
+//! On Windows `serve` first relaunches itself under the restricted token
+//! ([`confine::relaunch`], design 0010's D4).
 
 mod accounts;
 mod approvals;
@@ -186,6 +188,17 @@ fn main() -> ExitCode {
     let command = std::env::args_os()
         .nth(1)
         .and_then(|c| c.into_string().ok());
+    // `serve` on Windows (design 0017, "The order in serve", step 1; 0010's
+    // D4): relaunched under the restricted token before anything else, while
+    // it is one thread and before it opens a file. Arguments it can't take
+    // are left to `run`'s usage error. Elsewhere, nothing.
+    if command.as_deref() == Some("serve")
+        && let Some(args) = parse_args()
+        && let (Some(data_dir), Some(lock_dir), Some(grant_root)) =
+            (&args.data_dir, &args.lock_dir, &args.grant_root)
+    {
+        confine::relaunch(data_dir, lock_dir, grant_root, &args.node_roots);
+    }
     if command.as_deref() == Some("keystore") {
         // No logging thread, no gate: one OS call and one line.
         return ExitCode::from(keystore::helper::run(std::env::args_os().skip(2)).code());

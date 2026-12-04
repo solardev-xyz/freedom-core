@@ -36,8 +36,8 @@
 //! directory's entries), `create` (a new file), `remove` (a file), `chmod`
 //! (`mode` set through an open descriptor, `fchmod`), `tcp` (a connect to
 //! `addr`), `unix` (a connect to the socket at `path`) and `exec` (`path`
-//! run with no argument). It answers `{ ok: true }`, or `{ ok: false, errno,
-//! kind }` with the OS's error.
+//! run with no argument, its stdin, stdout and stderr pipes). It answers
+//! `{ ok: true }`, or `{ ok: false, errno, kind }` with the OS's error.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -415,11 +415,17 @@ fn probe(
         }
         #[cfg(unix)]
         "unix" => std::os::unix::net::UnixStream::connect(path?).map(|_| ()),
+        // Pipes, never the null device: a `serve` relaunched under the
+        // restricted token (S0) can't open `NUL` (design 0010's amendment,
+        // "For WSB-4"), which would refuse the run before the spawn. So a
+        // refusal here is the spawn's: on Windows the relaunch's
+        // child-process policy (`ERROR_CHILD_PROCESS_BLOCKED`, 367), or on
+        // step 1 alone the job's (`ERROR_NOT_ENOUGH_QUOTA`, 1816).
         "exec" => std::process::Command::new(path?)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .output()
             .map(|_| ()),
         _ => {
             let _ = mode;
