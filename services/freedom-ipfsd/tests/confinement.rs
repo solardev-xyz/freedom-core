@@ -467,13 +467,15 @@ fn once_confined_no_thread_reads_outside_and_cmd_exe_is_refused() {
     assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
     let stderr = ipfsd.stderr();
     let canaries = logged(&stderr, "canary");
-    let threads: Vec<&str> = canaries
+    // The worker's and the blocking pool's reports race: any order.
+    let mut threads: Vec<&str> = canaries
         .iter()
         .map(|line| line["thread"].as_str().unwrap())
         .collect();
+    threads.sort_unstable();
     assert_eq!(
         threads,
-        ["main", "runtime worker", "blocking pool"],
+        ["blocking pool", "main", "runtime worker"],
         "{stderr}"
     );
     for line in &canaries {

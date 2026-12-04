@@ -184,7 +184,9 @@ fn relaunch(command: Option<&Command>) {
 /// them: the persistent process's data directory, which it confines itself
 /// to (the gate makes it if it doesn't exist yet), and none for the
 /// ephemeral process, which gets a random G. `None` for `hold-lock`, which
-/// doesn't relaunch.
+/// doesn't relaunch. The data directory is absolute (`args` refuses a
+/// relative one), so it names the same directory in the relaunched process,
+/// whose current directory differs.
 fn relaunched_grants(command: &Command) -> Option<Vec<&Path>> {
     match command {
         Command::Serve {
@@ -408,19 +410,21 @@ mod tests {
     /// `hold-lock` doesn't.
     #[test]
     fn serve_relaunches_with_its_data_directory_and_hold_lock_doesn_t() {
+        let (data, locks) = if cfg!(windows) {
+            (r"C:\profile\ipfs", r"C:\locks")
+        } else {
+            ("/profile/ipfs", "/locks")
+        };
         let persistent = command(&[
             "serve",
             "--data-dir",
-            "profile/ipfs",
+            data,
             "--lock-dir",
-            "locks",
+            locks,
             "--network",
             "direct",
         ]);
-        assert_eq!(
-            relaunched_grants(&persistent),
-            Some(vec![Path::new("profile/ipfs")])
-        );
+        assert_eq!(relaunched_grants(&persistent), Some(vec![Path::new(data)]));
         let ephemeral = command(&["serve", "--ephemeral", "--network", "direct"]);
         assert_eq!(relaunched_grants(&ephemeral), Some(Vec::new()));
         let hold = command(&[

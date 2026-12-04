@@ -10,6 +10,15 @@
 //! no lock directory and no lock. `--network` is `direct` or
 //! `socks5:<ip>:<port>` (`fc_service::network`): every `serve` takes it, and
 //! `hold-lock` none.
+//!
+//! **`serve`'s `--data-dir` and `--lock-dir` are absolute,** or the command
+//! line is a usage error, on every OS. On Windows `serve` relaunches under
+//! the restricted token (`main.rs`'s `relaunch`), and the relaunched process
+//! parses the same arguments with another current directory (its grant, or
+//! `System32`), where a relative path names another directory. Main passes
+//! absolute paths. A relative one is refused, never resolved: before the
+//! relaunch, nothing has started. `hold-lock`, which doesn't relaunch, takes
+//! them as given.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -68,11 +77,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
         }
     }
     match (command.as_str(), ephemeral, data_dir, lock_dir, network) {
-        ("serve", false, Some(data_dir), Some(lock_dir), Some(network)) => Some(Command::Serve {
-            mode: Mode::Persistent { data_dir, lock_dir },
-            network,
-            parent_pid,
-        }),
+        ("serve", false, Some(data_dir), Some(lock_dir), Some(network))
+            if data_dir.is_absolute() && lock_dir.is_absolute() =>
+        {
+            Some(Command::Serve {
+                mode: Mode::Persistent { data_dir, lock_dir },
+                network,
+                parent_pid,
+            })
+        }
         ("serve", true, None, None, Some(network)) => Some(Command::Serve {
             mode: Mode::Ephemeral,
             network,
@@ -93,15 +106,27 @@ mod tests {
         parse(args.iter().map(OsString::from))
     }
 
+    /// An absolute data directory and lock directory on this OS.
+    const D: &str = if cfg!(windows) {
+        r"C:\p\ipfs"
+    } else {
+        "/p/ipfs"
+    };
+    const L: &str = if cfg!(windows) {
+        r"C:\p\locks"
+    } else {
+        "/p/locks"
+    };
+
     #[test]
     fn the_three_forms() {
         assert_eq!(
             parse_str(&[
                 "serve",
                 "--data-dir",
-                "d",
+                D,
                 "--lock-dir",
-                "l",
+                L,
                 "--network",
                 "direct",
                 "--parent-pid",
@@ -109,8 +134,8 @@ mod tests {
             ]),
             Some(Command::Serve {
                 mode: Mode::Persistent {
-                    data_dir: "d".into(),
-                    lock_dir: "l".into()
+                    data_dir: D.into(),
+                    lock_dir: L.into()
                 },
                 network: NetworkPolicy::Direct,
                 parent_pid: Some(7),
@@ -139,14 +164,14 @@ mod tests {
                 "--network",
                 "direct",
                 "--lock-dir",
-                "l",
+                L,
                 "--data-dir",
-                "d"
+                D
             ]),
             Some(Command::Serve {
                 mode: Mode::Persistent {
-                    data_dir: "d".into(),
-                    lock_dir: "l".into()
+                    data_dir: D.into(),
+                    lock_dir: L.into()
                 },
                 network: NetworkPolicy::Direct,
                 parent_pid: None,
@@ -224,5 +249,34 @@ mod tests {
         ] {
             assert_eq!(parse_str(args), None, "{args:?}");
         }
+    }
+
+    /// `serve` refuses a relative data or lock directory, either one, which
+    /// would mean another directory once relaunched; `hold-lock` takes it.
+    #[test]
+    fn serve_refuses_a_relative_data_or_lock_directory() {
+        let serve = |data: &str, locks: &str| {
+            parse_str(&[
+                "serve",
+                "--data-dir",
+                data,
+                "--lock-dir",
+                locks,
+                "--network",
+                "direct",
+            ])
+        };
+        assert!(serve(D, L).is_some());
+        let mut relative = vec!["d", "p/ipfs", "./ipfs", "../ipfs"];
+        if cfg!(windows) {
+            // Rooted but driveless, and a drive's own current directory:
+            // neither is absolute on Windows.
+            relative.extend([r"\p\ipfs", r"C:p\ipfs"]);
+        }
+        for path in relative {
+            assert_eq!(serve(path, L), None, "--data-dir {path}");
+            assert_eq!(serve(D, path), None, "--lock-dir {path}");
+        }
+        assert!(parse_str(&["hold-lock", "--data-dir", "d", "--lock-dir", "l"]).is_some());
     }
 }
