@@ -34,8 +34,8 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at `integration/rust-core` (5ae6edc, #43's merge),
-# built with `no-spawn`,
+# libradicle at libradicle#45's head (a71f892, on `integration/rust-core`
+# at 38adaba, #44's merge), built with `no-spawn`,
 # explicitly (0008, "Spawn and lock"): serving runs in process and `git gc`
 # is skipped. It carries the upstream changes 0008 lists for the service's
 # first steps: the routing, `isolated` and `control_socket` options, the
@@ -77,10 +77,12 @@ fc-seal = { path = "../../crates/fc-seal" }
 # backstop; and `Error::ProcessInit`. And the inventory mode (#43; 0008,
 # "Seeding and serving"): `Options::inventory`, set in memory over
 # `config.json`, with `relay` forced to `never` under `InventoryMode::None`,
-# which `rad.start` always passes. Pinned by commit until those changes
-# are released (deny.toml allows solardev-xyz).
+# which `rad.start` always passes. And libgit2's owner validation as
+# `process_init`'s argument (#45, `OwnerValidation`), which `serve` turns
+# off (src/main.rs, `owner_validation`). Pinned by commit until those
+# changes are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "5ae6edcc2bf936264f8a760ed36dde3bdcc9a03d", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "a71f89296c6d8a8f83e7d9b4396903c928e4f198", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with

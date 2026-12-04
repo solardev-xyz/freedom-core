@@ -24,7 +24,7 @@ fn hello_names_this_starts_recipient_and_the_libradicle_it_links() {
     assert_eq!(result["service_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         result["libradicle"],
-        json!({ "version": "0.8.0", "git_commit": "5ae6edcc2bf936264f8a760ed36dde3bdcc9a03d" })
+        json!({ "version": "0.8.0", "git_commit": "a71f89296c6d8a8f83e7d9b4396903c928e4f198" })
     );
     let recipient = STANDARD
         .decode(result["recipient"].as_str().unwrap())
@@ -636,4 +636,104 @@ fn serve_runs_under_the_restricted_token() {
     }
     let locks = sddl(&dirs.locks);
     assert!(!locks.contains("S-1-9-1179796557-"), "{locks}");
+}
+
+/// `serve` under the restricted token reconciles and reads a home that an
+/// elevated administrator made, where Administrators is an administrator's
+/// default owner (Windows Server's default, or a client with that policy):
+/// every file and directory in it is owned by `BUILTIN\Administrators`,
+/// which the token holds deny-only. libgit2's owner validation would refuse
+/// each repository (`GIT_EOWNER`, "not owned by current user"), and
+/// `rad.reconcile` would answer `recovery_failed`; `serve` turns it off
+/// (src/main.rs, `owner_validation`).
+///
+/// The test's own files are the user's (`owned_as_main_owns`), so it sets
+/// the owner itself, and checks it on every entry before serving.
+#[cfg(windows)]
+#[test]
+fn serve_reads_a_home_that_administrators_own_under_the_token() {
+    use fc_sys::sandbox::acl::{self as sacl, SecurityDescriptor, Update, info};
+    use fc_sys::sandbox::sid::ADMINISTRATORS;
+
+    /// `dir` and everything under it, links not followed (there are none).
+    fn entries(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut found = vec![dir.to_path_buf()];
+        let mut at = 0;
+        while at < found.len() {
+            let path = found[at].clone();
+            at += 1;
+            if std::fs::symlink_metadata(&path).unwrap().is_dir() {
+                for entry in std::fs::read_dir(&path).unwrap() {
+                    found.push(entry.unwrap().path());
+                }
+            }
+        }
+        found
+    }
+    let owner = |path: &std::path::Path| {
+        SecurityDescriptor::of_path(path, info::OWNER)
+            .and_then(|descriptor| descriptor.to_sddl(info::OWNER))
+            .unwrap()
+    };
+
+    let dirs = Dirs::new();
+    configure(&dirs.home, json!({}));
+    let rid = fixture::repository(&dirs.home, &SEED, "elevated");
+    let storage = fixture::storage_of(&dirs.home, rid);
+    assert_ne!(
+        owner(&storage),
+        "O:BA",
+        "the fixture's files are the user's"
+    );
+    let all = entries(&dirs.home);
+    for path in &all {
+        sacl::set_path(
+            path,
+            &Update {
+                owner: Some(&ADMINISTRATORS),
+                ..Update::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    }
+    for path in &all {
+        assert_eq!(owner(path), "O:BA", "{}", path.display());
+    }
+    assert!(
+        all.iter()
+            .any(|path| path.ends_with("HEAD") && path.starts_with(&storage)),
+        "the repository's files are among them: {all:?}"
+    );
+
+    let mut radicled = Radicled::serve(&dirs, &[]);
+    let hello = radicled.hello();
+    assert_relaunched(&hello["result"]["confinement"], "none");
+    let identity = radicled.call("rad.identity", sealed_to(&hello, &SEED));
+    assert!(identity["result"].is_object(), "{identity}");
+    let reconciled = radicled.call("rad.reconcile", json!({}));
+    assert_eq!(
+        reconciled["result"]["repaired"]["quarantined"], 0,
+        "{reconciled}"
+    );
+    assert_eq!(
+        reconciled["result"]["quarantined"]["count"], 0,
+        "{reconciled}"
+    );
+    let started = radicled.call("rad.start", json!({ "alias": "started" }));
+    assert!(started["result"].is_object(), "{started}");
+    let r = json!({ "rid": rid.to_string() });
+    let info = radicled
+        .read("repo_info", r.clone())
+        .unwrap_or_else(|e| panic!("repo_info: {e}"));
+    let info = String::from_utf8(info).unwrap();
+    assert!(info.contains("elevated"), "{info}");
+    let issues = radicled
+        .read("issues", r)
+        .unwrap_or_else(|e| panic!("issues: {e}"));
+    let issues = String::from_utf8(issues).unwrap();
+    assert!(issues.contains("First"), "{issues}");
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    // The storage the service read is still Administrators'.
+    assert_eq!(owner(&storage), "O:BA");
 }

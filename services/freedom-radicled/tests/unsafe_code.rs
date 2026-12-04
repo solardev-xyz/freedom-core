@@ -65,7 +65,10 @@ fn one_statement_lifts_the_lint() {
         [(
             Path::new("src").join("main.rs"),
             format!("#[allow({})]", lint()),
-            Some("let initialized = unsafe { libradicle::process_init() };".to_owned()),
+            Some(
+                "let initialized = unsafe { libradicle::process_init(owner_validation) };"
+                    .to_owned()
+            ),
         )],
         "only main's call to process_init may lift the lint"
     );
