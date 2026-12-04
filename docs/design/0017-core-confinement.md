@@ -38,7 +38,7 @@
 
 **Non-goals:**
 - **The key-store helper** (`freedom-cored keystore`). It has to reach the OS key store, which is its whole job: the session bus on Linux, the Security server on macOS, DPAPI on Windows. It is a one-shot run by main that reads no file and parses only main's arguments, so it stays as 0013 left it. **Amended 2026-12-03:** in the restricted token's spike, a probe under S0 was refused user-scope DPAPI with error 14 (K5 in [0010's amendment](0010-service-confinement.md#amendments)), so a `serve` under S0-L couldn't make DPAPI calls itself. It makes none: its key store asks main (`shell.keystore`), and main runs the helper as a child of its own (freedom-browser's `keystore-shell.js`), with main's token, outside `serve`'s relaunch, token and job. 0010's T13 keeps the helper off the token, on its own job allowing one active process (0013's T6), which isn't 0010's step 1: it has neither the memory cap nor the mitigation policies.
-- **Windows files, IPC, network and the parent-process escape** before 0010's restricted token qualifies (D4; its spike is parked). The token's relaunch is what closes them, and it isn't part of this design.
+- **Windows IPC, network and the parent-process escape.** Before 0010's restricted token, files were open too. Since WSB-8 (`cored-v0.39.0`) `serve` relaunches under the token, which confines its files by ACLs, partly (0010's T11). `ipc` and `network` stay `unavailable` on Windows, and `exec` stays `partial` with `parent_process`.
   - **Amended 2026-12-03:** the spike ran and the token qualified ([0010's amendment](0010-service-confinement.md#amendments)). `serve`'s relaunch is built in WSB-8 ([as built](#windows-the-relaunch-as-built-wsb-8)). It closes files outside the grants, except what grants Users (`files` `partial`, with 0010's gaps `acl_grants` and `attributes`). IPC isn't claimed (`ipc` stays `unavailable`), `network` stays `unavailable`, and the parent-process escape stays `partial` (`parent_process`), as 0010's T9 and T11 decide.
 - **A compromised main.** Main spawns `serve` and chooses its grant; nothing here protects against main.
 - **A same-user process,** which can read the profile's files directly, as in 0001, 0010 and 0013.
@@ -253,7 +253,7 @@ In freedom-browser's CI: every core integration suite and e2e job runs against t
    - **The report on macOS** also has `ipc` `partial`, naming `process_args`, as every service's does (0010, "macOS"); and on Linux below Landlock ABI 6, `ipc` is `partial`, naming `signals`.
    - **A Radicle home without its gate file** (no `--node-root radicle=`, or a home the plan didn't open) is still gated by its path, which confined fails as storage: the lock directory isn't granted (C3).
 3. **Release,** then **B-D7 (freedom-browser):** pass C1's arguments from `core-process.js`, log the report, pin the release; the browser tests above.
-4. **WSB-8 (freedom-cored, Windows):** `serve` relaunches itself under 0010's restricted token. **Done** ([as built](#windows-the-relaunch-as-built-wsb-8)); its release is the next cored minor, then the browser's pin (0010's plan, R4 and WSB-9).
+4. **WSB-8 (freedom-cored, Windows):** `serve` relaunches itself under 0010's restricted token. **Done** ([as built](#windows-the-relaunch-as-built-wsb-8)): released in `cored-v0.39.0` (R4), which freedom-browser's integration branch pins (WSB-9, freedom-browser#1433).
 
 ## Windows: the relaunch, as built (WSB-8)
 

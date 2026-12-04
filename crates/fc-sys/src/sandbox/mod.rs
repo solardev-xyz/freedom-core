@@ -49,8 +49,8 @@
 //!
 //! **`fc-service`'s relaunch calls these** (`confine::relaunch`, WSB-4),
 //! and so does its compatibility test (`tests/token_compat.rs`, WSB-1c).
-//! No service opts into the relaunch yet; they are public functions in a
-//! public module, so none warns as unused.
+//! The services' long-running processes call that relaunch (WSB-5–8; the
+//! callers are listed in `fc-service`'s `confine` module).
 //!
 //! **Each FFI call** is one unsafe block with its `SAFETY` comment, behind a
 //! safe function. Every buffer a call fills is sized by the call itself and
