@@ -325,7 +325,16 @@ fn the_hello_reports_the_confinement() {
     let report = &hello["result"]["confinement"];
     check_report(report);
     // For a release's records (RELEASING.md): the report as this OS's CI
-    // gave it, in the job's summary.
+    // gave it, in the job's log, past the harness's capture, and in the
+    // job's summary.
+    {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "freedom-cored serve confinement ({}): REPORT {report}",
+            std::env::consts::OS
+        );
+    }
     if let Some(summary) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         use std::io::Write as _;
         let mut file = std::fs::OpenOptions::new()
