@@ -3093,7 +3093,11 @@ fn reconcile_answers_meta_only_for_create_and_import() {
 fn a_staged_file_swapped_before_its_rename_is_never_installed() {
     let mut main = MetaOp::Import.before();
     let old = (main.read("identity-vault.json"), main.read(META));
-    let foreign = main.data.parent().unwrap().join("foreign");
+    // Made beside the file it replaces: on Windows, a file renamed in from
+    // another directory keeps that directory's entries, and a `serve`
+    // relaunched under the restricted token (design 0010's D4) doesn't
+    // reach it at its next start, which wouldn't have the hook's grant.
+    let foreign = main.data.join("foreign");
     std::fs::write(&foreign, b"{\"not\":\"the vault\"}").unwrap();
     let swap = format!("renaming={}", foreign.display());
     main.start(&[("FREEDOM_CORED_TEST_SWAP", swap.as_str())]);

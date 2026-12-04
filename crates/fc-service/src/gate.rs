@@ -522,7 +522,7 @@ fn resolved_under_lock(
 ) -> Result<Option<DirIdentity>, GateError> {
     // If the path now points elsewhere, this gate doesn't protect the
     // directory we would be using.
-    if std::fs::canonicalize(data_dir).map_err(GateError::Storage)? != canonical_data {
+    if !resolves_to(data_dir, canonical_data).map_err(GateError::Storage)? {
         return Err(GateError::Moved);
     }
     // What is at the canonical path now, under the lock: the directory this
@@ -530,6 +530,22 @@ fn resolved_under_lock(
     Ok(DirIdentity::of(
         &std::fs::symlink_metadata(canonical_data).map_err(GateError::Storage)?,
     ))
+}
+
+/// Whether `data_dir` resolves to `canonical_data` now, as `canonicalize`
+/// says. On Windows `fc_sys::windows::resolves_to` answers the same without
+/// looking the volume's drive letter up, which design 0010's restricted
+/// token (S0) refuses: `freedom-cored serve`, relaunched under it, takes a
+/// Radicle home's gate through its file ([`GateFile::lock`]) once confined.
+fn resolves_to(data_dir: &Path, canonical_data: &Path) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    {
+        fc_sys::windows::resolves_to(data_dir, canonical_data)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(std::fs::canonicalize(data_dir)? == canonical_data)
+    }
 }
 
 /// Takes `file`'s lock, retrying contention for up to `retry` (none at
