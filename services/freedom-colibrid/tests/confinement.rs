@@ -202,14 +202,14 @@ fn walked(confinement: &Value) -> (u64, u64) {
 
 /// Whether freedom-browser's main keeps `confinement` whole: its
 /// `validConfinement` (`src/main/core/service-client.js` on
-/// `integration/rust-core`, lines 659–713), which returns null for a report
-/// it refuses, so the nodes panel would show none. Its rules: a mechanism
-/// `^[a-z0-9+-]{1,64}$`; each of `files`, `exec`, `ipc` and `network` one
-/// of the five statuses; at most 16 gaps, each `^[a-z_]{1,32}$`; the
-/// reasons an object, whose properties' and `resolution`'s and
-/// `memory_cap`'s entries are strings; `resolution` null or one of four;
-/// `memory_cap` null or a non-negative safe integer. Keys it doesn't know
-/// (`mitigations`, `walk`) it leaves out of its copy.
+/// `integration/rust-core` at 43bb70a2, lines 659–711), which returns null
+/// for a report it refuses, so the nodes panel would show none. Its rules:
+/// a mechanism `^[a-z0-9+-]{1,64}$`; each of `files`, `exec`, `ipc` and
+/// `network` one of the five statuses; at most 16 gaps, each
+/// `^[a-z_]{1,32}$`; the reasons an object, whose properties' and
+/// `resolution`'s and `memory_cap`'s entries are strings; `resolution` null
+/// or one of four; `memory_cap` null or a non-negative safe integer. Keys it
+/// doesn't know (`mitigations`, `walk`) it leaves out of its copy.
 fn main_keeps(confinement: &Value) -> Result<(), String> {
     const STATUSES: [&str; 5] = ["enforced", "partial", "unavailable", "blocked", "none"];
     const RESOLUTIONS: [&str; 4] = ["system", "files_only", "resolv_conf", "fallback"];
