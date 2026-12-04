@@ -150,7 +150,21 @@
 //!   admitted, confined, the import's thread reads the file, connects over
 //!   TCP, or connects to the Unix socket, and logs `test hook: probe` with
 //!   what it tried and whether it worked (`ok`, else the error's kind), so
-//!   that a test shows what confinement refuses.
+//!   that a test shows what confinement refuses. `serve` runs the same
+//!   probes once confined, on its main thread, after logging starts and
+//!   before the connection ([`at_serving`]).
+//! - `FREEDOM_RADICLED_TEST_PROBE_RESOLVE=1` and
+//!   `FREEDOM_RADICLED_TEST_PROBE_RESOLVERS=1`, two more of those probes:
+//!   the first resolves `localhost`, the one name it ever resolves, through
+//!   the system's resolver as `direct` mode's dial gate does (std's
+//!   `to_socket_addrs`, which is `getaddrinfo`: on Windows, the DNS Client
+//!   service), and logs the addresses; the second lists the resolvers NAT64
+//!   discovery would ask, from the OS's configuration
+//!   ([`crate::nat64::Discovery::os_source`]: on Windows,
+//!   `GetAdaptersAddresses` and the registry), asking none, and logs them.
+//!   So a test shows what the restricted token leaves working (design
+//!   0010's 2026-12-03 amendment: S1, for these two), and neither reaches
+//!   off this host.
 //! - `FREEDOM_RADICLED_TEST_MEMORY_CAP=<bytes>` replaces the memory cap's
 //!   2 GiB in the service's policy and the import process's
 //!   ([`crate::confine`]; design 0010, "The memory cap"), so that a test
@@ -961,37 +975,75 @@ pub fn import_limit(default: Duration) -> Duration {
 /// if asked.
 pub fn at_import_admission() {
     #[cfg(feature = "testhooks")]
+    probes();
+}
+
+/// In `serve`, once confined and logging, before the connection: the
+/// probes, if asked.
+pub fn at_serving() {
+    #[cfg(feature = "testhooks")]
+    probes();
+}
+
+/// The probes the module's doc lists, each one asked for, each logged.
+#[cfg(feature = "testhooks")]
+fn probes() {
+    let outcome = |result: std::io::Result<()>| match result {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => e.kind().to_string(),
+    };
+    if let Some(path) = std::env::var_os("FREEDOM_RADICLED_TEST_PROBE_READ") {
+        let read = std::fs::read(&path).map(drop);
+        fc_service::log::info(
+            "test hook: probe",
+            serde_json::json!({ "probe": "read", "outcome": outcome(read) }),
+        );
+    }
+    if let Some(addr) = std::env::var("FREEDOM_RADICLED_TEST_PROBE_DIAL")
+        .ok()
+        .and_then(|a| a.parse::<std::net::SocketAddr>().ok())
     {
-        let outcome = |result: std::io::Result<()>| match result {
-            Ok(()) => "ok".to_owned(),
-            Err(e) => e.kind().to_string(),
-        };
-        if let Some(path) = std::env::var_os("FREEDOM_RADICLED_TEST_PROBE_READ") {
-            let read = std::fs::read(&path).map(drop);
-            fc_service::log::info(
-                "test hook: probe",
-                serde_json::json!({ "probe": "read", "outcome": outcome(read) }),
-            );
-        }
-        if let Some(addr) = std::env::var("FREEDOM_RADICLED_TEST_PROBE_DIAL")
-            .ok()
-            .and_then(|a| a.parse::<std::net::SocketAddr>().ok())
-        {
-            let dial =
-                std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map(drop);
-            fc_service::log::info(
-                "test hook: probe",
-                serde_json::json!({ "probe": "dial", "outcome": outcome(dial) }),
-            );
-        }
-        #[cfg(unix)]
-        if let Some(path) = std::env::var_os("FREEDOM_RADICLED_TEST_PROBE_UNIX") {
-            let unix = std::os::unix::net::UnixStream::connect(path).map(drop);
-            fc_service::log::info(
-                "test hook: probe",
-                serde_json::json!({ "probe": "unix", "outcome": outcome(unix) }),
-            );
-        }
+        let dial = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map(drop);
+        fc_service::log::info(
+            "test hook: probe",
+            serde_json::json!({ "probe": "dial", "outcome": outcome(dial) }),
+        );
+    }
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("FREEDOM_RADICLED_TEST_PROBE_UNIX") {
+        let unix = std::os::unix::net::UnixStream::connect(path).map(drop);
+        fc_service::log::info(
+            "test hook: probe",
+            serde_json::json!({ "probe": "unix", "outcome": outcome(unix) }),
+        );
+    }
+    if std::env::var_os("FREEDOM_RADICLED_TEST_PROBE_RESOLVE").is_some() {
+        use std::net::ToSocketAddrs as _;
+        let resolved = ("localhost", 0).to_socket_addrs().map(|addrs| {
+            let mut ips: Vec<String> = addrs.map(|addr| addr.ip().to_string()).collect();
+            ips.sort();
+            ips.dedup();
+            ips
+        });
+        let addrs = resolved.as_ref().ok().cloned().unwrap_or_default();
+        fc_service::log::info(
+            "test hook: probe",
+            serde_json::json!({
+                "probe": "resolve",
+                "outcome": outcome(resolved.map(drop)),
+                "addrs": addrs,
+            }),
+        );
+    }
+    if std::env::var_os("FREEDOM_RADICLED_TEST_PROBE_RESOLVERS").is_some() {
+        let resolvers: Vec<String> = (crate::nat64::Discovery::os_source())()
+            .iter()
+            .map(|learned| format!("{learned:?}"))
+            .collect();
+        fc_service::log::info(
+            "test hook: probe",
+            serde_json::json!({ "probe": "resolvers", "resolvers": resolvers }),
+        );
     }
 }
 

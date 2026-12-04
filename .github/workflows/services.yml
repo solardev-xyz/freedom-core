@@ -35,6 +35,8 @@ on:
       # notices/ into the service's THIRD-PARTY-NOTICES.
       - "notices/**"
       - "scripts/third-party-notices.py"
+      # The patched crates' advisories (radicled-deny).
+      - "scripts/patched-advisories.py"
       - "scripts/test_*.py"
       # The Linux tests run under it, with stdio alone.
       - "scripts/stdio-only.py"
@@ -65,6 +67,8 @@ on:
       # notices/ into the service's THIRD-PARTY-NOTICES.
       - "notices/**"
       - "scripts/third-party-notices.py"
+      # The patched crates' advisories (radicled-deny).
+      - "scripts/patched-advisories.py"
       - "scripts/test_*.py"
       # The Linux tests run under it, with stdio alone.
       - "scripts/stdio-only.py"
@@ -241,6 +245,14 @@ jobs:
           tar -xzf "$tarball" --strip-components=1 -C "$HOME/.cargo/bin" "cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl/cargo-deny"
       - working-directory: services/freedom-radicled
         run: cargo deny --locked check
+      # cargo-deny matches an advisory only against a crate from crates.io,
+      # never against one from git: libgit2-sys, which Cargo.toml's
+      # [patch.crates-io] takes from the git2-rs fork, would pass whatever is
+      # filed against it. So each patched crate is also checked as the
+      # published crate at its version, which the fork builds on. Daily too,
+      # with the schedule above.
+      - name: freedom-radicled's patched crates against the advisories
+        run: python3 scripts/patched-advisories.py services/freedom-radicled
       - name: services/freedom-radicled/THIRD-PARTY-NOTICES is current
         run: |
           (cd services/freedom-radicled && cargo fetch --locked)

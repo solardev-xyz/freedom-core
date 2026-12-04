@@ -15,6 +15,15 @@
 //! each `--protected` one of main's protected roots (0010, "The
 //! recommendation", step 7), which none of the import's roots may be,
 //! contain, or lie inside.
+//!
+//! **`serve`'s paths are absolute,** `--home` and `--lock-dir` as its
+//! `HOME` is ([`crate::env`]), on every OS, or the arguments are a usage
+//! error: on Windows `serve` relaunches itself under the restricted token
+//! (design 0010's 2026-12-03 amendment; `relaunch` in src/main.rs), and
+//! the relaunched process starts in another current directory and parses
+//! the same arguments again, so a relative path would name something else
+//! there. One is refused, never resolved. Main passes absolute paths.
+//! `import` and `hold-lock`, which don't relaunch, take them as before.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -73,7 +82,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
     }
     let import_only = source.is_some() || !protected.is_empty();
     match (command.as_str(), home, lock_dir, network) {
-        ("serve", Some(home), Some(lock_dir), Some(network)) if !import_only => {
+        ("serve", Some(home), Some(lock_dir), Some(network))
+            if !import_only && home.is_absolute() && lock_dir.is_absolute() =>
+        {
             Some(Command::Serve {
                 home,
                 lock_dir,
@@ -103,23 +114,33 @@ mod tests {
         parse(args.iter().map(OsString::from))
     }
 
+    /// An absolute path on this OS: `/<name>`, or `C:\<name>` on Windows.
+    fn abs(name: &str) -> String {
+        if cfg!(windows) {
+            format!(r"C:\{name}")
+        } else {
+            format!("/{name}")
+        }
+    }
+
     #[test]
     fn the_two_forms() {
+        let (h, l) = (abs("h"), abs("l"));
         assert_eq!(
             parse_str(&[
                 "serve",
                 "--home",
-                "h",
+                &h,
                 "--lock-dir",
-                "l",
+                &l,
                 "--network",
                 "direct",
                 "--parent-pid",
                 "7"
             ]),
             Some(Command::Serve {
-                home: "h".into(),
-                lock_dir: "l".into(),
+                home: h.clone().into(),
+                lock_dir: l.clone().into(),
                 network: NetworkPolicy::Direct,
                 parent_pid: Some(7),
             })
@@ -130,13 +151,13 @@ mod tests {
                 "--network",
                 "socks5:[::1]:9150",
                 "--lock-dir",
-                "l",
+                &l,
                 "--home",
-                "h"
+                &h
             ]),
             Some(Command::Serve {
-                home: "h".into(),
-                lock_dir: "l".into(),
+                home: h.clone().into(),
+                lock_dir: l.clone().into(),
                 network: NetworkPolicy::Socks5 {
                     proxy: "[::1]:9150".parse().unwrap()
                 },
@@ -184,6 +205,54 @@ mod tests {
                 parent_pid: None,
             })
         );
+    }
+
+    /// `serve` takes absolute paths alone: a relative `--home` or
+    /// `--lock-dir` is a usage error, never resolved, on every OS (the
+    /// module's doc). `import` and `hold-lock` take relative ones as before.
+    #[test]
+    fn serve_refuses_a_relative_path() {
+        let (h, l) = (abs("h"), abs("l"));
+        let relative = if cfg!(windows) {
+            // Relative ones, then one relative to the current drive's root
+            // and one to a drive's current directory: neither of those is
+            // absolute on Windows either.
+            vec!["h", r"R\1", r"\h", "C:h"]
+        } else {
+            vec!["h", "R/1", "./h", "../h"]
+        };
+        for path in relative {
+            for args in [
+                [
+                    "serve",
+                    "--home",
+                    path,
+                    "--lock-dir",
+                    &l,
+                    "--network",
+                    "direct",
+                ],
+                [
+                    "serve",
+                    "--home",
+                    &h,
+                    "--lock-dir",
+                    path,
+                    "--network",
+                    "direct",
+                ],
+            ] {
+                assert_eq!(parse_str(&args), None, "{args:?}");
+            }
+        }
+        assert!(matches!(
+            parse_str(&["hold-lock", "--home", "h", "--lock-dir", "l"]),
+            Some(Command::HoldLock { .. })
+        ));
+        assert!(matches!(
+            parse_str(&["import", "--home", "h", "--lock-dir", "l", "--source", "s"]),
+            Some(Command::Import { .. })
+        ));
     }
 
     #[test]

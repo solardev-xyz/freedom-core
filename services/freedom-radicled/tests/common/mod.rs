@@ -98,10 +98,34 @@ pub fn overrun(log: &str) -> Value {
 static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The spawn lock: hold it across `Command::spawn` (never across a wait).
+/// Every child is made after [`owned_as_main_owns`], so it inherits it.
 pub fn spawning() -> std::sync::MutexGuard<'static, ()> {
+    owned_as_main_owns();
     SPAWN
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// On Windows, what this test process and its children make is owned by
+/// the user, as main's is: main runs as the user, unelevated, and so does
+/// the import process it starts, while `serve`'s restricted token is owned
+/// by the user too (fc-service's relaunch). An elevated administrator's
+/// files (the runner's, under PowerShell) are owned by Administrators,
+/// which that token holds deny-only, so libgit2's ownership check in a
+/// relaunched `serve` would refuse every fixture repository and every
+/// import (`GIT_EOWNER`, "not owned by current user"). Called before any
+/// fixture or child is made: by [`Dirs::new`], [`configure`], [`spawning`]
+/// and the fixtures' nodes.
+pub fn owned_as_main_owns() {
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let token = fc_sys::sandbox::token::Token::process().unwrap();
+            let user = token.user().unwrap();
+            token.set_owner(&user).unwrap();
+        });
+    }
 }
 
 /// A Radicle home, a lock directory and the service's own `HOME`, removed
@@ -115,6 +139,7 @@ pub struct Dirs {
 
 impl Dirs {
     pub fn new() -> Dirs {
+        owned_as_main_owns();
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("R").join("1");
         let locks = root.path().join("locks");
@@ -756,6 +781,7 @@ fn wait(child: &mut Child, timeout: Duration) -> Option<i32> {
 /// book after it), a static peer set and no `connect` peers. `node`'s
 /// members add to its node configuration, or replace these.
 pub fn configure(home: &std::path::Path, node: Value) {
+    owned_as_main_owns();
     std::fs::create_dir_all(home).unwrap();
     let mut fields = json!({ "alias": "quiet", "network": "test", "peers": { "type": "static" } });
     for (key, value) in node.as_object().unwrap() {
