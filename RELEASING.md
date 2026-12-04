@@ -358,7 +358,9 @@ publish job that runs no repository code.
    `HOME` (0010's Amendments, 2026-12-03; src/main.rs, `relaunch`), and
    the import process stays on step 1. Its Windows rows, from the release
    commit's CI (`freedom-radicled test (windows-latest)` in `services.yml`,
-   at the bump PR's head), each line copied into the bump PR:
+   at the bump PR's head), each line copied into the bump PR. Two rows print
+   no line of their own. For those, the bump PR copies the named test's
+   `... ok` line, since the test asserts the row:
    - the step-2 report, as `tests/process.rs` prints it to the job's log
      and summary (`freedom-radicled | rad.hello's report on Windows:
      {...}`): the statuses above, `network` `none` in `direct` mode, and
@@ -367,8 +369,13 @@ publish job that runs no repository code.
      token's probes on Windows: {...}`): a file of the user's alone outside
      the grants refused, `localhost` resolved through `getaddrinfo`, and
      NAT64 discovery's resolver list read as the unconfined test reads it;
-   - the import's report, still step 1's `job` (`tests/import.rs`), and
-     memory.rs's fail-stop relayed through the broker as 71;
+   - the import's report, still step 1's `job`: `tests/import.rs`'s
+     `an_import_after_reconcile_is_signed_and_seeded_and_the_process_exits`
+     asserts it on Windows;
+   - the fail-stop relayed through the broker as 71: `tests/memory.rs`'s
+     `the_backstop_ends_the_process_with_the_heap_exhausted`, which starts
+     `serve`. (`a_libgit2_inflate_past_the_cap_exits_71_unanswered` covers
+     the import's own 71, on step 1 with no broker.);
    - the `token-compat verdict` line, from fc-service's `test
      (windows-latest)`, as above.
 
@@ -494,7 +501,10 @@ repository code.
    (`--locked`; libradicle and heartwood by commit), the toolchain is
    `rust-toolchain.toml`'s, and Zig is pinned. The C libraries are the
    crates' bundled copies, never the runner's: `libz-sys` builds its own
-   (`static`), vcpkg is off (`VCPKGRS_DISABLE`), and the build refuses
+   (`static`, and `LIBZ_SYS_STATIC=1`, which it reads first), vcpkg is off
+   (`VCPKGRS_DISABLE`), libgit2 is the fork's vendored copy with its two
+   Windows patches (`LIBGIT2_NO_VENDOR=0`: any other value links the
+   system's libgit2, without them), and the build refuses
    `SQLITE_*` variables, which `sqlite3-src` would compile in. heartwood's
    build scripts embed `RADICLE_VERSION`, which is the node's announced
    user agent (`/radicle:<version>/`), `GIT_HEAD` and `SOURCE_DATE_EPOCH`.
@@ -507,6 +517,7 @@ repository code.
    heartwood=<heartwood's commit in Cargo.lock, 8 hex digits>
    RADICLE_VERSION=$heartwood GIT_HEAD=$heartwood \
      SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct radicled-vX.Y.Z) \
+     LIBZ_SYS_STATIC=1 LIBGIT2_NO_VENDOR=0 VCPKGRS_DISABLE=1 \
      cargo zigbuild --locked --release --target x86_64-unknown-linux-gnu.2.17
    ```
 
