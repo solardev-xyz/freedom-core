@@ -14,6 +14,11 @@
 //! directory, no lock, one `colibri.checkpoint`.
 //! `hold-lock` holds a chain directory's gate until stdin closes, as 0007's
 //! services do.
+//!
+//! Both directories must be absolute, on every OS: main always passes
+//! absolute paths, and on Windows the restricted token's relaunch starts the
+//! child in its grant's directory, where it parses the same arguments again,
+//! so a relative one would name another directory there.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -49,8 +54,8 @@ pub enum Command {
 }
 
 /// Parses the arguments after the program's name; `None` for a usage
-/// error: an unknown or repeated flag, a missing value, or a value that
-/// doesn't parse.
+/// error: an unknown or repeated flag, a missing value, a value that
+/// doesn't parse, or a directory that isn't absolute.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
     let mut args = args.into_iter();
     let command = args.next()?;
@@ -64,8 +69,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
             "--chain" => chain
                 .replace(value.to_str()?.parse::<u64>().ok()?)
                 .is_some(),
-            "--data-dir" => data_dir.replace(PathBuf::from(value)).is_some(),
-            "--lock-dir" => lock_dir.replace(PathBuf::from(value)).is_some(),
+            "--data-dir" => data_dir.replace(absolute(value)?).is_some(),
+            "--lock-dir" => lock_dir.replace(absolute(value)?).is_some(),
             "--parent-pid" => parent_pid
                 .replace(value.to_str()?.parse::<u32>().ok()?)
                 .is_some(),
@@ -100,9 +105,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
     }
 }
 
+/// `value` as a directory, if it is absolute.
+fn absolute(value: OsString) -> Option<PathBuf> {
+    Some(PathBuf::from(value)).filter(|dir| dir.is_absolute())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two absolute directories on this OS.
+    const D: &str = if cfg!(windows) { r"C:\d" } else { "/d" };
+    const L: &str = if cfg!(windows) { r"C:\l" } else { "/l" };
 
     fn parse_str(args: &[&str]) -> Option<Command> {
         parse(args.iter().map(OsString::from))
@@ -116,17 +130,17 @@ mod tests {
                 "--chain",
                 "1",
                 "--data-dir",
-                "/d",
+                D,
                 "--lock-dir",
-                "/l",
+                L,
                 "--parent-pid",
                 "9"
             ]),
             Some(Command::Serve {
                 chain: 1,
                 mode: Mode::Persistent {
-                    data_dir: "/d".into(),
-                    lock_dir: "/l".into()
+                    data_dir: D.into(),
+                    lock_dir: L.into()
                 },
                 parent_pid: Some(9),
             })
@@ -147,10 +161,10 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_str(&["hold-lock", "--data-dir", "/d", "--lock-dir", "/l"]),
+            parse_str(&["hold-lock", "--data-dir", D, "--lock-dir", L]),
             Some(Command::HoldLock {
-                data_dir: "/d".into(),
-                lock_dir: "/l".into()
+                data_dir: D.into(),
+                lock_dir: L.into()
             })
         );
     }
@@ -164,17 +178,17 @@ mod tests {
             &["serve", "--chain", "x"],
             &["serve", "--chain", "-1"],
             &["serve", "--chain", "1", "--chain", "1"],
-            &["serve", "--chain", "1", "--data-dir", "/d"],
-            &["serve", "--chain", "1", "--lock-dir", "/l"],
+            &["serve", "--chain", "1", "--data-dir", D],
+            &["serve", "--chain", "1", "--lock-dir", L],
             &["serve", "--chain", "1", "--network", "direct"],
             &["serve", "--chain", "1", "--parent-pid", "x"],
-            &["hold-lock", "--data-dir", "/d"],
+            &["hold-lock", "--data-dir", D],
             &[
                 "hold-lock",
                 "--data-dir",
-                "/d",
+                D,
                 "--lock-dir",
-                "/l",
+                L,
                 "--chain",
                 "1",
             ],
@@ -184,13 +198,49 @@ mod tests {
                 "--chain",
                 "1",
                 "--data-dir",
-                "/d",
+                D,
                 "--lock-dir",
-                "/l",
+                L,
             ],
             &["nope"],
         ] {
             assert_eq!(parse_str(args), None, "{args:?}");
+        }
+    }
+
+    /// A directory that isn't absolute is a usage error, for `serve` and
+    /// `hold-lock` alike, whichever of the two it is.
+    #[test]
+    fn relative_directories_are_usage_errors() {
+        // On Windows `\d` has a root but no drive: relative to the current
+        // drive, so not absolute either.
+        let relative = [
+            "d",
+            "./d",
+            r"..\d",
+            if cfg!(windows) { r"\d" } else { "d/" },
+        ];
+        for dir in relative {
+            for (data, lock) in [(dir, L), (D, dir)] {
+                assert_eq!(
+                    parse_str(&[
+                        "serve",
+                        "--chain",
+                        "1",
+                        "--data-dir",
+                        data,
+                        "--lock-dir",
+                        lock
+                    ]),
+                    None,
+                    "{data:?} {lock:?}"
+                );
+                assert_eq!(
+                    parse_str(&["hold-lock", "--data-dir", data, "--lock-dir", lock]),
+                    None,
+                    "{data:?} {lock:?}"
+                );
+            }
         }
     }
 }
