@@ -100,11 +100,14 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # libradicle and heartwood (the `freedom/embed` fork libradicle pins), each
-# pinned to a commit until a release carries 0008's upstream changes; and
+# pinned to a commit until a release carries 0008's upstream changes;
 # freedom-ipfs, for the dial gate's address policy and SOCKS5 client, at
-# freedom-ipfsd's pin.
+# freedom-ipfsd's pin; and git2-rs, for libgit2-sys with libgit2's Windows
+# realpath fix (Cargo.toml's [patch.crates-io]), until a libgit2-sys
+# release carries it.
 allow-git = [
     "https://github.com/solardev-xyz/libradicle",
     "https://github.com/solardev-xyz/heartwood",
     "https://github.com/solardev-xyz/freedom-ipfs",
+    "https://github.com/solardev-xyz/git2-rs",
 ]

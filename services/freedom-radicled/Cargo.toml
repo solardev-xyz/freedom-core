@@ -150,6 +150,27 @@ sqlite = "0.37"
 [target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
 fc-sys = { path = "../../crates/fc-sys" }
 
+# libgit2-sys from solardev-xyz/git2-rs, branch `freedom/libgit2-sys-0.18.7`:
+# the published 0.18.7+1.9.6, with its libgit2 submodule moved to
+# solardev-xyz/libgit2's branch of the same name, libgit2 v1.9.6 plus one
+# commit (b1cbd17e). On Windows, libgit2's `p_realpath` calls
+# GetLongPathNameW, which looks up each name that may be a short (8.3)
+# name by listing its parent directory. `serve` runs under the restricted
+# token there (src/main.rs, `relaunch`). The token may traverse the
+# directories above the home but not list them: they are the user's
+# profile (0010's amendment, K2). So every repository open, init and
+# clone failed with "failed to resolve path ...: Access is denied". The
+# commit keeps GetFullPathNameW's result when GetLongPathNameW is refused,
+# provided the path exists.
+# Upstream: the issue https://github.com/libgit2/libgit2/issues/7527 and
+# the fix https://github.com/libgit2/libgit2/pull/7528.
+# Remove this patch once a libgit2-sys release carries the fix, with
+# deny.toml's allow-git entry and the pins in scripts/third-party-notices.py.
+# heartwood's and libradicle's git2 resolve to it too: Cargo.lock has one
+# libgit2-sys.
+[patch.crates-io]
+libgit2-sys = { git = "https://github.com/solardev-xyz/git2-rs", rev = "89a7ed9541fe2979a53b27b221d4b1b3e0683a9e" }
+
 # The core's workspace lints, copied: workspace lints don't cross workspaces.
 # Except `unsafe_code`, which is `deny` here, as in fc-sys, not `forbid`
 # (AGENTS.md rule 6): the one unsafe call, `libradicle::process_init`

@@ -145,6 +145,15 @@ class Binaries(unittest.TestCase):
         libgit2 = next(e for b, e in bundled.items() if b.startswith("libgit2-sys "))
         self.assertIn("LGPL-2.1-or-later", libgit2.expression)
         self.assertIn("freedom-core", libgit2.source)
+        # libgit2-sys from solardev-xyz/git2-rs, at the reviewed commit,
+        # and the changed libgit2's source named by its commit.
+        self.assertEqual(libgit2.bundled_by,
+                         f"libgit2-sys 0.18.7+1.9.6 git:{notices.LIBGIT2_SYS_PIN}")
+        self.assertRegex(notices.LIBGIT2_PIN, r"^[0-9a-f]{40}$")
+        self.assertIn(f"solardev-xyz/libgit2 at commit {notices.LIBGIT2_PIN}",
+                      libgit2.source)
+        self.assertIn(f"solardev-xyz/git2-rs at commit {notices.LIBGIT2_SYS_PIN}",
+                      libgit2.source)
 
     def test_ipfsd_lists_sqlite(self):
         bundled = [notices.Native(*e) for e in notices.NATIVE["freedom-ipfsd"] if len(e) > 3]

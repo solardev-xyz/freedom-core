@@ -372,7 +372,18 @@ repository code.
      linking exception, with its `COPYING`, which carries the notices of the
      code it bundles. One of them, LibXDiff, is LGPL-2.1-or-later and linked
      statically, so the entry also says where its source is, and where
-     freedom-radicled's is, to rebuild it against a modified copy;
+     freedom-radicled's is, to rebuild it against a modified copy.
+     `libgit2-sys` comes from the solardev-xyz/git2-rs fork
+     (`[patch.crates-io]` in `Cargo.toml`): the published 0.18.7+1.9.6,
+     with its libgit2 submodule on solardev-xyz/libgit2, which is v1.9.6
+     plus one change. On Windows, `p_realpath` keeps the full path when a
+     parent directory can't be listed. Without it, `serve` can't open,
+     init or clone a repository under the restricted token, since the
+     token can't list the user's profile above the home (K2). The entry
+     pins the git2-rs commit (`LIBGIT2_SYS_PIN`) and names the libgit2
+     commit (`LIBGIT2_PIN`) as the source. When a libgit2-sys release
+     carries the fix (upstream: libgit2/libgit2#7527 and #7528), the
+     patch, deny.toml's `allow-git` entry and both pins go;
    - **zlib 1.4** (`libz-sys`, built from its own copy on every target:
      `Cargo.toml` asks for `static`);
    - **SQLite 3.49.1** (`sqlite3-src`'s amalgamation), public domain, with

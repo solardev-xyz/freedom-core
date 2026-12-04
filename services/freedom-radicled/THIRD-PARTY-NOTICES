@@ -348,15 +348,20 @@ of an executable be told where the source is. Each one's exact source:
 - colored 2.2.0: https://static.crates.io/crates/colored/colored-2.2.0.crate (repository: https://github.com/mackwic/colored)
 
 C libraries that crates above bundle, built into the binary:
-- libgit2 1.9.6 (C library), with the code it bundles, built from libgit2-sys 0.18.7+1.9.6's copy: GPL-2.0-only WITH LicenseRef-libgit2-linking-exception (libgit2's own linking exception, in its COPYING); the code it bundles under the licenses in its COPYING, LibXDiff's LGPL-2.1-or-later among them
-  Source code: libgit2 1.9.6 and the code it bundles, LibXDiff
-  (deps/xdiff, LGPL-2.1-or-later) among them, are in the binary
-  unmodified. Their source is in libgit2-sys 0.18.7+1.9.6's crate,
-  https://static.crates.io/crates/libgit2-sys/libgit2-sys-0.18.7+1.9.6.crate
-  (libgit2/). freedom-radicled's complete source, to rebuild it against
-  a modified copy, is https://github.com/solardev-xyz/freedom-core at
-  the release's radicled-v* tag (services/freedom-radicled, with its
-  Cargo.lock; RELEASING.md describes the build).
+- libgit2 1.9.6 with one change (C library), with the code it bundles, built from libgit2-sys 0.18.7+1.9.6's copy in solardev-xyz/git2-rs: GPL-2.0-only WITH LicenseRef-libgit2-linking-exception (libgit2's own linking exception, in its COPYING); the code it bundles under the licenses in its COPYING, LibXDiff's LGPL-2.1-or-later among them
+  Source code: libgit2 1.9.6 is in the binary with one change: on
+  Windows, p_realpath keeps the full path when a parent directory can't
+  be listed (src/util/win32/posix_w32.c). The code it bundles, LibXDiff
+  (deps/xdiff, LGPL-2.1-or-later) among them, is unmodified. Their
+  source is https://github.com/solardev-xyz/libgit2 at commit
+  b1cbd17e04578116b1c4e005eff650bdbf21a8cf, which libgit2-sys
+  0.18.7+1.9.6 builds as its libgit2 submodule
+  (https://github.com/solardev-xyz/git2-rs at commit
+  89a7ed9541fe2979a53b27b221d4b1b3e0683a9e). freedom-radicled's complete
+  source, to rebuild it against a modified copy, is
+  https://github.com/solardev-xyz/freedom-core at the release's
+  radicled-v* tag (services/freedom-radicled, with its Cargo.lock;
+  RELEASING.md describes the build).
 - zlib 1.4 (C library), built from libz-sys 1.1.33's copy: Zlib
 - SQLite 3.49.1 (C library), built from sqlite3-src 0.7.0's amalgamation: blessing (public domain)
 
@@ -8609,7 +8614,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: libgit2 1.9.6 (C library), with the code it bundles, built from libgit2-sys 0.18.7+1.9.6's copy (COPYING)
+Used by: libgit2 1.9.6 with one change (C library), with the code it bundles, built from libgit2-sys 0.18.7+1.9.6's copy in solardev-xyz/git2-rs (COPYING)
 ------------------------------------------------------------------------
 libgit2 is Copyright (C) the libgit2 contributors,
  unless otherwise stated. See the AUTHORS file for details.
