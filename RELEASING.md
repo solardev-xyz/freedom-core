@@ -353,6 +353,29 @@ publish job that runs no repository code.
    objects and packs written, an existing object written again), and
    Radicle's fetch, import and COB writes measured.
 
+   From `radicled-v0.4.0`, `serve` relaunches itself under the restricted
+   token on Windows, with S1 and its two grants, the home and its own
+   `HOME` (0010's Amendments, 2026-12-03; src/main.rs, `relaunch`), and
+   the import process stays on step 1. Its Windows rows, from the release
+   commit's CI (`freedom-radicled test (windows-latest)` in `services.yml`,
+   at the bump PR's head), each line copied into the bump PR:
+   - the step-2 report, as `tests/process.rs` prints it to the job's log
+     and summary (`freedom-radicled | rad.hello's report on Windows:
+     {...}`): the statuses above, `network` `none` in `direct` mode, and
+     `walk` `finished` with nothing `refused`;
+   - the probes under the token (`freedom-radicled | the restricted
+     token's probes on Windows: {...}`): a file of the user's alone outside
+     the grants refused, `localhost` resolved through `getaddrinfo`, and
+     NAT64 discovery's resolver list read as the unconfined test reads it;
+   - the import's report, still step 1's `job` (`tests/import.rs`), and
+     memory.rs's fail-stop relayed through the broker as 71;
+   - the `token-compat verdict` line, from fc-service's `test
+     (windows-latest)`, as above.
+
+   The dry run's Windows smoke test (`scripts/radicled-hello.py`, on the
+   release binary) logs that binary's own report: it must be the step-2
+   report too. A fallback to step 1 there, or in CI, is a finding.
+
 Failed runs, immutable releases and the tag ruleset work as for the core
 (above). Verify a download's provenance with:
 
@@ -383,7 +406,32 @@ repository code.
      linking exception, with its `COPYING`, which carries the notices of the
      code it bundles. One of them, LibXDiff, is LGPL-2.1-or-later and linked
      statically, so the entry also says where its source is, and where
-     freedom-radicled's is, to rebuild it against a modified copy;
+     freedom-radicled's is, to rebuild it against a modified copy.
+     `libgit2-sys` comes from the solardev-xyz/git2-rs fork
+     (`[patch.crates-io]` in `Cargo.toml`): the published 0.18.7+1.9.6,
+     with its libgit2 submodule on solardev-xyz/libgit2, which is v1.9.6
+     plus two changes, both for `serve` under the restricted token on
+     Windows:
+     - `p_realpath` keeps the full path when a parent directory can't be
+       listed. Without it, `serve` can't open, init or clone a repository,
+       since the token can't list the user's profile above the home (K2).
+       Upstream: libgit2/libgit2#7527 and #7528.
+     - The owner check trusts a path that Administrators owns when the
+       token holds Administrators deny-only, as it already does when the
+       group is enabled. Without it, `serve` refuses every repository in
+       a home an elevated process made where Administrators is the
+       default owner (Windows Server's default). Owner validation stays
+       on, so any other owner is still refused. Upstream:
+       libgit2/libgit2#7529 and #7530.
+
+     The entry pins the git2-rs commit (`LIBGIT2_SYS_PIN`) and names the
+     libgit2 commit (`LIBGIT2_PIN`) as the source. cargo-deny never
+     matches an advisory against a crate from git, so `services.yml`'s
+     radicled-deny job also checks the published libgit2-sys at the
+     fork's version, daily as well (`scripts/patched-advisories.py`). An
+     advisory there applies to the fork. When a libgit2-sys release
+     carries both fixes, the patch, deny.toml's `allow-git` entry and
+     both pins go;
    - **zlib 1.4** (`libz-sys`, built from its own copy on every target:
      `Cargo.toml` asks for `static`);
    - **SQLite 3.49.1** (`sqlite3-src`'s amalgamation), public domain, with

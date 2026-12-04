@@ -235,6 +235,29 @@ fn an_import_after_reconcile_is_signed_and_seeded_and_the_process_exits() {
         assert_eq!(confinement["network"], "enforced", "{confinement}");
         assert_eq!(confinement["exec"], "enforced", "{confinement}");
     }
+    // Windows: the import stays on step 1, unrelaunched (design 0010's
+    // 2026-12-03 amendment, T13: its roots are the user's working copy,
+    // which the restricted token couldn't read): `serve`'s relaunch
+    // (tests/process.rs) leaves its report as it was, the job's.
+    if cfg!(windows) {
+        let confinement = &hello["result"]["confinement"];
+        assert_eq!(confinement["mechanism"], "job", "{confinement}");
+        assert_eq!(confinement["files"], "unavailable", "{confinement}");
+        assert_eq!(confinement["exec"], "partial", "{confinement}");
+        assert_eq!(confinement["ipc"], "unavailable", "{confinement}");
+        assert_eq!(confinement["network"], "unavailable", "{confinement}");
+        assert_eq!(
+            confinement["gaps"],
+            json!(["parent_process"]),
+            "{confinement}"
+        );
+        assert_eq!(
+            confinement["mitigations"],
+            json!({ "dynamic_code": "set", "image_load": "set", "extension_points": "set" }),
+            "{confinement}"
+        );
+        assert!(confinement.get("walk").is_none(), "{confinement}");
+    }
     assert_memory_capped(&hello["result"]["confinement"]);
     let identity = radicled.call("rad.identity", sealed_to(&hello, &SEED));
     assert!(identity["result"].is_object(), "{identity}");
