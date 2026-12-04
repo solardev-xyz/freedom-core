@@ -159,8 +159,9 @@ publish job that runs no repository code.
    why its own files cover it. The archives also ship
    `THIRD-PARTY-NOTICES-rust-std.html` from the toolchain that built them.
 1. **Bump the version** in a PR: `version` in
-   `services/freedom-ipfsd/Cargo.toml`, and its own `Cargo.lock`
-   (`cargo check` in `services/freedom-ipfsd`). `ipfs.hello` reports it as
+   `services/freedom-ipfsd/Cargo.toml`, and its own `Cargo.lock`'s line
+   for the package, by hand; then `cargo metadata --locked --offline
+   --format-version 1` in `services/freedom-ipfsd` must pass. `ipfs.hello` reports it as
    `service_version`, and it is independent of the core's version.
 2. **Tag the merged commit on `main`** once its CI is green and the bump PR
    records a result for every item in step 5a:
@@ -168,7 +169,8 @@ publish job that runs no repository code.
    tag equal to `ipfsd-v` + that version publishes.
 3. **The workflow** builds every target, smoke-tests the four native builds
    (usage exits 64), and checks that each Linux binary needs glibc 2.17 at
-   most and no library but glibc's and `libgcc_s`. Then the publish job
+   most, no library but glibc's and `libgcc_s`, and exactly one program
+   interpreter, the architecture's standard glibc loader. Then the publish job
    assembles `SHA256SUMS`, attests every archive and `SHA256SUMS`, and
    publishes.
    - **Linux links glibc 2.17 dynamically** (design 0007, open question 6).
@@ -321,6 +323,40 @@ publish job that runs no repository code.
        answer for the signed, hardened build;
      - Seatbelt's calls are private: a version where the profile no longer
        applies exits 77, and that release waits for a fix.
+   - **Windows, on a real desktop** (0010's "What CI can't show"): the
+     packaged browser installed per user, on each client version at hand
+     (10 22H2, 11 24H2, 11 25H2), with Defender's real-time scanning on,
+     once as a standard user and once as an administrator under UAC:
+     - main's log has each relaunched process's confinement line with
+       `restricted-token+job`, `files` `partial`, and `acl_grants` and
+       `attributes` among the gaps: freedom-cored `serve`, ipfsd's persistent process,
+       radicled's `serve`, and colibrid's process for each chain in use. A
+       private window adds ipfsd's ephemeral process and colibrid's private
+       one, and Myotis's checkpoint check adds colibrid's `checkpoint`
+       process (logged from freedom-browser#1434). A fallback to step 1 is
+       a finding;
+     - the browser works through each of them: the vault unlocked and a
+       message signed, a page through IPFS, a Radicle repository opened, and
+       an Ethereum read verified through Colibri;
+     - nothing shows on the user's desktop while the services start (no
+       window, console or taskbar entry). Defender, Smart App Control and
+       WDAC, where on, block or flag nothing; note what each did;
+     - the services keep working, or restart once and work, across sleep
+       and resume, a network change (another Wi-Fi network, a VPN turned
+       on and off), and twenty restarts of the browser;
+     - the networks 0010 lists: a home router's DHCP, an IPv6-only
+       network with DNS64, and on Windows 11 with DNS over HTTPS on,
+       radicled's NAT64 discovery and a Radicle fetch;
+     - a profile whose data directory is on FAT or exFAT: the walk skips
+       the volume and reports it under `acl_grants`, and the service runs;
+     - where at hand: the x64 build on Windows on ARM64, and an EDR product
+       besides Defender. Note what each did; a flag on the hidden desktop is
+       a finding to answer, not a pass.
+
+     Each case not run is recorded as not run, with its reason. Today's
+     Windows build is unsigned (freedom-browser's `release.yml`), so 0010's
+     signed per-user install is recorded as not run until it is signed;
+     Smart App Control's verdict on the unsigned build is still noted.
    - **The packaged app on each OS,** started each way users start it (the
      desktop entry, a terminal, each Linux package format, macOS's Finder
      and Dock):
