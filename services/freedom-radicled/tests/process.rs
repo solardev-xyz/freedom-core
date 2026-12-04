@@ -573,7 +573,7 @@ fn serve_runs_under_the_restricted_token() {
         "the restricted token's probes on Windows",
         &json!({
             "read_outside": probe(&log, "read")["outcome"],
-            "resolve": resolve,
+            "localhost": resolve["addrs"],
             "resolvers": resolvers.len(),
         }),
     );

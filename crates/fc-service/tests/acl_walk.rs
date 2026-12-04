@@ -1085,3 +1085,34 @@ fn a_link_made_outside_mid_walk_is_undone_whatever_its_entries_say() {
     assert!(!walked.finished, "{walked:?}");
     assert_eq!(walked.refused, 1, "{walked:?}");
 }
+
+/// A walk 24 levels down, on a thread with a 512 KiB stack, in this
+/// unoptimized build: what each level holds while the walk is below it fits
+/// in a few KiB. A relaunched service walks on its main thread, whose stack
+/// is 1 MiB on Windows, and when fc-sys's listing buffer was built on the
+/// stack (64 KiB a level open) the walk overflowed it some ten levels down a
+/// Radicle home's storage (the plan's WSB-7).
+#[test]
+fn a_deep_walk_fits_a_small_stack() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let top = root.join("grant");
+    let mut deepest = top.clone();
+    for level in 0..24 {
+        deepest = deepest.join(format!("{level}"));
+    }
+    fs::create_dir_all(&deepest).unwrap();
+    let leaf = deepest.join("leaf");
+    fs::write(&leaf, b"leaf").unwrap();
+    let g = g_for(&top);
+    let walked = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(move || acl::walk(&[grant(&top)]))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(walked.finished, "{walked:?}");
+    assert_eq!(walked.refused, 0, "{walked:?}");
+    let text = sddl(&leaf);
+    assert!(text.contains(&ace("ID", &g)), "{text}");
+}
