@@ -245,12 +245,34 @@ Each ref is renamed into place atomically, but the steps together aren't. So bef
   - **An earlier identity's,** whose key this process doesn't hold: checked the same way, and never signed. Refs that don't match its `rad/sigrefs` quarantine the repository as `namespace`, with every byte kept ([the escape](#the-escape)). Nothing recovers that key or writes a key file, and nothing signs that namespace with the running key.
   - A throwaway key owns no namespace, since it never writes ([Profiles without a vault](#profiles-without-a-vault)), so its own check finds nothing.
 - **The COB cache,** when the marker was present: rebuilt from storage for every repository, in bounded, resumable batches ([Work units](#work-units)). `cobs/cache.db` is derived data.
+  - **Each COB loads as heartwood's own load loads it, from the tips its remotes' verified signed refs name, within its limits, but strictly for what the store fails to read.** It fails if:
+    - a commit its tips reach doesn't read from the store (I/O, a missing object, or one whose hash doesn't match);
+    - a read of the store fails while its actions apply;
+    - the history is past its limits.
+
+    Each of these is a failure within the repository, below.
+  - **What heartwood's own load leaves out as the history's, the rebuild leaves out too, and it isn't a failure:**
+    - a commit that isn't a change, with the parents named from it. heartwood's older patches (late 2023) name their revision's commit as a parent, with no trailer;
+    - a change that doesn't parse (its signature, trailers, manifest or contents);
+    - a change whose signature doesn't verify, or whose actions don't apply under the COB's rules, with its branch. An example is an action its author isn't authorized for;
+    - another COB's history among the tips, which is never evaluated, since it isn't reached from the COB's root;
+    - a whole COB whose root is so, or whose graph has no root (as heartwood's older patches' roots, which name a commit that isn't a change), which gets no row, as heartwood loads no object for it.
+
+    Two examples from heartwood's own repository: issue `696fb92a`, opened in 2023 by an author who isn't a delegate, whose root change labels it, which the issue rules now refuse; and 149 of its patches.
+    - **heartwood does the same** on every node that holds the history: on a fetch, the COB cache update logs the COB and removes it; `write_all` and the listings skip it. On heartwood's own repository, the rebuild stages exactly the 1,216 rows that heartwood's `write_all` writes.
+    - **Why it isn't the repository's failure:** libgit2 checks every object's hash as it reads it, so a commit that loads is exactly what its author wrote. Its invalidity is the history's, not the disk's, and a peer could otherwise get a repository quarantined at every user's next dirty start by publishing one invalid change.
+    - **How the error is judged:**
+      - a commit that doesn't load counts as the store's failure unless the store reads it and it isn't a change, or doesn't parse as one;
+      - an error of a change's actions counts as the history's only when it is one of the issue or patch rules' own, or names an object that isn't there.
+
+      Any other error fails the COB, so a row never lacks a change because a read failed.
+    - **What is reported:** each COB with something left out is logged (`rad.reconcile`'s run and the online repair), with the repository, the COB, whether the whole COB is left out, how many changes, the first, and why (`signature`, `actions`, `malformed` or `root`). `rad.reconcile`'s reply counts them (`repaired.left_out`). A commit that isn't a change isn't reported, since it isn't of the history.
 - **Failure:**
   - Anything the procedure doesn't recognize, or can't repair, is left exactly as it is. An example is an owned ref that points at a missing object.
   - **Within one repository,** that repository is quarantined ([the escape](#the-escape)), with the step and the evidence kept. The [repository gate](#the-repository-gate) shuts it, and the node runs without it.
   - **Outside any one repository,** for example an unreadable cache database or storage directory, or a temporary clone that can't be removed, `rad.reconcile` answers `recovery_failed`. A temporary clone isn't its repository, so its failure doesn't quarantine it.
   - Either way, nothing is deleted to make the start succeed.
-- **Logs:** counts and repository IDs, never paths inside a repository.
+- **Logs:** counts, repository IDs, and COB and change IDs, never paths inside a repository. A COB's error text stays out of the logs, since it may name a ref.
 
 #### Work units
 
@@ -320,7 +342,7 @@ A unit that can't finish is not retried forever.
 - **A poison unit:** a unit that was in progress when two processes ended quarantines its repository, with the unit's kind and position. A unit that fails with an error quarantines it at once.
 - **So every retry makes progress or reaches a diagnosis:** it advances a checkpoint, or it quarantines a repository.
 - **Two kinds of quarantine:**
-  - **`cache`:** a COB or the cache can't be rebuilt. The repository's git data and the node's namespace are intact.
+  - **`cache`:** a COB or the cache can't be rebuilt: the store fails to read a commit or a read fails, or a history is past its limits, as [Reconciliation](#reconciliation) says. What heartwood's own load leaves out as the history's is left out instead, and quarantines nothing. The repository's git data and the node's namespace are intact.
   - **`namespace`:** a namespace the marker names doesn't verify and can't be re-signed: for example an owned ref that points at a missing object, or an earlier identity's refs that its `rad/sigrefs` doesn't sign.
 - **The record:** a quarantine is recorded durably, in a `quarantine` table that outlives the run, before anything else resumes. The table is in a database of its own, `node/reconcile.db`, in WAL mode with `synchronous = FULL` and its own migrations. It isn't in `cobs/cache.db`, which is derived data that may be deleted, nor in the node's database, whose schema stays heartwood's. It is written:
   - at a start, before `rad.reconcile` replies;
@@ -429,7 +451,7 @@ The rules this design relies on, as 0007 specifies them:
 |---|---|---|---|
 | `rad.hello` | `protocol`, `shell_version`, `frames` | `protocol`, `service_version`, `libradicle` build info, `recipient` (the service's X25519 public key for this start, base64), `network` (the process's policy), `confinement` ([0010](0010-service-confinement.md)) | 10 s after spawn |
 | `rad.identity` | `sealed: { enc, ciphertext }` from the core's `nodes.seal_radicle_key`, or `ephemeral: true` on a profile without a vault | `{ did, nid, ephemeral }` | inline; within 30 s of `rad.hello`'s reply; once per process; on failure, the process exits ([Keys](#the-sealed-release)) |
-| `rad.reconcile` | none | `{ was_dirty, repaired, quarantined: { count, first } }`: counts per step, and up to 16 quarantine entries | 300 s ([the bound](#reconciliation)); on failure or deadline, the process exits |
+| `rad.reconcile` | none | `{ was_dirty, repaired, quarantined: { count, first } }`: counts per step (`repaired.left_out` counts the COBs the cache rebuild left out, whole or in part, as heartwood's own load does), and up to 16 quarantine entries | 300 s ([the bound](#reconciliation)); on failure or deadline, the process exits |
 | `rad.quarantine_list` | `page` | `{ entries, next_page }`: up to 64 entries `{ rid, qid, kind, step, unit, since }` per page | read pool; 60 s |
 | `rad.remove_repo` | `rid`, `qid` | `{ removed }`, or `not_quarantined` when no record with that `qid` exists ([the escape](#the-escape)) | write queue; 60 s |
 | `rad.start` | `alias`, `inventory` (`"announce"` or `"none"`; absent is `"announce"`) | `did`, `nid`, `alias`, `inventory` (the mode the node was started with); the node runs as the key from `rad.identity` | 30 s; on failure, the process exits |
@@ -1183,7 +1205,7 @@ The source research for this design found four ways the node gives away more tha
     It does:
     - typed recognition of temporary clones (`<RID>.tmp`, legacy `<RID>.lock`) and ref lock files, with no symlinks followed;
     - validation of every namespace the marker names, and re-signing of the running identity's, with a signer the host passes in (the key from `rad.identity`), since the node isn't running yet. A namespace whose node ID isn't the signer's is never signed;
-    - a COB cache rebuild in batches into a staging table, with durable checkpoints and atomic publication;
+    - a COB cache rebuild in batches into a staging table, with durable checkpoints and atomic publication. Each COB loads as heartwood's own load loads it, but strictly for what the store fails to read. What heartwood leaves out as the history's is left out and reported (`cache::LeftOut`; solardev-xyz/heartwood#35), never quarantined;
     - progress state written in the same transactions as the work, bound to each repository's input version and to each namespace check's signing authority, with an in-progress record for every unit;
     - namespace checks in units of 1,024 refs, with checkpoints;
     - a cancel token and a deadline checked between units;
@@ -1328,6 +1350,12 @@ The source research for this design found four ways the node gives away more tha
   - during a first clone: `<RID>.tmp` is removed;
   - a symlinked `<RID>.tmp` and an unknown extension: left alone;
   - an owned ref pointing at a missing object: the repository is quarantined (`namespace`) persistently, with nothing deleted. Its reads answer `quarantined`, it isn't served or announced, and other repositories work;
+  - **a COB history heartwood leaves out,** at a dirty start, nothing quarantined, as built in heartwood's tests and `tests/reconcile.rs`. Each time the cache equals heartwood's own `write_all`:
+    - another identity, not a delegate, opens an issue whose root change labels it, as heartwood's own issue `696fb92a` does. The issue is left out of the cache, logged and counted, and the node runs;
+    - a later change that doesn't apply, or whose signature doesn't verify, or that doesn't parse, is left out with its branch;
+    - a commit that isn't a change among a COB's tips or parents is left out unreported. A root that names one as a parent, as heartwood's older patches do, has no row;
+    - another COB's tip is never applied;
+  - **a COB the store doesn't read:** a commit its tips reach no longer matches its hash, or isn't there, or a revision a change names no longer matches its hash, for a root or for a later change. The repository's cache is quarantined, with the evidence kept;
   - an unreadable cache database (home-level): `recovery_failed`, with nothing deleted.
 - **Identity changes:**
   - stop → wipe and key-file removal by the core → restart, including a failed write; no key file is written;
@@ -1546,6 +1574,15 @@ What the service doesn't close, by name:
 - **what else names the repositories it seeds** (2026-11-29): the subscription filter matches every repository, and costs more gossip; no refs announcement follows a fetch; the node relays nothing. The refs announcements of the user's own writes stay, or a new issue would reach no one.
 
 *Seeding and serving*, R-12's part 2, the upstream items, the network tests and step 2 follow. Main's setting, freedom-browser's, is a later step, and needs a radicled release, since 0.2.0 refuses the new param.
+
+**2026-12-05, a history heartwood leaves out isn't quarantined:**
+- **What happened:** on a Windows desktop, heartwood's repository was quarantined after a dirty stop, and seeding it failed until the user removed it. The stop was `rad.shutdown` during its fetch, and the 5 s watchdog's exit 70 left the marker. Reproduced on Linux with v0.4.1, both after a completed clone and a `kill -9`, and after the same interrupted fetch.
+- **Why:** the cache rebuild loaded each COB strictly, and failed it for anything heartwood's own load leaves out. It quarantined the repository's `cache` for issue `696fb92a`, whose root change carries a label that its author, who isn't a delegate, may no longer give. Without that issue, it went on to fail heartwood's older patches, which name their revision's commit, a commit that isn't a change, as a parent.
+- **The rule now ([Reconciliation](#reconciliation)):**
+  - each COB loads as heartwood's own load loads it, and what that load leaves out as the history's is left out, logged and counted: a commit that isn't a change, a change that doesn't parse, a signature that doesn't verify, actions that don't apply under the COB's rules, another COB's history, and a COB with no root;
+  - a commit the store fails to read, a read that fails while actions apply, and a history past its limits still quarantine;
+  - out of memory still ends the process with exit 71 ([0010](0010-service-confinement.md#the-memory-cap)).
+- **Where:** solardev-xyz/heartwood#35, through solardev-xyz/libradicle#47.
 
 ## Open questions
 

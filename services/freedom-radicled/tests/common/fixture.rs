@@ -453,6 +453,99 @@ pub fn missing_object_ref(home: &Path, rid: RepoId, namespace: &str) {
     .unwrap();
 }
 
+/// An issue of `rid` in `home` that `seed`'s identity, no delegate, opened
+/// under its own namespace, and signed, whose root change labels it "bug":
+/// what heartwood's issue rules refuse, as heartwood's own issue `696fb92a`
+/// has (a 2023 issue, from before the rule). Written with heartwood's COB
+/// store, past the typed API, which refuses it. Its ID.
+pub fn unauthorized_issue(home: &Path, rid: RepoId, seed: &[u8; 32]) -> String {
+    use radicle::cob::change::Storage as _;
+    use radicle::cob::object::Storage as _;
+    use radicle::crypto::Signer as _;
+    use radicle::prelude::{ReadRepository as _, ReadStorage as _, SignRepository as _};
+
+    let signer = radicle::crypto::SigningKey::from_seed(radicle::crypto::Seed::new(*seed));
+    let storage = radicle::Storage::open(
+        home.join("storage"),
+        radicle::git::UserInfo {
+            alias: radicle::node::Alias::new("fixture"),
+            key: *signer.public_key(),
+        },
+    )
+    .unwrap();
+    let repo = storage.repository(rid).unwrap();
+    let actions = [
+        radicle::issue::Action::Comment {
+            body: "Labelled by its author".to_owned(),
+            reply_to: None,
+            embeds: vec![],
+        },
+        radicle::issue::Action::Label {
+            labels: [radicle::cob::Label::new("bug").unwrap()].into(),
+        },
+    ];
+    let contents = actions
+        .iter()
+        .map(|action| serde_json::to_vec(action).unwrap())
+        .collect::<Vec<_>>();
+    let entry = repo
+        .store(
+            Some(repo.identity_head().unwrap()),
+            vec![],
+            &signer,
+            radicle::cob::change::Template {
+                type_name: radicle::issue::TYPENAME.clone(),
+                tips: vec![],
+                message: "Create issue".to_owned(),
+                embeds: vec![],
+                contents: radicle::cob::Contents::from_vec(contents).unwrap(),
+            },
+        )
+        .unwrap();
+    let id = radicle::cob::ObjectId::from(entry.id);
+    repo.update(
+        signer.public_key(),
+        &radicle::issue::TYPENAME,
+        &id,
+        &entry.id,
+    )
+    .unwrap();
+    repo.sign_refs(&signer).unwrap();
+    id.to_string()
+}
+
+/// The issue of `namespace` in `rid` whose root change's loose object no
+/// longer matches its hash: another object's bytes in its place, as a disk
+/// that corrupted it would leave it. Its ID.
+pub fn corrupt_issue(home: &Path, rid: RepoId, namespace: &str) -> String {
+    let path = storage_of(home, rid);
+    let repo = git2::Repository::open_bare(&path).unwrap();
+    let prefix = format!("refs/namespaces/{namespace}/refs/cobs/xyz.radicle.issue/");
+    let id = repo
+        .references_glob(&format!("{prefix}*"))
+        .unwrap()
+        .map(|r| {
+            r.unwrap()
+                .name()
+                .unwrap()
+                .trim_start_matches(&prefix)
+                .to_owned()
+        })
+        .next()
+        .unwrap();
+    let loose = |oid: &str| path.join("objects").join(&oid[..2]).join(&oid[2..]);
+    let root = loose(&id);
+    assert!(root.exists(), "the issue's root is a loose object");
+    let other = repo.blob(b"not the issue").unwrap().to_string();
+    let bytes = std::fs::read(loose(&other)).unwrap();
+    let mut permissions = std::fs::metadata(&root).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&root, permissions).unwrap();
+    std::fs::write(&root, bytes).unwrap();
+    id
+}
+
 /// The issues of `rid` in `home`'s COB cache: each one's JSON.
 pub fn issues(home: &Path, rid: RepoId) -> Vec<String> {
     let db = sqlite::open(home.join("cobs").join("cache.db")).unwrap();

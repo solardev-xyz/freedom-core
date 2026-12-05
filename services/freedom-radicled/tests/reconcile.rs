@@ -49,7 +49,7 @@ fn a_clean_home_reconciles_and_is_marked_for_the_run() {
             "was_dirty": false,
             "repaired": {
                 "clones": 0, "left": 0, "locks": 0, "namespaces": 0,
-                "resigned": 0, "caches": 0, "quarantined": 0,
+                "resigned": 0, "caches": 0, "left_out": 0, "quarantined": 0,
             },
             "quarantined": { "count": 0, "first": [] },
         }),
@@ -195,6 +195,94 @@ fn another_identitys_stale_namespace_is_quarantined_and_kept() {
         assert_eq!(fixture::marked(&dirs.home), Some(named));
         assert!(!dirs.home.join("keys").join("radicle").exists());
     }
+}
+
+/// A COB history heartwood's own load leaves out isn't the repository's
+/// failure (0008, "The escape"): another identity, no delegate, opened an
+/// issue whose root change labels it, as heartwood's own issue `696fb92a`
+/// in `rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5` does, which heartwood's issue
+/// rules refuse. A dirty start, as after a kill, leaves the issue out of the
+/// cache, as heartwood does on a fetch, logs it, and quarantines nothing.
+/// The node then runs, and the issue the rules accept is read.
+#[test]
+fn a_cob_history_heartwood_leaves_out_is_left_out_not_quarantined() {
+    let dirs = Dirs::new();
+    let rid = fixture::repository(&dirs.home, &SEED, "left-out");
+    let issue = fixture::unauthorized_issue(&dirs.home, rid, &OTHER_SEED);
+    fixture::mark(&dirs.home, &[NID]);
+
+    let mut radicled = identified(&dirs, Some(&SEED), &[]);
+    let reply = reconcile(&mut radicled);
+    let result = &reply["result"];
+    assert_eq!(result["was_dirty"], true, "{reply}");
+    assert_eq!(repaired(&reply, "caches"), 1, "{}", context(&reply, &dirs));
+    assert_eq!(
+        repaired(&reply, "left_out"),
+        1,
+        "{}",
+        context(&reply, &dirs)
+    );
+    assert_eq!(
+        repaired(&reply, "quarantined"),
+        0,
+        "{}",
+        context(&reply, &dirs)
+    );
+    assert_eq!(
+        result["quarantined"]["count"],
+        0,
+        "{}",
+        context(&reply, &dirs)
+    );
+    // The cache holds the fixture's issue alone.
+    let cached = fixture::issues(&dirs.home, rid);
+    assert_eq!(cached.len(), 1, "{cached:?}");
+    assert!(cached[0].contains("Its description."), "{cached:?}");
+    assert!(radicled.logs(&issue, EXIT_TIMEOUT));
+    assert_eq!(radicled.logged("left out a COB history"), 1);
+    assert_eq!(radicled.logged("\"why\":\"actions\""), 1);
+    // No error text: it may name a ref.
+    assert_eq!(radicled.logged("not authorized"), 0);
+
+    let started = radicled.call("rad.start", json!({ "alias": "started" }));
+    assert!(started["result"].is_object(), "{started}");
+    let issues = radicled.read("issues", json!({ "rid": rid.to_string() }));
+    let issues: Value = serde_json::from_slice(&issues.unwrap()).unwrap();
+    assert_eq!(issues.as_array().map(Vec::len), Some(1), "{issues}");
+}
+
+/// A COB that doesn't load from the store is still the repository's
+/// failure: the fixture's issue, whose root change's bytes no longer match
+/// its hash, as a disk that corrupted it would leave it. A dirty start
+/// quarantines the repository's cache, with the evidence kept.
+#[test]
+fn a_cob_the_store_doesn_t_read_still_quarantines_its_cache() {
+    let dirs = Dirs::new();
+    let rid = fixture::repository(&dirs.home, &SEED, "corrupt");
+    let issue = fixture::corrupt_issue(&dirs.home, rid, NID);
+    fixture::mark(&dirs.home, &[NID]);
+
+    let mut radicled = identified(&dirs, Some(&SEED), &[]);
+    let reply = reconcile(&mut radicled);
+    let result = &reply["result"];
+    assert_eq!(
+        repaired(&reply, "quarantined"),
+        1,
+        "{}",
+        context(&reply, &dirs)
+    );
+    assert_eq!(
+        repaired(&reply, "left_out"),
+        0,
+        "{}",
+        context(&reply, &dirs)
+    );
+    let entry = &result["quarantined"]["first"][0];
+    assert_eq!(entry["rid"], rid.to_string(), "{reply}");
+    assert_eq!(entry["kind"], "cache", "{reply}");
+    assert_eq!(entry["unit"], format!("cache@issue:{issue}"), "{reply}");
+    let evidence = fixture::evidence(&dirs.home);
+    assert!(evidence.contains("hash mismatch"), "{evidence}");
 }
 
 /// The cutoff: `deadline`, and the process ends, with the marker and the
