@@ -1060,6 +1060,11 @@ The service sets these through an [upstream](#upstream-changes) `Options` change
   - It still serves `rad:` from local storage.
   - The service sets it through libradicle's `Options::isolated` ([upstream](#upstream-changes); built: solardev-xyz/libradicle#18, merged), for a node that is to reach no one.
 - **The setting:** a per-profile **Route Radicle through Tor**, off by default, using `tor-manager`'s endpoint. It is a switch of its own, apart from 0007's IPFS setting; a future "everything through Tor" mode would turn both on ([Open questions](#open-questions), 9).
+- **The seed book** is libradicle's: what `rad.connect_seeds` dials, and the connected seeds a clone falls back to.
+  - It holds `config.json`'s `preferredSeeds` first. On the main network the shipped seed book comes after them: 14 DNS seeds, independents first with Iris and Rosa demoted, ranked by the device's successful dials. On another network the preferred seeds stand alone.
+  - **An empty or absent `preferredSeeds` takes the shipped book too.** heartwood writes no preferred seed into a new profile (upstream 5790e319, in the fork since its 1.10.3 sync, solardev-xyz/heartwood#29), so every home the service creates has none.
+  - Until solardev-xyz/libradicle#48, libradicle read an empty list as a request for a node that reaches no one, so radicled 0.1.0 to 0.4.1 dialled no seed on a fresh home ("0/0 seed connections").
+  - Reaching no one is `isolated` alone.
 - **Changing the policy restarts the process.** Main passes the policy at spawn (`--network`), and a change spawns a new process with the new one, so [0010](0010-service-confinement.md)'s confinement can fix it before `rad.hello`. Nothing of the old policy survives its process, since there is no child. On a profile with a vault, the new process starts only while the vault is unlocked ([When the node can start](#when-the-node-can-start)).
 
 ### The address policy
