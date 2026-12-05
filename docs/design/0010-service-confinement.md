@@ -88,6 +88,7 @@ On Windows, the first step (a job object and mitigation policies) refuses the se
 - on Linux, `/proc/self` and the cgroup files the standard library reads for the CPU count, and the random devices, which the getrandom crate reads before glibc 2.25.
 
 **No other writable place:** SQLite's temporary files stay in memory (`temp_store = MEMORY`, which 0007 already sets for memory stores) or in the data directory.
+- **Amended 2026-12-05:** in `freedom-radicled`, heartwood opens the connections and sets no `temp_store`. So its SQLite is built with temp files in memory (`SQLITE_TEMP_STORE=3`), and a sort past the page cache no longer spills to the system's temp directory, which no confinement grants ([SQLite's temp files](#2026-12-05-sqlites-temp-files)).
 
 **NAT64 prefix discovery** ([0007](0007-ipfs-service.md#network-specific-nat64-prefixes), which 0008 shares) runs in `direct` mode, at startup and at least once a minute after. So its accesses last for the process's life:
 - one AAAA query for `ipv4only.arpa`, over plain DNS on port 53, to each resolver the interfaces learned, which is often on loopback (`127.0.0.53`) or a private address (a LAN router);
@@ -820,7 +821,7 @@ D4 waited for a spike to qualify the restricted token: DNS, Winsock, NAT64 disco
 - **The control:** each check that C+ makes runs in C+ first, and one that fails there is `inconclusive` for every candidate. H5 and H6 are the exception: they belong to mechanism B's relaunch, which C+ doesn't make (`·` in its column), so `plan.rs` decides them on their own results.
 - **N5, per server and transport:** a server C+ didn't reach is `inconclusive` for that server and left out. A transport (an A query over UDP, one over TCP, NAT64's AAAA query for `ipv4only.arpa` over UDP) passes only when every server C+ reached answers the candidate with the query's ID, and is `inconclusive` when C+ reached none. N5 passes when all three transports do. On windows-latest C+ reaches only `168.63.129.16`, Azure's resolver: the adapters' three `fec0:0:0:ffff::` defaults are unreachable there (`10051`), so they are `inconclusive`.
 - **An unmeasured part never passes:** K1, K2 or K3 with a part the probe couldn't measure is `inconclusive` for that candidate, never a pass; a part reached is a `fail`. K2's `outside\linked` is measured by its own name: the hard link to it in `data\` is made after the ACL edit. D6's `linked-before` pair, linked before the edit, records what the edit's propagation did.
-- **A configuration qualifies** for a process kind when its run passes every check that kind requires; one `fail` or `inconclusive` rules it out. Every process requires P1–P4, W1–W2, H1, H4, D1–D4 and K1–K3, with H5 under B (H2, H2.path and H3 under A). ipfsd also requires N1–N3 and N5–N7; radicled N1, N3, N4, N5's NAT64 transport, N6's adapters and N7.
+- **A configuration qualifies** for a process kind when its run passes every check that kind requires; one `fail` or `inconclusive` rules it out. Every process requires P1–P4, W1–W2, H1, H4, D1–D4 (and D7, since [2026-12-05](#2026-12-05-sqlites-temp-files)) and K1–K3, with H5 under B (H2, H2.path and H3 under A). ipfsd also requires N1–N3 and N5–N7; radicled N1, N3, N4, N5's NAT64 transport, N6's adapters and N7.
 - **The choice:** the narrowest set (S0, then S1, S2, S3) whose Medium or Low run qualifies, at Low when its Low run does (T5). The mechanism is B when B-S1's H5 passes (T7).
 - **What fails CI:** only an incomplete run, C+ failing a local check, C- reading the canary or System32, or K1 or K2 reached under a candidate. What a token breaks is the result, not a failure.
 - **The rules bite:** run [47118585212](https://github.com/solardev-xyz/freedom-core/actions/runs/47118585212) lists two more servers that C+ reaches (1.1.1.1 and 8.8.8.8), keeps S1's probe from asking `168.63.129.16`, and starts S2's probe without `APPDATA`: S1's three N5 transports `fail`, S2's K2 is `inconclusive`, and neither qualifies. Run [47118590945](https://github.com/solardev-xyz/freedom-core/actions/runs/47118590945), the same with both rules reverted, lets both qualify. The runs before round 1 ([47102135579](https://github.com/solardev-xyz/freedom-core/actions/runs/47102135579), [47103030604](https://github.com/solardev-xyz/freedom-core/actions/runs/47103030604)) gave the same verdict as the cited run.
@@ -928,3 +929,20 @@ These wait for a RELEASING 5b Windows row on a real desktop, before the first si
   - cargo-deny doesn't match advisories against a git source. So `scripts/patched-advisories.py` checks each patched crate as the published crate at the same version, in services.yml's `radicled-deny` job.
 
 **Release records.** GitHub's API doesn't return job summaries. So each Windows suite also writes its step-2 report to the job's log, and RELEASING's 5a and step 5 rows name those lines.
+
+### 2026-12-05, SQLite's temp files
+
+**Seen** on a Windows 11 25H2 machine, as a standard user, with radicled-v0.4.0 under the restricted token. The node had fetched heartwood: 940 patches, 3 MB of patch JSON in its COB cache. Then three reads failed with `unable to open database file (code 14)`: `node_info`'s count of seeded repositories, the repository listing, and a repository's page.
+
+**The cause:**
+- libradicle's `repo_info_with` counts open patches with heartwood's `patches.counts()`. That is a GROUP BY over each patch's JSON. Past SQLite's page cache (2,000 KiB), the sort spills to a temp file.
+- SQLite makes that file in `GetTempPathW`'s directory. Main passes no `TEMP` or `TMP`, so it is `%USERPROFILE%`. The token can't create a file there, nor in `%TEMP%`: `CreateFileW` answers error 5. So the statement fails with `SQLITE_CANTOPEN`.
+- SQLite's own log names error 2. After a failed create, `winOpen` asks whether the file exists, and that answer replaces the error.
+- The read-only connections weren't the cause. heartwood's readers open and read under the token, in DELETE and WAL mode, with their writer open or closed.
+- **Not Windows alone:** under Landlock the same read fails. SQLite falls back to `/var/tmp` or `/tmp`, which no grant names. macOS's Seatbelt profile grants no temp directory either; not tried there.
+
+**The fix:** freedom-radicled's SQLite (heartwood's `sqlite` crate, through `sqlite3-src`) is built with `SQLITE_TEMP_STORE=3`. Temp files stay in memory, whatever a connection's pragma, as [What each service needs](#what-each-service-needs) asks; the memory cap bounds them. `services/freedom-radicled/.cargo/config.toml` sets it, and the release build applies it (RELEASING.md). Cargo doesn't rebuild `sqlite3-src` when that file changes, so `tests/reads.rs` checks the compile option. freedom-cored's and freedom-ipfsd's own stores already set `temp_store = MEMORY`.
+
+**Tests:**
+- `tests/reads.rs` lists a repository whose cached patches hold 4 MiB of JSON, and counts them, through the confined service on every OS. Before the fix it failed on Linux with the same message.
+- `token_compat` adds two checks. **D7**, heartwood's readers: a database made read-write in DELETE and in WAL mode, opened again read-only, its writer open and then closed, with a sort past the cache and temp files in memory. Every process kind requires it. **D7.temp**, the same sort with SQLite's default temp store, in main's environment, is recorded only. On the Windows 11 machine every run passed D7; the control passed D7.temp, and every restricted run failed it (`create=refused(5)`, `error(14)`).

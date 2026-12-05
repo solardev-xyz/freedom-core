@@ -4,8 +4,10 @@
 //! as a body stream, under credit; past a cap a read is `too_large`, its
 //! reply and never its stream's abort; a read waiting for the output budget
 //! ends at its cancel and its deadline; a quarantined or repairing
-//! repository is refused as 0008 says; and a commit whose diff isn't UTF-8
-//! is served, decoded lossily (libradicle #31).
+//! repository is refused as 0008 says; a commit whose diff isn't UTF-8
+//! is served, decoded lossily (libradicle #31); and a repository whose
+//! patches pass SQLite's page cache lists, since SQLite's temp files stay
+//! in memory (design 0010's 2026-12-05 amendment).
 //!
 //! The add-on's bytes are libradicle's serializers over its bounded reads,
 //! as the add-on calls them, on the same home before the service starts.
@@ -789,5 +791,56 @@ fn a_cancelled_body_stops_at_once() {
         assert_eq!(end["stream"], "end", "{end}");
         assert_eq!(bytes.len(), whole, "{end}");
     }
+    shut_down(&mut radicled, &dirs.home);
+}
+
+/// 0010, "What each service needs": SQLite's temp files stay in memory.
+/// The service's SQLite is built with `SQLITE_TEMP_STORE=3`
+/// (`.cargo/config.toml`), so no connection makes one, heartwood's
+/// included, whatever its `temp_store` pragma.
+#[test]
+fn sqlite_keeps_temp_files_in_memory() {
+    let db = sqlite::open(":memory:").unwrap();
+    let mut stmt = db
+        .prepare("SELECT sqlite_compileoption_used('TEMP_STORE=3')")
+        .unwrap();
+    assert_eq!(stmt.next().unwrap(), sqlite::State::Row);
+    assert_eq!(
+        stmt.read::<i64, _>(0).unwrap(),
+        1,
+        "the bundled SQLite isn't built with SQLITE_TEMP_STORE=3: \
+         cargo doesn't rebuild it when .cargo/config.toml changes, \
+         so run `cargo clean -p sqlite3-src`"
+    );
+}
+
+/// A repository whose patches' JSON passes SQLite's page cache (2,000 KiB)
+/// lists, and its information counts its open patches. Both run
+/// libradicle's `repo_info_with`, and so heartwood's `patches.counts()`,
+/// which groups the rows. A sort that large spills to a temp file unless
+/// temp files stay in memory, and a confined service can make none in the
+/// system's temp directory. The read failed with `unable to open database
+/// file` on Windows under the restricted token (`%USERPROFILE%`, from
+/// main's environment, or `%TEMP%`: error 5) and on Linux under Landlock.
+#[test]
+fn a_repository_whose_patches_pass_the_page_cache_lists() {
+    const PATCHES: usize = 64;
+    let dirs = Dirs::new();
+    configure(&dirs.home, json!({}));
+    let (rid, _) = fixture::repository_with(&dirs.home, &SEED, "patches", &[FIRST]);
+    fixture::cached_patches(&dirs.home, rid, PATCHES, 64 << 10);
+    let mut radicled = served(&dirs, &[]);
+    let r = rid.to_string();
+    let listed: Value =
+        serde_json::from_str(&read_text(&mut radicled, "list_repos", &json!({}))).unwrap();
+    assert!(
+        listed
+            .as_array()
+            .is_some_and(|repos| repos.iter().any(|repo| repo["rid"] == r.as_str())),
+        "{listed}"
+    );
+    let info: Value =
+        serde_json::from_str(&read_text(&mut radicled, "repo_info", &json!({ "rid": r }))).unwrap();
+    assert_eq!(info["patchesOpen"], PATCHES, "{info}");
     shut_down(&mut radicled, &dirs.home);
 }

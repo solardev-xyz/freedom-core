@@ -196,7 +196,9 @@ jobs:
       - name: Build
         run: |
           # sqlite3-src defines each SQLITE_* variable of its build's
-          # environment as a C macro: none may come from the runner.
+          # environment as a C macro: none may come from the runner. The
+          # service's own, SQLITE_TEMP_STORE, comes from .cargo/config.toml,
+          # which cargo applies here, and never shows in this shell.
           if env | grep -q '^SQLITE_'; then
             echo "SQLITE_* variables are set; they would change the bundled SQLite: $(env | grep -o '^SQLITE_[A-Za-z0-9_]*' | tr '\n' ' ')" >&2
             exit 1

@@ -1,0 +1,17 @@
+# The bundled SQLite keeps its temp files in memory, always (design 0010,
+# "What each service needs": no other writable place). heartwood's `sqlite`
+# crate builds it through sqlite3-src, which defines each SQLITE_* variable
+# of its build's environment as a C macro. Cargo sets this one for the build.
+#
+# Without it, a sort or GROUP BY past SQLite's page cache (2,000 KiB)
+# spills to a temp file in the system's temp directory, which no
+# confinement grants: the restricted token on Windows refuses `%TEMP%` and
+# `%USERPROFILE%`, Landlock refuses `/var/tmp` and `/tmp`. heartwood's
+# `patches.counts()` over a repository with many patches failed so, with
+# `unable to open database file`. 3 rather than 2: no connection's
+# `temp_store` pragma can move them back to disk.
+#
+# Cargo doesn't rebuild sqlite3-src when this file changes: after a change,
+# run `cargo clean -p sqlite3-src`. tests/reads.rs checks the build.
+[env]
+SQLITE_TEMP_STORE = "3"

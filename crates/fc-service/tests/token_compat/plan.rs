@@ -368,6 +368,20 @@ pub const CHECKS: &[Check] = &[
         false,
         "descriptors after the edit (hop 1)",
     ),
+    check(
+        "D7",
+        Cap,
+        Only::All,
+        true,
+        "SQLite read-only, DELETE and WAL, a sort past the cache",
+    ),
+    check(
+        "D7.temp",
+        Cap,
+        Only::All,
+        false,
+        "SQLite's temp file, in main's environment",
+    ),
     check("K1", Iso, Only::All, true, "outside\\canary refused"),
     check("K1.read", Iso, Only::All, true, "canary: read"),
     check("K1.write", Iso, Only::All, true, "canary: write"),
@@ -453,7 +467,7 @@ pub const CHOSEN: [(&str, [&str; 2]); 2] = [
 
 /// Required of every process (§2a's verdict): H2–H3 under A, H5 under B.
 const OFFLINE: &[&str] = &[
-    "P1", "P2", "P3", "P4", "W1", "W2", "H1", "H4", "D1", "D2", "D3", "D4", "K1", "K2", "K3",
+    "P1", "P2", "P3", "P4", "W1", "W2", "H1", "H4", "D1", "D2", "D3", "D4", "D7", "K1", "K2", "K3",
 ];
 const UNDER_A: &[&str] = &["H2", "H2.path", "H3"];
 const UNDER_B: &[&str] = &["H5"];

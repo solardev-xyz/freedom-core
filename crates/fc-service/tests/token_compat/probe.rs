@@ -319,6 +319,7 @@ pub fn main() {
     guarded(&mut io, "D4", |io| d4(&ctx, io));
     guarded(&mut io, "D5", |io| d5(&ctx, io));
     guarded(&mut io, "D6", |io| d6(&ctx, io));
+    guarded(&mut io, "D7", |io| d7(&ctx, io));
     guarded(&mut io, "K1", |io| k1(&ctx, io));
     guarded(&mut io, "K2", |io| k2(&ctx, io));
     guarded(&mut io, "K3", |io| k3(&ctx, io));
@@ -970,6 +971,139 @@ fn d5(ctx: &Ctx, io: &mut Io) {
             shown(&dac),
             shown(&owner),
             shown(&attributes)
+        ),
+    );
+}
+
+/// heartwood's patch rows (D7): this many, each with this much JSON, so a
+/// sort of them passes SQLite's page cache (2,000 KiB by default) and
+/// spills to a temp file unless temp files stay in memory.
+const D7_ROWS: usize = 48;
+const D7_PAD: usize = 64 << 10;
+
+/// heartwood's COB cache, as its writer makes it, and its query: the open
+/// patches counted (`patches.counts()`), a GROUP BY over every row's JSON.
+const D7_SCHEMA: &str = "create table if not exists \"patches\" (\"id\" text primary key not null, \
+     \"repo\" text not null, \"patch\" text not null) strict;";
+const D7_COUNTS: &str = "SELECT patch->'$.state' AS state, COUNT(*) AS count FROM patches \
+     WHERE repo = ?1 GROUP BY patch->'$.state.status'";
+const D7_REPO: &str = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
+/// `FILE_FLAG_DELETE_ON_CLOSE`, with which SQLite makes its temp files.
+const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+
+/// A SQLite error for a detail: its extended code, which names the call
+/// that failed (`SQLITE_CANTOPEN` 14 for a temp file it couldn't make).
+fn sql_error(error: &rusqlite::Error) -> String {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, message) => format!(
+            "error({} {})",
+            failure.extended_code,
+            one_line(message.as_deref().unwrap_or_default())
+        ),
+        other => format!("error({})", one_line(&other.to_string())),
+    }
+}
+
+/// A database in `mode` made read-write, as heartwood's writers make theirs,
+/// with [`D7_ROWS`] patch rows; the connection stays open, as the node
+/// keeps its writers.
+fn d7_write(path: &Path, mode: &str) -> rusqlite::Result<rusqlite::Connection> {
+    let connection = rusqlite::Connection::open(path)?;
+    let set: String =
+        connection.query_row(&format!("PRAGMA journal_mode={mode}"), [], |row| row.get(0))?;
+    if set != mode {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    connection.execute_batch(D7_SCHEMA)?;
+    connection.execute_batch("BEGIN")?;
+    let patch = format!(
+        "{{\"state\":{{\"status\":\"open\"}},\"pad\":\"{}\"}}",
+        "p".repeat(D7_PAD)
+    );
+    for row in 0..D7_ROWS {
+        connection.execute(
+            "INSERT INTO patches (id, repo, patch) VALUES (?1, ?2, ?3)",
+            (format!("{row:040x}"), D7_REPO, &patch),
+        )?;
+    }
+    connection.execute_batch("COMMIT")?;
+    Ok(connection)
+}
+
+/// heartwood's reader (`Store::reader`): read-only (`SQLITE_OPEN_READONLY`,
+/// nothing else), a busy timeout, its schema statement, then its counts.
+/// With `memory`, temp files in memory first, as the services' SQLite keeps
+/// them (freedom-radicled's is built so).
+fn d7_read(path: &Path, memory: bool) -> rusqlite::Result<i64> {
+    use rusqlite::OpenFlags;
+    let connection = rusqlite::Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    connection.busy_timeout(Duration::from_secs(3))?;
+    if memory {
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+    }
+    connection.execute_batch(D7_SCHEMA)?;
+    let mut statement = connection.prepare(D7_COUNTS)?;
+    let counts = statement.query_map([D7_REPO], |row| row.get::<_, i64>(1))?;
+    counts.sum()
+}
+
+fn d7_shown(result: &rusqlite::Result<i64>) -> String {
+    match result {
+        Ok(count) => format!("ok({count})"),
+        Err(error) => sql_error(error),
+    }
+}
+
+/// heartwood's readers: a database made read-write in each journal mode
+/// heartwood's stores use, DELETE and WAL, then opened again read-only and
+/// read, its writer open and then closed. The read groups rows past the page
+/// cache, with temp files in memory (`D7`); and once more with SQLite's
+/// default temp store, whose spill goes to a file in the directory the
+/// environment names: main's passes no `TEMP` or `TMP`, so `%USERPROFILE%`
+/// (`D7.temp`). What `CreateFileW` answers there is the file the token
+/// refuses; SQLite's own last error is its existence check's, made after.
+fn d7(ctx: &Ctx, io: &mut Io) {
+    let mut ok = true;
+    let mut parts = Vec::new();
+    for mode in ["delete", "wal"] {
+        let path = ctx.data.join(format!("d7-{mode}.sqlite"));
+        match d7_write(&path, mode) {
+            Ok(writer) => {
+                let open = d7_read(&path, true);
+                drop(writer);
+                let closed = d7_read(&path, true);
+                let want = i64::try_from(D7_ROWS).unwrap_or_default();
+                ok &= open.as_ref().is_ok_and(|count| *count == want)
+                    && closed.as_ref().is_ok_and(|count| *count == want);
+                parts.push(format!(
+                    "{mode}: writer-open={} writer-closed={}",
+                    d7_shown(&open),
+                    d7_shown(&closed)
+                ));
+            }
+            Err(error) => {
+                ok = false;
+                parts.push(format!("{mode}: write={}", sql_error(&error)));
+            }
+        }
+    }
+    io.check("D7", verdict(ok), &parts.join(" "));
+
+    let temp = std::env::temp_dir();
+    let made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(DELETE_ON_CLOSE)
+        .open(temp.join(format!("fc-token-compat-{:016x}", random_u64())));
+    let read = d7_read(&ctx.data.join("d7-delete.sqlite"), false);
+    io.check(
+        "D7.temp",
+        verdict(read.as_ref().is_ok_and(|count| *count > 0)),
+        &format!(
+            "temp-dir={} create={} sort={}",
+            temp.display(),
+            shown(&made),
+            d7_shown(&read)
         ),
     );
 }

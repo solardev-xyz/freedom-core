@@ -539,7 +539,10 @@ repository code.
    (`VCPKGRS_DISABLE`), libgit2 is the fork's vendored copy with its two
    Windows patches (`LIBGIT2_NO_VENDOR=0`: any other value links the
    system's libgit2, without them), and the build refuses
-   `SQLITE_*` variables, which `sqlite3-src` would compile in. heartwood's
+   `SQLITE_*` variables from the runner, which `sqlite3-src` would compile
+   in. The one it compiles in is the service's own
+   (`services/freedom-radicled/.cargo/config.toml`: `SQLITE_TEMP_STORE=3`,
+   temp files in memory; design 0010). heartwood's
    build scripts embed `RADICLE_VERSION`, which is the node's announced
    user agent (`/radicle:<version>/`), `GIT_HEAD` and `SOURCE_DATE_EPOCH`.
    Unset, they come from `git` in cargo's checkout of heartwood, so the

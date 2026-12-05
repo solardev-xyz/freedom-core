@@ -467,6 +467,28 @@ pub fn issues(home: &Path, rid: RepoId) -> Vec<String> {
     issues
 }
 
+/// Writes `count` open patches of `rid` straight into `home`'s COB cache,
+/// each with `pad` bytes of padding in its JSON: rows only the cache's own
+/// queries read (heartwood's `patches.counts()`), with no patch COB behind
+/// them.
+pub fn cached_patches(home: &Path, rid: RepoId, count: usize, pad: usize) {
+    let db = sqlite::open(home.join("cobs").join("cache.db")).unwrap();
+    let patch = json!({ "state": { "status": "open" }, "pad": "p".repeat(pad) }).to_string();
+    db.execute("BEGIN").unwrap();
+    let mut stmt = db
+        .prepare("INSERT INTO patches (id, repo, patch) VALUES (?1, ?2, ?3)")
+        .unwrap();
+    for n in 0..count {
+        stmt.reset().unwrap();
+        stmt.bind((1, format!("{n:040x}").as_str())).unwrap();
+        stmt.bind((2, rid.to_string().as_str())).unwrap();
+        stmt.bind((3, patch.as_str())).unwrap();
+        assert_eq!(stmt.next().unwrap(), sqlite::State::Done);
+    }
+    drop(stmt);
+    db.execute("COMMIT").unwrap();
+}
+
 /// Whether `home`'s reconcile state holds progress of `rid`'s repair.
 pub fn progress(home: &Path, rid: RepoId) -> bool {
     let db = sqlite::open(home.join("cobs").join("cache.db")).unwrap();
