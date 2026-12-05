@@ -14,7 +14,12 @@
 //! - **Windows:** each adapter that is up: its DNS servers
 //!   (`GetAdaptersAddresses`), and the servers DHCP gave it
 //!   (`DhcpNameServer` under its `Tcpip` parameters), which a manual
-//!   setting overrides in the first list.
+//!   setting overrides in the first list. Windows's defaults,
+//!   `fec0:0:0:ffff::1` to `::3`, which it lists for an adapter with no DNS
+//!   server configured, are asked only when the adapter that lists one is
+//!   the one Windows routes it through: a network can route them to its
+//!   resolvers (RFC 6586 §3.2). The loopback pseudo-interface lists them
+//!   too, and never carries their route.
 //!
 //! Every resolver is asked on port 53. A link-local IPv6 resolver needs its
 //! interface: a zone that names one the OS can't find, or none, leaves it
@@ -116,6 +121,96 @@ pub fn dhcp_name_servers(value: &str) -> Vec<(IpAddr, Option<String>)> {
         .filter(|item| !item.is_empty())
         .filter_map(address)
         .collect()
+}
+
+/// The three DNS servers Windows lists for an adapter that has none
+/// configured: `fec0:0:0:ffff::1` to `::3`, in the deprecated site-local
+/// range (RFC 3879).
+///
+/// - **A network can serve them:** it can route them to its own resolvers
+///   (RFC 6586 §3.2 put its DNS64 there), on its access adapter or through
+///   a VPN's specific routes. So one is asked when an adapter that lists it
+///   is the one Windows routes it through, and a timeout there is a
+///   failure, as for any resolver.
+/// - **Skipped when the adapter listing it doesn't carry its route:** the
+///   loopback pseudo-interface always, and a VPN's adapter whose routes
+///   don't cover it. The address leads to another network, whose own
+///   resolvers are asked. On a Windows 11 client, each default listed so
+///   timed out, and a resolver that fails keeps discovery from ever being
+///   **known** (design 0007).
+/// - **Skipped when Windows has no route to it:** nothing can answer there
+///   now. Each round reads the lists and the routes again, so a route that
+///   appears later is taken.
+///
+/// Another `fec0::/10` address, or one of these in a Linux or macOS list,
+/// is asked as any resolver is.
+#[cfg(any(windows, test))]
+pub const WINDOWS_PLACEHOLDERS: [Ipv6Addr; 3] = [
+    Ipv6Addr::new(0xfec0, 0, 0, 0xffff, 0, 0, 0, 1),
+    Ipv6Addr::new(0xfec0, 0, 0, 0xffff, 0, 0, 0, 2),
+    Ipv6Addr::new(0xfec0, 0, 0, 0xffff, 0, 0, 0, 3),
+];
+
+/// Whether `ip` is one of [`WINDOWS_PLACEHOLDERS`].
+#[cfg(any(windows, test))]
+pub fn is_windows_placeholder(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if WINDOWS_PLACEHOLDERS.contains(&v6))
+}
+
+/// The resolvers one Windows adapter lists: its DNS servers, then the
+/// servers its `DhcpNameServer` value lists, if it has one. A link-local
+/// resolver is on the adapter's own interface, `scope` (its IPv6 interface
+/// index); a zone in the value is ignored. A placeholder
+/// ([`WINDOWS_PLACEHOLDERS`]), from either list, is kept only when
+/// `routed_here` says Windows routes it through this adapter
+/// ([`routed_through`]). Every other address is kept, as listed.
+///
+/// A skipped one is never added, so the deduplicated list across adapters
+/// still asks it once when the adapter that carries its route lists it too.
+#[cfg(any(windows, test))]
+pub fn windows_adapter(
+    dns_servers: &[IpAddr],
+    dhcp_name_server: Option<&str>,
+    scope: u32,
+    routed_here: impl Fn(Ipv6Addr) -> bool,
+) -> Vec<Learned> {
+    let index = |_: &str| Some(scope);
+    let zone = scope.to_string();
+    let dhcp = dhcp_name_server.map(dhcp_name_servers).unwrap_or_default();
+    dns_servers
+        .iter()
+        .copied()
+        .chain(dhcp.into_iter().map(|(ip, _)| ip))
+        .filter(|ip| match ip {
+            IpAddr::V6(v6) if is_windows_placeholder(*ip) => routed_here(*v6),
+            _ => true,
+        })
+        .map(|ip| match ip {
+            IpAddr::V6(_) => learn(ip, Some(zone.as_str()), index),
+            IpAddr::V4(_) => learn(ip, None, index),
+        })
+        .collect()
+}
+
+/// The source address the OS would send to `ip` (port 53) from, which
+/// says the interface it routes `ip` through. `None` when it has no route,
+/// or no IPv6. A UDP socket bound to `::` is connected to it: a UDP
+/// connect sends nothing, it only makes the stack choose the route and the
+/// source address.
+#[cfg(any(windows, test))]
+pub fn route_source(ip: Ipv6Addr) -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((ip, PORT)).ok()?;
+    socket.local_addr().ok().map(|local| local.ip())
+}
+
+/// Whether the route whose source address is `source`
+/// ([`route_source`]) goes through the adapter whose own addresses are
+/// `own`: the source is one of them. Scope ids aren't compared. No route
+/// goes through none.
+#[cfg(any(windows, test))]
+pub fn routed_through(source: Option<IpAddr>, own: &[IpAddr]) -> bool {
+    source.is_some_and(|source| own.contains(&source))
 }
 
 /// The `ServerAddresses` a macOS DNS state lists, from its XML property
@@ -279,42 +374,44 @@ mod os {
 
 #[cfg(windows)]
 mod os {
-    use super::{Learned, dhcp_name_servers, learn};
+    use super::{Learned, WINDOWS_PLACEHOLDERS, route_source, routed_through, windows_adapter};
     use ipconfig::OperStatus;
-    use std::net::IpAddr;
+    use std::net::Ipv6Addr;
 
     pub fn learned(_client: &'static str) -> Vec<Learned> {
         let Ok(adapters) = ipconfig::get_adapters() else {
             return Vec::new();
         };
+        // Where Windows routes each placeholder, read once a round, so
+        // every adapter is judged by the same routes.
+        let sources = WINDOWS_PLACEHOLDERS.map(route_source);
         let mut found = Vec::new();
         for adapter in adapters
             .iter()
             .filter(|adapter| adapter.oper_status() == OperStatus::IfOperStatusUp)
         {
-            // An adapter's link-local resolver is on its own interface.
-            let scope = adapter.ipv6_if_index();
-            let index = |_: &str| Some(scope);
-            let zone = scope.to_string();
-            let ip_zone = |ip: &IpAddr| match ip {
-                IpAddr::V6(_) => Some(zone.as_str()),
-                IpAddr::V4(_) => None,
+            let routed_here = |placeholder: Ipv6Addr| {
+                WINDOWS_PLACEHOLDERS
+                    .iter()
+                    .zip(sources)
+                    .any(|(listed, source)| {
+                        *listed == placeholder && routed_through(source, adapter.ip_addresses())
+                    })
             };
-            for ip in adapter.dns_servers() {
-                found.push(learn(*ip, ip_zone(ip), index));
-            }
             let path = format!(
                 r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{}",
                 adapter.adapter_name()
             );
-            if let Ok(value) = windows_registry::LOCAL_MACHINE
+            let dhcp = windows_registry::LOCAL_MACHINE
                 .open(&path)
                 .and_then(|key| key.get_string("DhcpNameServer"))
-            {
-                for (ip, _) in dhcp_name_servers(&value) {
-                    found.push(learn(ip, ip_zone(&ip), index));
-                }
-            }
+                .ok();
+            found.extend(windows_adapter(
+                adapter.dns_servers(),
+                dhcp.as_deref(),
+                adapter.ipv6_if_index(),
+                routed_here,
+            ));
         }
         found
     }
@@ -456,6 +553,234 @@ nameserver 9.9.9.9;comment
             ]
         );
         assert!(dhcp_name_servers("").is_empty());
+    }
+
+    /// Windows's three placeholders, and no other address.
+    #[test]
+    fn windows_placeholders_are_the_three_fec0_defaults() {
+        for placeholder in ["fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3"] {
+            assert!(is_windows_placeholder(ip(placeholder)), "{placeholder}");
+        }
+        for kept in [
+            "fec0:0:0:ffff::",
+            "fec0:0:0:ffff::4",
+            "fec0:0:0:fffe::1",
+            "fec0::1",
+            "fd00::53",
+            "fe80::1",
+            "2001:db8::53",
+            "::ffff:192.168.1.1",
+            "192.168.1.1",
+        ] {
+            assert!(!is_windows_placeholder(ip(kept)), "{kept}");
+        }
+    }
+
+    /// `routed_here` for an adapter whose own addresses are `own`, where
+    /// Windows routes a placeholder from the address `source` gives (none:
+    /// no route).
+    fn routes<'a>(
+        source: impl Fn(Ipv6Addr) -> Option<&'a str> + 'a,
+        own: &'a [IpAddr],
+    ) -> impl Fn(Ipv6Addr) -> bool + 'a {
+        move |placeholder| routed_through(source(placeholder).map(ip), own)
+    }
+
+    /// A route goes through an adapter when its source address is one of
+    /// the adapter's own; no route goes through none.
+    #[test]
+    fn a_route_goes_through_the_adapter_that_owns_its_source() {
+        let wifi = [ip("192.168.1.20"), ip("2001:db8:1::20"), ip("fe80::20")];
+        assert!(routed_through(Some(ip("2001:db8:1::20")), &wifi));
+        assert!(routed_through(Some(ip("fe80::20")), &wifi));
+        assert!(!routed_through(Some(ip("2001:db8:1::21")), &wifi));
+        assert!(!routed_through(Some(ip("::1")), &wifi));
+        assert!(!routed_through(None, &wifi));
+        assert!(!routed_through(Some(ip("2001:db8:1::20")), &[]));
+    }
+
+    /// The OS routes `::1` from `::1`.
+    #[test]
+    fn the_route_to_loopback_is_from_loopback() {
+        assert_eq!(route_source(Ipv6Addr::LOCALHOST), Some(ip("::1")));
+    }
+
+    /// An adapter's DNS servers come first, then its DHCP servers', each
+    /// link-local one on the adapter's interface. A placeholder is kept
+    /// only where Windows routes it through the adapter that lists it,
+    /// from either list; every other server is kept as listed. The shared
+    /// `learn` still asks them.
+    #[test]
+    fn a_windows_adapter_keeps_a_placeholder_only_where_it_is_routed() {
+        let ask = |text: &str| Learned::Ask(text.parse().unwrap());
+        let placeholders = [
+            ip("fec0:0:0:ffff::1"),
+            ip("fec0:0:0:ffff::2"),
+            ip("fec0:0:0:ffff::3"),
+        ];
+        let asked = vec![
+            ask("[fec0:0:0:ffff::1]:53"),
+            ask("[fec0:0:0:ffff::2]:53"),
+            ask("[fec0:0:0:ffff::3]:53"),
+        ];
+        let wifi = [ip("192.168.1.20"), ip("2001:db8:1::20"), ip("fe80::20")];
+        let loopback = [ip("::1"), ip("127.0.0.1")];
+        let vpn = [ip("10.64.0.5"), ip("fd7a::5"), ip("fe80::5")];
+        let via_wifi = |_| Some("2001:db8:1::20");
+        let via_vpn = |_| Some("fd7a::5");
+        let nowhere = |_| None;
+
+        // As on the Windows 11 client: the loopback pseudo-interface and a
+        // VPN's adapter list them, and the route goes through Wi-Fi.
+        assert!(windows_adapter(&placeholders, None, 1, routes(via_wifi, &loopback)).is_empty());
+        assert!(
+            windows_adapter(&placeholders, Some(""), 1, routes(via_wifi, &loopback)).is_empty()
+        );
+        assert_eq!(
+            windows_adapter(
+                &[placeholders[0], ip("10.64.0.1"), placeholders[1]],
+                Some("fec0:0:0:ffff::3"),
+                9,
+                routes(via_wifi, &vpn),
+            ),
+            vec![ask("10.64.0.1:53")]
+        );
+        // No route: nothing to ask there.
+        assert!(windows_adapter(&placeholders, None, 9, routes(nowhere, &vpn)).is_empty());
+        // Routed through the adapter that lists them: an access network's,
+        // or a VPN's specific routes.
+        assert_eq!(
+            windows_adapter(&placeholders, None, 4, routes(via_wifi, &wifi)),
+            asked
+        );
+        assert_eq!(
+            windows_adapter(&placeholders, None, 9, routes(via_vpn, &vpn)),
+            asked
+        );
+        // Through its link-local address too.
+        assert_eq!(
+            windows_adapter(&placeholders, None, 9, routes(|_| Some("fe80::5"), &vpn)),
+            asked
+        );
+        // Each placeholder by its own route.
+        let split = |placeholder: Ipv6Addr| {
+            (placeholder == Ipv6Addr::new(0xfec0, 0, 0, 0xffff, 0, 0, 0, 2)).then_some("fd7a::5")
+        };
+        assert_eq!(
+            windows_adapter(&placeholders, None, 9, routes(split, &vpn)),
+            vec![ask("[fec0:0:0:ffff::2]:53")]
+        );
+
+        let mixed = [
+            ip("192.168.1.1"),
+            ip("fec0:0:0:ffff::1"),
+            ip("fd00::53"),
+            ip("fe80::1"),
+            ip("fec0::1"),
+        ];
+        let dhcp = Some("fec0:0:0:ffff::2 10.0.0.1,fe80::2%9 fec0:0:0:ffff::4");
+        assert_eq!(
+            windows_adapter(&mixed, dhcp, 7, routes(via_wifi, &wifi)),
+            vec![
+                ask("192.168.1.1:53"),
+                ask("[fec0:0:0:ffff::1]:53"),
+                ask("[fd00::53]:53"),
+                ask("[fe80::1%7]:53"),
+                ask("[fec0::1]:53"),
+                ask("[fec0:0:0:ffff::2]:53"),
+                ask("10.0.0.1:53"),
+                ask("[fe80::2%7]:53"),
+                ask("[fec0:0:0:ffff::4]:53"),
+            ]
+        );
+        // Every other server is kept, whatever the routes say.
+        let others = vec![
+            ask("192.168.1.1:53"),
+            ask("[fd00::53]:53"),
+            ask("[fe80::1%7]:53"),
+            ask("[fec0::1]:53"),
+            ask("10.0.0.1:53"),
+            ask("[fe80::2%7]:53"),
+            ask("[fec0:0:0:ffff::4]:53"),
+        ];
+        assert_eq!(
+            windows_adapter(&mixed, dhcp, 7, routes(via_vpn, &wifi)),
+            others
+        );
+        assert_eq!(
+            windows_adapter(&mixed, dhcp, 7, routes(nowhere, &wifi)),
+            others
+        );
+        // Only placeholders are asked about their route.
+        let none_asked = |placeholder: Ipv6Addr| -> bool {
+            panic!("asked about {placeholder}");
+        };
+        assert_eq!(
+            windows_adapter(
+                &[ip("fec0::1"), ip("fe80::1")],
+                Some("10.0.0.1"),
+                0,
+                none_asked
+            ),
+            vec![
+                ask("[fec0::1]:53"),
+                Learned::Unaskable("fe80::1%0".to_string()),
+                ask("10.0.0.1:53"),
+            ]
+        );
+        for placeholder in placeholders {
+            assert_eq!(
+                learn(placeholder, None, |_| None),
+                Learned::Ask(SocketAddr::new(placeholder, PORT))
+            );
+        }
+    }
+
+    /// The adapter that carries a placeholder's route keeps it, and one
+    /// that doesn't skips it: across adapters, it is asked once, in either
+    /// order.
+    #[test]
+    fn a_placeholder_one_adapter_keeps_and_another_skips_is_asked_once() {
+        let placeholders = [
+            ip("fec0:0:0:ffff::1"),
+            ip("fec0:0:0:ffff::2"),
+            ip("fec0:0:0:ffff::3"),
+        ];
+        let loopback_own = [ip("::1"), ip("127.0.0.1")];
+        let access_own = [ip("2001:db8:1::20")];
+        let via_access = |_| Some("2001:db8:1::20");
+        let loopback = windows_adapter(&placeholders, None, 1, routes(via_access, &loopback_own));
+        let access = windows_adapter(
+            &[ip("fec0:0:0:ffff::1")],
+            None,
+            4,
+            routes(via_access, &access_own),
+        );
+        assert!(loopback.is_empty());
+        let expected = vec![Learned::Ask("[fec0:0:0:ffff::1]:53".parse().unwrap())];
+        assert_eq!(dedup(loopback.iter().chain(&access).cloned()), expected);
+        assert_eq!(dedup(access.iter().chain(&loopback).cloned()), expected);
+    }
+
+    /// On Windows, the real check: `::1` is routed through the loopback
+    /// pseudo-interface, and no placeholder is.
+    #[cfg(windows)]
+    #[test]
+    fn the_loopback_adapter_carries_no_placeholders_route() {
+        let adapters = ipconfig::get_adapters().unwrap();
+        let loopback = adapters
+            .iter()
+            .find(|adapter| adapter.if_type() == ipconfig::IfType::SoftwareLoopback)
+            .expect("no loopback adapter");
+        let own = loopback.ip_addresses();
+        assert!(
+            routed_through(route_source(Ipv6Addr::LOCALHOST), own),
+            "{own:?}"
+        );
+        for placeholder in WINDOWS_PLACEHOLDERS {
+            let source = route_source(placeholder);
+            assert!(!routed_through(source, own), "{placeholder}: {source:?}");
+        }
     }
 
     #[test]
