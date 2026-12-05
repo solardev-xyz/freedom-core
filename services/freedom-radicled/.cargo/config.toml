@@ -1,17 +1,37 @@
-# The bundled SQLite keeps its temp files in memory, always (design 0010,
-# "What each service needs": no other writable place). heartwood's `sqlite`
-# crate builds it through sqlite3-src, which defines each SQLITE_* variable
-# of its build's environment as a C macro. Cargo sets this one for the build.
+# The bundled SQLite keeps its temp files in memory, always, under a hard
+# heap limit (design 0010, "What each service needs": no other writable
+# place). heartwood's `sqlite` crate builds it through sqlite3-src, which
+# defines each SQLITE_* variable of its build's environment as a C macro.
+# Cargo sets these two for the build.
 #
-# Without it, a sort or GROUP BY past SQLite's page cache (2,000 KiB)
-# spills to a temp file in the system's temp directory, which no
-# confinement grants: the restricted token on Windows refuses `%TEMP%` and
-# `%USERPROFILE%`, Landlock refuses `/var/tmp` and `/tmp`. heartwood's
-# `patches.counts()` over a repository with many patches failed so, with
-# `unable to open database file`. 3 rather than 2: no connection's
+# SQLITE_TEMP_STORE: without it, a sort or GROUP BY past SQLite's page
+# cache (2,000 KiB) spills to a temp file in the system's temp directory,
+# which no confinement grants: the restricted token on Windows refuses
+# `%TEMP%` and `%USERPROFILE%`, Landlock refuses `/var/tmp` and `/tmp`.
+# heartwood's `patches.counts()` over a repository with many patches failed
+# so, with `unable to open database file`. 3 rather than 2: no connection's
 # `temp_store` pragma can move them back to disk.
 #
+# SQLITE_MAX_MEMORY: the default of SQLite's hard heap limit
+# (`sqlite3_hard_heap_limit64`), for all of the process's SQLite: 256 MiB.
+# With temp files in memory, a sort holds all its rows in the heap, and
+# `patches.counts()` and `issues.counts()` sort the JSON of every cached
+# COB of the repository, which its peers publish. Past the limit SQLite
+# refuses the allocation with SQLITE_NOMEM, which ends the process with
+# exit 71 (src/oom.rs), instead of growing to the memory cap (2 GiB, Linux
+# and Windows) or, on macOS, with no cap at all. SQLite enforces it with its
+# memory statistics on, its default, which nothing here turns off.
+#
+# The value: the service's SQLite heap peaks at 1.7 MiB in the median test
+# and 2.3 MiB in the 90th percentile, 6.4 MiB while it counts 64 patches of
+# 64 KiB of JSON each, and 18 MiB while it reads an issue at the add-on's
+# 16 MiB bound. The read pool runs 4 reads at once, so about 72 MiB with 4
+# such issues. heartwood's own repository, the field's, has 3 MB of patch
+# JSON. 256 MiB is above all of these, and an eighth of the memory cap.
+#
 # Cargo doesn't rebuild sqlite3-src when this file changes: after a change,
-# run `cargo clean -p sqlite3-src`. tests/reads.rs checks the build.
+# run `cargo clean -p sqlite3-src`. CI cleans it after each cache restore.
+# tests/reads.rs and tests/sqlite_heap.rs check the build.
 [env]
 SQLITE_TEMP_STORE = "3"
+SQLITE_MAX_MEMORY = "268435456"

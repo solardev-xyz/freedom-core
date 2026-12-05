@@ -794,24 +794,28 @@ fn a_cancelled_body_stops_at_once() {
     shut_down(&mut radicled, &dirs.home);
 }
 
-/// 0010, "What each service needs": SQLite's temp files stay in memory.
-/// The service's SQLite is built with `SQLITE_TEMP_STORE=3`
-/// (`.cargo/config.toml`), so no connection makes one, heartwood's
-/// included, whatever its `temp_store` pragma.
+/// 0010, "What each service needs": SQLite's temp files stay in memory,
+/// under a hard heap limit. The service's SQLite is built with
+/// `SQLITE_TEMP_STORE=3` and `SQLITE_MAX_MEMORY=268435456`
+/// (`.cargo/config.toml`): no connection makes a temp file, heartwood's
+/// included, whatever its `temp_store` pragma, and all of the process's
+/// SQLite holds at most 256 MiB. tests/sqlite_heap.rs checks the limit in
+/// force.
 #[test]
-fn sqlite_keeps_temp_files_in_memory() {
+fn sqlite_keeps_temp_files_in_memory_under_a_heap_limit() {
     let db = sqlite::open(":memory:").unwrap();
-    let mut stmt = db
-        .prepare("SELECT sqlite_compileoption_used('TEMP_STORE=3')")
-        .unwrap();
-    assert_eq!(stmt.next().unwrap(), sqlite::State::Row);
-    assert_eq!(
-        stmt.read::<i64, _>(0).unwrap(),
-        1,
-        "the bundled SQLite isn't built with SQLITE_TEMP_STORE=3: \
-         cargo doesn't rebuild it when .cargo/config.toml changes, \
-         so run `cargo clean -p sqlite3-src`"
-    );
+    for option in ["TEMP_STORE=3", "MAX_MEMORY=268435456"] {
+        let mut stmt = db.prepare("SELECT sqlite_compileoption_used(?1)").unwrap();
+        stmt.bind((1, option)).unwrap();
+        assert_eq!(stmt.next().unwrap(), sqlite::State::Row);
+        assert_eq!(
+            stmt.read::<i64, _>(0).unwrap(),
+            1,
+            "the bundled SQLite isn't built with SQLITE_{option}: cargo \
+             doesn't rebuild it when .cargo/config.toml changes, so run \
+             `cargo clean -p sqlite3-src`"
+        );
+    }
 }
 
 /// A repository whose patches' JSON passes SQLite's page cache (2,000 KiB)
