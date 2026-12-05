@@ -981,8 +981,9 @@ fn d5(ctx: &Ctx, io: &mut Io) {
 const D7_ROWS: usize = 48;
 const D7_PAD: usize = 64 << 10;
 
-/// heartwood's COB cache, as its writer makes it, and its query: the open
-/// patches counted (`patches.counts()`), a GROUP BY over every row's JSON.
+/// heartwood's COB cache, as its writer makes it, and a sort of its rows:
+/// the GROUP BY over every row's JSON with which `patches.counts()` counted
+/// open patches until heartwood #34.
 const D7_SCHEMA: &str = "create table if not exists \"patches\" (\"id\" text primary key not null, \
      \"repo\" text not null, \"patch\" text not null) strict;";
 const D7_COUNTS: &str = "SELECT patch->'$.state' AS state, COUNT(*) AS count FROM patches \
