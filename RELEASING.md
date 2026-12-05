@@ -411,16 +411,17 @@ publish job that runs no repository code.
      `serve`. (`a_libgit2_inflate_past_the_cap_exits_71_unanswered` covers
      the import's own 71, on step 1 with no broker.);
    - SQLite's reads under the token (from `radicled-v0.4.1`; 0010's
-     Amendments, 2026-12-05), each test's `... ok` line:
-     `tests/reads.rs`'s `sqlite_keeps_temp_files_in_memory_under_a_heap_limit`
-     (both compile options) and
+     Amendments, 2026-12-05), each test's `... ok` line, each through the
+     relaunched `serve`: `tests/reads.rs`'s
      `a_repository_whose_patches_pass_the_page_cache_lists` (a COB cache
-     past SQLite's page cache, listed and counted through the relaunched
-     `serve`), `tests/sqlite_heap.rs`'s
-     `a_sort_past_the_heap_limit_fails_with_out_of_memory_instead_of_growing`,
-     and `tests/memory.rs`'s
+     past SQLite's page cache, listed and counted), and `tests/memory.rs`'s
      `a_repository_past_sqlites_heap_limit_is_counted_without_a_sort` and
      `a_value_past_sqlites_heap_limit_ends_the_service_with_71`;
+   - SQLite's build, in the same job, with no token: `tests/reads.rs`'s
+     `sqlite_keeps_temp_files_in_memory_under_a_heap_limit` (both compile
+     options, read in the test's own process) and `tests/sqlite_heap.rs`'s
+     `a_sort_past_the_heap_limit_fails_with_out_of_memory_instead_of_growing`
+     (a process of its own, with a lowered heap limit);
    - `token_compat`'s `D7` and `D7.temp`, from fc-service's `test
      (windows-latest)`: `D7` (a database reopened read-only, its writer
      open and then closed, in DELETE and WAL mode, and a sort past the
@@ -525,14 +526,14 @@ repository code.
      glibc 2.17 as freedom-ipfsd's does (Zig 0.15.2 and cargo-zigbuild
      0.23.4, pinned by sha256), after refusing any `SQLITE_*` variable from
      the runner and running `cargo clean -p sqlite3-src`;
-   - checks that the binary was compiled with each SQLite option of
-     `services/freedom-radicled/.cargo/config.toml` ("SQLite's options in
-     the binary"; "What the tag fixes", below);
    - on Linux, checks that the binary needs glibc 2.17 at most, the
      standard loader, and no library but glibc's and `libgcc_s`: libgit2,
      zlib and SQLite are linked in;
    - checks that the binary names no `FREEDOM_RADICLED_TEST_*` variable,
      which only the `testhooks` feature compiles in;
+   - checks that the binary was compiled with each SQLite option of
+     `services/freedom-radicled/.cargo/config.toml` ("SQLite's options in
+     the binary"; "What the tag fixes", below);
    - packages the binary with both notice files, then unpacks the archive
      and runs its binary on the four native builds: usage exits 64, and one
      `rad.hello` (`scripts/radicled-hello.py`). The handshake spawns `serve`
