@@ -21,12 +21,15 @@
 //!   every block the allocator would still give taken, the backstop still
 //!   ends the process with 71 and its fixed line: it allocates nothing
 //!   (Linux and Windows).
-//! - **SQLite's heap limit:** with temp files in memory, a sort past the
-//!   limit is refused with `SQLITE_NOMEM` instead of growing, and the
-//!   backstop ends the service with 71, unanswered. `list_repos` sorts 32
-//!   MiB of cached patch JSON, under the limit lowered to 8 MiB by another
-//!   test hook (`FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT`; every OS; design
-//!   0010's 2026-12-05 amendment).
+//! - **SQLite's heap limit:** with temp files in memory, what a statement
+//!   holds past the limit is refused with `SQLITE_NOMEM` instead of
+//!   growing, and the backstop ends the service with 71, unanswered:
+//!   `list_repos` reads a cached patch of 12 MiB of JSON, under the limit
+//!   lowered to 8 MiB by another test hook
+//!   (`FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT`). Under the same limit, 32
+//!   MiB of cached patch JSON, 64 KiB a patch, is counted with no sort
+//!   (heartwood #34): the listing, the repository's information and
+//!   `node_info` answer (every OS; design 0010's 2026-12-05 amendment).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -428,21 +431,18 @@ fn an_out_of_memory_error_ends_the_service_and_zlibs_is_answered() {
     assert!(!radicled.any_within(id, Duration::from_millis(200)));
 }
 
-/// SQLite's heap limit (design 0010's 2026-12-05 amendment): its temp
-/// files stay in memory, so a sort holds all its rows in the heap, and past
-/// the limit SQLite refuses it with `SQLITE_NOMEM`, which no allocation
-/// hook sees. The backstop ends the service with 71, and the listing isn't
-/// answered: out of memory is never a request's error (0010, "The memory
-/// cap"). Without the limit the sort would grow toward the memory cap, and
-/// on macOS, with no cap, past it.
-///
-/// A test hook lowers the limit to 8 MiB, above the 2.3 MiB the service's
-/// SQLite holds otherwise. The repository's COB cache holds 512 open
-/// patches of 64 KiB of JSON each, 32 MiB, which heartwood's
-/// `patches.counts()` sorts as `list_repos` counts them (every OS).
-#[test]
-fn a_sort_past_sqlites_heap_limit_ends_the_service_with_71() {
-    const LIMIT: u64 = 8 << 20;
+/// The limit [`FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT`] lowers SQLite's
+/// heap limit to: 8 MiB, above the 2.3 MiB the service's SQLite holds
+/// otherwise.
+const SQLITE_LIMIT: u64 = 8 << 20;
+
+/// The test hook that lowers SQLite's heap limit, the process's.
+const FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT: &str = "FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT";
+
+/// A home with one repository whose COB cache holds `count` open patches of
+/// `pad` bytes of JSON each, and the service on it under
+/// [`SQLITE_LIMIT`], started.
+fn served_under_sqlites_limit(count: usize, pad: usize) -> (Dirs, String, Radicled) {
     let dirs = ready();
     let (rid, _) = fixture::repository_with(
         &dirs.home,
@@ -450,17 +450,20 @@ fn a_sort_past_sqlites_heap_limit_ends_the_service_with_71() {
         "patches",
         &[&[("README.md", b"# Patches\n")]],
     );
-    fixture::cached_patches(&dirs.home, rid, 512, 64 << 10);
-    let limit = LIMIT.to_string();
+    fixture::cached_patches(&dirs.home, rid, count, pad);
+    let limit = SQLITE_LIMIT.to_string();
     let mut radicled = Radicled::serve(
         &dirs,
-        &[("FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT", limit.as_str())],
+        &[(FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT, limit.as_str())],
     );
     let started = radicled.start();
     assert!(started["result"].is_object(), "{started}");
-    let id = radicled.request("rad.read", json!({ "op": "list_repos", "args": {} }));
-    let (status, log) = ended(&mut radicled);
-    assert_eq!(status.code(), Some(71), "{log}");
+    (dirs, rid.to_string(), radicled)
+}
+
+/// `log`'s JSON lines, once the test hook's lowered limit is found among
+/// them as [`SQLITE_LIMIT`].
+fn lowered_lines(log: &str) -> Vec<Value> {
     let lines: Vec<Value> = log
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -469,13 +472,74 @@ fn a_sort_past_sqlites_heap_limit_ends_the_service_with_71() {
         .iter()
         .find(|line| line["msg"] == "test hook: SQLite's heap limit")
         .unwrap_or_else(|| panic!("the limit wasn't lowered: {log}"));
-    assert_eq!(lowered["bytes"], LIMIT, "{lowered}");
+    assert_eq!(lowered["bytes"], SQLITE_LIMIT, "{lowered}");
+    lines
+}
+
+/// SQLite's heap limit (design 0010's 2026-12-05 amendment): its temp
+/// files stay in memory, so what a statement holds is in the heap, and past
+/// the limit SQLite refuses it with `SQLITE_NOMEM`, which no allocation
+/// hook sees. The backstop ends the service with 71, and the listing isn't
+/// answered: out of memory is never a request's error (0010, "The memory
+/// cap"). Without the limit the statement would grow toward the memory
+/// cap, and on macOS, with no cap, past it.
+///
+/// A test hook lowers the limit to 8 MiB. The repository's COB cache holds
+/// one open patch of 12 MiB of JSON. heartwood's `patches.counts()`, which
+/// `list_repos` runs, reads each patch's status out of its JSON, and SQLite
+/// holds that value whole to read it (every OS). Before heartwood #34
+/// (libradicle #46) the counts sorted every patch's JSON instead, and this
+/// test reached the limit with 512 patches of 64 KiB: the next test.
+#[test]
+fn a_value_past_sqlites_heap_limit_ends_the_service_with_71() {
+    let (_dirs, _, mut radicled) = served_under_sqlites_limit(1, 12 << 20);
+    let id = radicled.request("rad.read", json!({ "op": "list_repos", "args": {} }));
+    let (status, log) = ended(&mut radicled);
+    assert_eq!(status.code(), Some(71), "{log}");
+    let lines = lowered_lines(&log);
     let backstop = lines
         .iter()
         .find(|line| line["msg"] == BACKSTOP)
         .unwrap_or_else(|| panic!("no backstop line: {log}"));
     assert_eq!(backstop["reason"], "out_of_memory", "{backstop}");
     assert!(!radicled.any_within(id, Duration::from_millis(200)));
+}
+
+/// heartwood #34 (libradicle #46): heartwood's `patches.counts()` and
+/// `issues.counts()`, which libradicle's `repo_info_with` runs for
+/// `list_repos`, `repo_info` and `node_info`, count by status in one pass
+/// with no `GROUP BY`, one patch's JSON at a time. Under the same 8 MiB
+/// limit, a repository with 512 open patches of 64 KiB of JSON each,
+/// 32 MiB, lists, its information counts its open patches, and `node_info`
+/// counts it, and the service stops cleanly. Before, the counts' sort held
+/// all 32 MiB, and `list_repos` ended the service with 71 (every OS).
+#[test]
+fn a_repository_past_sqlites_heap_limit_is_counted_without_a_sort() {
+    const PATCHES: usize = 512;
+    let (_dirs, rid, mut radicled) = served_under_sqlites_limit(PATCHES, 64 << 10);
+    let read = |radicled: &mut Radicled, op: &str, args: Value| -> Value {
+        match radicled.read(op, args) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            Err(reply) => panic!("{op}: {reply}"),
+        }
+    };
+    let listed = read(&mut radicled, "list_repos", json!({}));
+    assert!(
+        listed
+            .as_array()
+            .is_some_and(|repos| repos.iter().any(|repo| repo["rid"] == rid.as_str())),
+        "{listed}"
+    );
+    let info = read(&mut radicled, "repo_info", json!({ "rid": rid }));
+    assert_eq!(info["patchesOpen"], PATCHES, "{info}");
+    let node = read(&mut radicled, "node_info", json!({}));
+    assert_eq!(node["repos_total"], 1, "{node}");
+    assert_eq!(node["repos_error"], Value::Null, "{node}");
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    let lines = lowered_lines(&log);
+    assert!(!lines.iter().any(|line| line["msg"] == BACKSTOP), "{log}");
 }
 
 /// The backstop with the heap exhausted: `rad.identity`'s handler, by a

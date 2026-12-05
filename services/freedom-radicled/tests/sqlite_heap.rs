@@ -6,15 +6,16 @@
 //! - **The limit in force** before anything lowers it is the build's,
 //!   256 MiB, as heartwood's and libradicle's connections meet it.
 //! - **A sort past a lowered limit** fails with `SQLITE_NOMEM` instead of
-//!   growing: heartwood's `patches.counts()` over 32 MiB of cached patch
-//!   JSON, under 8 MiB. With temp files in memory, the sort holds all its
-//!   rows in the heap.
+//!   growing: the `GROUP BY` that heartwood's `patches.counts()` ran before
+//!   heartwood #34, over 32 MiB of cached patch JSON, under 8 MiB. With
+//!   temp files in memory, the sort holds all its rows in the heap.
 //! - **A read of the same rows without a sort** goes on under that limit,
 //!   one page at a time through the page cache, and so does the connection
 //!   after the refusal.
 //!
-//! tests/memory.rs runs the same sort in the service, where the backstop
-//! ends the process with 71.
+//! tests/memory.rs runs the service under the same lowered limit: a value
+//! past it ends the process with 71 through the backstop, and the same
+//! 32 MiB is counted with no sort, as heartwood counts now.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -33,8 +34,9 @@ const PAD: usize = 64 << 10;
 /// The repository the rows belong to.
 const REPO: &str = "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5";
 
-/// heartwood's `patches.counts()` (`cob/patch/cache.rs`), as it runs.
-const COUNTS: &str = "SELECT
+/// A sort of every row's JSON: heartwood's `patches.counts()`
+/// (`cob/patch/cache.rs`) as it ran until heartwood #34 took the sort away.
+const GROUPED: &str = "SELECT
          patch->'$.state' AS state,
          COUNT(*) AS count
      FROM patches
@@ -105,10 +107,10 @@ fn a_sort_past_the_heap_limit_fails_with_out_of_memory_instead_of_growing() {
     assert_eq!(limit(&db), LOWERED);
     assert_eq!(lengths(&db), total);
 
-    let mut counts = db.prepare(COUNTS).unwrap();
-    counts.bind((1, REPO)).unwrap();
+    let mut grouped = db.prepare(GROUPED).unwrap();
+    grouped.bind((1, REPO)).unwrap();
     let refused = loop {
-        match counts.next() {
+        match grouped.next() {
             Ok(sqlite::State::Row) => {}
             Ok(sqlite::State::Done) => panic!("the sort fit under {LOWERED} bytes"),
             Err(e) => break e,
@@ -119,7 +121,7 @@ fn a_sort_past_the_heap_limit_fails_with_out_of_memory_instead_of_growing() {
         Some(sqlite::ffi::SQLITE_NOMEM as isize),
         "{refused:?}"
     );
-    drop(counts);
+    drop(grouped);
 
     assert_eq!(limit(&db), LOWERED);
     assert_eq!(lengths(&db), total);

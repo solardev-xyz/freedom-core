@@ -6,8 +6,8 @@
 //! ends at its cancel and its deadline; a quarantined or repairing
 //! repository is refused as 0008 says; a commit whose diff isn't UTF-8
 //! is served, decoded lossily (libradicle #31); and a repository whose
-//! patches pass SQLite's page cache lists, since SQLite's temp files stay
-//! in memory (design 0010's 2026-12-05 amendment).
+//! patches pass SQLite's page cache lists, confined (design 0010's
+//! 2026-12-05 amendment).
 //!
 //! The add-on's bytes are libradicle's serializers over its bounded reads,
 //! as the add-on calls them, on the same home before the service starts.
@@ -820,12 +820,14 @@ fn sqlite_keeps_temp_files_in_memory_under_a_heap_limit() {
 
 /// A repository whose patches' JSON passes SQLite's page cache (2,000 KiB)
 /// lists, and its information counts its open patches. Both run
-/// libradicle's `repo_info_with`, and so heartwood's `patches.counts()`,
-/// which groups the rows. A sort that large spills to a temp file unless
-/// temp files stay in memory, and a confined service can make none in the
-/// system's temp directory. The read failed with `unable to open database
-/// file` on Windows under the restricted token (`%USERPROFILE%`, from
-/// main's environment, or `%TEMP%`: error 5) and on Linux under Landlock.
+/// libradicle's `repo_info_with`, and so heartwood's `patches.counts()`.
+/// Until heartwood #34 (libradicle #46) it grouped the rows: a sort that
+/// large spills to a temp file unless temp files stay in memory, and a
+/// confined service can make none in the system's temp directory. The read
+/// failed with `unable to open database file` on Windows under the
+/// restricted token (`%USERPROFILE%`, from main's environment, or `%TEMP%`:
+/// error 5) and on Linux under Landlock. It now counts in one pass with no
+/// sort; the temp store stays in memory for any other statement that sorts.
 #[test]
 fn a_repository_whose_patches_pass_the_page_cache_lists() {
     const PATCHES: usize = 64;
