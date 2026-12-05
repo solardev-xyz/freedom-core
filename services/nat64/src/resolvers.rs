@@ -14,7 +14,9 @@
 //! - **Windows:** each adapter that is up: its DNS servers
 //!   (`GetAdaptersAddresses`), and the servers DHCP gave it
 //!   (`DhcpNameServer` under its `Tcpip` parameters), which a manual
-//!   setting overrides in the first list.
+//!   setting overrides in the first list. Windows's three placeholders,
+//!   `fec0:0:0:ffff::1` to `::3`, are skipped: it lists them for an adapter
+//!   with no DNS server, and they never answer.
 //!
 //! Every resolver is asked on port 53. A link-local IPv6 resolver needs its
 //! interface: a zone that names one the OS can't find, or none, leaves it
@@ -115,6 +117,53 @@ pub fn dhcp_name_servers(value: &str) -> Vec<(IpAddr, Option<String>)> {
         .split([' ', ','])
         .filter(|item| !item.is_empty())
         .filter_map(address)
+        .collect()
+}
+
+/// The three DNS servers Windows lists for an adapter that has none:
+/// `fec0:0:0:ffff::1` to `::3`, in the deprecated site-local range (RFC
+/// 3879). Every Windows lists them on its loopback pseudo-interface, and a
+/// VPN's adapter may list them too. They never answer, and a resolver that
+/// fails keeps discovery from ever being **known** (design 0007).
+///
+/// Only Windows's list skips them. Another `fec0::/10` address, or one of
+/// these in a Linux or macOS list, is a server someone set, and is asked.
+#[cfg(any(windows, test))]
+pub const WINDOWS_PLACEHOLDERS: [Ipv6Addr; 3] = [
+    Ipv6Addr::new(0xfec0, 0, 0, 0xffff, 0, 0, 0, 1),
+    Ipv6Addr::new(0xfec0, 0, 0, 0xffff, 0, 0, 0, 2),
+    Ipv6Addr::new(0xfec0, 0, 0, 0xffff, 0, 0, 0, 3),
+];
+
+/// Whether `ip` is one of [`WINDOWS_PLACEHOLDERS`].
+#[cfg(any(windows, test))]
+pub fn is_windows_placeholder(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V6(v6) if WINDOWS_PLACEHOLDERS.contains(&v6))
+}
+
+/// The resolvers one Windows adapter lists: its DNS servers, then the
+/// servers its `DhcpNameServer` value lists, if it has one. A link-local
+/// resolver is on the adapter's own interface, `scope` (its IPv6 interface
+/// index); a zone in the value is ignored. The placeholders
+/// ([`WINDOWS_PLACEHOLDERS`]) are skipped, from either list.
+#[cfg(any(windows, test))]
+pub fn windows_adapter(
+    dns_servers: &[IpAddr],
+    dhcp_name_server: Option<&str>,
+    scope: u32,
+) -> Vec<Learned> {
+    let index = |_: &str| Some(scope);
+    let zone = scope.to_string();
+    let dhcp = dhcp_name_server.map(dhcp_name_servers).unwrap_or_default();
+    dns_servers
+        .iter()
+        .copied()
+        .chain(dhcp.into_iter().map(|(ip, _)| ip))
+        .filter(|ip| !is_windows_placeholder(*ip))
+        .map(|ip| match ip {
+            IpAddr::V6(_) => learn(ip, Some(zone.as_str()), index),
+            IpAddr::V4(_) => learn(ip, None, index),
+        })
         .collect()
 }
 
@@ -279,9 +328,8 @@ mod os {
 
 #[cfg(windows)]
 mod os {
-    use super::{Learned, dhcp_name_servers, learn};
+    use super::{Learned, windows_adapter};
     use ipconfig::OperStatus;
-    use std::net::IpAddr;
 
     pub fn learned(_client: &'static str) -> Vec<Learned> {
         let Ok(adapters) = ipconfig::get_adapters() else {
@@ -292,29 +340,19 @@ mod os {
             .iter()
             .filter(|adapter| adapter.oper_status() == OperStatus::IfOperStatusUp)
         {
-            // An adapter's link-local resolver is on its own interface.
-            let scope = adapter.ipv6_if_index();
-            let index = |_: &str| Some(scope);
-            let zone = scope.to_string();
-            let ip_zone = |ip: &IpAddr| match ip {
-                IpAddr::V6(_) => Some(zone.as_str()),
-                IpAddr::V4(_) => None,
-            };
-            for ip in adapter.dns_servers() {
-                found.push(learn(*ip, ip_zone(ip), index));
-            }
             let path = format!(
                 r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{}",
                 adapter.adapter_name()
             );
-            if let Ok(value) = windows_registry::LOCAL_MACHINE
+            let dhcp = windows_registry::LOCAL_MACHINE
                 .open(&path)
                 .and_then(|key| key.get_string("DhcpNameServer"))
-            {
-                for (ip, _) in dhcp_name_servers(&value) {
-                    found.push(learn(ip, ip_zone(&ip), index));
-                }
-            }
+                .ok();
+            found.extend(windows_adapter(
+                adapter.dns_servers(),
+                dhcp.as_deref(),
+                adapter.ipv6_if_index(),
+            ));
         }
         found
     }
@@ -456,6 +494,77 @@ nameserver 9.9.9.9;comment
             ]
         );
         assert!(dhcp_name_servers("").is_empty());
+    }
+
+    /// Windows's three placeholders, and no other address.
+    #[test]
+    fn windows_placeholders_are_the_three_fec0_defaults() {
+        for placeholder in ["fec0:0:0:ffff::1", "fec0:0:0:ffff::2", "fec0:0:0:ffff::3"] {
+            assert!(is_windows_placeholder(ip(placeholder)), "{placeholder}");
+        }
+        for kept in [
+            "fec0:0:0:ffff::",
+            "fec0:0:0:ffff::4",
+            "fec0:0:0:fffe::1",
+            "fec0::1",
+            "fd00::53",
+            "fe80::1",
+            "2001:db8::53",
+            "::ffff:192.168.1.1",
+            "192.168.1.1",
+        ] {
+            assert!(!is_windows_placeholder(ip(kept)), "{kept}");
+        }
+    }
+
+    /// An adapter's DNS servers come first, then its DHCP servers', each
+    /// link-local one on the adapter's interface, and the placeholders are
+    /// skipped from both lists. The shared `learn` still asks them.
+    #[test]
+    fn a_windows_adapter_lists_its_servers_but_the_placeholders() {
+        let ask = |text: &str| Learned::Ask(text.parse().unwrap());
+        let placeholders = [
+            ip("fec0:0:0:ffff::1"),
+            ip("fec0:0:0:ffff::2"),
+            ip("fec0:0:0:ffff::3"),
+        ];
+        // The loopback pseudo-interface's list: nothing to ask.
+        assert!(windows_adapter(&placeholders, None, 1).is_empty());
+        assert!(windows_adapter(&placeholders, Some(""), 1).is_empty());
+        assert_eq!(
+            windows_adapter(
+                &[
+                    ip("192.168.1.1"),
+                    ip("fec0:0:0:ffff::1"),
+                    ip("fd00::53"),
+                    ip("fe80::1"),
+                    ip("fec0::1"),
+                ],
+                Some("fec0:0:0:ffff::2 10.0.0.1,fe80::2%9 fec0:0:0:ffff::4"),
+                7,
+            ),
+            vec![
+                ask("192.168.1.1:53"),
+                ask("[fd00::53]:53"),
+                ask("[fe80::1%7]:53"),
+                ask("[fec0::1]:53"),
+                ask("10.0.0.1:53"),
+                ask("[fe80::2%7]:53"),
+                ask("[fec0:0:0:ffff::4]:53"),
+            ]
+        );
+        // An adapter with no IPv6 interface: its link-local resolver can't
+        // be asked.
+        assert_eq!(
+            windows_adapter(&[ip("fe80::1")], None, 0),
+            vec![Learned::Unaskable("fe80::1%0".to_string())]
+        );
+        for placeholder in placeholders {
+            assert_eq!(
+                learn(placeholder, None, |_| None),
+                Learned::Ask(SocketAddr::new(placeholder, PORT))
+            );
+        }
     }
 
     #[test]
