@@ -4,9 +4,11 @@
 
 /// The libradicle version the pinned commit carries.
 pub const LIBRADICLE_VERSION: &str = "0.8.0";
-/// The pinned commit: libradicle#45's merge (`process_init` takes libgit2's
-/// owner validation, `OwnerValidation`), on `integration/rust-core` at #44's
-/// merge (its advisories' policy), after #43's (`Options::inventory`: the
+/// The pinned commit: libradicle#46's merge (heartwood at 2124367b,
+/// heartwood #34: the COB caches' patch and issue counts by status in one
+/// pass, with no sort), on `integration/rust-core` after #45's
+/// (`process_init` takes libgit2's owner validation, `OwnerValidation`),
+/// #44's (its advisories' policy) and #43's (`Options::inventory`: the
 /// inventory mode, set in memory, with no relay under `None`; heartwood at
 /// 633bf00f, its inventory mode), with #41
 /// (`process_init`: out of memory in libgit2 or SQLite ends the process with
@@ -25,7 +27,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "9abfc11530d41fb6310d6333cde7cb4f86afd1f8";
+pub const LIBRADICLE_COMMIT: &str = "0b4aedcf751cb0dce8d61b3c34c059fd572c10a4";
 
 #[cfg(test)]
 mod tests {
