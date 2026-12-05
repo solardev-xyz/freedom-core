@@ -410,6 +410,31 @@ publish job that runs no repository code.
      `the_backstop_ends_the_process_with_the_heap_exhausted`, which starts
      `serve`. (`a_libgit2_inflate_past_the_cap_exits_71_unanswered` covers
      the import's own 71, on step 1 with no broker.);
+   - SQLite's reads under the token (from `radicled-v0.4.1`; 0010's
+     Amendments, 2026-12-05), each test's `... ok` line, each through the
+     relaunched `serve`: `tests/reads.rs`'s
+     `a_repository_whose_patches_pass_the_page_cache_lists` (a COB cache
+     past SQLite's page cache, listed and counted), and `tests/memory.rs`'s
+     `a_repository_past_sqlites_heap_limit_is_counted_without_a_sort` and
+     `a_value_past_sqlites_heap_limit_ends_the_service_with_71`;
+   - SQLite's build, in the same job, with no token: `tests/reads.rs`'s
+     `sqlite_keeps_temp_files_in_memory_under_a_heap_limit` (both compile
+     options, read in the test's own process) and `tests/sqlite_heap.rs`'s
+     `a_sort_past_the_heap_limit_fails_with_out_of_memory_instead_of_growing`
+     (a process of its own, with a lowered heap limit);
+   - `token_compat`'s `D7` and `D7.temp`, from fc-service's `test
+     (windows-latest)`: `D7` (a database reopened read-only, its writer
+     open and then closed, in DELETE and WAL mode, and a sort past the
+     cache with temp files in memory) is required and must pass in every
+     run; `D7.temp` (SQLite's
+     default temp store, in main's environment) is recorded, not required.
+     It fails under the token, which is why the service keeps temp files
+     in memory; a pass there under a token is a change to note;
+   - fc-nat64's Windows tests, from `freedom-ipfsd test (windows-latest)`
+     (fc-nat64 is a member of freedom-ipfsd's workspace; the job sets
+     `FC_NAT64_TEST_OS_RESOLVERS=required`): the unit tests' count, with
+     `the_loopback_adapter_carries_no_placeholders_route` (Windows only)
+     and `the_os_list_reads` each `... ok`;
    - the `token-compat verdict` line, from fc-service's `test
      (windows-latest)`, as above.
 
@@ -484,10 +509,11 @@ repository code.
    `services/freedom-radicled/notices/` (its README lists them). The
    archives also ship `THIRD-PARTY-NOTICES-rust-std.html`.
 1. **Bump the version** in a PR: `version` in
-   `services/freedom-radicled/Cargo.toml`, and its own `Cargo.lock`
-   (`cargo metadata --offline --format-version 1` in
-   `services/freedom-radicled`). `rad.hello` reports it as
-   `service_version`, independent of the core's version.
+   `services/freedom-radicled/Cargo.toml`, and its own `Cargo.lock`'s line
+   for the package, by hand; then `cargo metadata --locked --offline
+   --format-version 1` in `services/freedom-radicled` must pass.
+   `rad.hello` reports it as `service_version`, independent of the core's
+   version.
 2. **Tag the merged commit on `main`** once its CI is green and the bump PR
    records a result for every item in step 5a of freedom-ipfsd's list
    (above), as its last paragraph adapts it for this service:
@@ -498,12 +524,16 @@ repository code.
    each target's job:
    - builds with `--locked --release`, Linux with `cargo-zigbuild` against
      glibc 2.17 as freedom-ipfsd's does (Zig 0.15.2 and cargo-zigbuild
-     0.23.4, pinned by sha256);
+     0.23.4, pinned by sha256), after refusing any `SQLITE_*` variable from
+     the runner and running `cargo clean -p sqlite3-src`;
    - on Linux, checks that the binary needs glibc 2.17 at most, the
      standard loader, and no library but glibc's and `libgcc_s`: libgit2,
      zlib and SQLite are linked in;
    - checks that the binary names no `FREEDOM_RADICLED_TEST_*` variable,
      which only the `testhooks` feature compiles in;
+   - checks that the binary was compiled with each SQLite option of
+     `services/freedom-radicled/.cargo/config.toml` ("SQLite's options in
+     the binary"; "What the tag fixes", below);
    - packages the binary with both notice files, then unpacks the archive
      and runs its binary on the four native builds: usage exits 64, and one
      `rad.hello` (`scripts/radicled-hello.py`). The handshake spawns `serve`
@@ -553,10 +583,13 @@ repository code.
    user agent (`/radicle:<version>/`), `GIT_HEAD` and `SOURCE_DATE_EPOCH`.
    Unset, they come from `git` in cargo's checkout of heartwood, so the
    workflow sets them: heartwood's commit in 8 hex digits for the first
-   two, and the tagged commit's time. To rebuild a Linux binary from a tag:
+   two, and the tagged commit's time. To rebuild a Linux binary from a tag
+   (the clean matters in a target that built another tag, whose SQLite
+   cargo would otherwise keep):
 
    ```sh
    cd services/freedom-radicled
+   cargo clean --locked -p sqlite3-src --release --target x86_64-unknown-linux-gnu
    heartwood=<heartwood's commit in Cargo.lock, 8 hex digits>
    RADICLE_VERSION=$heartwood GIT_HEAD=$heartwood \
      SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct radicled-vX.Y.Z) \
