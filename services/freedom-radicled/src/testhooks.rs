@@ -187,6 +187,13 @@
 //!   stream), which ends the process with 71 unanswered ([`crate::oom`]),
 //!   or `zlib` (`GIT_ERROR_ZLIB`, as a corrupt object's inflate comes
 //!   back), which is the read's `failed`.
+//! - `FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT=<bytes>` lowers SQLite's hard
+//!   heap limit, the process's, from its build's 256 MiB
+//!   (`.cargo/config.toml`, `SQLITE_MAX_MEMORY`), once `serve` is confined
+//!   and before the connection: `PRAGMA hard_heap_limit` on a connection of
+//!   its own, which can only lower it. It logs `test hook: SQLite's heap
+//!   limit` with the limit read back. So a test reaches the limit with a
+//!   small sort.
 //! - With `FREEDOM_RADICLED_TEST_HOLD_WRITE` or
 //!   `FREEDOM_RADICLED_TEST_HOLD_REPAIR` set, the stop logs `test hook: the
 //!   stop has fenced the pools` once every pool is fenced, before their
@@ -978,11 +985,40 @@ pub fn at_import_admission() {
     probes();
 }
 
-/// In `serve`, once confined and logging, before the connection: the
-/// probes, if asked.
+/// In `serve`, once confined and logging, before the connection: SQLite's
+/// heap limit lowered and the probes, if asked.
 pub fn at_serving() {
     #[cfg(feature = "testhooks")]
-    probes();
+    {
+        sqlite_heap_limit();
+        probes();
+    }
+}
+
+/// `FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT`, if asked: SQLite's hard heap
+/// limit lowered for the whole process, and the limit read back logged.
+#[cfg(feature = "testhooks")]
+fn sqlite_heap_limit() {
+    let Some(bytes) = millis("FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT") else {
+        return;
+    };
+    let limit = (|| -> Result<i64, sqlite::Error> {
+        let db = sqlite::open(":memory:")?;
+        db.execute(format!("PRAGMA hard_heap_limit = {bytes}"))?;
+        let mut stmt = db.prepare("PRAGMA hard_heap_limit")?;
+        stmt.next()?;
+        stmt.read::<i64, _>(0)
+    })();
+    match limit {
+        Ok(limit) => fc_service::log::info(
+            "test hook: SQLite's heap limit",
+            serde_json::json!({ "bytes": limit }),
+        ),
+        Err(e) => fc_service::log::error(
+            "test hook: SQLite's heap limit wasn't lowered",
+            serde_json::json!({ "error": e.to_string() }),
+        ),
+    }
 }
 
 /// The probes the module's doc lists, each one asked for, each logged.

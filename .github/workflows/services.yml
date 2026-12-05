@@ -188,6 +188,13 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: services/freedom-radicled -> target
+      # SQLite's build afresh: sqlite3-src's build script compiles in the
+      # SQLITE_* variables .cargo/config.toml sets (design 0010), but doesn't
+      # tell cargo to rerun when they change, and rust-cache can restore an
+      # older target through its restore prefix. Cargo would then keep a
+      # SQLite built without them (#599's round 1). tests/reads.rs checks
+      # the options.
+      - run: cargo clean --locked -p sqlite3-src
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -221,6 +228,13 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: services/freedom-radicled -> target
+      # SQLite's build afresh: sqlite3-src's build script compiles in the
+      # SQLITE_* variables .cargo/config.toml sets (design 0010), but doesn't
+      # tell cargo to rerun when they change, and rust-cache can restore an
+      # older target through its restore prefix. Cargo would then keep a
+      # SQLite built without them (#599's round 1). tests/reads.rs checks
+      # the options.
+      - run: cargo clean --locked -p sqlite3-src
       # --all-features: the test hooks (`testhooks`) the binary's tests use.
       # On Linux and macOS with stdio alone, as main spawns the service
       # (above).

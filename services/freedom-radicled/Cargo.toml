@@ -23,7 +23,7 @@ resolver = "3"
 # variables: see src/testhooks.rs. Without the feature every hook is a no-op
 # and no variable is read. build.rs refuses it in any release-profile or
 # optimized build, and CI checks that it does.
-testhooks = []
+testhooks = ["dep:sqlite"]
 
 [dependencies]
 # The frame codec and error codes, shared with the core.
@@ -131,6 +131,11 @@ dunce = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 zeroize = "1"
+# For the test hooks only (`testhooks`):
+# `FREEDOM_RADICLED_TEST_SQLITE_HEAP_LIMIT` lowers SQLite's heap limit with
+# its pragma (src/testhooks.rs). SQLite at the version heartwood and
+# libradicle use, already in the graph.
+sqlite = { version = "0.37", optional = true }
 
 # The dirty marker's opens (src/marker.rs): `O_NOFOLLOW` and `O_NONBLOCK`.
 # Already in libradicle's graph.

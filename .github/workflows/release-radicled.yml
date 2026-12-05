@@ -196,11 +196,21 @@ jobs:
       - name: Build
         run: |
           # sqlite3-src defines each SQLITE_* variable of its build's
-          # environment as a C macro: none may come from the runner.
+          # environment as a C macro: none may come from the runner. The
+          # service's own, SQLITE_TEMP_STORE and SQLITE_MAX_MEMORY, come from
+          # .cargo/config.toml, which cargo applies here, and never show in
+          # this shell.
           if env | grep -q '^SQLITE_'; then
             echo "SQLITE_* variables are set; they would change the bundled SQLite: $(env | grep -o '^SQLITE_[A-Za-z0-9_]*' | tr '\n' ' ')" >&2
             exit 1
           fi
+          # sqlite3-src's build script doesn't tell cargo to rerun when those
+          # variables change, so a target built before a change keeps the
+          # old SQLite. This job restores no cache (above), so its target
+          # starts empty and the clean removes nothing; it keeps the release
+          # right should a cache come in. The step after the build reads the
+          # options in the binary.
+          cargo clean --locked -p sqlite3-src --release --target "$TARGET"
           echo "RADICLE_VERSION=$RADICLE_VERSION GIT_HEAD=$GIT_HEAD SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
           if [ -n "$GLIBC" ]; then
             # The glibc version as a suffix of the target; the binary still
@@ -261,6 +271,23 @@ jobs:
             exit 1
           fi
           echo "no FREEDOM_RADICLED_TEST_* name in $bin"
+      - name: SQLite's options in the binary
+        run: |
+          bin=target/$TARGET/release/freedom-radicled
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          # Each SQLITE_<NAME> = "<value>" of .cargo/config.toml, as SQLite
+          # lists its compile options (`sqlite_compileoption_used`), whose
+          # names the binary holds: temp files in memory and the heap limit
+          # (design 0010). tests/reads.rs checks the same in a test build.
+          options="$(sed -n 's/^SQLITE_\([A-Z_]*\) = "\([^"]*\)"$/\1=\2/p' .cargo/config.toml)"
+          [ -n "$options" ] || { echo ".cargo/config.toml sets no SQLITE_* variable" >&2; exit 1; }
+          for option in $options; do
+            if ! LC_ALL=C grep -a -q -F "$option" "$bin"; then
+              echo "$bin's SQLite isn't built with $option" >&2
+              exit 1
+            fi
+            echo "SQLite built with $option"
+          done
       - name: Package
         run: |
           name="freedom-radicled-${VERSION}-${{ matrix.asset }}"
