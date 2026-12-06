@@ -714,6 +714,37 @@ mod tests {
         assert!(cache.get("a", 100).is_none());
     }
 
+    /// An answer that rests on several reads carries the lowest level among
+    /// them: the last read's trust on a tie, else the first lowest.
+    #[test]
+    fn an_answer_carries_its_weakest_reads_trust() {
+        let trust =
+            |level: &str, tag: f64| obj(vec![("level", s(level)), ("tag", JsValue::Number(tag))]);
+        let tag = |value: JsValue| value.get("tag").cloned();
+        let verified = |t| trust("verified", t);
+        let configured = |t| trust("user-configured", t);
+        let unverified = |t| trust("unverified", t);
+        let cases = [
+            (vec![verified(0.0)], 0.0),
+            (vec![verified(0.0), verified(1.0), verified(2.0)], 2.0),
+            (vec![unverified(0.0), verified(1.0), verified(2.0)], 0.0),
+            (vec![verified(0.0), unverified(1.0), unverified(2.0)], 2.0),
+            (vec![unverified(0.0), unverified(1.0), verified(2.0)], 0.0),
+            (vec![configured(0.0), verified(1.0)], 0.0),
+            (vec![configured(0.0), unverified(1.0), verified(2.0)], 1.0),
+            (vec![verified(0.0), configured(1.0)], 1.0),
+            (vec![trust("conflict", 0.0), verified(1.0)], 0.0),
+        ];
+        for (trusts, expected) in cases {
+            assert_eq!(
+                tag(weakest_trust(&trusts)),
+                Some(JsValue::Number(expected)),
+                "{trusts:?}"
+            );
+        }
+        assert_eq!(weakest_trust(&[]), JsValue::Null);
+    }
+
     #[test]
     fn checksums_are_eip55() {
         let address: [u8; 20] = [0xab; 20];
