@@ -633,71 +633,23 @@ fn because(step: &str, error: &io::Error) -> String {
 }
 
 /// The DACL and label of the entry `handle` is open on, as Windows writes
-/// them in SDDL.
+/// them in SDDL. Each refusal names its call (#619: the report must tell the
+/// read from the spelling).
 fn read(handle: BorrowedHandle<'_>) -> Result<String, String> {
     let parts = info::DACL | info::LABEL;
     let descriptor =
         SecurityDescriptor::of_handle(handle, ObjectKind::File, parts).map_err(|error| {
-            format!(
-                "{} {}",
-                because("reading an entry's DACL and label", &error),
-                diagnosis(handle)
+            because(
+                "reading an entry's DACL and label (GetSecurityInfo)",
+                &error,
             )
         })?;
     descriptor.to_sddl(parts).map_err(|error| {
-        format!(
-            "{} [DIAG to_sddl] {}",
-            because("reading an entry's DACL and label", &error),
-            diagnosis(handle)
+        because(
+            "spelling an entry's DACL and label as SDDL (ConvertSecurityDescriptorToStringSecurityDescriptorW)",
+            &error,
         )
     })
-}
-
-/// TEMPORARY (#619 diagnosis): each part read alone, and the handle's access.
-fn diagnosis(handle: BorrowedHandle<'_>) -> String {
-    use std::os::windows::io::AsRawHandle as _;
-    let one = |parts: u32| match SecurityDescriptor::of_handle(handle, ObjectKind::File, parts) {
-        Ok(descriptor) => match descriptor.to_sddl(parts) {
-            Ok(sddl) => format!("ok({sddl})"),
-            Err(error) => format!("sddl-err({:?})", error.raw_os_error()),
-        },
-        Err(error) => format!("err({:?})", error.raw_os_error()),
-    };
-    let value = handle.as_raw_handle().addr();
-    let access = fc_sys::sandbox::process::own_handle_table()
-        .ok()
-        .and_then(|table| {
-            table
-                .iter()
-                .find(|entry| entry.value == value)
-                .map(|entry| entry.granted_access)
-        });
-    let thread =
-        fc_sys::sandbox::token::Token::thread(fc_sys::sandbox::token::access::QUERY).map(|token| {
-            token.map(|token| {
-                let restricted = token.is_restricted().ok();
-                let user = token.user().ok().and_then(|user| user.to_string_sid().ok());
-                format!("impersonating user={user:?} restricted={restricted:?}")
-            })
-        });
-    let kernel = |parts: u32| match SecurityDescriptor::of_kernel_object(handle, parts) {
-        Ok(descriptor) => match descriptor.to_sddl(parts) {
-            Ok(sddl) => format!("ok({sddl})"),
-            Err(error) => format!("sddl-err({:?})", error.raw_os_error()),
-        },
-        Err(error) => format!("err({:?})", error.raw_os_error()),
-    };
-    format!(
-        "[DIAG kernel(dacl+label)={} kernel(dacl)={} kernel(label)={} dacl={} label={} owner={} group={} dacl+owner={} access={access:#x?} thread={thread:?}]",
-        kernel(info::DACL | info::LABEL),
-        kernel(info::DACL),
-        kernel(info::LABEL),
-        one(info::DACL),
-        one(info::LABEL),
-        one(info::OWNER),
-        one(info::GROUP),
-        one(info::DACL | info::OWNER),
-    )
 }
 
 /// What the entry `handle` is open on needs for `form`, from its DACL and

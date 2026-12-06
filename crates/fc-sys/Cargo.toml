@@ -51,7 +51,9 @@ test-windows = []
 # security (CreateNamedPipeW, System_Pipes). Their windows-sys features come
 # only with it, so nothing else can call them. The handle table, with each
 # handle's type and name, left this feature for the relaunch's handle check
-# (WSB-4).
+# (WSB-4). The confinement test's runs as another account (#619) add two:
+# LogonUserW (Security) and CreateProcessWithTokenW (System_Threading), whose
+# windows-sys features are enabled already.
 test-sandbox = [
     "windows-sys/Win32_System_LibraryLoader",
     "windows-sys/Win32_System_Pipes",

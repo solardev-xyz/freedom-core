@@ -10,7 +10,7 @@ name: Confinement as other accounts
 
 on:
   push:
-    branches: [main, claude/wsb-admin-filtered]
+    branches: [main]
     paths:
       - "crates/fc-service/src/confine/**"
       - "crates/fc-service/src/confine.rs"

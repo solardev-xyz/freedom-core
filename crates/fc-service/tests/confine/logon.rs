@@ -3,18 +3,27 @@
 //! a standard user. GitHub's Windows runners run elevated, so the other
 //! cases never meet a filtered administrator's token.
 //!
-//! Only with `FC_CONFINE_LOGON` set (CI's `confine-logon` job, which makes
-//! the two local accounts): `admin=<user>:<password>;standard=<user>:<password>`.
-//! Then the parent runs these cases alone. For each account it logs on
-//! (`LogonUserW`, interactive, which gives an administrator the filtered
-//! token, never the elevated one), checks the token is the one asked for,
-//! and starts a copy of this binary under it (`CreateProcessWithTokenW`).
-//! That copy makes its toy's directories itself, so the walk meets entries
-//! the account's own token made, inheriting a profile's ACL (SYSTEM,
-//! Administrators and the account, full control), and runs the toy as main
-//! starts a service, under S0 and S1. Each start must relaunch under the
-//! restricted token with its walk finished. Its lines come back through a
-//! file, since the copy runs with no standard handles.
+//! Only with `FC_CONFINE_LOGON` set (the `confine-logon` workflow, which
+//! makes the two local accounts):
+//! `admin=<user>:<password>;standard=<user>:<password>`. Then the parent
+//! runs these cases alone. For each account it logs on (`LogonUserW`,
+//! interactive, which gives an administrator the filtered token, never the
+//! elevated one), checks the token is the one asked for, grants the account
+//! this process's window station and desktop, and starts a copy of this
+//! binary under the token (`CreateProcessWithTokenW`, its profile loaded).
+//! The copy runs the toy as main starts a service:
+//!
+//! - under S0 and S1, with directories its own token makes in the
+//!   account's profile (its `TEMP`), so the walk meets entries that token
+//!   made, inheriting a profile's ACL;
+//! - under S0 on a grant the elevated parent made, owned by
+//!   BUILTIN\Administrators, as a profile made from an elevated shell would
+//!   be.
+//!
+//! Each start must relaunch under the restricted token with its walk
+//! finished. The copy's lines come back through a file, since it runs with
+//! no standard handles. Its arguments are [`COPY`], the account's kind, that
+//! file, and the Administrators-owned grant (a missing one skips that case).
 
 #![allow(
     clippy::print_stdout,
