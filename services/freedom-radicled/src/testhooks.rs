@@ -173,13 +173,21 @@
 //! - `FREEDOM_RADICLED_TEST_ALLOCATE=<bytes>` makes `rad.identity`'s
 //!   handler allocate that many bytes through Rust's allocator before
 //!   anything else ([`crate::steps`]): past the memory cap, Rust's
-//!   allocator aborts the process, and nothing is answered. With
-//!   `exhaust`, the handler instead makes libgit2's `GIT_ERROR_NOMEMORY`
-//!   as libradicle's `Error::Git`, then takes every block the allocator
-//!   will still give, with fallible reservations, down to a byte (at most
-//!   4 GiB, should no cap be in place), and asks the backstop about the
-//!   error ([`crate::oom::check`]) with the heap exhausted: it must end the
-//!   process with 71 and its fixed line, allocating nothing.
+//!   allocator aborts the process, and nothing is answered.
+//! - `FREEDOM_RADICLED_TEST_EXHAUST_HEAP=1` makes `serve`, first thing once
+//!   confined, before logging's writer or any other thread starts
+//!   ([`exhaust_heap`]), make libgit2's `GIT_ERROR_NOMEMORY` as
+//!   libradicle's `Error::Git`, log `test hook: exhausting the heap` with
+//!   the memory cap read back (and, on Linux, the process's thread count,
+//!   `/proc/self/task`), then take every block the allocator will still
+//!   give, with fallible reservations, down to a byte (at most 4 GiB,
+//!   should no cap be in place), write a fixed line saying whether a 64-byte
+//!   reservation then fails, and ask the backstop about the error
+//!   ([`crate::oom::check`]) with the heap exhausted: it must end the
+//!   process with 71 and its fixed line, allocating nothing. With one
+//!   thread, nothing else can need memory meanwhile. (In `rad.identity`'s
+//!   handler, where it ran before, a thread still starting, `rad.hello`'s
+//!   identity watchdog, could end the process first, its own way.)
 //! - `FREEDOM_RADICLED_TEST_READ_ERROR=<class>` makes every `rad.read`'s
 //!   build return libgit2's error of that class, as libradicle's
 //!   `Error::Git`, before it reads anything ([`crate::reads`]): `nomemory`
@@ -380,24 +388,8 @@ pub fn memory_cap(default: u64) -> u64 {
 }
 
 /// At `rad.identity`'s handler: allocates the bytes asked, through Rust's
-/// allocator, and holds them until it returns; or exhausts the heap and
-/// asks the backstop, if asked.
+/// allocator, and holds them until it returns, if asked.
 pub fn allocate() {
-    #[cfg(feature = "testhooks")]
-    if std::env::var("FREEDOM_RADICLED_TEST_ALLOCATE").is_ok_and(|asked| asked == "exhaust") {
-        use radicle::git::raw::{Error, ErrorClass, ErrorCode};
-        // Made while the heap has room: libgit2's error holds its message.
-        let error = libradicle::Error::Git(Error::new(
-            ErrorCode::GenericError,
-            ErrorClass::NoMemory,
-            "test hook: out of memory",
-        ));
-        fc_service::log::info("test hook: the heap is exhausted", serde_json::json!({}));
-        exhaust();
-        crate::oom::check(&error);
-        // Not reached: the backstop has ended the process.
-        return;
-    }
     #[cfg(feature = "testhooks")]
     if let Some(bytes) =
         millis("FREEDOM_RADICLED_TEST_ALLOCATE").and_then(|bytes| usize::try_from(bytes).ok())
@@ -413,6 +405,70 @@ pub fn allocate() {
             serde_json::json!({ "bytes": held.capacity() }),
         );
     }
+}
+
+/// First thing in `serve`, once confined and before logging's writer or
+/// any other thread starts: the heap exhausted under the cap, then the
+/// backstop asked about libgit2's out of memory, if asked
+/// (`FREEDOM_RADICLED_TEST_EXHAUST_HEAP`). The backstop ends the process
+/// with 71; should it return, `serve` goes on, and the first allocation
+/// aborts.
+///
+/// Nothing but this thread may need memory meanwhile, so it runs while the
+/// process has no other: a thread that starts, or grows its stack, under
+/// the exhausted cap ends the process its own way before the backstop can.
+/// For the same reason, the stack the backstop will run on is committed
+/// first: Windows commits a thread's stack as it grows, against the job's
+/// limit. In production the backstop's thread has already grown it
+/// deeper, in the native call whose error the backstop meets.
+pub fn exhaust_heap(confinement: &serde_json::Value) {
+    #[cfg(feature = "testhooks")]
+    if std::env::var_os("FREEDOM_RADICLED_TEST_EXHAUST_HEAP").is_some() {
+        use radicle::git::raw::{Error, ErrorClass, ErrorCode};
+        use std::io::Write as _;
+        // Made while the heap has room: libgit2's error holds its message.
+        let error = libradicle::Error::Git(Error::new(
+            ErrorCode::GenericError,
+            ErrorClass::NoMemory,
+            "test hook: out of memory",
+        ));
+        #[cfg(target_os = "linux")]
+        let threads = std::fs::read_dir("/proc/self/task")
+            .ok()
+            .map(Iterator::count);
+        #[cfg(not(target_os = "linux"))]
+        let threads: Option<usize> = None;
+        // Before `log::init`: written at once, on this thread.
+        fc_service::log::info(
+            "test hook: exhausting the heap",
+            serde_json::json!({
+                "memory_cap": confinement["memory_cap"],
+                "threads": threads,
+            }),
+        );
+        commit_stack();
+        exhaust();
+        // Fixed, unformatted, and written straight to stderr: nothing here
+        // allocates.
+        let line: &[u8] = if Vec::<u8>::new().try_reserve_exact(64).is_err() {
+            b"{\"level\":\"info\",\"msg\":\"test hook: the heap is exhausted\"}\n"
+        } else {
+            b"{\"level\":\"info\",\"msg\":\"test hook: the heap is not exhausted\"}\n"
+        };
+        let _ = std::io::stderr().write_all(line);
+        crate::oom::check(&error);
+    }
+    #[cfg(not(feature = "testhooks"))]
+    let _ = confinement;
+}
+
+/// Commits 64 KiB of this thread's stack below the caller's frame, many
+/// times what the backstop and its write take from it.
+#[cfg(feature = "testhooks")]
+#[inline(never)]
+fn commit_stack() {
+    let mut below = [0u8; 64 << 10];
+    std::hint::black_box(&mut below);
 }
 
 /// Takes every block the allocator still gives, each size from 1 GiB

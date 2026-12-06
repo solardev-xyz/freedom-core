@@ -20,7 +20,8 @@
 //! - **The backstop with the heap exhausted:** under the lowered cap, with
 //!   every block the allocator would still give taken, the backstop still
 //!   ends the process with 71 and its fixed line: it allocates nothing
-//!   (Linux and Windows).
+//!   (Linux and Windows). `serve` does it first thing once confined, while
+//!   it has one thread, so that no other thread can need memory meanwhile.
 //! - **SQLite's heap limit:** with temp files in memory, what a statement
 //!   holds past the limit is refused with `SQLITE_NOMEM` instead of
 //!   growing, and the backstop ends the service with 71, unanswered:
@@ -65,6 +66,10 @@ const BACKSTOP: &str = "out of memory: the process ends";
 #[cfg(any(target_os = "linux", windows))]
 const BACKSTOP_LINE: &str =
     r#"{"level":"error","msg":"out of memory: the process ends","reason":"out_of_memory"}"#;
+
+/// The exhausted-heap hook's fixed line once a 64-byte reservation fails.
+#[cfg(any(target_os = "linux", windows))]
+const HEAP_EXHAUSTED_LINE: &str = r#"{"level":"info","msg":"test hook: the heap is exhausted"}"#;
 
 /// A working copy in a directory of its own, outside every grant, with one
 /// commit on `master`.
@@ -542,12 +547,21 @@ fn a_repository_past_sqlites_heap_limit_is_counted_without_a_sort() {
     assert!(!lines.iter().any(|line| line["msg"] == BACKSTOP), "{log}");
 }
 
-/// The backstop with the heap exhausted: `rad.identity`'s handler, by a
-/// test hook, takes every block the allocator will still give under the
-/// lowered cap, then asks the backstop about libgit2's
+/// The backstop with the heap exhausted: `serve`, by a test hook, first
+/// thing once confined (on Windows, in the relaunched process, whose 71 its
+/// broker relays), takes every block the allocator will still give under
+/// the lowered cap, then asks the backstop about libgit2's
 /// `GIT_ERROR_NOMEMORY`. The process ends with 71 and the backstop's fixed
-/// line, and `rad.identity` isn't answered: nothing on the way allocated,
-/// or Rust's allocator would have aborted the process first.
+/// line: nothing on the way allocated, or Rust's allocator would have
+/// aborted the process first.
+///
+/// The hook runs while `serve` has one thread, before logging's writer
+/// starts. Run from `rad.identity`'s handler, as it was, it could take the
+/// memory from under a thread still starting: `rad.hello`'s identity
+/// watchdog, started one round trip before, whose signal stack Linux then
+/// refused (std's panic, "failed to allocate an alternative stack", then
+/// an abort or exit 70), and whose stack Windows couldn't commit
+/// (0xC00000FD on a thread not yet named, or 0xC0000409).
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_backstop_ends_the_process_with_the_heap_exhausted() {
@@ -557,18 +571,30 @@ fn the_backstop_ends_the_process_with_the_heap_exhausted() {
         &dirs,
         &[
             ("FREEDOM_RADICLED_TEST_MEMORY_CAP", cap.as_str()),
-            ("FREEDOM_RADICLED_TEST_ALLOCATE", "exhaust"),
+            ("FREEDOM_RADICLED_TEST_EXHAUST_HEAP", "1"),
         ],
     );
-    let hello = radicled.hello();
-    assert_capped(&hello);
-    let id = radicled.request("rad.identity", json!({ "ephemeral": true }));
     let (status, log) = ended(&mut radicled);
     assert_eq!(status.code(), Some(71), "{status:?}\n{log}");
+    let exhausting: Value = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["msg"] == "test hook: exhausting the heap")
+        .unwrap_or_else(|| panic!("the hook didn't run: {log}"));
+    assert_eq!(exhausting["memory_cap"], CAP, "{exhausting}");
+    // Linux counts the threads: the process's one.
+    #[cfg(target_os = "linux")]
+    assert_eq!(exhausting["threads"], 1, "{exhausting}");
+    assert!(
+        log.lines().any(|line| line == HEAP_EXHAUSTED_LINE),
+        "the heap wasn't exhausted: {log}"
+    );
     assert!(
         log.lines().any(|line| line == BACKSTOP_LINE),
         "no fixed line: {log}"
     );
     assert!(!log.contains("memory allocation of"), "{log}");
-    assert!(!radicled.any_within(id, Duration::from_millis(200)));
+    assert!(!log.contains("has overflowed its stack"), "{log}");
+    // It ended before serving.
+    assert!(!log.contains("\"msg\":\"serving\""), "{log}");
 }

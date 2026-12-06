@@ -64,7 +64,8 @@
 //!   Linux. `confinement.memory_cap` reports it as read back. Elsewhere it
 //!   changes nothing.
 //! - `FREEDOM_IPFSD_TEST_OUT_OF_MEMORY` acts in each `ipfs.start`'s build,
-//!   once its store has opened, or in `ipfs.stats`:
+//!   once its store has opened, or in `ipfs.stats`, or (`exhaust`) first
+//!   thing in `serve`:
 //!   - `fill`: a memory store opens with its page cap lifted and its hot
 //!     cache off, and is filled with distinct 64 KiB blocks, at most 1 GiB,
 //!     before the instance is built, until SQLite can't allocate. It logs
@@ -77,16 +78,26 @@
 //!     `stats`: `ipfs.stats`'s store figures do (`CoreError::OutOfMemory`
 //!     in a `StoreError`), as an out-of-memory SQLite reports without its
 //!     allocator failing would.
-//!   - `exhaust`: as `open`, with the heap exhausted first, under a lowered
-//!     cap: the error is built, then Rust allocations are taken until none
-//!     of 16 bytes or more is left (`try_reserve_exact`, which fails
-//!     without aborting), and kept. A static line says whether a 64-byte
-//!     one then fails (`test hook: the heap is exhausted`), and the error
-//!     goes the open error's way, which must then allocate nothing.
+//!   - `exhaust`: `open`'s error, with the heap exhausted first, under a
+//!     lowered cap, first thing in `serve`, once confined and before
+//!     logging's writer, the runtime or any other thread starts
+//!     ([`exhaust_heap_first`]): the error is built, `test hook: exhausting
+//!     the heap` logged with the cap read back (and, on Linux, the
+//!     process's thread count, `/proc/self/task`), then Rust allocations
+//!     are taken until none of 16 bytes or more is left
+//!     (`try_reserve_exact`, which fails without aborting), and kept. A
+//!     static line says whether a 64-byte one then fails (`test hook: the
+//!     heap is exhausted`), and the error goes the store's open error's way
+//!     out ([`crate::oom::exit_on`], `At::StoreOpen`), which must then
+//!     allocate nothing. With one thread, nothing else can need memory
+//!     meanwhile: in the start's build, where it ran before, the runtime's
+//!     threads and the start's own tasks could, and a thread's allocation
+//!     or start could end the process first. `open` covers the store's open
+//!     itself.
 //!
-//!   In `fill`, `allocate` and `exhaust` nothing else in the process should
-//!   allocate meanwhile: the tests run them under `socks5`, where no NAT64
-//!   discovery runs.
+//!   In `fill` and `allocate` nothing else in the process should allocate
+//!   meanwhile: the tests run them under `socks5`, where no NAT64 discovery
+//!   runs.
 //! - `FREEDOM_IPFSD_TEST_SQLITE_FIRST=1` opens and closes a memory store on
 //!   the main thread before `main` installs the out-of-memory hook, so the
 //!   hook comes too late and is refused (exit 77).
@@ -674,20 +685,6 @@ pub fn store_opened(store: SqliteBlockStore) -> Result<SqliteBlockStore, StoreEr
         if out_of_memory("open") {
             return Err(injected());
         }
-        if out_of_memory("exhaust") {
-            // Built while there is memory: nothing after the fill may
-            // allocate.
-            let error = injected();
-            fc_service::log::info("test hook: exhausting the heap", serde_json::json!({}));
-            let exhausted = exhaust_heap();
-            let line: &[u8] = if exhausted {
-                b"test hook: the heap is exhausted\n"
-            } else {
-                b"test hook: the heap is not exhausted\n"
-            };
-            let _ = std::io::Write::write_all(&mut std::io::stderr(), line);
-            return Err(error);
-        }
         if out_of_memory("allocate") {
             drop(std::hint::black_box(vec![0u8; 1 << 30]));
         }
@@ -713,6 +710,60 @@ pub fn store_opened(store: SqliteBlockStore) -> Result<SqliteBlockStore, StoreEr
         }
     }
     Ok(store)
+}
+
+/// First thing in `serve`, once confined and before logging's writer, the
+/// runtime or any other thread starts: the heap exhausted under the
+/// lowered cap, then the store's open's way out given its out-of-memory
+/// error, if asked (`FREEDOM_IPFSD_TEST_OUT_OF_MEMORY=exhaust`). That ends
+/// the process with 71; should it return, `serve` goes on, and the first
+/// allocation aborts.
+///
+/// Nothing but this thread may need memory meanwhile, so it runs while the
+/// process has no other: a thread that starts, or allocates, under the
+/// exhausted cap ends the process its own way before the way out can. For
+/// the same reason, the stack the way out will run on is committed first.
+pub fn exhaust_heap_first(confinement: &serde_json::Value) {
+    #[cfg(feature = "testhooks")]
+    if out_of_memory("exhaust") {
+        // Built while there is memory: nothing after the exhaustion may
+        // allocate.
+        let error = injected();
+        #[cfg(target_os = "linux")]
+        let threads = std::fs::read_dir("/proc/self/task")
+            .ok()
+            .map(Iterator::count);
+        #[cfg(not(target_os = "linux"))]
+        let threads: Option<usize> = None;
+        // Before `log::init`: written at once, on this thread.
+        fc_service::log::info(
+            "test hook: exhausting the heap",
+            serde_json::json!({
+                "memory_cap": confinement["memory_cap"],
+                "threads": threads,
+            }),
+        );
+        commit_stack();
+        let exhausted = exhaust_heap();
+        let line: &[u8] = if exhausted {
+            b"test hook: the heap is exhausted\n"
+        } else {
+            b"test hook: the heap is not exhausted\n"
+        };
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line);
+        crate::oom::exit_on(&error, crate::oom::At::StoreOpen);
+    }
+    #[cfg(not(feature = "testhooks"))]
+    let _ = confinement;
+}
+
+/// Commits 64 KiB of this thread's stack below the caller's frame, many
+/// times what the way out and its write take from it.
+#[cfg(feature = "testhooks")]
+#[inline(never)]
+fn commit_stack() {
+    let mut below = [0u8; 64 << 10];
+    std::hint::black_box(&mut below);
 }
 
 /// Takes Rust allocations, halving their size from 64 MiB to 16 bytes, until

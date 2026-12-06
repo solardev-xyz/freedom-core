@@ -109,7 +109,7 @@ pub(super) fn check(registered: &[i32]) -> Result<(), Invalid> {
         .ok()
         .map(OwnedHandle::from);
     let (send, receive) = mpsc::channel();
-    std::thread::Builder::new()
+    let asking = std::thread::Builder::new()
         .name("handle check".to_owned())
         .spawn(move || {
             let name = current
@@ -157,6 +157,14 @@ pub(super) fn check(registered: &[i32]) -> Result<(), Invalid> {
             kind,
         });
     }
+    // Every answer is in, so the thread has nothing left but to close its
+    // duplicates and end: joined, it doesn't outlive the check, and the
+    // process leaves confinement with its one thread, as on Linux, where
+    // confinement counts them. A thread still ending then needs memory
+    // (stack, the loader's thread detach) when nothing else runs:
+    // freedom-radicled's exhausted-heap test takes all the job allows
+    // first thing after confinement.
+    let _ = asking.join();
     Ok(())
 }
 
