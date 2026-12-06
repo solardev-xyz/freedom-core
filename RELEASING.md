@@ -335,6 +335,19 @@ publish job that runs no repository code.
        one, and Myotis's checkpoint check adds colibrid's `checkpoint`
        process (logged from freedom-browser#1434). A fallback to step 1 is
        a finding;
+     - **the administrator account,** not elevated: Freedom started from
+       the Start menu in an account that is a member of Administrators,
+       with UAC on, so its token is the filtered one (`whoami /groups`
+       shows `BUILTIN\Administrators` as "Group used for deny only" and
+       `Medium Mandatory Level`; record that output). Each of the four
+       services' confinement lines above reports `restricted-token+job`
+       with `walk` `finished` and nothing `refused`, on a fresh profile and
+       on one an earlier release used. An ACL walk stopped unfinished with
+       a refusal, or a fallback to `job`, is a finding (#619: every walk
+       was refused there until fc-service read each entry through its
+       handle alone). CI's `confine-logon` job runs the toy service as
+       such an account, but not the packaged services, nor a Microsoft
+       account;
      - the browser works through each of them: the vault unlocked and a
        message signed, a page through IPFS, a Radicle repository opened, and
        an Ethereum read verified through Colibri;

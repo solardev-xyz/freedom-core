@@ -41,10 +41,9 @@ use crate::relaunch::{End, libuv_job, new_fixture, protect, run, toy_command};
 
 /// The accounts, from CI.
 pub const LOGON: &str = "FC_CONFINE_LOGON";
-/// In the copy started under an account: which one it is.
-pub const INNER: &str = "FC_CONFINE_LOGON_INNER";
-/// In that copy: the file its lines go to.
-const OUT: &str = "FC_CONFINE_LOGON_OUT";
+/// The copy's first argument, then the account's kind and the file its
+/// lines go to.
+pub const COPY: &str = "--logon-copy";
 
 /// How long a copy may run: two toys, each within its own watchdog.
 const COPY_WATCHDOG: Duration = Duration::from_secs(300);
@@ -183,8 +182,6 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
             ) && name != MARKER.to_ascii_uppercase()
         })
         .chain([
-            (INNER.into(), account.kind.clone().into()),
-            (OUT.into(), out.clone().into()),
             ("TEMP".into(), home.clone().into()),
             ("TMP".into(), home.clone().into()),
         ])
@@ -193,7 +190,31 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
         .iter()
         .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
         .collect();
-    let child = match spawn_with_token(&token, program, &[], &environment, &home) {
+    // The mechanism alone first: cmd.exe under the token writes a file.
+    let probe = home.join("probe.txt");
+    let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join("System32")
+        .join("cmd.exe");
+    let probe_line = format!("echo probe>\"{}\"", probe.display());
+    match spawn_with_token(
+        &token,
+        &cmd,
+        &[OsStr::new("/d"), OsStr::new("/c"), OsStr::new(&probe_line)],
+        &environment,
+        &home,
+    ) {
+        Ok(child) => {
+            let ended = child.wait(Some(Duration::from_secs(120))).unwrap();
+            lines.push(format!(
+                "PROBE cmd.exe ended {ended} exit {:?} wrote {}",
+                child.exit_code().ok().flatten(),
+                probe.exists()
+            ));
+        }
+        Err(error) => lines.push(format!("PROBE cmd.exe refused: {error}")),
+    }
+    let args = [OsStr::new(COPY), OsStr::new(&account.kind), out.as_os_str()];
+    let child = match spawn_with_token(&token, program, &args, &environment, &home) {
         Ok(child) => child,
         Err(error) => {
             check(&mut lines, &format!("the copy starts: {error}"), false);
@@ -206,12 +227,9 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
         let _ = child.wait(Some(Duration::from_secs(10)));
     }
     let code = child.exit_code().ok().flatten();
-    lines.extend(
-        fs::read_to_string(&out)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned),
-    );
+    let written = fs::read(&out).unwrap_or_default();
+    lines.push(format!("PARENT the copy wrote {} bytes", written.len()));
+    lines.extend(String::from_utf8_lossy(&written).lines().map(str::to_owned));
     check(&mut lines, "the copy ended within its watchdog", exited);
     check(&mut lines, "the copy exits 0", code == Some(0));
     lines
@@ -235,8 +253,8 @@ impl Out {
 }
 
 /// The copy: the toy under S0 and S1, with directories this token makes.
-pub fn inner(kind: &str) {
-    let path = PathBuf::from(std::env::var_os(OUT).unwrap());
+pub fn inner(kind: &str, path: &Path) {
+    let path = path.to_path_buf();
     let hook_path = path.clone();
     std::panic::set_hook(Box::new(move |panic| {
         if let Ok(mut file) = OpenOptions::new().append(true).open(&hook_path) {
