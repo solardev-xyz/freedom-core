@@ -45,7 +45,9 @@
 //! Behind the `test-sandbox` feature, the calls only the compatibility
 //! test (WSB-1c) makes, to check what a sandboxed child can't reach:
 //! `OpenProcess`, `OpenDesktopW`, `OpenWindowStationW`, `GetModuleHandleW`,
-//! and a named pipe with default security (`CreateNamedPipeW`).
+//! and a named pipe with default security (`CreateNamedPipeW`); and the two
+//! the confinement test makes to run as another account (#619): a logon
+//! (`LogonUserW`) and a process under its token (`CreateProcessWithTokenW`).
 //!
 //! **`fc-service`'s relaunch calls these** (`confine::relaunch`, WSB-4),
 //! and so does its compatibility test (`tests/token_compat.rs`, WSB-1c).

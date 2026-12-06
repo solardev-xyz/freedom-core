@@ -38,7 +38,7 @@ use std::os::windows::io::{AsHandle as _, BorrowedHandle, OwnedHandle};
 use std::path::Path;
 use std::time::Instant;
 
-use fc_sys::sandbox::acl::{ObjectKind, SecurityDescriptor, info, set_kernel_object};
+use fc_sys::sandbox::acl::{SecurityDescriptor, info, set_kernel_object};
 use fc_sys::sandbox::process::volume_information;
 use fc_sys::windows::{self as win, Create, Expect, OpenAt};
 
@@ -632,13 +632,28 @@ fn because(step: &str, error: &io::Error) -> String {
     }
 }
 
-/// The DACL and label of the entry `handle` is open on, as Windows writes
-/// them in SDDL.
+/// The DACL and label of the entry `handle` is open on, read through that
+/// handle alone (`GetKernelObjectSecurity`, the read `SetKernelObjectSecurity`
+/// writes back), as Windows writes them in SDDL. Not `GetSecurityInfo`: in a
+/// Microsoft account's filtered administrator token on Windows 11, that call
+/// refused exactly this read, the DACL and the label asked together, with
+/// error 5, while the kernel read of the same handle answered, and the thread
+/// was left without its impersonation token (#619; design 0010's amendment of
+/// 2026-12-06). Each refusal names its call.
 fn read(handle: BorrowedHandle<'_>) -> Result<String, String> {
     let parts = info::DACL | info::LABEL;
-    SecurityDescriptor::of_handle(handle, ObjectKind::File, parts)
-        .and_then(|descriptor| descriptor.to_sddl(parts))
-        .map_err(|error| because("reading an entry's DACL and label", &error))
+    let descriptor = SecurityDescriptor::of_kernel_object(handle, parts).map_err(|error| {
+        because(
+            "reading an entry's DACL and label (GetKernelObjectSecurity)",
+            &error,
+        )
+    })?;
+    descriptor.to_sddl(parts).map_err(|error| {
+        because(
+            "spelling an entry's DACL and label as SDDL (ConvertSecurityDescriptorToStringSecurityDescriptorW)",
+            &error,
+        )
+    })
 }
 
 /// What the entry `handle` is open on needs for `form`, from its DACL and

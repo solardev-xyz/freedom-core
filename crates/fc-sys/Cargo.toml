@@ -52,7 +52,9 @@ test-windows = []
 # security (CreateNamedPipeW, System_Pipes). Their windows-sys features come
 # only with it, so nothing else can call them. The handle table, with each
 # handle's type and name, left this feature for the relaunch's handle check
-# (WSB-4).
+# (WSB-4). The confinement test's runs as another account (#619) add two:
+# LogonUserW (Security) and CreateProcessWithTokenW (System_Threading), whose
+# windows-sys features are enabled already.
 test-sandbox = [
     "windows-sys/Win32_System_LibraryLoader",
     "windows-sys/Win32_System_Pipes",
@@ -100,7 +102,9 @@ libc = "0.2"
 # Wdk_System_Threading), each handle's type and name (NtQueryObject, in
 # Wdk_Foundation) and file type (GetFileType, Storage_FileSystem), and in the
 # broker 16 random bytes for a grant SID (BCryptGenRandom,
-# Security_Cryptography).
+# Security_Cryptography); and the ACL walk's read of an entry's DACL and
+# label through its handle alone (GetKernelObjectSecurity: Security), into a
+# buffer from LocalAlloc (System_Memory) (#619).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Wdk_Foundation",

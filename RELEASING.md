@@ -289,6 +289,11 @@ publish job that runs no repository code.
        `confine: every case passed`, which covers each forced fallback, the
        relayed exit codes, the handle check's refusals and the window
        station's DACL;
+     - the relaunch as other accounts: the line `confine: every logon case
+       passed` from the latest `confine-logon` run on main (the workflow
+       runs when confinement's code changes), where a local administrator's
+       filtered token and a standard user's each relaunch the toy service
+       under S0 and S1 (#619);
      - fc-service's confinement test on Windows: `cmd.exe` refused, inside a
        job made as libuv makes one and with none;
      - the restricted token's verdict (0010's Amendments, 2026-12-03): the
@@ -340,6 +345,23 @@ publish job that runs no repository code.
        one, and Myotis's checkpoint check adds colibrid's `checkpoint`
        process (logged from freedom-browser#1434). A fallback to step 1 is
        a finding;
+     - **the administrator account,** not elevated: Freedom started from
+       the Start menu in an account that is a member of Administrators,
+       with UAC on, so its token is the filtered one (`whoami /groups`
+       shows `BUILTIN\Administrators` as "Group used for deny only" and
+       `Medium Mandatory Level`; record that output, and whether the
+       account is a Microsoft account or a local one). Each of the four
+       services, freedom-cored `serve`, ipfsd, radicled and colibrid,
+       reports `restricted-token+job` in its confinement line, with `walk`
+       `finished` and nothing `refused`, on a fresh profile and on one an
+       earlier release used. An ACL walk stopped unfinished with a refusal,
+       or a fallback to `job`, is a finding: record the walk's `refusal`
+       text, which names the call that refused. In a Microsoft account's
+       administrator account `GetSecurityInfo` refused every walk until the
+       walk read through `GetKernelObjectSecurity` (#619). CI's `confine-logon`
+       job runs the toy service as a local filtered administrator and as a
+       standard user, but not the packaged services, a Microsoft account,
+       or a desktop session's token;
      - the browser works through each of them: the vault unlocked and a
        message signed, a page through IPFS, a Radicle repository opened, and
        an Ethereum read verified through Colibri;
