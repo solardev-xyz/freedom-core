@@ -27,7 +27,7 @@ members = [".", "../nat64"]
 # FREEDOM_IPFSD_TEST_* variables: see src/testhooks.rs. Without the feature
 # every hook is a no-op and no variable is read. build.rs refuses it in any
 # release-profile or optimized build, and CI checks that it does.
-testhooks = []
+testhooks = ["dep:hickory-resolver"]
 
 [dependencies]
 # The frame codec and error codes, shared with the core.
@@ -53,8 +53,8 @@ fc-service = { path = "../../crates/fc-service" }
 # 0010). Then #58-#84: native paths percent-decoded, UnixFS depth bounded,
 # dag-pb's link cap and strict dag-pb, the CAR varint error, IPNS's best
 # record and legacy fields, HAMT lookups by hash, cargo-deny, and one DNS
-# configuration for `direct`'s HTTP gate and libp2p transports (#82), read
-# once per process here, which `confinement.resolution` reports. Then the
+# configuration for `direct`'s HTTP gate and libp2p transports (#82), one
+# per process here, whose first read `confinement.resolution` reports. Then the
 # store's eviction (#87): its order read off an index, its total off a row
 # kept by triggers, in bounded batches, with old stores migrated at open.
 # Then the service advisories (freedom-core #322): hickory-resolver 0.26,
@@ -64,13 +64,21 @@ fc-service = { path = "../../crates/fc-service" }
 # cap (#91; design 0010, "The memory cap"): the store's
 # `StoreError::OutOfMemory` and freedom-ipfs-core's `CoreError::OutOfMemory`,
 # and `fail_stop_on_oom`, the hook src/main.rs installs first, which ends
-# the process with exit 71 when SQLite can't allocate.
+# the process with exit 71 when SQLite can't allocate. Then the DNS
+# configuration that follows the system's (#93; freedom-core #616):
+# `SharedDns`, which src/dns.rs builds once for the process.
 # src/build_info.rs reports the same commit.
 # freedom-ipfs-core: the memory budget's `Reservation`, which the gateway
 # crate doesn't re-export, and `CoreError`, which the test hooks inject.
-freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "8083b764e082429c62eed1a22ba42acf17a7681f" }
-freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "8083b764e082429c62eed1a22ba42acf17a7681f", features = ["socks"] }
-freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "8083b764e082429c62eed1a22ba42acf17a7681f" }
+freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad" }
+freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad", features = ["socks"] }
+freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad" }
+# The test hooks' fixture DNS configuration (src/testhooks.rs,
+# FREEDOM_IPFSD_TEST_DNS_SERVERS): a nameserver at an address and port, as
+# freedom-ipfs-net's `DnsConfig::custom` takes it. Only with `testhooks`,
+# which no release build has; already in freedom-ipfs's graph, at its
+# version.
+hickory-resolver = { version = "0.26.2", default-features = false, optional = true }
 # The `Stream` trait, to read a response's body as it comes; already in
 # freedom-ipfs's graph.
 futures-core = "0.3"
@@ -89,7 +97,7 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 hickory-proto = { version = "0.26.2", default-features = false, features = ["std"] }
 # Upstream's SOCKS5 test proxy and test servers (its `test-util` feature),
 # for the `socks5` tests through the binary; the same pin as the gateway's.
-freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "8083b764e082429c62eed1a22ba42acf17a7681f", features = ["test-util"] }
+freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad", features = ["test-util"] }
 tempfile = "3"
 
 # tests/confinement.rs: the kernel's Landlock ABI, which the report must name

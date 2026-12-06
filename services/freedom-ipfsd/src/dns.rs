@@ -1,19 +1,40 @@
 //! The process's one DNS configuration (design 0010, "Name resolution
-//! through glibc"; freedom-ipfs #82). In `direct` mode it is read once,
-//! confined, before `ipfs.hello`, and every instance's network asks it: the
-//! gate's HTTP resolver, libp2p's DNS layer and `/dnsaddr` expansion alike.
-//! So the `resolution` the report gives is what every lookup uses.
+//! through glibc"; freedom-ipfs #82, #93). In `direct` mode it is first
+//! read confined, before `ipfs.hello`, and every instance's network asks
+//! it: the gate's HTTP resolver, libp2p's DNS layer and `/dnsaddr`
+//! expansion alike. The `resolution` the report gives is that first read.
 //! `socks5` reads none: its names go to the proxy.
 //!
 //! On Unix it is `/etc/resolv.conf` as freedom-ipfs parses it (its first
 //! three nameservers, every name looked up as written), or, where that
 //! can't be read or parsed, Cloudflare's resolvers, which the report names
-//! as the fallback with its reason. It isn't read again: a later change to
-//! the file reaches the next process, as a replaced file does under
-//! confinement anyway.
+//! as the fallback with its reason. On Windows it is the adapters' servers,
+//! as hickory reads them.
+//!
+//! **It follows the system's while the process runs** (freedom-core #616):
+//! freedom-ipfs's `SharedDns` reads it again before a lookup once 30 s have
+//! passed since the last read, and at once after a lookup whose every
+//! server failed to connect or timed out (at most once per 5 s), and swaps
+//! it in when its nameservers change. A lookup under way finishes on the
+//! configuration it began with. A read runs on the process runtime's
+//! blocking pool: no thread of its own, so none starts before `serve`.
+//! - **Logged:** each change, with the count of servers and the generation,
+//!   and a read that can't be used, with its reason's kind alone
+//!   (`unreadable`, `unparseable`), once while reads keep failing so. Never
+//!   an address: an unparseable file's reason can quote one.
+//! - **In `ipfs.stats`:** the generation and when it last changed
+//!   ([`stats`]).
+//! - **What confinement keeps from it** (design 0010): on Linux, a
+//!   resolv.conf that sits in `/etc` itself and is replaced by a rename
+//!   (NetworkManager without systemd-resolved writes it so) can't be read
+//!   again, so the current configuration stays until the next process.
+
+use std::time::UNIX_EPOCH;
 
 use fc_service::confine::{Report, Resolution};
-use freedom_ipfs_gateway::net::{DnsConfig, DnsSource};
+use fc_service::log;
+use freedom_ipfs_gateway::net::{DnsConfig, DnsEvent, DnsSource, SharedDns, Timing};
+use serde_json::{Value, json};
 
 use crate::network::NetworkPolicy;
 use crate::testhooks;
@@ -22,29 +43,64 @@ use crate::testhooks;
 /// freedom-ipfs gives it, can quote an I/O or parse error.
 const MAX_REASON: usize = 256;
 
-/// The process's DNS configuration, and where it came from.
+/// The process's DNS configuration, and where it first came from.
 #[derive(Clone, Debug)]
 pub struct Dns {
-    /// What every `direct` instance's network asks.
-    pub config: DnsConfig,
-    /// What the report says: the system's configuration, parsed, or the
-    /// fallback and why. It is `config.source()`, except under a test hook,
-    /// which asks the parsed servers on a fixture's port
-    /// ([`testhooks::dns`]).
+    /// What every `direct` instance's network asks: the configuration now,
+    /// which follows the system's.
+    pub shared: SharedDns,
+    /// What the report says: where the first read's configuration came
+    /// from, the system's, parsed, or the fallback and why.
     pub source: DnsSource,
 }
 
-/// The configuration under `network`, read now: in `direct` mode alone.
-/// Called once confined, so it reads what the rules let through.
+/// The configuration under `network`, first read now, and followed from
+/// then on: in `direct` mode alone. Called once confined, so every read
+/// reads what the rules let through. The reader is the system's, unless a
+/// test hook gives a fixture's ([`testhooks::dns`]).
 pub fn read(network: &NetworkPolicy) -> Option<Dns> {
     if !matches!(network, NetworkPolicy::Direct) {
         return None;
     }
-    Some(testhooks::dns().unwrap_or_else(|| {
-        let config = DnsConfig::system();
-        let source = config.source().clone();
-        Dns { config, source }
-    }))
+    let shared = match testhooks::dns() {
+        Some((reader, timing)) => SharedDns::following(reader, timing, observe),
+        None => SharedDns::following(DnsConfig::system, Timing::default(), observe),
+    };
+    let source = shared.current().source().clone();
+    Some(Dns { shared, source })
+}
+
+/// Logs what a read changed: a change with the count of servers and the
+/// generation, and a read that can't be used with its reason's kind. Never
+/// an address.
+fn observe(event: &DnsEvent) {
+    match event {
+        DnsEvent::Changed {
+            servers,
+            generation,
+        } => log::info(
+            "dns configuration changed",
+            json!({ "servers": servers, "generation": generation }),
+        ),
+        DnsEvent::Kept(why) => log::info("dns configuration kept", json!({ "reason": why.kind() })),
+        _ => {}
+    }
+}
+
+/// `ipfs.stats`'s `network.dns`: the configuration's `generation` (0 until
+/// it changes), and `changed_at_ms`, when it last changed, in milliseconds
+/// since the Unix epoch (`null` until it does). `null` in `socks5` mode,
+/// which has none.
+pub fn stats(dns: Option<&Dns>) -> Value {
+    let Some(dns) = dns else {
+        return Value::Null;
+    };
+    let changed_at_ms = dns
+        .shared
+        .changed_at()
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .and_then(|since| u64::try_from(since.as_millis()).ok());
+    json!({ "generation": dns.shared.generation(), "changed_at_ms": changed_at_ms })
 }
 
 /// Adds what resolves names to `report`, on Unix, where the configuration
@@ -111,6 +167,59 @@ mod tests {
         super::report(&mut report, None);
         assert_eq!(report.resolution, None);
         assert!(report.reasons.is_empty());
+        assert_eq!(stats(None), Value::Null);
+    }
+
+    /// `direct` follows the system's configuration (on Windows, the
+    /// adapters' servers): read again, it is unchanged, and the stats say
+    /// generation 0, never changed.
+    #[test]
+    fn direct_follows_the_systems_configuration() {
+        let dns = read(&NetworkPolicy::Direct).unwrap();
+        assert!(dns.shared.follows());
+        assert_eq!(&dns.source, dns.shared.current().source());
+        assert_eq!(
+            dns.shared.refresh(),
+            freedom_ipfs_gateway::net::Refresh::Unchanged
+        );
+        assert_eq!(
+            stats(Some(&dns)),
+            json!({ "generation": 0, "changed_at_ms": null })
+        );
+    }
+
+    /// A change gives the stats its generation and when it happened.
+    #[cfg(unix)]
+    #[test]
+    fn the_stats_give_the_generation_and_the_last_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resolv.conf");
+        std::fs::write(&path, "nameserver 192.0.2.53\n").unwrap();
+        let read = path.clone();
+        let shared = SharedDns::following(
+            move || DnsConfig::from_resolv_conf(&read),
+            Timing::default(),
+            observe,
+        );
+        let dns = Dns {
+            source: shared.current().source().clone(),
+            shared,
+        };
+        std::fs::write(&path, "nameserver 192.0.2.54\n").unwrap();
+        let before = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        assert!(matches!(
+            dns.shared.refresh(),
+            freedom_ipfs_gateway::net::Refresh::Changed { generation: 1, .. }
+        ));
+        let stats = stats(Some(&dns));
+        assert_eq!(stats["generation"], 1);
+        let at = u128::from(stats["changed_at_ms"].as_u64().unwrap());
+        assert!(at >= before && at < before + 60_000, "{stats}");
+        // The report still names the first read.
+        assert_eq!(dns.source, DnsSource::System);
     }
 
     #[cfg(unix)]
@@ -125,8 +234,9 @@ mod tests {
         let of = |path: &std::path::Path| {
             let config = DnsConfig::from_resolv_conf(path);
             let source = config.source().clone();
+            let shared = SharedDns::fixed(config);
             let mut report = empty();
-            super::report(&mut report, Some(&Dns { config, source }));
+            super::report(&mut report, Some(&Dns { shared, source }));
             report
         };
 

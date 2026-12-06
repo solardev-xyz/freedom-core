@@ -188,7 +188,8 @@ fn stats_report_what_discovery_knows_under_direct_and_nothing_under_socks5() {
     assert_eq!(
         network,
         json!({ "mode": "direct", "nat64": {
-            "state": "known", "prefixes": ["2001:db8:64::/96"], "failures": [] } })
+            "state": "known", "prefixes": ["2001:db8:64::/96"], "failures": [] },
+            "dns": { "generation": 0, "changed_at_ms": null } })
     );
     ipfsd.close_stdin();
     assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
@@ -204,7 +205,7 @@ fn stats_report_what_discovery_knows_under_direct_and_nothing_under_socks5() {
     );
     assert_eq!(
         network_stats(&mut ipfsd, "e-2"),
-        json!({ "mode": "socks5", "nat64": null })
+        json!({ "mode": "socks5", "nat64": null, "dns": null })
     );
     ipfsd.close_stdin();
     assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
@@ -226,7 +227,8 @@ fn stats_report_what_discovery_knows_under_direct_and_nothing_under_socks5() {
     assert_eq!(
         network,
         json!({ "mode": "direct", "nat64": {
-            "state": "unknown", "prefixes": [], "failures": ["unaskable", "rcode"] } })
+            "state": "unknown", "prefixes": [], "failures": ["unaskable", "rcode"] },
+            "dns": { "generation": 0, "changed_at_ms": null } })
     );
     ipfsd.close_stdin();
     assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
