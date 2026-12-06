@@ -97,9 +97,11 @@ use crate::{reads, testhooks, writes};
 pub const SLACK: Duration = Duration::from_secs(30);
 
 /// The least of its deadline a clone starts with: with less left, it
-/// answers `deadline` without starting (see the module's doc). One of
-/// libradicle's slices, the least a clone's step can wait for its answer:
-/// with less, its seed would be sent with no time to wait for it.
+/// answers `deadline` without starting (see the module's doc). A start
+/// threshold of our own, set at libradicle's `CANCEL_SLICE`, the longest a
+/// waiting step goes between checks of its token (a step never waits past
+/// its budget): with less left, the clone's first step would be sent with
+/// almost no time to wait for its answer.
 pub const LEAST_LEFT: Duration = libradicle::CANCEL_SLICE;
 
 /// `rad.connect_seeds`'s params.
