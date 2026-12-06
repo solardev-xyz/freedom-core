@@ -1,6 +1,7 @@
-//! freedom-core #612 through the real binary: a stop sent at once after
-//! `rad.connect_seeds`, while the node reads its peer's first gossip, is
-//! clean.
+//! freedom-core #612 through the real binary: a stop sent while the node
+//! reads its peer's first gossip is clean. The burst is delayed past
+//! `rad.connect_seeds`' reply, and the stop goes out once its first seed is
+//! in hand, so it meets the reactor mid-turn.
 //!
 //! A fresh home asks each peer for a day of backlog, and receives hundreds
 //! of seeds' node announcements in its first seconds online. Before
@@ -275,7 +276,7 @@ fn preferred(home: &Path, seeds: &[String]) {
 /// stop missed its bound, the marker stayed, and the 5 s exit ended the
 /// process with 70.
 #[test]
-fn a_stop_at_once_after_connect_seeds_in_a_gossip_burst_is_clean() {
+fn a_stop_with_a_gossip_burst_in_hand_is_clean() {
     let peer = Peer::start();
     let relay = LateRelay::start(peer.addr, LATENCY);
     let dirs = Dirs::new();
