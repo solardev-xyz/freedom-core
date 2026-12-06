@@ -13,8 +13,9 @@
 //! - **An out-of-memory error reaching the service,** as SQLite reports one
 //!   its allocator didn't fail (a test hook's): at the store's open, and in
 //!   `ipfs.stats`, it ends the process with 71 too, with a static line,
-//!   never a reply. At the store's open it does so with the heap exhausted
-//!   too (Linux, under a lowered cap): the way out allocates nothing.
+//!   never a reply. The store's open's way out does so with the heap
+//!   exhausted too (Linux, under a lowered cap), first thing in `serve`,
+//!   while the process has one thread: it allocates nothing.
 //! - **A late hook:** with SQLite used before `main` installs the hook, the
 //!   hook is refused, and the process exits 77 before `ipfs.hello`.
 
@@ -206,24 +207,50 @@ fn an_out_of_memory_error_at_the_stores_open_exits_71_and_answers_nothing() {
     );
 }
 
+/// The store's open's way out with the heap exhausted: `serve`, by a test
+/// hook, first thing once confined, takes every Rust allocation of 16
+/// bytes or more the lowered cap still allows, then gives that way out
+/// (`oom::exit_on`, `At::StoreOpen`) the injected out-of-memory error. The
+/// process ends with 71 and the static line: nothing on the way allocated,
+/// or Rust's allocator would have aborted it first. The `open` case above
+/// shows the store's open takes that way.
+///
+/// The hook runs while `serve` has one thread, before logging's writer and
+/// the runtime start. In the start's build, as it ran before, the runtime's
+/// threads and the start's own tasks were live, and one that started or
+/// allocated as the heap ran out could end the process first (Rust's
+/// `memory allocation of … bytes failed`, or a thread's start refused and
+/// exit 70).
 #[cfg(target_os = "linux")]
 #[test]
 fn with_the_heap_exhausted_an_out_of_memory_error_still_exits_71() {
     let mut ipfsd = capped("exhaust", &[]);
-    lowered_cap(&mut ipfsd);
-    let id = ipfsd.request("ipfs.start", memory("e-1"));
     let status = ipfsd.exit_status(READ_TIMEOUT);
-    let stderr = unanswered(&mut ipfsd, id);
+    assert!(ipfsd.stdout_closes_within(EXIT_TIMEOUT));
+    let left = ipfsd.leftover();
+    let stderr = ipfsd.stderr();
     // Not Rust's abort: the way out allocated nothing.
     assert_eq!(status.code(), Some(71), "{status}: {stderr}");
+    assert!(left.is_empty(), "{left:?}");
+    let exhausting = logged(&stderr, "test hook: exhausting the heap");
+    assert_eq!(exhausting.len(), 1, "{stderr}");
+    // The cap lowered, as read back, and the process's one thread.
+    let cap = exhausting[0]["memory_cap"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no memory cap: {stderr}"));
+    assert!(cap < 1 << 31, "{stderr}");
+    assert_eq!(exhausting[0]["threads"], 1, "{stderr}");
     assert!(
         stderr.contains("test hook: the heap is exhausted\n"),
         "{stderr}"
     );
     assert!(stderr.contains(AT_OPEN), "{stderr}");
+    assert_eq!(stderr.matches(EXITS).count(), 1, "{stderr}");
     assert!(!stderr.contains("memory allocation of"), "{stderr}");
     let line = String::from_utf8_lossy(freedom_ipfs_store::OUT_OF_MEMORY_LINE);
     assert!(!stderr.contains(line.as_ref()), "{stderr}");
+    // It ended before serving.
+    assert!(logged(&stderr, "serving").is_empty(), "{stderr}");
 }
 
 #[test]

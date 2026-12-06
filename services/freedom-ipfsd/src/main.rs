@@ -320,6 +320,9 @@ fn serve(
     parent_pid: Option<u32>,
     started: Instant,
 ) -> Exit {
+    // While this is the process's one thread, before `log::init` starts
+    // the first other.
+    testhooks::exhaust_heap_first(&confinement);
     log::init();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(PROCESS_WORKERS)
