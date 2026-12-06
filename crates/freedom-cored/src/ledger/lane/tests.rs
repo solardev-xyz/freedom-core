@@ -112,6 +112,7 @@ fn operation(id: &str) -> Operation {
                 &typed["domain"],
                 &typed["types"],
                 &typed["message"],
+                request.get("primary_type"),
                 &hash,
             )
             .unwrap()

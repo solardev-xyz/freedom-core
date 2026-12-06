@@ -250,8 +250,10 @@ const RUNS = [
   { id: 'safe-message-no-rule', start: { account: SAFE, chainId: GNOSIS }, steps: [req.message(HELLO, 'no_rule', { chainId: GNOSIS })] },
 
   // eth_signTypedData_v4: as a message, and never a view with a warning
-  // (#88): a named type other than the root, a domain chain other than the
-  // page's, or none.
+  // (#88): a domain chain other than the page's, or none. A named primary
+  // type is the type signed (design 0002, "The named primary type"): beside
+  // a type it doesn't reach, it is no warning; one the types don't hold is
+  // refused before any rule, so the core never reports a mismatch.
   {
     id: 'typed-data',
     start: SIGNING,
@@ -264,8 +266,7 @@ const RUNS = [
         'warning',
         { view: { named_type: 'match', chain: 'absent' } }
       ),
-      req.typed(typed({ primaryType: 'Mail' }), 'warning', { view: { named_type: 'mismatch', chain: 'match' } }),
-      req.typed(typed({ primaryType: 7 }), 'warning', { view: { named_type: 'mismatch', chain: 'match' } }),
+      req.typed(typed({ types: { ...typed().types, Group: [{ name: 'name', type: 'string' }] } }), 'covered', { view: { named_type: 'match', chain: 'match' } }),
       req.typed((({ primaryType: _, ...rest }) => rest)(typed()), 'covered', { view: { named_type: 'unknown', chain: 'match' } }),
       req.typed(typed(), 'custody', { custody: true }),
     ],

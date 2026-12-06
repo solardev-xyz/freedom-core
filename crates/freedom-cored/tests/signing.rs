@@ -210,13 +210,19 @@ fn every_vector_case_over_the_wire() {
         );
     }
     // The reports (#88): primary_type and chain_id as given, compared and
-    // reported, and nothing signed differently.
+    // reported; a named primary type is the type signed (deviation
+    // `named-primary`: the case's `core` where it isn't ethers' `result`).
     let mut reported = 0;
+    let mut refused = 0;
     for case in vectors["typedDataReports"].as_array().unwrap() {
         let Some((_, key)) = keys.iter().find(|(k, _)| *k == case["keyId"]) else {
             continue;
         };
         let label = case["id"].as_str().unwrap();
+        let expected = match case.get("deviation") {
+            Some(_) => &case["core"],
+            None => &case["result"],
+        };
         let mut params = json!({ "typed_data": case["typed_data"] });
         for parameter in ["primary_type", "chain_id"] {
             if let Some(value) = case.get(parameter) {
@@ -226,18 +232,31 @@ fn every_vector_case_over_the_wire() {
         id += 1;
         let hashed = core.call(id, "typed_data.hash", params.clone());
         params["key"] = key.clone();
-        params["expected_hash"] = case["result"]["hash"].clone();
+        params["expected_hash"] = expected
+            .get("hash")
+            .cloned()
+            .unwrap_or_else(|| json!(ZERO_HASH));
         id += 1;
         let signed = core.call_shell(id, "sign.typed_data", params);
+        if expected["status"] == "error" {
+            for reply in [&hashed, &signed] {
+                assert_eq!(
+                    reply["error"]["code"], "invalid_argument",
+                    "{label}: {reply}"
+                );
+            }
+            refused += 1;
+            continue;
+        }
         assert_eq!(
-            hashed["result"]["hash"], case["result"]["hash"],
+            hashed["result"]["hash"], expected["hash"],
             "{label}: {hashed}"
         );
         assert_eq!(
-            signed["result"]["signature"], case["result"]["signature"],
+            signed["result"]["signature"], expected["signature"],
             "{label}: {signed}"
         );
-        check_view(label, &signed["result"]["view"], &case["result"]["payload"]);
+        check_view(label, &signed["result"]["view"], &expected["payload"]);
         assert_eq!(
             hashed["result"]["view"], signed["result"]["view"],
             "{label}"
@@ -250,7 +269,8 @@ fn every_vector_case_over_the_wire() {
         }
         reported += 1;
     }
-    assert!(reported >= 50, "only {reported} report cases");
+    assert!(reported >= 40, "only {reported} report cases");
+    assert!(refused >= 40, "only {refused} refused report cases");
 }
 
 /// No hash anyone confirmed.

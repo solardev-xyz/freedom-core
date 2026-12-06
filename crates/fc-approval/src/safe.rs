@@ -46,7 +46,7 @@ use std::fmt;
 
 use fc_evm::{
     Transaction, TypedDataView, U256, ViewRequest, eip191_digest, keccak256, parse_address,
-    parse_bytes, parse_json, parse_unsigned, typed_data_hash, typed_data_view,
+    parse_bytes, parse_json, parse_unsigned, typed_data_hash_named, typed_data_view,
 };
 use fc_safe::{EXEC_TRANSACTION_SELECTOR, exec_call, safe_message_hash, safe_tx_hash};
 use rand_core::TryCryptoRng;
@@ -220,7 +220,9 @@ impl Approved {
     ///   (`normalizeMessage`), any other text as its UTF-8;
     /// - `eth_signTypedData_v4`: the EIP-712 hash of `params[1]`, an object
     ///   or its JSON text, with `domain` as `{}` when it is falsy and
-    ///   `types` without `EIP712Domain` (`toCoreTypedData`).
+    ///   `types` without `EIP712Domain` (`toCoreTypedData`), of its named
+    ///   `primaryType` when it names one (design 0002, deviation
+    ///   `named-primary`; the reference's ethers infers the root).
     pub fn message(payload: &Value) -> Result<Approved, Error> {
         let fields = bind::object(
             payload,
@@ -415,7 +417,16 @@ fn typed_digest(typed: Option<&Value>) -> Result<[u8; 32], Error> {
     let message = typed
         .get("message")
         .ok_or_else(|| invalid("missing field message"))?;
-    typed_data_hash(domain, &Value::Object(types), message).map_err(|e| invalid(e.to_string()))
+    // The request's `primaryType`, as the view of the same request reads it
+    // (`standing_signed`): the type the digest is of (fc-evm, deviation
+    // `named-primary`).
+    typed_data_hash_named(
+        domain,
+        &Value::Object(types),
+        message,
+        typed.get("primaryType"),
+    )
+    .map_err(|e| invalid(e.to_string()))
 }
 
 /// Why a Safe approval doesn't cover a signature.
@@ -799,7 +810,7 @@ fn exec_signatures(call: &[u8]) -> Option<&[u8]> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use fc_evm::to_hex;
+    use fc_evm::{to_hex, typed_data_hash};
     use serde_json::json;
 
     use super::*;
@@ -1315,6 +1326,59 @@ mod tests {
         }
         for payload in refused {
             assert!(Approved::message(&payload).is_err(), "{payload}");
+        }
+    }
+
+    /// A dApp's typed data for a Safe is the digest of its named
+    /// `primaryType` (fc-evm, deviation `named-primary`), as its view is:
+    /// MetaMask's test dApp's, with a type `Mail` doesn't reach, has
+    /// eth-sig-util's digest; without the name it is refused, as ethers
+    /// refuses it, and a name that isn't a type is refused.
+    #[test]
+    fn a_safe_messages_typed_data_is_of_its_named_type() {
+        let typed = json!({
+            "domain": { "chainId": "1", "name": "Ether Mail", "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC", "version": "1" },
+            "message": {
+                "contents": "Hello, Bob!",
+                "from": { "name": "Cow", "wallets": ["0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826", "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"] },
+                "to": [{ "name": "Bob", "wallets": ["0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB", "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57", "0xB0B0b0b0b0b0B000000000000000000000000000"] }],
+                "attachment": "0x",
+            },
+            "primaryType": "Mail",
+            "types": {
+                "EIP712Domain": [{ "name": "name", "type": "string" }, { "name": "version", "type": "string" }, { "name": "chainId", "type": "uint256" }, { "name": "verifyingContract", "type": "address" }],
+                "Group": [{ "name": "name", "type": "string" }, { "name": "members", "type": "Person[]" }],
+                "Mail": [{ "name": "from", "type": "Person" }, { "name": "to", "type": "Person[]" }, { "name": "contents", "type": "string" }, { "name": "attachment", "type": "bytes" }],
+                "Person": [{ "name": "name", "type": "string" }, { "name": "wallets", "type": "address[]" }],
+            },
+        });
+        // `@metamask/eth-sig-util` 10.0.1's `eip712Hash(typed, "V4")`.
+        let eth_sig_util = "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427";
+        let digest = |typed: &Value| match Approved::message(&message_payload(
+            "eth_signTypedData_v4",
+            json!([SAFE, typed]),
+        )) {
+            Ok(Approved::Message { digest, .. }) => Ok(to_hex(&digest)),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => Err(error),
+        };
+        assert_eq!(digest(&typed).unwrap(), eth_sig_util);
+        assert_eq!(digest(&json!(typed.to_string())).unwrap(), eth_sig_util);
+        // The view a standing rule judges is of the same type.
+        let payload = message_payload("eth_signTypedData_v4", json!([SAFE, typed]));
+        match standing_signed(&payload, 1 << 16).unwrap() {
+            SafeSigned::TypedData(view) => {
+                assert_eq!(to_hex(&view.hash), eth_sig_util);
+                assert!(!view.view.contains("Group"), "{}", view.view);
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut unnamed = typed.clone();
+        unnamed.as_object_mut().unwrap().remove("primaryType");
+        let mut undeclared = typed.clone();
+        undeclared["primaryType"] = json!("Order");
+        for refused in [unnamed, undeclared] {
+            assert!(digest(&refused).is_err(), "{refused}");
         }
     }
 
