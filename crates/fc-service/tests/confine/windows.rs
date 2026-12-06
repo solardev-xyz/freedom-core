@@ -62,6 +62,11 @@ const MITIGATIONS: [(&str, sys::Mitigation, u32); 3] = [
 ];
 
 pub fn main() {
+    // A copy started under another account (#619).
+    if let Ok(kind) = std::env::var(crate::logon::INNER) {
+        crate::logon::inner(&kind);
+        return;
+    }
     if let Ok(case) = std::env::var(CASE) {
         // The relaunch's toy service relaunches itself before anything else
         // (crate::relaunch).
@@ -344,6 +349,13 @@ fn run(case: &str, outer: Option<&Job>) -> Vec<String> {
 }
 
 fn parent() {
+    // The relaunch as other accounts, alone, where CI made them (#619).
+    if let Ok(spec) = std::env::var(crate::logon::LOGON) {
+        let failed = crate::logon::parent(&spec);
+        assert!(failed.is_empty(), "confine: failed cases {failed:?}");
+        eprintln!("confine: every logon case passed");
+        return;
+    }
     let outer = Job::new().unwrap();
     outer.set_limits(LIBUV_JOB).unwrap();
     let cases = [

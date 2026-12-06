@@ -907,6 +907,39 @@ pub fn revert_to_self() -> io::Result<()> {
     win32(ok)
 }
 
+/// Test only: the local account `user`'s logon with `password` (`LogonUserW`
+/// on this machine, `LOGON32_LOGON_INTERACTIVE`, the default provider), as a
+/// desktop logon makes it: for an administrator under UAC, the filtered
+/// token (`TokenElevationTypeLimited`: Administrators deny-only, Medium),
+/// which the confinement tests start a process with (#619). Its primary
+/// token, every access.
+#[cfg(feature = "test-sandbox")]
+#[allow(unsafe_code)]
+pub fn logon_interactive(user: &std::ffi::OsStr, password: &std::ffi::OsStr) -> io::Result<Token> {
+    use windows_sys::Win32::Security::{
+        LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, LogonUserW,
+    };
+    let user = super::wide(user)?;
+    let domain = super::wide(std::ffi::OsStr::new("."))?;
+    let password = super::wide(password)?;
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `user`, `domain` and `password` are NUL-terminated UTF-16 that
+    // live for the call, which only reads them; `token` is ours, borrowed
+    // mutably for the call, which writes only it.
+    let ok = unsafe {
+        LogonUserW(
+            user.as_ptr(),
+            domain.as_ptr(),
+            password.as_ptr(),
+            LOGON32_LOGON_INTERACTIVE,
+            LOGON32_PROVIDER_DEFAULT,
+            &raw mut token,
+        )
+    };
+    win32(ok)?;
+    Ok(owned(token))
+}
+
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
