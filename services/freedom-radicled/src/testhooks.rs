@@ -47,6 +47,17 @@
 //!   goes on as the gate would ([`routing`]), each hold logging `test hook:
 //!   the gate holds the reactor`. Arming it once the node runs leaves the
 //!   start alone; a dial then wedges it (`rad.connect_seeds` of a seed).
+//! - `FREEDOM_RADICLED_TEST_SLOW_GATE=<ms>@<first>-<last>` slows the node's
+//!   reactor over a gossip burst (#612): each ask of the node's dial gate
+//!   about an address whose port is in `<first>..=<last>` holds the
+//!   reactor's thread `<ms>` milliseconds, then goes on as the gate would
+//!   ([`routing`]), each logging `test hook: the gate takes its time` with
+//!   the port. heartwood asks the gate of each address a peer's node
+//!   announcement carries as it takes it into its address book, on the
+//!   reactor's thread, so each seed's announcement in the burst takes that
+//!   long, as each took in a release build before heartwood #36 (the
+//!   proof of work it computed on receipt, about 70 ms). A debug build
+//!   hashes with trivial parameters, so it has no such cost of its own.
 //! - `FREEDOM_RADICLED_TEST_WORK_DEADLINE_MS` replaces the read pool's and
 //!   the write queue's 60 s deadlines. With
 //!   `FREEDOM_RADICLED_TEST_WORK_DEADLINE_FROM=<path>` it replaces them
@@ -1015,9 +1026,36 @@ mod hermetic {
         }
     }
 
+    /// The gate's slowness over a burst (`FREEDOM_RADICLED_TEST_SLOW_GATE`,
+    /// see the module's doc): holds the reactor's thread over an address in
+    /// the range.
+    fn slow(addr: &SocketAddr) {
+        let Ok(asked) = std::env::var("FREEDOM_RADICLED_TEST_SLOW_GATE") else {
+            return;
+        };
+        let Some((ms, ports)) = asked.split_once('@') else {
+            return;
+        };
+        let Some((first, last)) = ports.split_once('-') else {
+            return;
+        };
+        let (Ok(ms), Ok(first), Ok(last)) = (ms.parse(), first.parse(), last.parse()) else {
+            return;
+        };
+        if !(first..=last).contains(&addr.port()) {
+            return;
+        }
+        fc_service::log::info(
+            "test hook: the gate takes its time",
+            serde_json::json!({ "port": addr.port() }),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+
     impl Gate for LoopbackOnly {
         fn allows(&self, target: &Address, addr: &SocketAddr) -> bool {
             wedge();
+            slow(addr);
             let allowed = self.inner.allows(target, addr);
             if allowed && !on_host(addr) {
                 off_host(format_args!("{target} at {addr}"));

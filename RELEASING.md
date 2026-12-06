@@ -448,6 +448,26 @@ publish job that runs no repository code.
    release binary) logs that binary's own report: it must be the step-2
    report too. A fallback to step 1 there, or in CI, is a finding.
 
+   From `radicled-v0.4.3`, a row on the dry run's Linux x86-64 release
+   binary: **the stop in the first gossip window** (design 0008, *Start,
+   stop and reconciliation*; freedom-core #612). Make 8 runs, each a fresh
+   process on a fresh home, so the shipped seed book applies, against the
+   public seeds:
+   - start as main does, call `rad.connect_seeds`, and send `rad.shutdown`
+     as soon as it replies;
+   - each run must exit 0 and log `the node stopped cleanly; the dirty
+     marker is cleared`, with no `node/dirty` left. Record each stop's time
+     and `rad.connect_seeds`' `connected`;
+   - 8 of 8 must be clean. One that isn't is a finding.
+
+   Only a release build shows the cost of a received announcement's proof
+   of work, an scrypt hash of about 70 ms each. A debug build hashes with
+   trivial parameters, so CI's `tests/gossip_burst.rs` covers only the
+   stop's preemption of the reactor, with each seed slowed at the gate.
+   This row is what catches the work on receipt coming back (heartwood
+   #36). With radicled 0.4.2, before it, 3 of 8 such stops were clean, at
+   1.6–5.0 s. On heartwood #36's pin, 8 of 8 were, in 50–252 ms.
+
 Failed runs, immutable releases and the tag ruleset work as for the core
 (above). Verify a download's provenance with:
 
