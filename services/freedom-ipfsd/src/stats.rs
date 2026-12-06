@@ -345,10 +345,12 @@ impl Stats {
         let gateway = counters.snapshot();
         let budget = self.budget(requests, conn, &background);
         // A `direct` instance's address table reads the process's NAT64
-        // discovery; a `socks5` one learns nothing.
+        // discovery, and its lookups the process's DNS configuration; a
+        // `socks5` one has neither.
         let network = match policy {
-            NetworkPolicy::Direct => json!({ "mode": "direct", "nat64": instances.nat64() }),
-            NetworkPolicy::Socks5 { .. } => json!({ "mode": "socks5", "nat64": null }),
+            NetworkPolicy::Direct => json!({ "mode": "direct", "nat64": instances.nat64(),
+                "dns": instances.dns() }),
+            NetworkPolicy::Socks5 { .. } => json!({ "mode": "socks5", "nat64": null, "dns": null }),
         };
         let (reply, timer) = (conn.clone(), conn.clone());
         let stats = self.clone();

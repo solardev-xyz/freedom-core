@@ -179,7 +179,7 @@ On Windows, the first step (a job object and mitigation policies) refuses the se
 0007's Linux release builds link glibc dynamically, built against 2.17 and running on it and every newer glibc. `freedom-radicled` resolves host names as the host's glibc does: every name it resolves in `direct` mode (0008) goes through `getaddrinfo`. In `socks5` mode names go to the proxy.
 
 **`freedom-ipfsd` doesn't use glibc's resolver.**
-- **One DNS configuration per process** (freedom-ipfs #82). In `direct` mode the process reads `/etc/resolv.conf` once, confined, before `ipfs.hello`, and every instance's network asks it. That covers the gate's HTTP resolver and libp2p's DNS layer: `/dns*` dials, WebSocket providers dialed by name, and `/dnsaddr`. freedom-ipfs-net resolves with hickory, never through `getaddrinfo`:
+- **One DNS configuration per process** (freedom-ipfs #82, #93). In `direct` mode the process first reads `/etc/resolv.conf` confined, before `ipfs.hello`, and every instance's network asks it. On Windows it reads the adapters' servers, as hickory reads them. That covers the gate's HTTP resolver and libp2p's DNS layer: `/dns*` dials, WebSocket providers dialed by name, and `/dnsaddr`. freedom-ipfs-net resolves with hickory, never through `getaddrinfo`:
   - it uses the first three nameservers, as glibc's `MAXNS` does, and keeps link-local zones;
   - it looks every name up as written, with no search list and `ndots` 0;
   - if the file can't be read or parsed, it uses its built-in servers, Cloudflare's.
@@ -188,7 +188,20 @@ On Windows, the first step (a job object and mitigation policies) refuses the se
   - `"resolution": "resolv_conf"`: the file parsed.
   - `"fallback"`: it couldn't be read or parsed, with the reason.
 
-  `nsswitch.conf` doesn't apply, so a `hosts: files` line no longer makes the report say `files_only` while names resolve. The file isn't read again: a later change reaches the next process, as a replaced file does under confinement anyway.
+  `nsswitch.conf` doesn't apply, so a `hosts: files` line no longer makes the report say `files_only` while names resolve. The report gives the first read; it doesn't change while the process runs.
+- **It follows the system's while the process runs** (freedom-core #616). A laptop that moves to another network gets other resolvers, and the first network's are often unreachable from the second: on a Windows desktop, after a move from home Wi-Fi to a phone hotspot, every delegated-routing request failed and uncached content returned 502 until the app restarted. So freedom-ipfs's `SharedDns` reads the configuration again:
+  - **before a lookup,** once 30 s have passed since the last read. A process with no lookup reads nothing;
+  - **after a lookup that reached no server,** one whose every server failed to connect or timed out: at once, if that configuration is still the current one, at most once per 5 s.
+
+  Reads run one at a time, on the process runtime's blocking pool, with no thread of their own. A read whose nameservers (with their zones, ports and order) or whose `timeout`, `attempts` or `edns0` differ is swapped in, and a lookup under way finishes on the configuration it began with. A read that can't be used (unreadable, unparseable, no nameserver) keeps the current configuration.
+  - **Logged:** `dns configuration changed`, with the count of servers and the generation, and `dns configuration kept`, with the reason's kind alone (`unreadable`, `unparseable`), once while reads keep failing so. Never an address: an unparseable file's reason can quote one.
+  - **Reported:** `ipfs.stats` gives the configuration's generation and when it last changed (0007, [Stats](0007-ipfs-service.md#stats)).
+  - **What each OS lets a confined process read again:**
+    - **Windows:** hickory's reader (`GetAdaptersAddresses`, and the registry's search list), with no new grant. Both run under the restricted token at the start already, and NAT64 discovery reads the adapters every round.
+    - **macOS:** the profile grants `/private/var/run/resolv.conf` by path, so the file configd writes there on a network change stays readable.
+    - **Linux:** it depends on where `/etc/resolv.conf` really lives ([step 2](#the-recommendation)). One that links elsewhere is granted by its directory, so a replacement stays readable: systemd-resolved's files, NetworkManager's `/run/NetworkManager/resolv.conf`, resolvconf's `/run/resolvconf/resolv.conf`. With resolved's stub, Ubuntu's and Fedora's default, the file lists `127.0.0.53`, which never changes, and resolved follows the network itself, so nothing is lost. A file that sits in `/etc` itself is granted alone, by its inode: rewritten in place it is read again, but replaced by a rename the new file can't be read (`EACCES`, checked on a 6.8 kernel). NetworkManager without systemd-resolved writes it so (`g_file_set_contents` renames a temporary file over it). **There, a confined `freedom-ipfsd` keeps the first network's servers after a move, until the app restarts:** #616's symptom stays, with one `dns configuration kept` line (`unreadable`).
+  - **A proposed follow-up, for that Linux case** (nothing here widens the confinement): main, which is unconfined, tells the service the system's nameservers when they change, over its channel. Keeping a replaced `/etc/resolv.conf` readable through Landlock would mean granting all of `/etc`, since its rules name inodes and hierarchies, never a name.
+  - **A known gap: Windows's encrypted DNS.** With DNS over HTTPS turned on for an adapter, Windows keeps the adapter's server addresses (`1.1.1.1`, say) and encrypts what its DNS Client service asks them. hickory reads those addresses and asks them over plain DNS on port 53, as NAT64 discovery does. So `freedom-ipfsd`'s own lookups bypass the user's encrypted-DNS choice: a network observer sees the names, and a network that blocks plain DNS to outside resolvers fails them. Only main's lookups and `freedom-radicled`'s `getaddrinfo` go through the DNS Client service. Nothing changes for it here. A fix would take either DoH in hickory with the adapter's DoH template, or resolving through the OS (`DnsQueryEx`), which [0007's resolver contract](0007-ipfs-service.md#the-resolver-contract) would then have to allow.
 - **Not described by `resolution`:** DNSLink, and the names in Bitswap providers' TCP and QUIC addresses and `/dnsaddr` records, which Bitswap expands before it dials. They go to the DoH endpoint that `ipfs.start` configures (0007, "The gate"). That endpoint's own name resolves through the process's configuration.
 
 The rest of this section is about glibc's resolver, `confine::Resolver::System`.
@@ -418,7 +431,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
        - **The random devices** (`/dev/random`, `/dev/urandom`): the getrandom crate reads them where glibc has no `getrandom`, before 2.25. It polls `/dev/random` once until the pool is ready, then reads `/dev/urandom`. The release builds run on glibc 2.17 and later.
        - **For glibc's resolver:** its configuration and the C library's directory ([Name resolution](#name-resolution-through-glibc)).
        - **For a service's own resolver:** `resolv.conf` and `/etc/hosts` alone.
-       - **A resolver file's grant** names the directory that holds it after its symlinks are followed (`/run/systemd/resolve/` with systemd-resolved), so a replaced file stays readable. A file that sits in `/etc` itself is granted alone. Once replaced, it is unreadable until the next process: NAT64 discovery then reports `unknown` and fails closed, as 0007 says for a failed resolver, and lookups may use stale or default servers;
+       - **A resolver file's grant** names the directory that holds it after its symlinks are followed (`/run/systemd/resolve/` with systemd-resolved), so a replaced file stays readable. A file that sits in `/etc` itself is granted alone. Once replaced, it is unreadable until the next process: NAT64 discovery then reports `unknown` and fails closed, as 0007 says for a failed resolver, and `freedom-ipfsd` keeps the DNS configuration it has, logged once ([Name resolution](#name-resolution-through-glibc));
      - no execute right anywhere.
      - From ABI 4: TCP `connect` to any port in `direct` mode, and only the proxy's port in `socks5` mode, on any address, since Landlock's rules name ports only; no TCP `bind`.
      - From ABI 6: both scopes. From ABI 9: `resolve_unix`, with no rule.
@@ -632,6 +645,7 @@ Through the binary, in CI's job for each OS:
       - `resolv.conf` and `/etc/hosts` are readable confined, `nsswitch.conf` isn't, and `resolution` is `resolv_conf`;
       - **`tests/dns.rs`:** a fixture DNS server named in a fixture resolv.conf answers both the delegated router's name, through the gate's HTTP resolver, and a WebSocket provider's `/dns4` name, through libp2p's DNS layer. Its search domain is never appended.
       - A malformed resolv.conf and a missing one each report `fallback` with the reason, and the fixture is never asked;
+      - **following the system's** (freedom-core #616): the fixture resolv.conf, replaced by a rename in the data directory, is read again and taken, and the stats' generation goes to 1; removed, it is kept, logged once as `unreadable`, with no address (`tests/dns.rs`). On every OS, Windows included, a fixture list of servers (`FREEDOM_IPFSD_TEST_DNS_SERVERS`) replaced under a running instance moves the next lookup to the new server, and a lookup that times out on a silent server reads the list again at once (`tests/dns_refresh.rs`). A unit test reads the system's own configuration twice (on Windows, the adapters'), and freedom-ipfs's own tests hold the reads' rules;
       - loads resolve under every `nsswitch.conf`.
     - **The random devices:** readable confined;
   - **policy changes:** `direct` → `socks5` → `direct`, and Arti's port P → Q. Each runs in a new generation with the new `--network`; the old generation's process has exited; and a private instance, recreated after each change, gets the new rules;
@@ -726,6 +740,14 @@ Each is decided (the user, 2026-10-23), as recommended. The options weighed stay
 Radicle key custody, with the AGENTS.md rules around it, is 0008's, decided there (open questions 2 and 3, #98).
 
 ## Amendments
+
+### 2026-12-06, the DNS configuration follows the system's (#616)
+
+**Seen** on a Windows 11 desktop (RELEASING 5b, ipfsd 0.6.1), with Freedom running throughout. After a move from home Wi-Fi to a phone hotspot, NAT64 discovery read the new resolvers and reached `known`, but every delegated-routing request failed and uncached IPFS content returned 502. `freedom-ipfsd` read its DNS configuration once, at its start, and still asked the home router. Back on Wi-Fi it recovered by itself. freedom-radicled, which resolves through `getaddrinfo`, kept working.
+
+**Built:** freedom-ipfs #93's `SharedDns`, one per process in `freedom-ipfsd`, read again before a lookup once 30 s have passed and after a lookup that reached no server ([Name resolution](#name-resolution-through-glibc)). Nothing in the confinement changed.
+
+**What changed in the text:** *Name resolution through glibc* says the configuration follows the system's, what each OS lets a confined process read again, the Linux case it can't (a resolv.conf in `/etc` replaced by a rename), a proposed follow-up for it, and a known gap on Windows with encrypted DNS. Step 2's resolver-file grant and *Tests* follow.
 
 ### 2026-12-03, D4's qualification: the restricted token
 
