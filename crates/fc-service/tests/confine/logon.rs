@@ -357,12 +357,29 @@ pub fn inner(kind: &str, path: &Path, admins_data: &Path) {
     let mut out = Out(File::create(&path).unwrap());
     let token = Token::open_process(access::QUERY).unwrap();
     out.line(&format!("COPY {kind} {}", facts(&token)));
+    let groups: Vec<String> = token
+        .groups()
+        .unwrap()
+        .into_iter()
+        .map(|group| {
+            format!(
+                "{}:{:#x}",
+                group.sid.to_string_sid().unwrap(),
+                group.attributes
+            )
+        })
+        .collect();
+    out.line(&format!("COPY groups {}", groups.join(" ")));
     let user = sid_text(&token);
     if let Some(temp) = std::env::var_os("TEMP") {
         let _ = fs::create_dir_all(temp);
     }
     let mut all = true;
     for (set, owned) in [("S0", false), ("S1", false), ("S0", true)] {
+        if owned && !admins_data.is_dir() {
+            out.line("no grant Administrators own was given: that case is skipped");
+            continue;
+        }
         let fixture = new_fixture(&user);
         let data = if owned {
             admins_data.to_path_buf()
