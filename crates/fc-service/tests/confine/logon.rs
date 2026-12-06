@@ -209,9 +209,8 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
     }
     // The account's own profile, which the probe's logon made: the copy's
     // temporary directory, so its toy's grants inherit the profile's ACL.
-    let profile = PathBuf::from(std::env::var_os("SystemDrive").unwrap_or_else(|| "C:".into()))
-        .join("\\Users")
-        .join(&account.user);
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned());
+    let profile = PathBuf::from(format!("{drive}\\Users")).join(&account.user);
     let temp = profile.join("AppData").join("Local").join("Temp");
     let environment: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
