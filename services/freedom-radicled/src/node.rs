@@ -6,9 +6,11 @@
 //! `deadline`, and the process ends, as for any failed start step. In order:
 //! 1. **the configured targets,** `config.json`'s `preferredSeeds` and
 //!    `connect` peers, which the dial gate exempts by exact address. A home
-//!    with no `config.json` yet has none: libradicle writes the defaults,
-//!    whose seeds are public names. One that doesn't load fails the start in
-//!    libradicle, with libradicle's message;
+//!    with no `config.json` yet has none: libradicle writes heartwood's
+//!    defaults, which name no seed and no peer. The seed book's shipped
+//!    seeds are public names, which the policy passes anyway ([`dial`]).
+//!    One that doesn't load fails the start in libradicle, with libradicle's
+//!    message;
 //! 2. **NAT64 discovery,** in `direct` mode, its lease held for the node's
 //!    life, so that the gate learns the network's prefixes as freedom-ipfsd's
 //!    does. In `socks5` mode the proxy's exit makes every connection, and the
