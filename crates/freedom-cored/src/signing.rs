@@ -490,7 +490,11 @@ pub(crate) fn typed_data_view(
 
 /// `typed_data.hash` for a page's typed data (design 0012, APR-5d-1): the
 /// core's view, which the reference asked the core for with the same
-/// params (`typedDataViewFor`), or the message of the error it answered.
+/// params (`typedDataViewFor`), or the message of the error it answered;
+/// and whether the request is a Safe's, from its own `types`, every type
+/// declared, as `sign.typed_data` (`Signed::is_safes`) and
+/// `approval.check` judge it, not from the view, which lists only the named
+/// primary type's tree.
 pub(crate) fn page_typed_data_view(params: &str) -> Result<fc_eip1193::sign::TypedView, String> {
     let params = fc_evm::parse_json(params).map_err(|_| String::from("Invalid parameters"))?;
     object(&params, &["typed_data"], &["primary_type", "chain_id"])
@@ -498,6 +502,7 @@ pub(crate) fn page_typed_data_view(params: &str) -> Result<fc_eip1193::sign::Typ
         .map(|viewed| fc_eip1193::sign::TypedView {
             hash: to_hex(&viewed.hash),
             view: viewed.view,
+            safes: fc_approval::safe::is_safe_typed_data(&params["typed_data"]),
         })
         .map_err(|body| body.message)
 }

@@ -1443,7 +1443,7 @@ fn a_safes_typed_data_is_asked_not_ruled() {
         "primaryType": "SafeMessage",
         "message": { "message": format!("0x{}", "11".repeat(32)) },
     });
-    for (id, typed) in [(10, safe_tx), (11, safe_message)] {
+    for (id, typed) in [(10, safe_tx.clone()), (11, safe_message.clone())] {
         request(&mut core, id, Some(SITE), Some(false), &body(typed));
         let asked = prompted(&mut core, id);
         respond(
@@ -1459,8 +1459,89 @@ fn a_safes_typed_data_is_asked_not_ruled() {
         "primaryType": "Mail",
         "message": { "contents": "Hello" },
     });
-    request(&mut core, 12, Some(SITE), Some(false), &body(mail));
-    recheck(&mut core, 12, true, false);
-    let signed = core.until_response(12);
+    // A named primary type that isn't a Safe's, beside a `SafeTx` or a
+    // `SafeMessage` it doesn't reach (design 0002, "The named primary
+    // type"): the view leaves the Safe type out, but the request is a
+    // Safe's wherever its types declare one, so the rule isn't chosen and
+    // the page is asked, as `sign.typed_data` and `approval.check` judge
+    // it, never an unprompted `no_rule`.
+    let beside = |name: &str, fields: Value| {
+        let mut typed = mail.clone();
+        typed["types"][name] = fields;
+        typed
+    };
+    let unused = [
+        beside("SafeTx", safe_tx["types"]["SafeTx"].clone()),
+        beside("SafeMessage", safe_message["types"]["SafeMessage"].clone()),
+    ];
+    // `sign.typed_data` from the page under `{ standing }`, as a rule's
+    // signature goes, with the request's primary type and chain.
+    let sign_standing = |core: &mut Core, id: u64, typed: &Value| {
+        let mut types = typed["types"].clone();
+        types.as_object_mut().unwrap().remove("EIP712Domain");
+        let core_typed =
+            json!({ "domain": typed["domain"], "types": types, "message": typed["message"] });
+        let hash = fc_evm::typed_data_hash_named(
+            &core_typed["domain"],
+            &core_typed["types"],
+            &core_typed["message"],
+            Some(&typed["primaryType"]),
+        )
+        .unwrap();
+        core.send(&json!({
+            "type": "request", "id": id, "method": "sign.typed_data",
+            "context": page(Some(SITE), Some(false)),
+            "params": {
+                "key": { "kind": "account", "index": 0 }, "typed_data": core_typed,
+                "expected_hash": fc_evm::to_hex(&hash), "primary_type": typed["primaryType"],
+                "chain_id": "100", "authorization": { "standing": {} },
+            },
+        }));
+        core.until_response(id)
+    };
+    let check = |core: &mut Core, id: u64, typed: &Value| {
+        let mut types = typed["types"].clone();
+        types.as_object_mut().unwrap().remove("EIP712Domain");
+        core.send(&json!({
+            "type": "request", "id": id, "method": "approval.check",
+            "context": page(Some(SITE), Some(false)),
+            "params": { "chain_id": 100, "request": {
+                "kind": "typed_data", "account": 0, "account_kind": "vault",
+                "typed_data": { "domain": typed["domain"], "types": types, "message": typed["message"] },
+                "primary_type": typed["primaryType"],
+            } },
+        }));
+        core.until_response(id)
+    };
+    for (id, typed) in [(1000, &unused[0]), (1010, &unused[1])] {
+        request(&mut core, id, Some(SITE), Some(false), &body(typed.clone()));
+        let asked = prompted(&mut core, id);
+        assert_eq!(asked["params"]["kind"], "eth.sign", "{asked}");
+        assert!(
+            !asked["params"]["view"].to_string().contains("\"Safe"),
+            "the view shows the unused type: {asked}"
+        );
+        respond(
+            &mut core,
+            &asked,
+            json!({ "prompt": asked["params"]["prompt"], "closed": "closed" }),
+        );
+        assert_eq!(core.until_response(id)["result"]["error"]["code"], 4001);
+        let checked = check(&mut core, id + 1, typed);
+        assert_eq!(checked["result"]["covered"], false, "{checked}");
+        // And `sign.typed_data` under the rule is refused for it.
+        let standing = sign_standing(&mut core, id + 2, typed);
+        assert_eq!(standing["error"]["data"]["reason"], "no_rule", "{standing}");
+    }
+    // The same Mail without them keeps the rule, under `approval.check`
+    // too.
+    let checked = check(&mut core, 1020, &mail);
+    assert_eq!(checked["result"]["covered"], true, "{checked}");
+    let standing = sign_standing(&mut core, 1021, &mail);
+    assert!(standing["result"]["signature"].is_string(), "{standing}");
+    // Request ids only grow on the connection.
+    request(&mut core, 1022, Some(SITE), Some(false), &body(mail));
+    recheck(&mut core, 1022, true, false);
+    let signed = core.until_response(1022);
     assert!(signed["result"]["result"].is_string(), "{signed}");
 }
