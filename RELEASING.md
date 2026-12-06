@@ -175,9 +175,12 @@ publish job that runs no repository code.
 3. **The workflow** builds every target, smoke-tests the four native builds
    (usage exits 64), and checks that each Linux binary needs glibc 2.17 at
    most, no library but glibc's and `libgcc_s`, and exactly one program
-   interpreter, the architecture's standard glibc loader. Then the publish job
-   assembles `SHA256SUMS`, attests every archive and `SHA256SUMS`, and
-   publishes.
+   interpreter, the architecture's standard glibc loader. For every target it
+   checks that the binary names no `FREEDOM_IPFSD_TEST_*` variable, which
+   only the `testhooks` feature compiles in, and that the release build's
+   own command refuses the `testhooks` feature, with and without release
+   debug assertions. Then the publish job assembles `SHA256SUMS`, attests
+   every archive and `SHA256SUMS`, and publishes.
    - **Linux links glibc 2.17 dynamically** (design 0007, open question 6).
      `cargo-zigbuild` builds with `--target <triple>.2.17`: Zig compiles the
      C code (SQLite, `ring`, BLAKE3) and links against its copy of glibc

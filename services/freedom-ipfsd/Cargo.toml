@@ -69,8 +69,9 @@ fc-service = { path = "../../crates/fc-service" }
 # configuration that follows the system's (#93; freedom-core #616):
 # `SharedDns`, which src/dns.rs builds once for the process. Then a lookup
 # whose servers stayed silent reads it again even when its caller drops it
-# (#94; freedom-core #629): the routing request's 10 s no longer outlasts
-# the at-once read. src/build_info.rs reports the same commit.
+# (#94; freedom-core #629): the routing request's 10 s drop, which ended the
+# lookup before it could fail and so prevented the at-once read, now
+# triggers it. src/build_info.rs reports the same commit.
 # freedom-ipfs-core: the memory budget's `Reservation`, which the gateway
 # crate doesn't re-export, and `CoreError`, which the test hooks inject.
 freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1" }
