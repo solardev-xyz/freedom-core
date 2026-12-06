@@ -396,6 +396,9 @@ fn serve(
     started: Instant,
     git_config: libradicle::GitConfigIsolated,
 ) -> Exit {
+    // While this is the process's one thread, before `log::init` starts
+    // the first other.
+    testhooks::exhaust_heap(&confinement);
     log::init();
     log::info(
         "serving",
