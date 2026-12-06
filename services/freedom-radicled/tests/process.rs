@@ -24,7 +24,7 @@ fn hello_names_this_starts_recipient_and_the_libradicle_it_links() {
     assert_eq!(result["service_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         result["libradicle"],
-        json!({ "version": "0.8.0", "git_commit": "1b09cb584e6a193042b4a0f79b194f935e23cac1" })
+        json!({ "version": "0.8.0", "git_commit": "1037d090c08902a9ae5ee3688223e4fe7f910192" })
     );
     let recipient = STANDARD
         .decode(result["recipient"].as_str().unwrap())

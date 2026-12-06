@@ -201,9 +201,15 @@ Electron main (profile P) ──spawn──▶ freedom-radicled serve --home <ra
   - The menu's start spawns a fresh process.
 - **Stop is the process's end:**
   1. main sends `rad.shutdown` and closes stdin;
-  2. the service fences new work, answers waiting requests `stopped`, and calls `Embedded::shutdown`;
+  2. the service fences new work, answers waiting requests `stopped`, and calls `Embedded::shutdown`. The pools' drain and the node's stop take at most 3 s together (`SHUTDOWN_WITHIN`), inside the 5 s exit;
   3. it exits 0 when that returns, or after 5 s whatever its state (`lr:1343` joins with no timeout). A stop that doesn't prove the node stopped cleanly logs the calls still waiting on its reactor, by name ([Deadlines](#deadlines));
   4. main kills it 10 s after `rad.shutdown`.
+
+  **The first gossip window no longer delays a stop** (freedom-core #612; solardev-xyz/heartwood#36, [upstream item 18](#upstream-changes), pinned after radicled 0.4.2).
+  - **Before:** a fresh home asks each peer for a day of backlog, and receives hundreds of seeds' node announcements in its first seconds online. heartwood computed each one's proof of work on receipt, an scrypt hash of about 70 ms in release, on the reactor's thread. The reactor read a stop only once it had handled every event of its turn, and turns lasted up to 14 s. So a stop in that window, as at a quit soon after `rad.connect_seeds`, often missed its 3 s: the marker stayed, and the next start rebuilt every cache.
+  - **Now:** heartwood stores 0 for a received announcement's work, which nothing reads. A stop preempts the reactor: it is read between events, frames, outbox items and commands, so the node stops once the message in hand is handled. Commands queued behind the stop are dropped, and their callers see their reply channel closed.
+  - **Measured** with a release build on a fresh home, the stop sent at once after `rad.connect_seeds`: 8 of 8 stops clean, in 50–252 ms. radicled 0.4.2 had 3 of 8 clean, at 1.6–5.0 s.
+  - **Tests:** `tests/gossip_burst.rs` stops the service while a loopback peer's burst is under way, each seed made slow at the gate, since a debug build hashes trivially. RELEASING.md's step 5a repeats the measurement on each release binary: only a release build shows the proof of work's cost.
 - **Quit:** Radicle gets a 10 s leg in the wind-down. That equals Tor's, so the 20 s watchdog stands.
 - **Parent death:**
   - stdin EOF, with `--parent-pid` and `PR_SET_PDEATHSIG` as 0001;
@@ -1210,6 +1216,9 @@ The source research for this design found four ways the node gives away more tha
 - `NodeWait::clone` marks the clones' calls in `waiting_on_node`.
 - heartwood is unchanged: a step the clone let go of goes on until heartwood answers it, and stays listed until then.
 
+9e. **heartwood #36 pinned** (solardev-xyz/libradicle#51, merged into `integration/rust-core` as 1037d090; the service pins it after radicled 0.4.2). libradicle's code is unchanged. Every heartwood pin moves to 4d348eb2 ([item 18](#upstream-changes)), and a test stops a node with `shutdown_within(3 s)` during a local peer's gossip burst: it answers `Asked::ThisCall`, `ThreadEnd::Stopped` and `HomeLock::Released`. At the previous pin the node's thread was still running at the deadline.
+- **Known, not fixed** (solardev-xyz/libradicle#52): during a burst, `connect_seed_book` can under-count. heartwood's event emitter silently drops a subscriber whose channel is full (8,192 events), and an inventory burst fills it. `Handle::connect` then answers `ChannelDisconnected` for a dial that has probably connected, and the report lists it as a failure (`command channel is not connected`, or `the node's events ended`). It never claims a false success, and heartwood keeps the session. Seen in 3 of 8 measured runs, each of which still reached its 4 seeds.
+
 **heartwood** (the `freedom/embed` fork):
 
 10. **An optional control socket:**
@@ -1267,6 +1276,10 @@ The source research for this design found four ways the node gives away more tha
     - still serves a repository it seeds to a peer that asks for it by its RID.
 
     When announcements happen, as opposed to what they name, still shows: the coordinator accepted that.
+18. **A stop in the first gossip window** (built: solardev-xyz/heartwood#36, merged into `integration/rust-core` as 4d348eb2; pinned through libradicle item 9e after radicled 0.4.2; freedom-core #612):
+    - **No proof of work on receipt:** a received seed's node announcement is stored with work 0. heartwood hashed it (scrypt with N = 2^15, r = 8, 32 MiB, about 70 ms in release) on the reactor's thread for a value nothing reads back, and nodes solve their own announcement to target 0;
+    - **a stop preempts the reactor:** `Controller::shutdown` sets a flag, which the reactor reads between events, outbox items and commands, and the wire between frames. What was taken before it is applied whole. Commands queued behind it are dropped, and their callers see their reply channel closed;
+    - a fetch the worker pool doesn't take fails, with no stream left open and no `Open` sent (a bug from before #36).
 
 ## Where the code lives
 
@@ -1421,6 +1434,7 @@ The source research for this design found four ways the node gives away more tha
   - a panic in a read (`internal`, others unaffected, no payload in the log);
   - a killed node thread (exit 70);
   - the 5 s shutdown;
+  - a stop sent at once after `rad.connect_seeds`, while a loopback peer's gossip burst is under way, each seed slowed at the gate by a test hook: exit 0, the node stopped cleanly and the marker cleared, before the burst is handled (#612, `tests/gossip_burst.rs`);
   - 0007's stream cases;
   - the memory cap's fail-stop, as [0010's tests](0010-service-confinement.md#tests) list it: with the cap lowered, a Rust allocation and a libgit2 one past it each end the process, the libgit2 one with exit 71, and no request is answered with an out-of-memory error. As built (`tests/memory.rs`), with the cap at 256 MiB by a test hook: a Rust allocation of 512 MiB in a request's handler aborts the service, unanswered; the import process's fetch of a 512 MiB object exits 71, the import unanswered and the marker kept; on Linux, an import whose working copy's pack a sparse hole makes 768 MiB, mapped whole and read-only, is proven; and the backstop: libgit2's `GIT_ERROR_NOMEMORY` reaching a read ends the service with 71, unanswered, while `GIT_ERROR_ZLIB` is the read's `failed`; and with the heap exhausted, every block the allocator would give taken under the cap, first thing in `serve` while the process has one thread, the backstop still exits 71 with its fixed line (in `rad.identity`'s handler, a thread still starting could end the process first: freedom-core #607).
 - **Network:**

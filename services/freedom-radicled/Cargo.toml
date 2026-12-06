@@ -34,9 +34,10 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at 1b09cb58 (`integration/rust-core` after #47, #48, #49 and
-# #50: heartwood at b52de82d, heartwood #35's, whose reconcile leaves out a
-# COB history heartwood leaves out instead of quarantining; #48: a fresh
+# libradicle at 1037d090 (`integration/rust-core` after #47, #48, #49, #50
+# and #51: heartwood at 4d348eb2, heartwood #36's, on #35's, whose
+# reconcile leaves out a COB history heartwood leaves out instead of
+# quarantining; #48: a fresh
 # home's empty `preferredSeeds` gets the shipped seed book on a dynamic
 # main-network profile, isolation is `isolated` alone; #49: a seed counts as
 # connected only once its session is, not on heartwood's answer to a second
@@ -103,10 +104,15 @@ fc-seal = { path = "../../crates/fc-seal" }
 # own history (`cache::LeftOut`): not a commit that isn't a change, which
 # isn't of it. What the store fails to read still quarantines, and so does
 # an object a change's parents reach that the store doesn't hold (0008,
-# "Reconciliation"). Pinned by commit until those
+# "Reconciliation"). And heartwood #36 (#51, freedom-core #612): a
+# received node announcement's proof of work isn't computed (an scrypt hash
+# of about 70 ms each in release, on the reactor's thread), and a stop
+# preempts the reactor, read between events, frames, outbox items and
+# commands, so a stop in a fresh node's first gossip window is clean (0008,
+# "Start, stop and reconciliation"). Pinned by commit until those
 # changes are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "1b09cb584e6a193042b4a0f79b194f935e23cac1", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "1037d090c08902a9ae5ee3688223e4fe7f910192", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with
@@ -124,7 +130,7 @@ libz-sys = { version = "1", default-features = false, features = ["static"] }
 # identity's public forms (`did:key`, the node ID), the reconciliation
 # driver, and the inventory mode `rad.start` takes. Already in libradicle's
 # graph.
-radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "b52de82de955611c2404769c471075f73b563195" }
+radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "4d348eb203ee717ef32f3a781abbe2bc21add0ec" }
 # The dial gate's address policy (0008, "The address policy": "one table and
 # one classifier serve both services"): 0007's target classification, its
 # table of refused blocks and the configured-target exemption, as
@@ -172,6 +178,10 @@ tempfile = "3"
 # heartwood writes them: SQLite at the version heartwood and libradicle use,
 # already in the graph.
 sqlite = "0.37"
+# tests/gossip_burst.rs: the seeds' node announcements a local peer replays,
+# written into its gossip store as heartwood's protocol makes them. At the
+# commit `radicle` takes, and already in the graph, as radicle-node's.
+radicle-protocol = { git = "https://github.com/solardev-xyz/heartwood", rev = "4d348eb203ee717ef32f3a781abbe2bc21add0ec" }
 
 # tests/process.rs: on Linux, the kernel's Landlock ABI, which the report
 # must name (design 0010, Tests: a silent downgrade fails); on Windows, the

@@ -4,13 +4,18 @@
 
 /// The libradicle version the pinned commit carries.
 pub const LIBRADICLE_VERSION: &str = "0.8.0";
-/// The pinned commit: `integration/rust-core` after #50 (each step of a
+/// The pinned commit: `integration/rust-core` after #51 (heartwood at
+/// 4d348eb2, heartwood #36: a received node announcement's proof of work
+/// isn't computed, and a stop preempts the reactor, so a stop in a fresh
+/// node's first gossip window is clean, freedom-core #612; and a test that
+/// stops a node during a peer's gossip burst within 3 s), #50 (each step of a
 /// clone that waits on the node's reactor waits within what is left of the
 /// clone's budget: `CLONE_WAIT_LIMIT`, `CANCEL_SLICE`, `Error::CloneBusy`
 /// and `NodeWait::clone`), #49 (a seed counts as connected only once its
 /// session is) and #48 (a fresh home's empty `preferredSeeds` gets the
 /// shipped seed book), on libradicle#47's head (heartwood at b52de82d,
-/// heartwood #35's head after its review round 2: the reconcile cache
+/// heartwood #35's head after its review round 2, which 4d348eb2 carries:
+/// the reconcile cache
 /// rebuild loads each COB as heartwood's own load does and leaves out what
 /// it leaves out, a commit that isn't a change, a change whose signature
 /// doesn't verify or whose actions don't apply, a COB with no root, instead
@@ -41,7 +46,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "1b09cb584e6a193042b4a0f79b194f935e23cac1";
+pub const LIBRADICLE_COMMIT: &str = "1037d090c08902a9ae5ee3688223e4fe7f910192";
 
 #[cfg(test)]
 mod tests {
