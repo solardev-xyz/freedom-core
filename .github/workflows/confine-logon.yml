@@ -10,7 +10,7 @@ name: Confinement as other accounts
 
 on:
   push:
-    branches: [main]
+    branches: [main, claude/wsb-619-fixed-probe]
     paths:
       - "crates/fc-service/src/confine/**"
       - "crates/fc-service/src/confine.rs"
@@ -60,6 +60,24 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - name: Build the confinement test
         run: cargo test --locked -p fc-service --test confine --no-run
+      # #619's rerun (this branch only): the confinement test binary built
+      # from #621's head, to run again in the real account.
+      - name: The probe binary
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          $out = cargo test --locked -p fc-service --test confine --no-run 2>&1 | Out-String
+          $m = [regex]::Match($out, 'Executable tests\\confine\.rs \((.+?\.exe)\)')
+          if (-not $m.Success) { throw "no confine executable in: $out" }
+          New-Item -ItemType Directory probe | Out-Null
+          Copy-Item $m.Groups[1].Value probe\fc619-probe.exe
+          (Get-FileHash probe\fc619-probe.exe -Algorithm SHA256).Hash | Tee-Object probe\SHA256.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fc619-probe-fixed
+          path: probe/
+          retention-days: 30
       # An administrator and a standard user, each with a random password
       # that lives only in this job. Windows PowerShell, whose LocalAccounts
       # module makes them.
