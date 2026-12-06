@@ -64,10 +64,14 @@ const MITIGATIONS: [(&str, sys::Mitigation, u32); 3] = [
 pub fn main() {
     // A copy started under another account (#619).
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    if let [_, copy, kind, out] = args.as_slice()
+    if let [_, copy, kind, out, admins_data] = args.as_slice()
         && copy == crate::logon::COPY
     {
-        crate::logon::inner(&kind.to_string_lossy(), std::path::Path::new(out));
+        crate::logon::inner(
+            &kind.to_string_lossy(),
+            std::path::Path::new(out),
+            std::path::Path::new(admins_data),
+        );
         return;
     }
     if let Ok(case) = std::env::var(CASE) {

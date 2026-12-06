@@ -54,7 +54,7 @@ pub const CASE: &str = "relaunch";
 /// The toy's environment, set by the parent on the broker, which its child
 /// inherits.
 const SET: &str = "FC_TOY_SET";
-const DATA: &str = "FC_TOY_DATA";
+pub(crate) const DATA: &str = "FC_TOY_DATA";
 const LOCKS: &str = "FC_TOY_LOCKS";
 const OUTSIDE: &str = "FC_TOY_OUTSIDE";
 /// `<step>:<Win32 code>`: the broker's forced refusal.

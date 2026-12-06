@@ -45,7 +45,7 @@ use fc_sys::sandbox::sid::ADMINISTRATORS;
 use fc_sys::sandbox::sid::Sid;
 use fc_sys::sandbox::token::{Elevation, Token, access, logon_interactive};
 
-use crate::relaunch::{End, libuv_job, new_fixture, protect, run, toy_command};
+use crate::relaunch::{DATA, End, libuv_job, new_fixture, protect, run, toy_command};
 
 /// The accounts, from CI.
 pub const LOGON: &str = "FC_CONFINE_LOGON";
@@ -186,6 +186,33 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
         &format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})"),
     );
     let out = home.join("out.txt");
+    // A grant an elevated process made, owned by Administrators, as a
+    // profile made over SSH, or by an earlier elevated run, would be.
+    let admins_data = home.join("admins-data");
+    fs::create_dir_all(admins_data.join("sub")).unwrap();
+    fs::write(admins_data.join("a"), b"a").unwrap();
+    fs::write(admins_data.join("sub").join("b"), b"b").unwrap();
+    for entry in [
+        admins_data.clone(),
+        admins_data.join("a"),
+        admins_data.join("sub"),
+        admins_data.join("sub").join("b"),
+    ] {
+        sacl::set_path(
+            &entry,
+            &Update {
+                owner: Some(&ADMINISTRATORS),
+                ..Update::default()
+            },
+        )
+        .unwrap();
+    }
+    // The account's own profile, which the probe's logon made: the copy's
+    // temporary directory, so its toy's grants inherit the profile's ACL.
+    let profile = PathBuf::from(std::env::var_os("SystemDrive").unwrap_or_else(|| "C:".into()))
+        .join("\\Users")
+        .join(&account.user);
+    let temp = profile.join("AppData").join("Local").join("Temp");
     let environment: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(name, _)| {
             let name = name.to_string_lossy().to_ascii_uppercase();
@@ -195,8 +222,8 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
             ) && name != MARKER.to_ascii_uppercase()
         })
         .chain([
-            ("TEMP".into(), home.clone().into()),
-            ("TMP".into(), home.clone().into()),
+            ("TEMP".into(), temp.clone().into()),
+            ("TMP".into(), temp.clone().into()),
         ])
         .collect();
     let environment: Vec<(&OsStr, &OsStr)> = environment
@@ -233,7 +260,17 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
         }
         Err(error) => lines.push(format!("PROBE cmd.exe refused: {error}")),
     }
-    let args = [OsStr::new(COPY), OsStr::new(&account.kind), out.as_os_str()];
+    lines.push(format!(
+        "PARENT the profile {} exists {}",
+        profile.display(),
+        profile.is_dir()
+    ));
+    let args = [
+        OsStr::new(COPY),
+        OsStr::new(&account.kind),
+        out.as_os_str(),
+        admins_data.as_os_str(),
+    ];
     let child = match spawn_with_token(&token, program, &args, &environment, &home) {
         Ok(child) => child,
         Err(error) => {
@@ -307,8 +344,10 @@ impl Out {
     }
 }
 
-/// The copy: the toy under S0 and S1, with directories this token makes.
-pub fn inner(kind: &str, path: &Path) {
+/// The copy: the toy under S0 and S1, with directories this token makes in
+/// its own profile; and under S0 on `admins_data`, a grant Administrators
+/// own.
+pub fn inner(kind: &str, path: &Path, admins_data: &Path) {
     let path = path.to_path_buf();
     let hook_path = path.clone();
     std::panic::set_hook(Box::new(move |panic| {
@@ -320,14 +359,30 @@ pub fn inner(kind: &str, path: &Path) {
     let token = Token::open_process(access::QUERY).unwrap();
     out.line(&format!("COPY {kind} {}", facts(&token)));
     let user = sid_text(&token);
+    if let Some(temp) = std::env::var_os("TEMP") {
+        let _ = fs::create_dir_all(temp);
+    }
     let mut all = true;
-    for set in ["S0", "S1"] {
+    for (set, owned) in [("S0", false), ("S1", false), ("S0", true)] {
         let fixture = new_fixture(&user);
-        let owner = SecurityDescriptor::of_path(&fixture.data, info::OWNER)
+        let data = if owned {
+            admins_data.to_path_buf()
+        } else {
+            fixture.data.clone()
+        };
+        let set_name = set;
+        let set = if owned {
+            "S0 (Administrators own the grant)"
+        } else {
+            set
+        };
+        out.line(&format!("{set} the grant {}", data.display()));
+        let owner = SecurityDescriptor::of_path(&data, info::OWNER)
             .and_then(|descriptor| descriptor.to_sddl(info::OWNER))
             .map_err(|error| error.raw_os_error());
         out.line(&format!("{set} the grant's owner {owner:?}"));
-        let mut command = toy_command(&fixture, true, set);
+        let mut command = toy_command(&fixture, true, set_name);
+        command.env(DATA, &data);
         command.stderr(Stdio::from(out.0.try_clone().unwrap()));
         let ran = run(command, Some(libuv_job()), End::Normal);
         for line in &ran.lines {
