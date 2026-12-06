@@ -147,6 +147,57 @@ pub fn parent(spec: &str) -> Vec<String> {
     failed
 }
 
+/// `account`'s logon. For `msa`, the administrator again with what a
+/// Microsoft account's console logon adds to its token (#619): a
+/// MicrosoftAccount SID (S-1-11-96-...), Cloud Account Authentication
+/// (S-1-5-64-36) and LOCAL (S-1-2-0). Adding groups needs SeTcbPrivilege, so
+/// the logon runs impersonating the token of the SYSTEM process
+/// `FC_CONFINE_SYSTEM_PID` names (CI passes winlogon's).
+fn logon(account: &Account) -> std::io::Result<Token> {
+    let (user, password) = (OsStr::new(&account.user), OsStr::new(&account.password));
+    if account.kind != "msa" {
+        return logon_interactive(user, password);
+    }
+    let pid: u32 = std::env::var("FC_CONFINE_SYSTEM_PID")
+        .map_err(std::io::Error::other)?
+        .parse()
+        .map_err(std::io::Error::other)?;
+    let system = fc_sys::sandbox::token::of_process(pid, access::DUPLICATE | access::QUERY)?;
+    let system = system.duplicate(
+        fc_sys::sandbox::token::Duplicate::Impersonation,
+        access::IMPERSONATE | access::QUERY,
+    )?;
+    let microsoft = Sid::new(
+        [0, 0, 0, 0, 0, 11],
+        &[
+            96,
+            1_111_111_111,
+            22_222,
+            33_333,
+            1_444_444_444,
+            1_555_555_555,
+            1_666_666_666,
+            1_777_777_777,
+            88_888_888,
+            1_999_999_999,
+            101_010_101,
+        ],
+    )?;
+    let cloud = Sid::new([0, 0, 0, 0, 0, 5], &[64, 36])?;
+    let local = Sid::new([0, 0, 0, 0, 0, 2], &[0])?;
+    fc_sys::sandbox::token::set_thread_token(
+        fc_sys::sandbox::token::Thread::Current,
+        Some(&system),
+    )?;
+    let token = fc_sys::sandbox::token::logon_interactive_with_groups(
+        user,
+        password,
+        &[&microsoft, &cloud, &local],
+    );
+    fc_sys::sandbox::token::revert_to_self()?;
+    token
+}
+
 fn check(lines: &mut Vec<String>, name: &str, ok: bool) {
     lines.push(format!("{} {name}", if ok { "OK" } else { "FAIL" }));
 }
@@ -155,7 +206,7 @@ fn check(lines: &mut Vec<String>, name: &str, ok: bool) {
 /// lines, with the parent's checks among them.
 fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
     let mut lines = Vec::new();
-    let token = match logon_interactive(OsStr::new(&account.user), OsStr::new(&account.password)) {
+    let token = match logon(account) {
         Ok(token) => token,
         Err(error) => {
             check(&mut lines, &format!("the logon: {error}"), false);
@@ -166,7 +217,7 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
     let elevation = token.elevation().unwrap();
     let admins = administrators(&token);
     match account.kind.as_str() {
-        "admin" => check(
+        "admin" | "msa" => check(
             &mut lines,
             "the administrator's logon token is the filtered one: Limited, Administrators deny-only",
             elevation == Elevation::Limited && admins == "deny-only",

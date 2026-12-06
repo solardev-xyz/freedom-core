@@ -106,6 +106,9 @@ jobs:
           Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa |
             Select-Object nodefaultadminowner | Format-List
           Get-Service seclogon | Format-List Name, Status, StartType
-          [IO.File]::AppendAllText($env:GITHUB_ENV, "FC_CONFINE_LOGON=admin=fcadmin:$admin;standard=fcuser:$standard`n")
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "FC_CONFINE_LOGON=msa=fcadmin:$admin;admin=fcadmin:$admin;standard=fcuser:$standard`n")
+          $winlogon = (Get-Process winlogon | Select-Object -First 1).Id
+          "winlogon: $winlogon"
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "FC_CONFINE_SYSTEM_PID=$winlogon`n")
       - name: The relaunch as each account
         run: cargo test --locked -p fc-service --test confine

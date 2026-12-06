@@ -907,6 +907,111 @@ pub fn revert_to_self() -> io::Result<()> {
     win32(ok)
 }
 
+/// Test only: the primary token of process `id` (`OpenProcess` for
+/// `PROCESS_QUERY_LIMITED_INFORMATION`, then `OpenProcessToken`), its handle
+/// open with `access`.
+#[cfg(feature = "test-sandbox")]
+#[allow(unsafe_code)]
+pub fn of_process(id: u32, access: u32) -> io::Result<Token> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: OpenProcess takes integers and reads no memory of ours.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id) };
+    let process = super::last_error_unless_null(process)?;
+    // SAFETY: the call succeeded, so `process` is a handle it opened for this
+    // call alone, owned here and closed on drop.
+    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `process` is open for the call; `token` is ours, borrowed
+    // mutably for the call, which writes only it.
+    let ok = unsafe { OpenProcessToken(process.as_raw_handle(), access, &raw mut token) };
+    win32(ok)?;
+    Ok(owned(token))
+}
+
+/// `TOKEN_GROUPS` with room for four groups, its layout's prefix the same.
+#[cfg(feature = "test-sandbox")]
+#[repr(C)]
+struct FourGroups {
+    count: u32,
+    groups: [SID_AND_ATTRIBUTES; 4],
+}
+
+#[cfg(feature = "test-sandbox")]
+#[allow(unsafe_code)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    /// `LogonUserExExW` (winbase.h), which windows-sys doesn't bind.
+    fn LogonUserExExW(
+        username: *const u16,
+        domain: *const u16,
+        password: *const u16,
+        logon_type: u32,
+        provider: u32,
+        groups: *const FourGroups,
+        token: *mut HANDLE,
+        logon_sid: *mut PSID,
+        profile: *mut *mut std::ffi::c_void,
+        profile_length: *mut u32,
+        quota: *mut std::ffi::c_void,
+    ) -> windows_sys::core::BOOL;
+}
+
+/// Test only: [`logon_interactive`] with at most four more groups, enabled
+/// and mandatory (`LogonUserExExW`), which needs `SeTcbPrivilege` in the
+/// calling thread's token: what a Microsoft account's logon adds, for a
+/// local account (#619).
+#[cfg(feature = "test-sandbox")]
+#[allow(unsafe_code)]
+pub fn logon_interactive_with_groups(
+    user: &std::ffi::OsStr,
+    password: &std::ffi::OsStr,
+    groups: &[&Sid],
+) -> io::Result<Token> {
+    use windows_sys::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT};
+    if groups.len() > 4 {
+        return Err(win32_error(ERROR_INVALID_DATA));
+    }
+    let mut four = FourGroups {
+        count: groups.len() as u32,
+        groups: [SID_AND_ATTRIBUTES {
+            Sid: std::ptr::null_mut(),
+            Attributes: 0,
+        }; 4],
+    };
+    for (slot, sid) in four.groups.iter_mut().zip(groups) {
+        *slot = SID_AND_ATTRIBUTES {
+            Sid: sid.as_psid(),
+            Attributes: group::ENABLED | group::ENABLED_BY_DEFAULT | group::MANDATORY,
+        };
+    }
+    let user = super::wide(user)?;
+    let domain = super::wide(std::ffi::OsStr::new("."))?;
+    let password = super::wide(password)?;
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: the strings are NUL-terminated UTF-16 that live for the call,
+    // which only reads them; `four` is a TOKEN_GROUPS whose `count` entries
+    // each name a valid SID borrowed from `groups` for the call; `token` is
+    // ours, which the call writes; the other outputs are NULL, which the
+    // call skips.
+    let ok = unsafe {
+        LogonUserExExW(
+            user.as_ptr(),
+            domain.as_ptr(),
+            password.as_ptr(),
+            LOGON32_LOGON_INTERACTIVE,
+            LOGON32_PROVIDER_DEFAULT,
+            &raw const four,
+            &raw mut token,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    win32(ok)?;
+    Ok(owned(token))
+}
+
 /// Test only: the local account `user`'s logon with `password` (`LogonUserW`
 /// on this machine, `LOGON32_LOGON_INTERACTIVE`, the default provider), as a
 /// desktop logon makes it: for an administrator under UAC, the filtered
