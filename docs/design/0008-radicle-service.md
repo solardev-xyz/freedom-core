@@ -533,6 +533,11 @@ The rules this design relies on, as 0007 specifies them:
   - A read still queued at its deadline is removed before work starts, and answered `deadline`. A running read past it is cancelled, and answered `deadline` if its head hasn't been written.
   - **After the head there is no service deadline.** A stalled or paused body is main's to judge: 0006's pull-driven idle timer cancels a body that leaves a pull unanswered for 60 s, and a paused reader is never timed out. The service ends a stream early only with `abort`: `cancelled`, `stopped` or `internal`. Its caps are checked before the head (a JSON read's JSON is complete before it, and a blob's size comes from its header), so `too_large` is always a reply, never an abort.
 - **Network operations:** `timeout_ms` + 30 s, from admission. A network operation past it gets `deadline`, but keeps its slot until libradicle returns, and its token is flipped. A clone's progress stops with that answer.
+  - **Main's `timeout_ms` for a clone** (freedom-browser #1450, for #1448):
+    - **15 minutes** for a seed or a sync the user starts, a private window's seed included;
+    - **120 s** for the background clone of Freedom's repository, as [Today](#today) has it.
+
+    libradicle uses the bound per peer as well as overall (`FetchPolicy::from_timeout`). One seed's fetch of a repository of heartwood's size takes about 5 minutes, and heartwood's worker fetch can't be cancelled, so a shorter bound only reported a failure while the fetch went on and landed. The cost: a peer that connects and then stalls can hold a seed for the whole bound, and 8 such clones fill the network pool ([Pools and budgets](#pools-and-budgets)) for as long.
 - **Writes:** 60 s, and 300 s for the import in its own process, with the outcome rules in [Writes](#writes).
 - **The node's reactor** (#340, #363): heartwood answers the node's sessions, a repository's seeders, an announcement of refs and an unseed only through its reactor. Every call that waits on it waits at most its request's deadline left, then lets go of the node:
   - `status` and `node_info` (sessions), and `seeders`, `repo_meta` and `repos_meta` (seeders): a read, which answers `deadline`;
