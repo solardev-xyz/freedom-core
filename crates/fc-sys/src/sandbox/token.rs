@@ -956,8 +956,9 @@ unsafe extern "system" {
     ) -> windows_sys::core::BOOL;
 }
 
-/// Test only: [`logon_interactive`] with at most four more groups, enabled
-/// and mandatory (`LogonUserExExW`), which needs `SeTcbPrivilege` in the
+/// Test only: [`logon_interactive`] with at most four more groups, each with
+/// its attributes (`LogonUserExExW`, which then adds no logon SID of its
+/// own, so the caller passes one), which needs `SeTcbPrivilege` in the
 /// calling thread's token: what a Microsoft account's logon adds, for a
 /// local account (#619).
 #[cfg(feature = "test-sandbox")]
@@ -965,7 +966,7 @@ unsafe extern "system" {
 pub fn logon_interactive_with_groups(
     user: &std::ffi::OsStr,
     password: &std::ffi::OsStr,
-    groups: &[&Sid],
+    groups: &[(&Sid, u32)],
 ) -> io::Result<Token> {
     use windows_sys::Win32::Security::{LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT};
     if groups.len() > 4 {
@@ -978,10 +979,10 @@ pub fn logon_interactive_with_groups(
             Attributes: 0,
         }; 4],
     };
-    for (slot, sid) in four.groups.iter_mut().zip(groups) {
+    for (slot, (sid, attributes)) in four.groups.iter_mut().zip(groups) {
         *slot = SID_AND_ATTRIBUTES {
             Sid: sid.as_psid(),
-            Attributes: group::ENABLED | group::ENABLED_BY_DEFAULT | group::MANDATORY,
+            Attributes: *attributes,
         };
     }
     let user = super::wide(user)?;

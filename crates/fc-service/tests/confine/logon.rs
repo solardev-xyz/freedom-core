@@ -185,6 +185,9 @@ fn logon(account: &Account) -> std::io::Result<Token> {
     )?;
     let cloud = Sid::new([0, 0, 0, 0, 0, 5], &[64, 36])?;
     let local = Sid::new([0, 0, 0, 0, 0, 2], &[0])?;
+    // LogonUserExExW adds no logon SID once given groups.
+    let logon_sid = Sid::new([0, 0, 0, 0, 0, 5], &[5, 0, 0x0007_ACE1])?;
+    let enabled = 0x7;
     fc_sys::sandbox::token::set_thread_token(
         fc_sys::sandbox::token::Thread::Current,
         Some(&system),
@@ -192,7 +195,12 @@ fn logon(account: &Account) -> std::io::Result<Token> {
     let token = fc_sys::sandbox::token::logon_interactive_with_groups(
         user,
         password,
-        &[&microsoft, &cloud, &local],
+        &[
+            (&microsoft, enabled),
+            (&cloud, enabled),
+            (&local, enabled),
+            (&logon_sid, 0xC000_0007),
+        ],
     );
     fc_sys::sandbox::token::revert_to_self()?;
     token
