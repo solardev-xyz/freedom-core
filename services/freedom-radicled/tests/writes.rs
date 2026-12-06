@@ -593,8 +593,9 @@ fn qid_of(radicled: &mut Radicled, rid: RepoId) -> Option<String> {
 }
 
 /// The calls the stop's log names as waiting on the node's reactor (#340),
-/// each with whether it is overdue, and which list named them.
-fn named_waiting(log: &str) -> (String, Vec<(String, bool)>) {
+/// each with whether it is overdue and whether a clone made it, and which
+/// list named them.
+fn named_waiting(log: &str) -> (String, Vec<(String, bool, bool)>) {
     let line = unproven(log);
     let waiting = &line["waiting_on_node"];
     let calls = waiting["calls"]
@@ -602,9 +603,11 @@ fn named_waiting(log: &str) -> (String, Vec<(String, bool)>) {
         .unwrap_or_else(|| panic!("{line}"))
         .iter()
         .map(|call| {
+            assert!(call["waited_ms"].is_u64(), "{call}");
             (
                 call["call"].as_str().unwrap().to_owned(),
                 call["overdue"].as_bool().unwrap(),
+                call["clone"].as_bool().unwrap(),
             )
         })
         .collect();
@@ -625,10 +628,13 @@ fn named_waiting(log: &str) -> (String, Vec<(String, bool)>) {
 ///   announcement waits: `outcome_unknown`, and the issue is in storage;
 /// - `rad.remove_repo` starts too: its unseed waits, `outcome_unknown`, and
 ///   the record stays;
+/// - a clone's seed waits within the clone's budget (libradicle #50), and
+///   the clone answers `failed`, timed out;
 /// - the stop can't prove the node stopped, and its log names the calls
 ///   still waiting on the reactor from libradicle's list, past their
 ///   bounds: the reads' `sessions` and both `seeds_for`, the write's
-///   `announce_refs_for` and both unseeds. The marker stays.
+///   `announce_refs_for`, both unseeds, and the clone's `seed`, the one
+///   it names as a clone's. The marker stays.
 ///
 /// Then a second node, its unseed still waiting within a long bound, with
 /// the node held exclusively, when the stop comes: libradicle's list can't
@@ -695,6 +701,17 @@ fn a_wedged_reactor_answers_each_call_at_its_deadline_and_the_stop_names_them() 
     assert_eq!(radicled.logged(STARTED), 3);
     assert_eq!(qid_of(&mut radicled, removed), Some(qid));
     assert!(fixture::storage_of(&dirs.home, removed).is_dir());
+    let sent = Instant::now();
+    let cloned = radicled.call(
+        "rad.clone",
+        json!({ "rid": rid.to_string(), "timeout_ms": 1000 }),
+    );
+    assert_eq!(code(&cloned), "failed", "{cloned}");
+    assert_eq!(
+        cloned["error"]["message"],
+        format!("fetching {rid} timed out")
+    );
+    assert!(sent.elapsed() >= Duration::from_secs(1));
 
     radicled.shutdown();
     // The node, asked to stop, doesn't: as the stop lets go of it, its drop
@@ -704,12 +721,18 @@ fn a_wedged_reactor_answers_each_call_at_its_deadline_and_the_stop_names_them() 
     let log = radicled.stderr();
     let (listed, calls) = named_waiting(&log);
     assert_eq!(listed, "node", "{log}");
-    assert!(calls.contains(&("sessions".to_owned(), true)), "{log}");
+    assert!(
+        calls.contains(&("sessions".to_owned(), true, false)),
+        "{log}"
+    );
     let named = |name: &str| calls.iter().filter(|call| call.0 == name).count();
     assert_eq!(named("seeds_for"), 2, "{log}");
     assert_eq!(named("announce_refs_for"), 1, "{log}");
     assert_eq!(named("unseed"), 2, "{log}");
     assert!(calls.iter().all(|call| call.1), "{log}");
+    // The clone's seed, and only it, is a clone's.
+    let clones: Vec<_> = calls.iter().filter(|call| call.2).collect();
+    assert_eq!(clones, [&("seed".to_owned(), true, true)], "{log}");
     assert_eq!(fixture::marked(&dirs.home), Some(vec![NID.to_owned()]));
 
     // The unseed holds the node within its bound as the stop comes.
@@ -732,7 +755,7 @@ fn a_wedged_reactor_answers_each_call_at_its_deadline_and_the_stop_names_them() 
     let log = radicled.stderr();
     let (listed, calls) = named_waiting(&log);
     assert_eq!(listed, "service", "{log}");
-    assert_eq!(calls, [("unseed".to_owned(), false)], "{log}");
+    assert_eq!(calls, [("unseed".to_owned(), false, false)], "{log}");
     assert!(!log.contains(RETURNED), "{log}");
     std::fs::remove_file(&armed).unwrap();
 
@@ -762,7 +785,7 @@ fn a_wedged_reactor_answers_each_call_at_its_deadline_and_the_stop_names_them() 
     let log = radicled.stderr();
     let (listed, calls) = named_waiting(&log);
     assert_eq!(listed, "service", "{log}");
-    assert_eq!(calls, [("seeds_for".to_owned(), false)], "{log}");
+    assert_eq!(calls, [("seeds_for".to_owned(), false, false)], "{log}");
     std::fs::remove_file(&armed).unwrap();
 }
 
@@ -812,7 +835,7 @@ fn a_read_that_waited_for_the_node_past_its_deadline_asks_the_reactor_nothing() 
     assert_ne!(line["error"], "work was still running", "{line}");
     let (listed, calls) = named_waiting(&log);
     assert_eq!(listed, "node", "{log}");
-    assert!(calls.contains(&("unseed".to_owned(), true)), "{log}");
+    assert!(calls.contains(&("unseed".to_owned(), true, false)), "{log}");
     assert!(!calls.iter().any(|call| call.0 == "seeds_for"), "{log}");
     std::fs::remove_file(&armed).unwrap();
 }

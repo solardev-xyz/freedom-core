@@ -57,7 +57,11 @@
 //! ([`Node::view`]), kept when the look is skipped, and unknown after one
 //! that failed or wasn't answered in time. While a call waits on the
 //! reactor past its bound, the look asks nothing and the count is unknown:
-//! a reactor that doesn't answer gets at most one call from the watch. The
+//! a reactor that doesn't answer gets at most one call from the watch. A
+//! clone's call past its clone's budget doesn't count ([`wedged`]): a
+//! clone's fetch is answered only once heartwood's fetch ends, behind
+//! another of the same peer's or still running, which says nothing of the
+//! reactor, and the look's own call finds a reactor that doesn't answer. The
 //! look is marked under the phase's lock, then made
 //! outside it, so the phase's lock is never held while heartwood answers,
 //! and the stop, which takes the node out of the phase under that lock,
@@ -90,7 +94,13 @@
 //!   waits (`announce_refs_for`);
 //! - `rad.unseed`: `unseed_repo_within` (`unseed`);
 //! - `rad.remove_repo`: `remove_quarantined_within`, whose unseed waits
-//!   (`unseed`).
+//!   (`unseed`);
+//! - `rad.clone`: libradicle's clone, each of whose steps waits within what
+//!   is left of the clone's budget, not the node's lock, which the clone
+//!   doesn't hold ([`crate::network`]): its seed (`seed`), `seeds_for`,
+//!   `sessions` and each fetch (`fetch`). They have a cap of their own,
+//!   `CLONE_WAIT_LIMIT` (16), past which a clone's step isn't sent
+//!   (`CloneBusy`), so clones never take the other calls' places.
 //!
 //! heartwood's handle waits for its reactor with no bound, so a reactor that
 //! never answered held the call, and the node's lock with it, for good, and
@@ -136,8 +146,10 @@
 //! A stop that doesn't prove the node stopped cleanly (`Unproven`: an
 //! incomplete drain, or a node that didn't stop in time) logs the calls
 //! still waiting on its reactor with its error ([`waiting`]): a wedged
-//! reactor's calls are named, with how long each has waited and whether its
-//! caller stopped waiting at its bound (#340).
+//! reactor's calls are named, with how long each has waited, whether its
+//! caller stopped waiting at its bound (#340), and whether a clone made it
+//! (`clone`). A clone's `fetch` listed is one heartwood still holds, queued
+//! or running, so storage may still change (#612).
 //!
 //! **How the node ended is one decision,** whichever of the watch and the
 //! stop comes first:
@@ -1019,25 +1031,42 @@ fn count(embedded: &Shared, calls: &NodeCalls) -> Option<Result<usize, libradicl
         Err(TryLockError::WouldBlock) => return None,
     };
     testhooks::hold_look();
-    let waiting = node.waiting_on_node();
-    if waiting.iter().any(|wait| wait.overdue) {
+    if let Some(waiting) = wedged(&node.waiting_on_node()) {
         return Some(Err(libradicle::Error::NodeBusy {
             call: "sessions",
-            waiting: waiting.len(),
+            waiting,
         }));
     }
     let _call = calls.enter("sessions");
     Some(node.connected_peers_within(LOOK_WITHIN))
 }
 
+/// Whether the node's reactor may not be answering, from the calls
+/// `waiting` on it (see the module's doc): with one past its bound that
+/// isn't a clone's, `Some` with how many of them aren't a clone's, as
+/// libradicle counts them against `NODE_WAIT_LIMIT`. A clone's call past
+/// its clone's budget is no sign of it.
+fn wedged(waiting: &[libradicle::NodeWait]) -> Option<usize> {
+    let others = || waiting.iter().filter(|wait| !wait.clone);
+    others().any(|wait| wait.overdue).then(|| others().count())
+}
+
+/// A call waiting on the node's reactor, as the stop's log names it: its
+/// name, how long it has waited, whether its caller stopped waiting
+/// (`overdue`) and whether a clone made it (`clone`).
+fn named(call: &str, waited: Duration, overdue: bool, clone: bool) -> serde_json::Value {
+    let waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+    json!({ "call": call, "waited_ms": waited_ms, "overdue": overdue, "clone": clone })
+}
+
 /// The calls waiting on the node's reactor, for the stop's log (see the
 /// module's doc): libradicle's list (`Embedded::waiting_on_node`), the
 /// node's lock only tried, with those whose callers stopped waiting at
-/// their bounds (`overdue`); or, while work holds the node exclusively, or
-/// waits to, the service's own calls still waiting within their bounds
-/// ([`NodeCalls`]). `listed` says which.
+/// their bounds or, a clone's, at its cancel (`overdue`), and the clones'
+/// steps among them (`clone`); or, while work holds the node exclusively,
+/// or waits to, the service's own calls still waiting within their bounds
+/// ([`NodeCalls`]), none of them a clone's. `listed` says which.
 fn waiting(embedded: &Shared, calls: &NodeCalls) -> serde_json::Value {
-    let millis = |waited: Duration| u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
     let node = match embedded.try_read() {
         Ok(node) => Some(node),
         Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
@@ -1048,13 +1077,7 @@ fn waiting(embedded: &Shared, calls: &NodeCalls) -> serde_json::Value {
             let listed: Vec<_> = node
                 .waiting_on_node()
                 .iter()
-                .map(|wait| {
-                    json!({
-                        "call": wait.call,
-                        "waited_ms": millis(wait.waited),
-                        "overdue": wait.overdue,
-                    })
-                })
+                .map(|wait| named(wait.call, wait.waited, wait.overdue, wait.clone))
                 .collect();
             json!({ "listed": "node", "calls": listed })
         }
@@ -1062,9 +1085,7 @@ fn waiting(embedded: &Shared, calls: &NodeCalls) -> serde_json::Value {
             let listed: Vec<_> = calls
                 .waiting()
                 .into_iter()
-                .map(|(call, waited)| {
-                    json!({ "call": call, "waited_ms": millis(waited), "overdue": false })
-                })
+                .map(|(call, waited)| named(call, waited, false, false))
                 .collect();
             json!({ "listed": "service", "calls": listed })
         }
@@ -1390,6 +1411,50 @@ mod tests {
         drop(unseed);
         drop(again);
         assert!(calls.waiting().is_empty());
+    }
+
+    fn wait(call: &'static str, overdue: bool, clone: bool) -> libradicle::NodeWait {
+        libradicle::NodeWait {
+            call,
+            waited: Duration::from_secs(1),
+            overdue,
+            clone,
+        }
+    }
+
+    /// The watch's look asks nothing while a call other than a clone's
+    /// waits on the reactor past its bound, and counts those calls alone. A
+    /// clone's fetch past its clone's budget, or its seed past it, says
+    /// nothing of the reactor: the look asks.
+    #[test]
+    fn a_clones_call_past_its_budget_doesnt_stop_the_look() {
+        assert_eq!(wedged(&[]), None);
+        let clones = [wait("fetch", true, true), wait("seed", true, true)];
+        assert_eq!(wedged(&clones), None);
+        let within = [wait("sessions", false, false), wait("fetch", true, true)];
+        assert_eq!(wedged(&within), None);
+        let past = [
+            wait("fetch", true, true),
+            wait("unseed", true, false),
+            wait("fetch", false, true),
+            wait("seeds_for", false, false),
+        ];
+        assert_eq!(wedged(&past), Some(2));
+    }
+
+    /// Each call the stop's log names: its name, how long it has waited,
+    /// whether its caller stopped waiting for it, and whether a clone made
+    /// it.
+    #[test]
+    fn the_stops_log_says_which_calls_are_a_clones() {
+        assert_eq!(
+            named("fetch", Duration::from_millis(1500), true, true),
+            json!({ "call": "fetch", "waited_ms": 1500, "overdue": true, "clone": true })
+        );
+        assert_eq!(
+            named("sessions", Duration::from_millis(7), false, false),
+            json!({ "call": "sessions", "waited_ms": 7, "overdue": false, "clone": false })
+        );
     }
 
     /// The peers' count (`rad.stats`): a look's count replaces the last,

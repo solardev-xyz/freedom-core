@@ -391,6 +391,37 @@ impl Radicled {
         }
     }
 
+    /// Whether a `rad.progress` of request `id` in `phase` has come, or
+    /// comes within `within`. Every message stays for
+    /// [`Radicled::progress`].
+    pub fn phase_within(&mut self, id: u64, phase: &str, within: Duration) -> bool {
+        let ours = |m: &Value| {
+            m["event"] == "rad.progress"
+                && m["data"]["id"] == id
+                && m["data"]["event"]
+                    .as_str()
+                    .and_then(|event| serde_json::from_str::<Value>(event).ok())
+                    .is_some_and(|event| event["phase"] == phase)
+        };
+        if self.pending.iter().any(ours) {
+            return true;
+        }
+        let deadline = Instant::now() + within;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.frames.recv_timeout(left) {
+                Ok(message) => {
+                    let found = ours(&message);
+                    self.pending.push_back(message);
+                    if found {
+                        return true;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
     pub fn send(&mut self, message: &Value) {
         let mut frame = Vec::new();
         fc_protocol::frame::encode_json(message.to_string().as_bytes(), &mut frame).unwrap();

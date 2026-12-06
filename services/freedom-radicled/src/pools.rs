@@ -472,7 +472,7 @@ fn stopping_abort() -> Abort {
     Abort::new(AbortCode::Stopped, "the Radicle service is stopping")
 }
 
-fn past_deadline() -> ErrorBody {
+pub(crate) fn past_deadline() -> ErrorBody {
     ErrorBody::new(ErrorCode::Deadline, "past its deadline")
 }
 

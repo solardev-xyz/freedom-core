@@ -13,10 +13,12 @@
 mod common;
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::str::FromStr as _;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use common::fixture::{self, OTHER_SEED};
@@ -635,6 +637,195 @@ fn a_clone_from_a_loopback_peer_is_ok_and_its_repository_is_read() {
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
     let log = radicled.stderr();
     assert!(log.contains("the dirty marker is cleared"), "{log}");
+}
+
+/// Whether a relay holds what it reads.
+#[derive(Default)]
+struct Paused {
+    paused: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Paused {
+    fn set(&self, paused: bool) {
+        *self.paused.lock().unwrap() = paused;
+        self.changed.notify_all();
+    }
+
+    /// Waits while paused.
+    fn wait(&self) {
+        let _going = self
+            .changed
+            .wait_while(self.paused.lock().unwrap(), |paused| *paused)
+            .unwrap();
+    }
+}
+
+/// A relay on loopback to `target` that can pause, as libradicle's
+/// tests/clone_queue.rs has it: paused, it holds what it reads, so a fetch
+/// under way stalls with its session still up.
+struct Relay {
+    addr: SocketAddr,
+    paused: Arc<Paused>,
+    stop: Arc<AtomicBool>,
+    open: Arc<Mutex<Vec<TcpStream>>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Relay {
+    fn start(target: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let paused = Arc::new(Paused::default());
+        let stop = Arc::new(AtomicBool::new(false));
+        let open = Arc::new(Mutex::new(Vec::new()));
+        let thread = {
+            let (paused, stop, open) = (paused.clone(), stop.clone(), open.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(inbound) = stream else { continue };
+                    let Ok(outbound) = TcpStream::connect(target) else {
+                        let _ = inbound.shutdown(Shutdown::Both);
+                        continue;
+                    };
+                    let mut streams = open.lock().unwrap();
+                    streams.push(inbound.try_clone().unwrap());
+                    streams.push(outbound.try_clone().unwrap());
+                    drop(streams);
+                    pipe(
+                        inbound.try_clone().unwrap(),
+                        outbound.try_clone().unwrap(),
+                        paused.clone(),
+                    );
+                    pipe(outbound, inbound, paused.clone());
+                }
+            })
+        };
+        Relay {
+            addr,
+            paused,
+            stop,
+            open,
+            thread: Some(thread),
+        }
+    }
+
+    /// Holds what it reads from here on, each connection still open.
+    fn pause(&self) {
+        self.paused.set(true);
+    }
+
+    /// Passes what it holds, and goes on.
+    fn go_on(&self) {
+        self.paused.set(false);
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.go_on();
+        self.stop.store(true, Ordering::SeqCst);
+        for stream in self.open.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        // Wakes the accept.
+        let _ = TcpStream::connect(self.addr);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Copies `from` to `to` on a thread of its own, holding what it reads
+/// while `paused`, and closes both at the end of either.
+fn pipe(mut from: TcpStream, mut to: TcpStream, paused: Arc<Paused>) {
+    std::thread::spawn(move || {
+        let mut buffer = vec![0; 64 * 1024];
+        let _ = (|| -> io::Result<()> {
+            loop {
+                let read = from.read(&mut buffer)?;
+                if read == 0 {
+                    return Ok(());
+                }
+                paused.wait();
+                to.write_all(&buffer[..read])?;
+            }
+        })();
+        let _ = to.shutdown(Shutdown::Both);
+        let _ = from.shutdown(Shutdown::Both);
+    });
+}
+
+/// `rad.stats`'s count of the node's peers: null while unknown.
+fn peers(radicled: &mut Radicled) -> serde_json::Value {
+    let reply = radicled.call("rad.stats", json!({}));
+    assert!(reply["result"].is_object(), "{reply}");
+    reply["result"]["connected_peers"].clone()
+}
+
+/// libradicle #50, through a real stalled fetch: a loopback peer seeds a
+/// repository, and the node reaches it through a relay that pauses.
+/// - **Cancel within a slice:** the clone's fetch stalls in heartwood's
+///   worker; main's cancel answers `{ cancelled }` within libradicle's
+///   50 ms slice and scheduling, not once the fetch ends.
+/// - **The watch still counts the peers:** the fetch goes on in heartwood,
+///   past the clone that let go of it, listed overdue as a clone's until
+///   heartwood's own timeout (the clone's 60 s budget). It says nothing of
+///   the reactor, which answers the watch's look meanwhile: the peer stays
+///   counted, not unknown.
+/// - Cut off, the clone leaves the dirty marker.
+#[test]
+fn a_clone_let_go_of_its_stalled_fetch_leaves_the_peers_counted() {
+    let (peer, rid) = Peer::serving("stalled");
+    let relay = Relay::start(peer.addr);
+    let at = format!("{}@{}", peer.nid(), relay.addr);
+    let dirs = Dirs::new();
+    configure(&dirs.home, json!({ "connect": [at.clone()] }));
+    preferred(&dirs.home, &[at]);
+    let mut radicled = Radicled::serve(&dirs, &[]);
+    assert!(radicled.start()["result"].is_object());
+    assert!(
+        eventually(Duration::from_secs(30), || peer.connected() > 0),
+        "the node never reached its peer"
+    );
+    assert!(
+        eventually(Duration::from_secs(30), || peers(&mut radicled) == 1),
+        "the watch never counted the peer"
+    );
+    relay.pause();
+    let id = radicled.request(
+        "rad.clone",
+        json!({ "rid": rid.to_string(), "timeout_ms": 60_000, "progress": true }),
+    );
+    assert!(radicled.phase_within(id, "fetching", READ_TIMEOUT));
+    // The fetch is sent just after its event, and stalls at the relay.
+    std::thread::sleep(Duration::from_secs(1));
+    let cancelled = Instant::now();
+    radicled.cancel(id);
+    let (events, reply) = radicled.progress(id);
+    assert_eq!(reply["result"], json!({ "cancelled": true }), "{reply}");
+    assert!(
+        cancelled.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        cancelled.elapsed()
+    );
+    let last: serde_json::Value =
+        serde_json::from_str(events.last().unwrap()["data"]["event"].as_str().unwrap()).unwrap();
+    assert_eq!(last["phase"], "cancelled", "{events:?}");
+    // Two of the watch's looks, then each look since: the peer counted.
+    std::thread::sleep(Duration::from_millis(2500));
+    for _ in 0..4 {
+        assert_eq!(peers(&mut radicled), 1);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    relay.go_on();
+    radicled.shutdown();
+    assert!(radicled.exit_code(EXIT_TIMEOUT).is_some());
+    let log = radicled.stderr();
+    assert!(log.contains("the dirty marker stays"), "{log}");
 }
 
 /// The announcements `nid`'s node made that `home`'s node has stored, as

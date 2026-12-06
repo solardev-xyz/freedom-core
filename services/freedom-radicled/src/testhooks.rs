@@ -105,14 +105,20 @@
 //! - `FREEDOM_RADICLED_TEST_CLONE=<JSON>` replaces libradicle's clone, past
 //!   the clone's start, by a scripted one that reaches no one
 //!   ([`scripted_clone`]): `{ "failures": N, "reason": "…", "repeat": R,
-//!   "then": "ok" | "fail" | "hold" | "deaf" | "until", "hold_ms": M,
-//!   "release": "<path>" }`. It emits `resolving` for N + 1 candidates, and
-//!   for each of the N `connecting`, `fetching` and `peer-failed` with the
-//!   reason repeated R times (1 by default), as fast as it can, looking at
-//!   its token before each candidate as libradicle does; it logs `test
+//!   "then": "ok" | "fail" | "timeout" | "busy" | "hold" | "deaf" | "until",
+//!   "hold_ms": M, "release": "<path>" }`. It logs `test hook: the clone
+//!   starts` with its budget (`budget_ms`, libradicle's `overall_timeout`
+//!   as the service passes it). It emits `resolving` for N + 1 candidates,
+//!   and for each of the N `connecting`, `fetching` and `peer-failed` with
+//!   the reason repeated R times (1 by default), as fast as it can, looking
+//!   at its token before each candidate as libradicle does; it logs `test
 //!   hook: the clone has emitted its failures`. Then `ok` emits the last
 //!   candidate's `connecting` and `fetching` and succeeds, and `fail` fails
-//!   as libradicle's `FetchFailed` with the reason. `hold` waits for its
+//!   as libradicle's `FetchFailed` with the reason. `timeout` emits them
+//!   too and answers libradicle's `Timeout`, as a clone whose budget ran
+//!   out in its last fetch does, and `busy` answers its `CloneBusy` for
+//!   that fetch, as with `CLONE_WAIT_LIMIT` of the clones' calls waiting
+//!   on the node. `hold` waits for its
 //!   token, at most 30 s. `deaf` waits M milliseconds, and `until` until a
 //!   file exists at the path or 30 s, whatever the token: each then emits
 //!   the last candidate's `connecting` and `fetching`, and is cancelled if
@@ -714,11 +720,18 @@ pub fn network_slack(default: Duration) -> Duration {
 /// libradicle's `clone_repo_with` emits them. `None` otherwise.
 pub fn scripted_clone(
     rid: radicle::prelude::RepoId,
+    policy: &libradicle::FetchPolicy,
     cancel: &libradicle::CancelToken,
     emit: &mut dyn FnMut(libradicle::Progress),
 ) -> Option<Result<(), libradicle::Error>> {
     #[cfg(feature = "testhooks")]
     if let Ok(spec) = std::env::var("FREEDOM_RADICLED_TEST_CLONE") {
+        fc_service::log::info(
+            "test hook: the clone starts",
+            serde_json::json!({
+                "budget_ms": u64::try_from(policy.overall_timeout.as_millis()).unwrap_or(u64::MAX),
+            }),
+        );
         let result = scripted::run(&spec, rid, cancel, emit);
         emit(match &result {
             Ok(()) => libradicle::Progress::Done,
@@ -730,7 +743,7 @@ pub fn scripted_clone(
         return Some(result);
     }
     #[cfg(not(feature = "testhooks"))]
-    let _ = (rid, cancel, emit);
+    let _ = (rid, policy, cancel, emit);
     None
 }
 
@@ -822,6 +835,17 @@ mod scripted {
                 Ok(())
             }
             "fail" => Err(libradicle::Error::FetchFailed(rid, reason)),
+            "timeout" => {
+                candidate(total, total, emit);
+                Err(libradicle::Error::Timeout(rid))
+            }
+            "busy" => {
+                candidate(total, total, emit);
+                Err(libradicle::Error::CloneBusy {
+                    call: "fetch",
+                    waiting: libradicle::CLONE_WAIT_LIMIT,
+                })
+            }
             "hold" => {
                 wait(&|| cancel.is_cancelled());
                 if cancel.is_cancelled() {

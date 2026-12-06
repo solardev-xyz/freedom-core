@@ -29,23 +29,42 @@
 //!   with the record's `data.kind` and `data.step`, or `stopped` while it
 //!   is repaired ([`crate::writes::closed`]); main's cancel, the deadline
 //!   or the stop (`cancelled`, `deadline`, `stopped`).
+//! - **Its budget** ([`budget`]) is libradicle's `overall_timeout`, which
+//!   starts with libradicle's call and binds each of its steps that waits on
+//!   the node: its seed, `seeds_for`, `sessions` and each fetch (libradicle
+//!   #50). It is `timeout_ms`, or what is left of the request's deadline at
+//!   the clone's start if that is shorter, so a clone queued in the pool
+//!   ends with its deadline, not up to its queue time past it. With less
+//!   than [`LEAST_LEFT`] of the deadline left, the clone answers `deadline`
+//!   without starting.
 //! - **Its start** ([`crate::pools::Ticket::claim`]) claims its request's
 //!   commit point just before libradicle's call: from then on main's cancel
 //!   reaches libradicle's token alone (0008: "flips its `CancelToken`,
 //!   which replaces `cancelClone(rid)`"), and the answer comes as the
-//!   clone actually stops: libradicle checks the token between candidates
-//!   and in its handshake backoff, and a fetch in flight finishes first.
-//!   The deadline answers `deadline` and the stop `stopped`, and the clone
-//!   keeps its slot until libradicle returns.
+//!   clone actually stops: libradicle checks the token between its steps,
+//!   in its handshake backoff, and every `CANCEL_SLICE` (50 ms) while a
+//!   step waits on the node, so a cancel is noticed within 50 ms while any
+//!   step waits. The step it lets go of goes on in heartwood: a fetch can't
+//!   be withdrawn. The deadline answers `deadline` and the stop `stopped`,
+//!   and the clone keeps its slot until libradicle returns: at most its
+//!   budget, and a slice, past its start.
 //! - **Its outcome is marked:** a clone that libradicle reports cancelled
-//!   (main's cancel, the deadline, the stop), one past the stop's drain and
-//!   one that panicked leave the run uncertain, so the dirty marker stays
-//!   (0008, "Reconciliation": "a clone or fetch that is cancelled or cut
-//!   off"). One that returned `Ok`, or libradicle's error, is proven.
-//! - **libradicle's errors:** `Gated` is refused as above; any other is
-//!   `not_found` when today's message test matches it, else `failed`, with
-//!   libradicle's text as the add-on gives it (`no seeds found for …`,
-//!   `fetching … failed: …`, `fetching … timed out`).
+//!   (main's cancel, the deadline, the stop) or timed out (`Timeout`, its
+//!   budget spent), one past the stop's drain and one that panicked leave
+//!   the run uncertain, so the dirty marker stays (0008, "Reconciliation":
+//!   "a clone or fetch that is cancelled or cut off"). A timed-out clone
+//!   let go of whichever step it was at, and that step goes on: a fetch
+//!   heartwood queued or runs can still change storage, and a seed can
+//!   still write its policy. One that returned `Ok`, or another of
+//!   libradicle's errors, is proven: its steps were answered.
+//! - **libradicle's errors:** `Gated` is refused as above. `CloneBusy` is
+//!   `busy`, with libradicle's text, as the pool's own refusal is: as many
+//!   of the clones' calls wait on the node as libradicle allows
+//!   (`CLONE_WAIT_LIMIT`, 16), so the step wasn't sent, and every step
+//!   before it was answered. Any other is `not_found` when today's message
+//!   test matches it, else `failed`, with libradicle's text as the add-on
+//!   gives it (`no seeds found for …`, `fetching … failed: …`, `fetching …
+//!   timed out`).
 //!
 //! **No new socket:** both run through the node's own handle, whose dials
 //! go through the service's dial gate ([`crate::dial`]); neither opens one
@@ -58,7 +77,7 @@ pub mod progress;
 use std::path::Path;
 use std::str::FromStr as _;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_service::conn::Connection;
@@ -70,12 +89,18 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 use crate::node::Node;
-use crate::pools::{Ticket, Work};
+use crate::pools::{self, Ticket, Work};
 use crate::{reads, testhooks, writes};
 
 /// What a network operation's deadline adds to its `timeout_ms` (0008,
 /// "Deadlines").
 pub const SLACK: Duration = Duration::from_secs(30);
+
+/// The least of its deadline a clone starts with: with less left, it
+/// answers `deadline` without starting (see the module's doc). One of
+/// libradicle's slices, the least a clone's step can wait for its answer:
+/// with less, its seed would be sent with no time to wait for it.
+pub const LEAST_LEFT: Duration = libradicle::CANCEL_SLICE;
 
 /// `rad.connect_seeds`'s params.
 #[derive(Deserialize)]
@@ -152,6 +177,14 @@ fn clone_params(params: Option<&RawValue>) -> Result<Cloning, ErrorBody> {
     })
 }
 
+/// A clone's budget, libradicle's `overall_timeout`, for a clone given
+/// `timeout` that starts with `left` of its request's deadline left: the
+/// shorter of the two, so that it ends with the deadline at the latest.
+/// `None` with less than [`LEAST_LEFT`] left: it doesn't start.
+fn budget(timeout: Duration, left: Duration) -> Option<Duration> {
+    (left >= LEAST_LEFT).then_some(timeout.min(left))
+}
+
 /// The report's JSON, libradicle's own text.
 fn report(report: &libradicle::SeedConnectReport) -> Option<Box<RawValue>> {
     let mut text = Vec::new();
@@ -225,6 +258,12 @@ pub fn clone(
         let mut network = handle.node().network();
         drop(handle);
         testhooks::hold_work(&ticket.cancel);
+        let left = ticket.deadline.saturating_duration_since(Instant::now());
+        let Some(budget) = budget(clone.timeout, left) else {
+            // Almost nothing of its deadline left: nothing starts, and the
+            // deadline is its answer, unless one was given already.
+            return refuse(&conn, ticket.id, &pools::past_deadline());
+        };
         if !ticket.claim() {
             // Answered, or being answered: nothing started.
             return;
@@ -235,8 +274,9 @@ pub fn clone(
                 feed.push(event);
             }
         };
-        let policy = FetchPolicy::from_timeout(clone.timeout);
-        let result = match testhooks::scripted_clone(clone.rid, &ticket.cancel, &mut emit) {
+        let policy = FetchPolicy::from_timeout(budget);
+        let result = match testhooks::scripted_clone(clone.rid, &policy, &ticket.cancel, &mut emit)
+        {
             Some(result) => result,
             None => network.clone_repo_with(clone.rid, &policy, &ticket.cancel, &mut emit),
         };
@@ -278,9 +318,16 @@ fn outcome(home: &Path, result: Result<(), libradicle::Error>, main: bool) -> (O
             false,
         ),
         Err(libradicle::Error::Cancelled) => (Outcome::Nothing, false),
+        // Past its budget: the step it let go of may still change storage.
+        Err(e @ libradicle::Error::Timeout(_)) => (Outcome::Error(reads::radicle_error(e)), false),
         Err(libradicle::Error::Gated { rid, state }) => {
             (Outcome::Error(writes::closed(home, rid, state)), true)
         }
+        // Not sent, and every step before it answered.
+        Err(e @ libradicle::Error::CloneBusy { .. }) => (
+            Outcome::Error(ErrorBody::new(ErrorCode::Busy, e.to_string())),
+            true,
+        ),
         Err(e) => (Outcome::Error(reads::radicle_error(e)), true),
     }
 }
