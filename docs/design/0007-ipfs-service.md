@@ -1240,7 +1240,7 @@ Each is a pull request to freedom-ipfs, and none changes mobile's behavior by de
    - **For:** the binary lives with the crates it wraps, and is released with them.
    - **Against:**
      - the frame protocol, the lock and the supervision contract are Freedom's, not freedom-ipfs's;
-     - freedom-ipfs is dual-licensed MIT or Apache-2.0, while this repository carries no license, so it couldn't depend on `fc-protocol` without a licensing decision, and would copy the codec instead;
+     - freedom-ipfs is dual-licensed MIT or Apache-2.0, while this repository carried no license at the time, so it couldn't depend on `fc-protocol` without a licensing decision, and would copy the codec instead. (Superseded in part: since 2026-12-06 this repository is MPL-2.0, the user's decision. The other reasons here still stand.);
      - its crates don't forbid `unsafe`, because the FFI crate needs it.
 
    Upstream still gets the [hooks above](#upstream-changes-in-freedom-ipfs): they are library changes, useful to any host.

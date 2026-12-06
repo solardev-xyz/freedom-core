@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
+license.workspace = true
 
 # The workspace lints, except `unsafe_code`: this crate holds the
 # workspace's unsafe code, so that every other crate keeps `forbid`, which

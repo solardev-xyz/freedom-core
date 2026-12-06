@@ -293,21 +293,23 @@ jobs:
           name="freedom-radicled-${VERSION}-${{ matrix.asset }}"
           dist="$GITHUB_WORKSPACE/dist"
           mkdir -p "$dist"
-          # The binary, plus the notices of the code it statically links:
-          # its own THIRD-PARTY-NOTICES (crates, libgit2, zlib, SQLite and
-          # the runtime), and the Rust project's notice file for the
-          # standard library, from the toolchain that built it.
+          # The binary, the repository's licence (LICENSE, MPL-2.0), and the
+          # notices of the code it statically links: its own
+          # THIRD-PARTY-NOTICES (crates, libgit2, zlib, SQLite and the
+          # runtime), and the Rust project's notice file for the standard
+          # library, from the toolchain that built it.
+          cp ../../LICENSE LICENSE
           sysroot="$(rustc --print sysroot)"
           if command -v cygpath >/dev/null; then sysroot="$(cygpath -u "$sysroot")"; fi
           cp "$sysroot/share/doc/rust/COPYRIGHT-library.html" THIRD-PARTY-NOTICES-rust-std.html
-          notices="THIRD-PARTY-NOTICES THIRD-PARTY-NOTICES-rust-std.html"
+          texts="LICENSE THIRD-PARTY-NOTICES THIRD-PARTY-NOTICES-rust-std.html"
           if [[ "$TARGET" == *windows* ]]; then
             archive="$name.zip"
             (cd target/$TARGET/release && 7z a -tzip "$dist/$archive" freedom-radicled.exe >/dev/null)
-            7z a -tzip "$dist/$archive" $notices >/dev/null
+            7z a -tzip "$dist/$archive" $texts >/dev/null
           else
             archive="$name.tar.gz"
-            tar -czf "$dist/$archive" -C target/$TARGET/release freedom-radicled -C "$PWD" $notices
+            tar -czf "$dist/$archive" -C target/$TARGET/release freedom-radicled -C "$PWD" $texts
           fi
           (cd "$dist" && (sha256sum "$archive" 2>/dev/null || shasum -a 256 "$archive") > "$archive.sha256")
           cat "$dist/$archive.sha256"
@@ -326,9 +328,11 @@ jobs:
             bin="$unpacked/freedom-radicled"
           fi
           ls -l "$unpacked"
-          for file in "$bin" "$unpacked/THIRD-PARTY-NOTICES" "$unpacked/THIRD-PARTY-NOTICES-rust-std.html"; do
+          for file in "$bin" "$unpacked/LICENSE" "$unpacked/THIRD-PARTY-NOTICES" "$unpacked/THIRD-PARTY-NOTICES-rust-std.html"; do
             [ -f "$file" ] || { echo "the archive has no $(basename "$file")" >&2; exit 1; }
           done
+          # Its LICENSE is byte for byte the repository's.
+          cmp "$unpacked/LICENSE" ../../LICENSE
           echo "BIN=$bin" >> "$GITHUB_ENV"
       - name: Smoke test (usage exits 64)
         if: matrix.native
