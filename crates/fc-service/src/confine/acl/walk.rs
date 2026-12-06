@@ -680,8 +680,18 @@ fn diagnosis(handle: BorrowedHandle<'_>) -> String {
                 format!("impersonating user={user:?} restricted={restricted:?}")
             })
         });
+    let kernel = |parts: u32| match SecurityDescriptor::of_kernel_object(handle, parts) {
+        Ok(descriptor) => match descriptor.to_sddl(parts) {
+            Ok(sddl) => format!("ok({sddl})"),
+            Err(error) => format!("sddl-err({:?})", error.raw_os_error()),
+        },
+        Err(error) => format!("err({:?})", error.raw_os_error()),
+    };
     format!(
-        "[DIAG dacl={} label={} owner={} group={} dacl+owner={} access={access:#x?} thread={thread:?}]",
+        "[DIAG kernel(dacl+label)={} kernel(dacl)={} kernel(label)={} dacl={} label={} owner={} group={} dacl+owner={} access={access:#x?} thread={thread:?}]",
+        kernel(info::DACL | info::LABEL),
+        kernel(info::DACL),
+        kernel(info::LABEL),
         one(info::DACL),
         one(info::LABEL),
         one(info::OWNER),

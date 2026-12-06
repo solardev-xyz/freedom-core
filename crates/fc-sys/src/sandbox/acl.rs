@@ -286,6 +286,64 @@ impl SecurityDescriptor {
         SecurityDescriptor::adopted(descriptor)
     }
 
+    /// The parts `parts` names of the object `handle` is open on, through
+    /// that handle alone (`GetKernelObjectSecurity`, the read
+    /// [`set_kernel_object`] writes back): the call asked for the size it
+    /// needs first, then into a buffer of that size, a few times at most.
+    /// The handle needs `READ_CONTROL`.
+    #[allow(unsafe_code)]
+    pub fn of_kernel_object(
+        handle: BorrowedHandle<'_>,
+        parts: u32,
+    ) -> io::Result<SecurityDescriptor> {
+        use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+        use windows_sys::Win32::Security::GetKernelObjectSecurity;
+        use windows_sys::Win32::System::Memory::{LPTR, LocalAlloc};
+        let mut needed: u32 = 0;
+        // SAFETY: the handle is open for its borrow. With no buffer (NULL, 0)
+        // the call writes only `needed`, which is ours.
+        let ok = unsafe {
+            GetKernelObjectSecurity(
+                handle.as_raw_handle(),
+                parts,
+                std::ptr::null_mut(),
+                0,
+                &raw mut needed,
+            )
+        };
+        if ok != 0 {
+            return Err(win32_error(ERROR_INVALID_SECURITY_DESCR));
+        }
+        for _ in 0..4 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || needed == 0 {
+                return Err(error);
+            }
+            let size = needed;
+            // SAFETY: LocalAlloc takes integers and reads no memory of ours.
+            let buffer = Local::adopt(unsafe { LocalAlloc(LPTR, size as usize) });
+            if buffer.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the handle is open for its borrow; `buffer` is a zeroed
+            // allocation of `size` bytes this function owns, which the call
+            // writes at most `size` bytes into; `needed` is ours.
+            let ok = unsafe {
+                GetKernelObjectSecurity(
+                    handle.as_raw_handle(),
+                    parts,
+                    buffer.as_ptr(),
+                    size,
+                    &raw mut needed,
+                )
+            };
+            if ok != 0 {
+                return SecurityDescriptor::adopted(buffer);
+            }
+        }
+        Err(win32_error(ERROR_INSUFFICIENT_BUFFER))
+    }
+
     /// Its DACL (`GetSecurityDescriptorDacl`), borrowed from it.
     #[allow(unsafe_code)]
     pub fn dacl(&self) -> io::Result<Dacl<'_>> {
