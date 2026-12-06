@@ -548,7 +548,7 @@ The rules this design relies on, as 0007 specifies them:
   - `status` and `node_info` (sessions), and `seeders`, `repo_meta` and `repos_meta` (seeders): a read, which answers `deadline`;
   - `rad.unseed`, and `rad.remove_repo`'s first step, the node's unseed: `outcome_unknown`, as it was sent. A removal cut off there keeps its record, and a retry with the same `qid` completes it;
   - `rad.write`'s announcement, after its COB change is committed: `outcome_unknown`, never `deadline`, its repository repaired online as any COB write's unknown outcome.
-  - **Still unbounded:** `rad.connect_seeds`' first call, libradicle's `sessions` before its dials, and the import's seed of the repository it imported. Each waits on the reactor with no bound, so a reactor that never answers holds a network thread for good (the first), or the import process until its 300 s bound ends it (the second, [Bounds](#bounds)).
+  - **Still unbounded:** `rad.connect_seeds`' first call, libradicle's `sessions` before its dials. It waits on the reactor with no bound, so a reactor that never answers holds a network thread for good. (The import seeds with no node: `Import::run` writes the policy itself under the home's node lock, and the import process's own 300 s bound ([Bounds](#bounds)) applies.)
 
   - `rad.clone`'s steps (solardev-xyz/libradicle#50): its seed (`seed`), `seeds_for`, `sessions` and each fetch (`fetch`), each within what is left of the clone's budget, on a thread of its own. Past the budget the clone answers `failed`, timed out, whichever step it was at, and the run is uncertain: the step goes on in heartwood, a seed may still write its policy and a fetch may still change storage. A clone holds no node lock while it waits.
 
