@@ -83,6 +83,7 @@ function errorText(e) {
     case 'Cancelled': return 'cancelled';
     case 'NodeThread': return `node thread: ${e.message}`;
     case 'Gated': return `${e.rid} is ${STATES[e.state]}: it can't be seeded until it opens`;
+    case 'CloneBusy': return `${e.call} wasn't sent: ${e.waiting} of the clones' calls are already waiting on the node`;
     default: throw new Error(`no variant ${e.variant}`);
   }
 }
@@ -431,6 +432,9 @@ function resultCases() {
     { id: 'fetch-failed', libradicle: { variant: 'FetchFailed', rid: RID, reason: `not connected ${QUOTE}${BS}${E_ACUTE}` } },
     { id: 'fetch-failed-not-found', libradicle: { variant: 'FetchFailed', rid: RID, reason: 'repository not found' } },
     { id: 'timeout', libradicle: { variant: 'Timeout', rid: RID } },
+    // libradicle #50: a clone's step past `CLONE_WAIT_LIMIT` (16) of the
+    // clones' calls waiting on the node isn't sent.
+    { id: 'clone-busy', libradicle: { variant: 'CloneBusy', call: 'fetch', waiting: 16 } },
     { id: 'node-thread', libradicle: { variant: 'NodeThread', message: 'the node is not running' } },
     { id: 'gated-namespace', libradicle: { variant: 'Gated', rid: RID, state: 'namespace' } },
     { id: 'gated-cache', libradicle: { variant: 'Gated', rid: RID, state: 'cache' } },
@@ -455,6 +459,11 @@ function serviceAnswer(c) {
     return { error: { code: 'quarantined', message: `${e.rid} is quarantined: Radicle couldn't repair it`, data: { kind: e.state, step: null } }, proven: true };
   }
   const message = errorText(e);
+  // libradicle #50: the step a clone stops waiting for at its budget goes
+  // on in heartwood, and may still change storage; a step past the clones'
+  // cap wasn't sent, and every step before it was answered.
+  if (e.variant === 'Timeout') return { error: { code: 'failed', message }, proven: false };
+  if (e.variant === 'CloneBusy') return { error: { code: 'busy', message }, proven: true };
   return { error: { code: notFound(message) ? 'not_found' : 'failed', message }, proven: true };
 }
 

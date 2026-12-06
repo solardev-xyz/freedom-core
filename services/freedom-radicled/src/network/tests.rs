@@ -78,6 +78,16 @@ fn error_of(e: &Value) -> libradicle::Error {
         "Timeout" => libradicle::Error::Timeout(rid()),
         "Cancelled" => libradicle::Error::Cancelled,
         "NodeThread" => libradicle::Error::NodeThread(s(&e["message"])),
+        "CloneBusy" => libradicle::Error::CloneBusy {
+            call: match e["call"].as_str().unwrap() {
+                "seed" => "seed",
+                "seeds_for" => "seeds_for",
+                "sessions" => "sessions",
+                "fetch" => "fetch",
+                other => panic!("no call {other}"),
+            },
+            waiting: n(&e["waiting"]),
+        },
         "Gated" => libradicle::Error::Gated {
             rid: rid(),
             state: match e["state"].as_str().unwrap() {
@@ -250,6 +260,60 @@ fn a_clones_end_is_answered_as_the_design_says() {
             Outcome::Nothing => assert_eq!(expect["nothing"], true, "{name}"),
         }
     }
+}
+
+/// A clone's end the design gives a meaning to, whatever the vectors hold:
+/// a clone past its budget leaves the run uncertain, as the step it let go
+/// of may still change storage, and one refused by libradicle's cap on the
+/// clones' calls is `busy`, proven, as nothing of that step was sent.
+#[test]
+fn a_timed_out_clone_is_uncertain_and_a_refused_one_is_busy() {
+    let rid = RepoId::from_str("rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5").unwrap();
+    let (outcome, proven) = outcome_of(Err(libradicle::Error::Timeout(rid)), false);
+    assert!(!proven);
+    let Outcome::Error(error) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert_eq!(error.message, format!("fetching {rid} timed out"));
+    // Main's cancel doesn't change it: libradicle answered its budget.
+    assert!(!outcome_of(Err(libradicle::Error::Timeout(rid)), true).1);
+    let busy = libradicle::Error::CloneBusy {
+        call: "seed",
+        waiting: libradicle::CLONE_WAIT_LIMIT,
+    };
+    let text = busy.to_string();
+    let (outcome, proven) = outcome_of(Err(busy), false);
+    assert!(proven);
+    assert_eq!(
+        outcome,
+        Outcome::Error(ErrorBody::new(ErrorCode::Busy, text))
+    );
+}
+
+fn outcome_of(result: Result<(), libradicle::Error>, main: bool) -> (Outcome, bool) {
+    outcome(tempfile::tempdir().unwrap().path(), result, main)
+}
+
+/// A clone's budget (0008, "Deadlines"): its `timeout_ms`, or what is left
+/// of its request's deadline at its start if that is shorter, so the two
+/// end together; with less than a slice left it doesn't start.
+#[test]
+fn a_clones_budget_ends_with_its_deadline() {
+    let s = Duration::from_secs;
+    assert_eq!(LEAST_LEFT, Duration::from_millis(50));
+    // Started at once: its own timeout, 30 s before the deadline.
+    assert_eq!(budget(s(900), s(930)), Some(s(900)));
+    // Queued 40 s: what is left of the deadline.
+    assert_eq!(budget(s(900), s(890)), Some(s(890)));
+    assert_eq!(budget(Duration::ZERO, s(30)), Some(Duration::ZERO));
+    assert_eq!(budget(s(900), LEAST_LEFT), Some(LEAST_LEFT));
+    // Almost nothing left, or nothing: it doesn't start.
+    assert_eq!(budget(s(900), LEAST_LEFT - Duration::from_millis(1)), None);
+    assert_eq!(budget(Duration::ZERO, Duration::ZERO), None);
+    // The largest timeout, on its own deadline.
+    let most = Duration::from_millis(u64::from(u32::MAX));
+    assert_eq!(budget(most, most + SLACK), Some(most));
 }
 
 /// `timeout_ms` is the add-on's `u32`: anything else is

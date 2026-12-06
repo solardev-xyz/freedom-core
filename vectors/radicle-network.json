@@ -3945,6 +3945,62 @@
           "code": "failed",
           "message": "fetching rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5 timed out"
         },
+        "proven": false
+      }
+    },
+    {
+      "id": "clone-busy",
+      "libradicle": {
+        "variant": "CloneBusy",
+        "call": "fetch",
+        "waiting": 16
+      },
+      "text": "{\"error\":\"fetch wasn't sent: 16 of the clones' calls are already waiting on the node\"}",
+      "main": {
+        "final": {
+          "rid": "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5",
+          "state": "failed",
+          "inStorage": false,
+          "seedersKnown": null,
+          "attemptCount": 1,
+          "recentAttempts": [],
+          "progress": {
+            "phase": "failed",
+            "reason": "fetch wasn't sent: 16 of the clones' calls are already waiting on the node"
+          },
+          "lastError": "fetch wasn't sent: 16 of the clones' calls are already waiting on the node",
+          "startedAt": 1700000000001,
+          "finishedAt": 1700000000002
+        },
+        "calls": [
+          {
+            "export": "cloneRepoWithProgress",
+            "args": [
+              "rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5",
+              120000,
+              "<callback>"
+            ]
+          },
+          {
+            "export": "status",
+            "args": []
+          },
+          {
+            "export": "listRepos",
+            "args": []
+          }
+        ],
+        "infos": [],
+        "warnings": [
+          "[seed-status] rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5 fetch failed: fetch wasn't sent: 16 of the clones' calls are already waiting on the node"
+        ]
+      },
+      "expect": {
+        "source": "design",
+        "error": {
+          "code": "busy",
+          "message": "fetch wasn't sent: 16 of the clones' calls are already waiting on the node"
+        },
         "proven": true
       }
     },

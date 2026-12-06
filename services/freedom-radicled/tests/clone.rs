@@ -307,6 +307,95 @@ fn a_failed_clone_is_failed_with_libradicles_text() {
     stop_keeps_marker(&mut radicled, &dirs, false);
 }
 
+/// libradicle #50: a clone past its budget answers `Timeout`, whichever
+/// step it was at, and lets go of that step, which goes on in heartwood: a
+/// fetch can still change storage, a seed still write its policy. So it is
+/// `failed` with libradicle's text, its `failed` terminal event first, and
+/// it leaves the dirty marker, as a clone cut off does.
+#[test]
+fn a_clone_past_its_budget_is_failed_and_leaves_the_marker() {
+    let dirs = Dirs::new();
+    let hook = script(json!({ "failures": 1, "reason": "x", "then": "timeout" }));
+    let mut radicled = started(&dirs, &[(hook.0, &hook.1)]);
+    let id = clone(&mut radicled, 5000, true);
+    let (events, reply) = radicled.progress(id);
+    let message = format!("fetching {RID} timed out");
+    assert_eq!(code(&reply), "failed", "{reply}");
+    assert_eq!(reply["error"]["message"], message);
+    let last = event(events.last().unwrap());
+    assert_eq!(last, json!({ "reason": message, "phase": "failed" }));
+    stop_keeps_marker(&mut radicled, &dirs, true);
+}
+
+/// libradicle #50: with `CLONE_WAIT_LIMIT` of the clones' calls waiting on
+/// the node, a clone's next step isn't sent, and libradicle answers
+/// `CloneBusy`: `busy`, as the pool's own refusal, with libradicle's text.
+/// Every step before it was answered, so it is proven: a clean stop clears
+/// the marker.
+#[test]
+fn a_clone_past_the_clones_cap_is_busy_and_proven() {
+    let dirs = Dirs::new();
+    let hook = script(json!({ "failures": 1, "reason": "x", "then": "busy" }));
+    let mut radicled = started(&dirs, &[(hook.0, &hook.1)]);
+    let id = clone(&mut radicled, 5000, true);
+    let (events, reply) = radicled.progress(id);
+    let message = "fetch wasn't sent: 16 of the clones' calls are already waiting on the node";
+    assert_eq!(code(&reply), "busy", "{reply}");
+    assert_eq!(reply["error"]["message"], message);
+    let last = event(events.last().unwrap());
+    assert_eq!(last, json!({ "reason": message, "phase": "failed" }));
+    stop_keeps_marker(&mut radicled, &dirs, false);
+}
+
+/// 0008, "Deadlines": a clone's budget, libradicle's `overall_timeout`,
+/// ends with its deadline. A clone that starts at once gets its
+/// `timeout_ms`, which ends before its deadline; one that waited in the
+/// pool's queue gets what is left of its deadline, so it doesn't run on up
+/// to its queue time past it.
+#[test]
+fn a_queued_clones_budget_ends_with_its_deadline() {
+    let dirs = Dirs::new();
+    let (release, released) = dirs.held("until", "release");
+    let release = release.strip_prefix("until:").unwrap().to_owned();
+    let hook = script(json!({ "failures": 0, "then": "until", "release": release }));
+    // The deadline is `timeout_ms` and 4 s, headroom for a clone that
+    // starts at once to start within it whatever stalls a runner.
+    let slack = ("FREEDOM_RADICLED_TEST_NETWORK_SLACK_MS", "4000");
+    let mut radicled = started(&dirs, &[(hook.0, &hook.1), slack]);
+    // The first starts at once, and 7 more fill the pool's threads.
+    let first = clone(&mut radicled, 10_000, false);
+    let fillers: Vec<u64> = (0..7)
+        .map(|_| clone(&mut radicled, 60_000, false))
+        .collect();
+    assert!(radicled.logs_times("test hook: the clone holds", 8, READ_TIMEOUT));
+    // The ninth waits in the queue for 7 s of its 14.
+    let queued = clone(&mut radicled, 10_000, false);
+    std::thread::sleep(Duration::from_secs(7));
+    std::fs::write(&released, b"").unwrap();
+    for id in [first, queued].iter().chain(&fillers) {
+        assert_eq!(radicled.reply(*id)["result"], json!({ "ok": true }));
+    }
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    let mut budgets: Vec<u64> = log
+        .lines()
+        .filter(|line| line.contains("test hook: the clone starts"))
+        .map(|line| {
+            let line: Value = serde_json::from_str(line).unwrap();
+            line["budget_ms"].as_u64().unwrap()
+        })
+        .collect();
+    budgets.sort_unstable();
+    assert_eq!(budgets.len(), 9, "{log}");
+    assert_eq!(budgets[1], 10_000, "{budgets:?}");
+    assert!(budgets[2..].iter().all(|b| *b == 60_000), "{budgets:?}");
+    // About 7 s: its deadline, 14 s from its admission, less the 7 s it
+    // waited. With its own 10 s it would run on 3 s past its deadline.
+    assert!(budgets[0] < 10_000, "{budgets:?}");
+    assert!(budgets[0] >= 50, "{budgets:?}");
+}
+
 /// libradicle's own clone with no seed anywhere: no candidate, so only
 /// its `failed` terminal event, and `failed` with its text, as the add-on
 /// answers today. Nothing is dialled.

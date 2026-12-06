@@ -4,7 +4,12 @@
 
 /// The libradicle version the pinned commit carries.
 pub const LIBRADICLE_VERSION: &str = "0.8.0";
-/// The pinned commit: libradicle#47's head (heartwood at b52de82d,
+/// The pinned commit: `integration/rust-core` after #50 (each step of a
+/// clone that waits on the node's reactor waits within what is left of the
+/// clone's budget: `CLONE_WAIT_LIMIT`, `CANCEL_SLICE`, `Error::CloneBusy`
+/// and `NodeWait::clone`), #49 (a seed counts as connected only once its
+/// session is) and #48 (a fresh home's empty `preferredSeeds` gets the
+/// shipped seed book), on libradicle#47's head (heartwood at b52de82d,
 /// heartwood #35's head after its review round 2: the reconcile cache
 /// rebuild loads each COB as heartwood's own load does and leaves out what
 /// it leaves out, a commit that isn't a change, a change whose signature
@@ -36,7 +41,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "ec0e9939868bc0c96b3d87e4bda620a95de1fe82";
+pub const LIBRADICLE_COMMIT: &str = "1b09cb584e6a193042b4a0f79b194f935e23cac1";
 
 #[cfg(test)]
 mod tests {
