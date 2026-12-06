@@ -916,12 +916,16 @@ pub fn create_named_pipe(name: &OsStr) -> io::Result<OwnedHandle> {
 /// Test only: starts `program` with `args` under another account's primary
 /// token, `token` ([`super::token::logon_interactive`]'s), through the
 /// Secondary Logon service (`CreateProcessWithTokenW`, which needs
-/// `SeImpersonatePrivilege` and adds the account to this process's window
-/// station and desktop): its profile loaded (`LOGON_WITH_PROFILE`), the
+/// `SeImpersonatePrivilege`): its profile loaded (`LOGON_WITH_PROFILE`), the
 /// whole environment `environment`, in `current_dir`, with no console
 /// window (`CREATE_NO_WINDOW`) and no standard handles, running. What the
 /// confinement tests run as a filtered administrator and as a standard
 /// user (#619).
+///
+/// The caller must first grant the account this process's window station
+/// and desktop: `CreateProcessWithTokenW` makes no DACL grants of its own,
+/// and a process the account can't attach to a desktop fails to start.
+/// The logon test does it through its `grant_desktop`.
 #[cfg(feature = "test-sandbox")]
 #[allow(unsafe_code)]
 pub fn spawn_with_token(
