@@ -629,6 +629,11 @@ pub fn missing_revision_issue(home: &Path, rid: RepoId, seed: &[u8; 32]) -> Stri
         .join(&hex[..2])
         .join(&hex[2..]);
     assert!(loose.exists(), "the revision is a loose object");
+    // libgit2 writes loose objects read-only, which Windows doesn't delete.
+    let mut permissions = std::fs::metadata(&loose).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&loose, permissions).unwrap();
     std::fs::remove_file(loose).unwrap();
     id.to_string()
 }

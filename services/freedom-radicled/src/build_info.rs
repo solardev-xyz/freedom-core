@@ -4,7 +4,7 @@
 
 /// The libradicle version the pinned commit carries.
 pub const LIBRADICLE_VERSION: &str = "0.8.0";
-/// The pinned commit: libradicle#47's head (heartwood at e1de01e2,
+/// The pinned commit: libradicle#47's head (heartwood at ac699a31,
 /// heartwood #35's head after its review round 1: the reconcile cache
 /// rebuild loads each COB as heartwood's own load does, leaves out what it
 /// leaves out, a commit that isn't a change, a change whose signature
@@ -34,7 +34,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "28c9d34d8a75ca92743ece937c17f50114b56e1c";
+pub const LIBRADICLE_COMMIT: &str = "acbeef95e75633fc99532d2573ba00d47c49c08d";
 
 #[cfg(test)]
 mod tests {

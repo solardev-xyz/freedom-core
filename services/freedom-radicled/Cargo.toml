@@ -34,8 +34,8 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at #47's head (28c9d34d, on `integration/rust-core` after #46's
-# merge: heartwood at e1de01e2, heartwood #35's head after its review round
+# libradicle at #47's head (acbeef95, on `integration/rust-core` after #46's
+# merge: heartwood at ac699a31, heartwood #35's head after its review round
 # 1, whose reconcile leaves out a COB history heartwood leaves out instead
 # of quarantining),
 # built with `no-spawn`,
@@ -100,7 +100,7 @@ fc-seal = { path = "../../crates/fc-seal" }
 # "Reconciliation"). Pinned by commit until those
 # changes are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "28c9d34d8a75ca92743ece937c17f50114b56e1c", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "acbeef95e75633fc99532d2573ba00d47c49c08d", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with
@@ -118,7 +118,7 @@ libz-sys = { version = "1", default-features = false, features = ["static"] }
 # identity's public forms (`did:key`, the node ID), the reconciliation
 # driver, and the inventory mode `rad.start` takes. Already in libradicle's
 # graph.
-radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "e1de01e26f8e6c299c47b4399c98215024a12a5e" }
+radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "ac699a3116778df1b3909787a6156159455d1ef4" }
 # The dial gate's address policy (0008, "The address policy": "one table and
 # one classifier serve both services"): 0007's target classification, its
 # table of refused blocks and the configured-target exemption, as
