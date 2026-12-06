@@ -26,6 +26,15 @@
 //!   from its payload while its hash keeps it, so there is no view to match;
 //!   main, in JavaScript, couldn't carry the key either (#88).
 //!
+//! One rule follows MetaMask (eth-sig-util's `eip712Hash`) instead of ethers
+//! (design 0002, "The named primary type", deviation `named-primary`): when
+//! the request names its `primaryType`, that type is the primary type, and
+//! the types it doesn't reach play no part in the hash, the view or what a
+//! device is sent. It must be a string naming a type of `types`. Every type
+//! is still parsed and checked, used or not; ethers infers the single root
+//! and refuses unused types, and eth-sig-util ignores unused types whole.
+//! Without a named primary type, ethers' rule stands.
+//!
 //! The pass that hashes also writes the view of what is signed (design 0002,
 //! "What the user is shown", #88): ethers' `getPayload(domain, types,
 //! message)`, as compact JSON text, measured while it is written, with the
@@ -180,9 +189,11 @@ fn primitive(base: &str) -> Result<Option<Base>, Error> {
 
 struct Types {
     fields: BTreeMap<String, Vec<Field>>,
-    /// The type names in the order the request's object gives them, as
-    /// `getPayload` lists them.
-    order: Vec<String>,
+    /// The type names the view lists and a device is sent, in the order the
+    /// request's object gives them: every type, as `getPayload` lists them;
+    /// with a named primary type, only the types it reaches.
+    listed: Vec<String>,
+    /// The named primary type, or else the single root.
     primary: String,
     /// keccak256 of each reachable struct's `encodeType` with its sorted
     /// subtypes appended, computed once.
@@ -215,7 +226,10 @@ impl Budget {
 }
 
 impl Types {
-    fn parse(value: &Value) -> Result<Self, Error> {
+    /// Every type parsed and checked; the primary type is `named` when the
+    /// request names one (a string naming a type here), else the single
+    /// root.
+    fn parse(value: &Value, named: Option<&Value>) -> Result<Self, Error> {
         let object = value
             .as_object()
             .ok_or_else(|| err("types: expected an object"))?;
@@ -320,19 +334,24 @@ impl Types {
             }
             fields.insert(name.clone(), parsed);
         }
-        let roots: Vec<&str> = parents
-            .iter()
-            .filter(|(_, n)| **n == 0)
-            .map(|(k, _)| *k)
-            .collect();
-        let primary = match roots.as_slice() {
-            [] => return Err(err("missing primary type")),
-            [one] => (*one).to_owned(),
-            _ => {
-                return Err(err(format!(
-                    "ambiguous primary types or unused types: {}",
-                    quoted_list(&roots)
-                )));
+        let primary = match named {
+            Some(named) => named_primary(named, &fields)?,
+            None => {
+                let roots: Vec<&str> = parents
+                    .iter()
+                    .filter(|(_, n)| **n == 0)
+                    .map(|(k, _)| *k)
+                    .collect();
+                match roots.as_slice() {
+                    [] => return Err(err("missing primary type")),
+                    [one] => (*one).to_owned(),
+                    _ => {
+                        return Err(err(format!(
+                            "ambiguous primary types or unused types: {}",
+                            quoted_list(&roots)
+                        )));
+                    }
+                }
             }
         };
 
@@ -372,9 +391,15 @@ impl Types {
             }
             type_hashes.insert(name.clone(), keccak256(text.as_bytes()));
         }
+        // `descendants` holds the primary type and every type it reaches.
+        let listed = object
+            .keys()
+            .filter(|name| named.is_none() || descendants.contains_key(*name))
+            .cloned()
+            .collect();
         Ok(Types {
             fields,
-            order: object.keys().cloned().collect(),
+            listed,
             primary,
             type_hashes,
         })
@@ -559,12 +584,13 @@ impl Types {
             .map(TypedValue::Array)
     }
 
-    /// The view's `types`: every type as the request lists them, with the
+    /// The view's `types`: the listed types (every type, or the named
+    /// primary type's tree) as the request orders them, with the
     /// alias-resolved field types `encodeType` uses, then `EIP712Domain`
     /// for the domain fields present.
     fn write_types(&self, view: &mut ViewText, domain: &[DomainField<'_>]) -> Result<(), Error> {
         view.raw("{")?;
-        for name in &self.order {
+        for name in &self.listed {
             view.string(name)?;
             view.raw(":")?;
             let fields = self.fields.get(name).map(Vec::as_slice).unwrap_or_default();
@@ -600,6 +626,24 @@ fn write_field_list<'a>(
         view.raw("}")?;
     }
     view.raw("]")
+}
+
+/// The request's named primary type (deviation `named-primary`): a string
+/// naming one of `types` (which never holds `EIP712Domain`), or refused.
+fn named_primary(named: &Value, fields: &BTreeMap<String, Vec<Field>>) -> Result<String, Error> {
+    let Value::String(name) = named else {
+        return Err(err("primary type: expected a type name"));
+    };
+    if name == DOMAIN_TYPE {
+        return Err(err("primary type may not be EIP712Domain"));
+    }
+    if !fields.contains_key(name) {
+        return Err(err(format!(
+            "primary type {} is not defined in types",
+            quoted(name)
+        )));
+    }
+    Ok(name.clone())
 }
 
 fn collect(
@@ -941,12 +985,15 @@ impl ViewText {
     }
 }
 
-/// What a caller passes beside the typed data for its view (#88). Neither
-/// changes what is signed.
+/// What a caller passes beside the typed data for its view (#88). The
+/// chain changes nothing that is signed; a named primary type is the type
+/// signed (deviation `named-primary`).
 #[derive(Debug, Clone, Copy)]
 pub struct ViewRequest<'a> {
     /// The `primary_type` the requester named, any JSON value; `None` when
-    /// it named none.
+    /// it named none. When named, it must be a string naming a type of
+    /// `types`: that type is signed, and only the types it reaches are
+    /// hashed and shown. Without one, the single root is.
     pub primary_type: Option<&'a Value>,
     /// The chain the requester is on; `None` when not given.
     pub chain_id: Option<U256>,
@@ -958,16 +1005,18 @@ pub struct ViewRequest<'a> {
 /// A digest and the view of what it signs (#88).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedDataView {
-    /// `TypedDataEncoder.hash(domain, types, message)`.
+    /// `TypedDataEncoder.hash(domain, types, message)`; with a named
+    /// primary type, the same over that type's tree alone.
     pub hash: [u8; 32],
     /// Compact JSON text: `{"types":…,"domain":…,"primary_type":…,
     /// "message":…,"ignored":[…],"named_type":…,"chain":…}`. The first four
-    /// are ethers' `getPayload`, with its `primaryType` as `primary_type`:
+    /// are ethers' `getPayload`, with its `primaryType` as `primary_type`
+    /// (with a named primary type, `getPayload` of that type's tree alone):
     /// - `ignored`: the message's top-level keys the primary type doesn't
     ///   declare, which are sent but not signed, sorted;
-    /// - `named_type`: `match` when `primary_type` is a string equal to the
-    ///   inferred root, `mismatch` for any other value, `unknown` without
-    ///   one;
+    /// - `named_type`: `match` when `primary_type` names the primary type,
+    ///   which a named one always does (any other is refused), `unknown`
+    ///   without one;
     /// - `chain`: `absent` without a domain `chainId` (or with a null one),
     ///   else `match` or `mismatch` against `chain_id`, `unknown` without
     ///   one.
@@ -985,7 +1034,14 @@ pub fn typed_data_view(
     request: &ViewRequest<'_>,
 ) -> Result<TypedDataView, Error> {
     let mut view = ViewText::new(request.max_len);
-    let hash = encode(domain, types, message, &mut view, Some(request))?;
+    let hash = encode(
+        domain,
+        types,
+        message,
+        request.primary_type,
+        &mut view,
+        Some(request),
+    )?;
     Ok(TypedDataView {
         hash,
         view: view.finish(),
@@ -993,19 +1049,39 @@ pub fn typed_data_view(
 }
 
 /// `TypedDataEncoder.hash(domain, types, message)`: the digest
-/// `Wallet.signTypedData` signs.
+/// `Wallet.signTypedData` signs, the single root as the primary type.
 pub fn typed_data_hash(domain: &Value, types: &Value, message: &Value) -> Result<[u8; 32], Error> {
-    encode(domain, types, message, &mut ViewText::none(), None)
+    encode(domain, types, message, None, &mut ViewText::none(), None)
+}
+
+/// [`typed_data_hash`] with the request's `primaryType`, any JSON value,
+/// or `None` when it names none: the digest [`typed_data_view`] gives with
+/// it as [`ViewRequest::primary_type`] (deviation `named-primary`).
+pub fn typed_data_hash_named(
+    domain: &Value,
+    types: &Value,
+    message: &Value,
+    primary_type: Option<&Value>,
+) -> Result<[u8; 32], Error> {
+    encode(
+        domain,
+        types,
+        message,
+        primary_type,
+        &mut ViewText::none(),
+        None,
+    )
 }
 
 fn encode(
     domain: &Value,
     types: &Value,
     message: &Value,
+    primary_type: Option<&Value>,
     view: &mut ViewText,
     request: Option<&ViewRequest<'_>>,
 ) -> Result<[u8; 32], Error> {
-    let types = Types::parse(types)?;
+    let types = Types::parse(types, primary_type)?;
     let present = domain_fields(domain)?;
     let domain = domain_hash(&present)?;
     view.raw("{\"types\":")?;
@@ -1086,21 +1162,22 @@ impl From<Scalar<'_>> for TypedValue {
     }
 }
 
-/// Typed data parsed and hashed exactly as [`typed_data_hash`] parses and
-/// hashes it, with what it read: a caller that sends the fields elsewhere
-/// (design 0016: a Ledger, field by field) sends these, so what it sends is
-/// what the hash and the view (#88) cover.
+/// Typed data parsed and hashed exactly as [`typed_data_hash_named`]
+/// parses and hashes it, with what it read: a caller that sends the fields
+/// elsewhere (design 0016: a Ledger, field by field) sends these, so what
+/// it sends is what the hash and the view (#88) cover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedTypedData {
-    /// [`typed_data_hash`]'s digest.
+    /// [`typed_data_hash_named`]'s digest.
     pub hash: [u8; 32],
     /// `hashDomain(domain)`.
     pub domain_separator: [u8; 32],
     /// `hashStruct(primaryType, message)`.
     pub struct_hash: [u8; 32],
     pub primary_type: String,
-    /// `getPayload`'s `types`: every type of the request, in its order,
-    /// then `EIP712Domain` with the domain's fields present.
+    /// The view's `types`: every type of the request, or with a named
+    /// primary type only the types it reaches, in the request's order, then
+    /// `EIP712Domain` with the domain's fields present.
     pub types: Vec<TypedStruct>,
     /// `EIP712Domain`'s values, field by field.
     pub domain: Vec<TypedValue>,
@@ -1108,14 +1185,16 @@ pub struct ParsedTypedData {
     pub message: Vec<TypedValue>,
 }
 
-/// [`typed_data_hash`] with what it parsed ([`ParsedTypedData`]). Accepts
-/// and refuses exactly what [`typed_data_hash`] does.
+/// [`typed_data_hash_named`] with what it parsed ([`ParsedTypedData`]).
+/// Accepts and refuses exactly what [`typed_data_hash_named`] does with the
+/// same `primary_type`.
 pub fn typed_data_parse(
     domain: &Value,
     types: &Value,
     message: &Value,
+    primary_type: Option<&Value>,
 ) -> Result<ParsedTypedData, Error> {
-    let parsed = Types::parse(types)?;
+    let parsed = Types::parse(types, primary_type)?;
     let present = domain_fields(domain)?;
     let domain_separator = domain_hash(&present)?;
     let mut budget = Budget::default();
@@ -1140,8 +1219,8 @@ pub fn typed_data_parse(
         });
     }
     let message_values = parsed.collect_struct(&parsed.primary, message, 0)?;
-    let mut types = Vec::with_capacity(parsed.order.len() + 1);
-    for name in &parsed.order {
+    let mut types = Vec::with_capacity(parsed.listed.len() + 1);
+    for name in &parsed.listed {
         let fields = parsed
             .fields
             .get(name)
@@ -1174,7 +1253,8 @@ pub fn typed_data_parse(
     })
 }
 
-/// `ignored`, `named_type` and `chain` (#88). None changes what is signed.
+/// `ignored`, `named_type` and `chain` (#88). None changes what is signed:
+/// a named primary type is the primary type already, or was refused.
 fn write_reports(
     view: &mut ViewText,
     types: &Types,
@@ -1252,7 +1332,7 @@ mod tests {
             "bool", "uint256", "uint7", "bytes", "bytes32", "address", "string", "int8",
         ] {
             let types = json!({ name: [{ "name": "v", "type": "uint8" }] });
-            assert!(Types::parse(&types).is_err(), "{name}");
+            assert!(Types::parse(&types, None).is_err(), "{name}");
         }
     }
 
@@ -1268,7 +1348,7 @@ mod tests {
         }
         types.insert("T40".into(), json!([{ "name": "v", "type": "uint8" }]));
         let types = Value::Object(types);
-        assert!(Types::parse(&types).is_ok());
+        assert!(Types::parse(&types, None).is_ok());
         // Encoding it needs depth > 32.
         assert!(typed_data_hash(&json!({}), &types, &json!({})).is_err());
     }
@@ -1477,20 +1557,175 @@ mod tests {
         }
     }
 
-    /// The reports compare and never change what is signed (#88).
+    /// A named primary type is the type signed (deviation `named-primary`):
+    /// the types it doesn't reach play no part in the hash, the view or the
+    /// parse, though each is checked; anything but a string naming a type
+    /// of `types` is refused; without a name, ethers' single root stands.
+    #[test]
+    fn a_named_primary_type_is_signed() {
+        let types = json!({
+            "Group": [{ "name": "name", "type": "string" }, { "name": "members", "type": "Person[]" }],
+            "Mail": [{ "name": "from", "type": "Person" }, { "name": "contents", "type": "string" }],
+            "Person": [{ "name": "name", "type": "string" }],
+            "Loop": [{ "name": "next", "type": "Pool" }],
+            "Pool": [{ "name": "next", "type": "Loop" }],
+        });
+        let tree = json!({
+            "Mail": [{ "name": "from", "type": "Person" }, { "name": "contents", "type": "string" }],
+            "Person": [{ "name": "name", "type": "string" }],
+        });
+        let domain = json!({ "name": "N", "chainId": 1 });
+        let message = json!({ "from": { "name": "Cow" }, "contents": "hi" });
+        let mail = json!("Mail");
+        let named = |primary: &Value, types: &Value, message: &Value| {
+            let request = ViewRequest {
+                primary_type: Some(primary),
+                ..unbounded()
+            };
+            typed_data_view(&domain, types, message, &request)
+        };
+        // The digest of the named type's tree alone, which is its root.
+        let reference = typed_data_hash(&domain, &tree, &message).unwrap();
+        let viewed = named(&mail, &types, &message).unwrap();
+        assert_eq!(viewed.hash, reference);
+        assert_eq!(
+            typed_data_hash_named(&domain, &types, &message, Some(&mail)),
+            Ok(reference)
+        );
+        // The tree alone, in the request's order, then EIP712Domain.
+        assert!(
+            viewed.view.starts_with(concat!(
+                r#"{"types":{"Mail":[{"name":"from","type":"Person"},{"name":"contents","#,
+                r#""type":"string"}],"Person":[{"name":"name","type":"string"}],"EIP712Domain":"#
+            )),
+            "{}",
+            viewed.view
+        );
+        let view: Value = serde_json::from_str(&viewed.view).unwrap();
+        assert_eq!(view["primary_type"], "Mail");
+        assert_eq!(view["named_type"], "match");
+        let unnamed = typed_data_view(&domain, &tree, &message, &unbounded()).unwrap();
+        let unnamed: Value = serde_json::from_str(&unnamed.view).unwrap();
+        assert_eq!(view["types"], unnamed["types"]);
+        let parsed = typed_data_parse(&domain, &types, &message, Some(&mail)).unwrap();
+        assert_eq!(parsed.hash, reference);
+        let names: Vec<&str> = parsed.types.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["Mail", "Person", "EIP712Domain"]);
+
+        // Without the name, the unused types are ambiguous roots, as in
+        // ethers.
+        for refused in [
+            typed_data_hash(&domain, &types, &message),
+            typed_data_hash_named(&domain, &types, &message, None),
+            typed_data_view(&domain, &types, &message, &unbounded()).map(|v| v.hash),
+            typed_data_parse(&domain, &types, &message, None).map(|p| p.hash),
+        ] {
+            assert!(
+                matches!(&refused, Err(Error::TypedData(m)) if m.starts_with("ambiguous primary types")),
+                "{refused:?}"
+            );
+        }
+
+        // A type that isn't the root: its own tree, over its own message.
+        let person = json!("Person");
+        let cow = json!({ "name": "Cow" });
+        let alone = json!({ "Person": [{ "name": "name", "type": "string" }] });
+        assert_eq!(
+            named(&person, &types, &cow).unwrap().hash,
+            typed_data_hash(&domain, &alone, &cow).unwrap()
+        );
+        // A cycle the named type doesn't reach (Loop and Pool, above) plays
+        // no part either; one it reaches is refused.
+        assert!(named(&json!("Loop"), &types, &json!({ "next": {} })).is_err());
+
+        // Anything else named is refused: an undeclared name, EIP712Domain,
+        // another case, and every non-string, true beside a type "true".
+        for primary in [
+            json!("Order"),
+            json!("EIP712Domain"),
+            json!("mail"),
+            json!(true),
+            json!(null),
+            json!(1),
+            json!(["Mail"]),
+            json!({ "Mail": [] }),
+        ] {
+            let refused = named(&primary, &types, &message);
+            assert!(
+                matches!(&refused, Err(Error::TypedData(m)) if m.starts_with("primary type")),
+                "{primary}: {refused:?}"
+            );
+            assert!(typed_data_parse(&domain, &types, &message, Some(&primary)).is_err());
+        }
+        let root_true = json!({ "true": [{ "name": "v", "type": "uint8" }] });
+        assert!(named(&json!(true), &root_true, &json!({ "v": 1 })).is_err());
+        assert!(named(&json!("true"), &root_true, &json!({ "v": 1 })).is_ok());
+
+        // Every unused type is still checked: each ill-formed one refused,
+        // while the same well-formed one is accepted.
+        let with_unused = |unused: Value| {
+            let mut all = tree.as_object().unwrap().clone();
+            all.extend(unused.as_object().unwrap().clone());
+            named(&mail, &Value::Object(all), &message).map(|v| v.hash)
+        };
+        assert_eq!(
+            with_unused(json!({ "U": [{ "name": "x", "type": "uint8" }] })),
+            Ok(reference)
+        );
+        let long = "n".repeat(MAX_NAME + 1);
+        let many: Vec<Value> = (0..=MAX_FIELDS)
+            .map(|i| json!({ "name": format!("f{i}"), "type": "uint8" }))
+            .collect();
+        for unused in [
+            json!({ "U": [{ "name": "x", "type": "uint7" }] }),
+            json!({ "U": [{ "name": "x", "type": "Missing" }] }),
+            json!({ "U": [{ "name": "a b", "type": "uint8" }] }),
+            json!({ "U": [{ "name": "__proto__", "type": "uint8" }] }),
+            json!({ "U": [{ "name": "x", "type": "uint8" }, { "name": "x", "type": "uint8" }] }),
+            json!({ "U": [{ "name": "u", "type": "U" }] }),
+            json!({ "U": [{ "name": long, "type": "uint8" }] }),
+            json!({ "U": [{ "name": "x", "type": format!("uint8{}", "[]".repeat(33)) }] }),
+            json!({ "U": many }),
+            json!({ "U": [{ "name": "x" }] }),
+            json!({ "U": {} }),
+            json!({ "bool": [{ "name": "x", "type": "uint8" }] }),
+            json!({ "U V": [{ "name": "x", "type": "uint8" }] }),
+            json!({ "EIP712Domain": [{ "name": "name", "type": "string" }] }),
+        ] {
+            assert!(with_unused(unused.clone()).is_err(), "{unused}");
+        }
+        let proto = crate::parse_json(
+            r#"{"Mail":[{"name":"contents","type":"string"}],"__proto__":[{"name":"x","type":"uint8"}]}"#,
+        )
+        .unwrap();
+        assert!(named(&mail, &proto, &json!({ "contents": "hi" })).is_err());
+        // The type caps count unused types too.
+        let mut crowded = tree.as_object().unwrap().clone();
+        for i in 0..MAX_TYPES - 1 {
+            crowded.insert(format!("U{i}"), json!([]));
+        }
+        assert!(named(&mail, &Value::Object(crowded), &message).is_err());
+    }
+
+    /// The reports compare and never change what is signed (#88): the
+    /// root named or not, the chain matched or not. A named type that isn't
+    /// one of `types` is refused, so `named_type` never mismatches.
     #[test]
     fn reports_change_nothing_signed() {
         let types = json!({ "true": [{ "name": "v", "type": "uint8" }] });
         let message = json!({ "v": 1 });
         let domain = json!({ "chainId": "0x64" });
         let reference = typed_data_hash(&domain, &types, &message).unwrap();
-        let report = |primary_type: Option<&Value>, chain_id: Option<u64>| {
+        let viewed = |primary_type: Option<&Value>, chain_id: Option<u64>| {
             let request = ViewRequest {
                 primary_type,
                 chain_id: chain_id.map(U256::from_u64),
                 max_len: usize::MAX,
             };
-            let hashed = typed_data_view(&domain, &types, &message, &request).unwrap();
+            typed_data_view(&domain, &types, &message, &request)
+        };
+        let report = |primary_type: Option<&Value>, chain_id: Option<u64>| {
+            let hashed = viewed(primary_type, chain_id).unwrap();
             assert_eq!(hashed.hash, reference);
             let view: Value = serde_json::from_str(&hashed.view).unwrap();
             (view["named_type"].clone(), view["chain"].clone())
@@ -1500,14 +1735,12 @@ mod tests {
             (json!("match"), json!("match"))
         );
         assert_eq!(
-            report(Some(&json!(true)), Some(1)),
-            (json!("mismatch"), json!("mismatch"))
-        );
-        assert_eq!(
-            report(Some(&Value::Null), None),
-            (json!("mismatch"), json!("unknown"))
+            report(Some(&json!("true")), Some(1)),
+            (json!("match"), json!("mismatch"))
         );
         assert_eq!(report(None, None), (json!("unknown"), json!("unknown")));
+        assert!(viewed(Some(&json!(true)), None).is_err());
+        assert!(viewed(Some(&Value::Null), None).is_err());
     }
 
     /// Asserts that hashing `inputs` takes about as long as hashing
@@ -1637,12 +1870,18 @@ mod tests {
     fn limits() {
         let field = |t: &str| json!([{ "name": "v", "type": t }]);
         let dims = format!("uint8{}", "[]".repeat(33));
-        assert!(Types::parse(&json!({ "M": field(&dims) })).is_err());
-        assert!(Types::parse(&json!({ "M": field(&format!("uint8{}", "[]".repeat(32))) })).is_ok());
+        assert!(Types::parse(&json!({ "M": field(&dims) }), None).is_err());
+        assert!(
+            Types::parse(
+                &json!({ "M": field(&format!("uint8{}", "[]".repeat(32))) }),
+                None
+            )
+            .is_ok()
+        );
         let many: Vec<Value> = (0..257)
             .map(|i| json!({ "name": format!("f{i}"), "type": "uint8" }))
             .collect();
-        assert!(Types::parse(&json!({ "M": many })).is_err());
+        assert!(Types::parse(&json!({ "M": many }), None).is_err());
         assert!(!is_identifier(&"n".repeat(257)));
         assert!(is_identifier(&"n".repeat(256)));
     }

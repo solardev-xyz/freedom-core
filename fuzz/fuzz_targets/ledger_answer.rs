@@ -73,6 +73,7 @@ fn operation(kind: u8) -> Operation {
                 "to": { "name": "Bob", "wallet": "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB" },
                 "contents": "Hello, Bob!"
             }),
+            None,
             &mail_hash(),
         )
         .unwrap(),

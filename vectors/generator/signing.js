@@ -235,27 +235,59 @@ const TYPED_DATA_TEXT = [
 
 // The view's reports (design 0002, #88): what the primary_type and chain_id
 // parameters are compared with. ethers ignores both and signs the inferred
-// root; the expected reports come from the design text, not from ethers.
+// root; the expected reports come from the design text, not from ethers. A
+// case with no report is one the core refuses.
+//
+// A named primary_type is the type the core signs (design 0002, "The named
+// primary type", MetaMask's rule): it must be a string naming a type of
+// `types`, and the types it doesn't reach play no part, though each is still
+// checked. Where that makes the core's answer differ from ethers', the case
+// is marked `deviation: 'named-primary'` and records `core`: a refusal, or
+// ethers' own result over the named type's tree alone (namedTree), which
+// ethers signs with that type as its single root.
 const NAMED = (types, message) => ({ domain: { name: 'R' }, types, message });
 const REPORT_MAIL = { domain: { name: 'Ether Mail', version: '1', verifyingContract: MAIL_DOMAIN.verifyingContract }, types: MAIL_TYPES, message: MAIL_MESSAGE };
 const CHAIN = (chainId) => ({ domain: { name: 'C', chainId }, types: ONE('uint8'), message: { v: 1 } });
+// The MetaMask test dApp's "Sign Typed Data V4" request (MetaMask/test-dapp
+// 017a9f6b, src/components/signatures/signTypedDataV4-sign.js) on chain 1,
+// in the core's form, as main sends it: `types` without EIP712Domain, the
+// dApp's primaryType beside it. Its Group is a type Mail doesn't reach.
+const METAMASK_V4 = {
+  domain: { chainId: '1', name: 'Ether Mail', verifyingContract: '0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC', version: '1' },
+  types: {
+    Group: [{ name: 'name', type: 'string' }, { name: 'members', type: 'Person[]' }],
+    Mail: [{ name: 'from', type: 'Person' }, { name: 'to', type: 'Person[]' }, { name: 'contents', type: 'string' }, { name: 'attachment', type: 'bytes' }],
+    Person: [{ name: 'name', type: 'string' }, { name: 'wallets', type: 'address[]' }],
+  },
+  message: {
+    contents: 'Hello, Bob!',
+    from: { name: 'Cow', wallets: ['0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826', '0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF'] },
+    to: [{ name: 'Bob', wallets: ['0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB', '0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57', '0xB0B0b0b0b0b0B000000000000000000000000000'] }],
+    attachment: '0x',
+  },
+};
+// M, the primary type, and U, a type it doesn't reach: well formed, then
+// ill formed in each way the core checks every type for.
+const UNUSED = (unused) => NAMED({ M: [{ name: 'v', type: 'uint8' }], ...unused }, { v: 1 });
+const NAMED_PRIMARY = 'named-primary';
 const TYPED_DATA_REPORTS = [
   { id: 'named-root', typed_data: REPORT_MAIL, primary_type: 'Mail', report: { named_type: 'match', chain: 'absent' } },
-  { id: 'named-other-declared-type', typed_data: REPORT_MAIL, primary_type: 'Person', report: { named_type: 'mismatch', chain: 'absent' } },
-  { id: 'named-undeclared-type', typed_data: REPORT_MAIL, primary_type: 'Order', report: { named_type: 'mismatch', chain: 'absent' } },
-  { id: 'named-eip712domain', typed_data: REPORT_MAIL, primary_type: 'EIP712Domain', report: { named_type: 'mismatch', chain: 'absent' } },
-  { id: 'named-case-differs', typed_data: REPORT_MAIL, primary_type: 'mail', report: { named_type: 'mismatch', chain: 'absent' } },
+  // Mail's message isn't a Person: the named type is refused.
+  { id: 'named-other-declared-type', typed_data: REPORT_MAIL, primary_type: 'Person', deviation: NAMED_PRIMARY },
+  { id: 'named-undeclared-type', typed_data: REPORT_MAIL, primary_type: 'Order', deviation: NAMED_PRIMARY },
+  { id: 'named-eip712domain', typed_data: REPORT_MAIL, primary_type: 'EIP712Domain', deviation: NAMED_PRIMARY },
+  { id: 'named-case-differs', typed_data: REPORT_MAIL, primary_type: 'mail', deviation: NAMED_PRIMARY },
   { id: 'named-absent', typed_data: REPORT_MAIL, report: { named_type: 'unknown', chain: 'absent' } },
-  // A non-string never matches, even beside a root of the same name: true,
+  // A non-string names no type, even beside a root of the same name: true,
   // false and null are valid struct names.
-  { id: 'named-true-root-boolean', typed_data: NAMED({ true: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: true, report: { named_type: 'mismatch', chain: 'absent' } },
+  { id: 'named-true-root-boolean', typed_data: NAMED({ true: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: true, deviation: NAMED_PRIMARY },
   { id: 'named-true-root-string', typed_data: NAMED({ true: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: 'true', report: { named_type: 'match', chain: 'absent' } },
-  { id: 'named-false-root-boolean', typed_data: NAMED({ false: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: false, report: { named_type: 'mismatch', chain: 'absent' } },
-  { id: 'named-null-root-null', typed_data: NAMED({ null: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: null, report: { named_type: 'mismatch', chain: 'absent' } },
+  { id: 'named-false-root-boolean', typed_data: NAMED({ false: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: false, deviation: NAMED_PRIMARY },
+  { id: 'named-null-root-null', typed_data: NAMED({ null: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: null, deviation: NAMED_PRIMARY },
   { id: 'named-null-root-string', typed_data: NAMED({ null: [{ name: 'v', type: 'uint8' }] }, { v: 1 }), primary_type: 'null', report: { named_type: 'match', chain: 'absent' } },
-  { id: 'named-number', typed_data: REPORT_MAIL, primary_type: 1, report: { named_type: 'mismatch', chain: 'absent' } },
-  { id: 'named-array', typed_data: REPORT_MAIL, primary_type: ['Mail'], report: { named_type: 'mismatch', chain: 'absent' } },
-  { id: 'named-object', typed_data: REPORT_MAIL, primary_type: { Mail: [] }, report: { named_type: 'mismatch', chain: 'absent' } },
+  { id: 'named-number', typed_data: REPORT_MAIL, primary_type: 1, deviation: NAMED_PRIMARY },
+  { id: 'named-array', typed_data: REPORT_MAIL, primary_type: ['Mail'], deviation: NAMED_PRIMARY },
+  { id: 'named-object', typed_data: REPORT_MAIL, primary_type: { Mail: [] }, deviation: NAMED_PRIMARY },
   { id: 'chain-match-number', typed_data: CHAIN(100), primary_type: 'M', chain_id: '100', report: { named_type: 'match', chain: 'match' } },
   { id: 'chain-match-hex-string', typed_data: CHAIN('0x64'), primary_type: 'M', chain_id: '100', report: { named_type: 'match', chain: 'match' } },
   { id: 'chain-match-hex-parameter', typed_data: CHAIN(100), chain_id: '0x64', report: { named_type: 'unknown', chain: 'match' } },
@@ -271,7 +303,31 @@ const TYPED_DATA_REPORTS = [
   { id: 'chain-zero-unknown', typed_data: CHAIN(0), report: { named_type: 'unknown', chain: 'unknown' } },
   { id: 'chain-2-53-match', typed_data: CHAIN('9007199254740992'), chain_id: '0x20000000000000', report: { named_type: 'unknown', chain: 'match' } },
   { id: 'chain-max-u256-mismatch', typed_data: CHAIN(MAX_U256), chain_id: '0x' + 'f'.repeat(63) + 'e', report: { named_type: 'unknown', chain: 'mismatch' } },
-  { id: 'named-mismatch-chain-mismatch', typed_data: CHAIN(1), primary_type: 'Mail', chain_id: '100', report: { named_type: 'mismatch', chain: 'mismatch' } },
+  { id: 'named-mismatch-chain-mismatch', typed_data: CHAIN(1), primary_type: 'Mail', chain_id: '100', deviation: NAMED_PRIMARY },
+  // The named primary type signed: types it doesn't reach (MetaMask's test
+  // dApp, the field report of 2026-12-06), a type that isn't the root, and
+  // a cycle it doesn't reach, which ethers lists in its payload too.
+  { id: 'named-metamask-test-dapp-v4', typed_data: METAMASK_V4, primary_type: 'Mail', chain_id: '1', deviation: NAMED_PRIMARY, report: { named_type: 'match', chain: 'match' } },
+  { id: 'named-unused-type', typed_data: UNUSED({ U: [{ name: 'x', type: 'uint8' }] }), primary_type: 'M', deviation: NAMED_PRIMARY, report: { named_type: 'match', chain: 'absent' } },
+  { id: 'named-non-root-type', typed_data: { ...REPORT_MAIL, message: MAIL_MESSAGE.from }, primary_type: 'Person', deviation: NAMED_PRIMARY, report: { named_type: 'match', chain: 'absent' } },
+  { id: 'named-unreachable-cycle', typed_data: UNUSED({ A: [{ name: 'b', type: 'B' }], B: [{ name: 'a', type: 'A' }] }), primary_type: 'M', deviation: NAMED_PRIMARY, report: { named_type: 'match', chain: 'absent' } },
+  // Refused by both: unused types with no primary type named (ethers' rule
+  // stands), a named type that isn't there, and an unused type that is ill
+  // formed, which the core checks as it checks every type (eth-sig-util
+  // ignores it: design 0002).
+  { id: 'unnamed-metamask-test-dapp-v4', typed_data: METAMASK_V4, chain_id: '1' },
+  { id: 'unnamed-unused-type', typed_data: UNUSED({ U: [{ name: 'x', type: 'uint8' }] }) },
+  { id: 'named-undeclared-type-beside-unused', typed_data: METAMASK_V4, primary_type: 'Order', chain_id: '1' },
+  { id: 'named-unused-bad-width', typed_data: UNUSED({ U: [{ name: 'x', type: 'uint7' }] }), primary_type: 'M' },
+  { id: 'named-unused-unknown-type', typed_data: UNUSED({ U: [{ name: 'x', type: 'Missing' }] }), primary_type: 'M' },
+  { id: 'named-unused-field-not-identifier', typed_data: UNUSED({ U: [{ name: 'a b', type: 'uint8' }] }), primary_type: 'M' },
+  { id: 'named-unused-field-proto', typed_data: UNUSED({ U: [{ name: '__proto__', type: 'uint8' }] }), primary_type: 'M' },
+  { id: 'named-unused-duplicate-field', typed_data: UNUSED({ U: [{ name: 'x', type: 'uint8' }, { name: 'x', type: 'uint8' }] }), primary_type: 'M' },
+  { id: 'named-unused-primitive-name', typed_data: UNUSED({ bool: [{ name: 'x', type: 'uint8' }] }), primary_type: 'M' },
+  { id: 'named-unused-type-not-identifier', typed_data: UNUSED({ 'U V': [{ name: 'x', type: 'uint8' }] }), primary_type: 'M' },
+  { id: 'named-unused-too-many-fields', typed_data: UNUSED({ U: Array.from({ length: 257 }, (_, i) => ({ name: `f${i}`, type: 'uint8' })) }), primary_type: 'M' },
+  { id: 'named-unused-name-too-long', typed_data: UNUSED({ U: [{ name: 'n'.repeat(257), type: 'uint8' }] }), primary_type: 'M' },
+  { id: 'named-unused-too-many-dimensions', typed_data: UNUSED({ U: [{ name: 'x', type: 'uint8' + '[]'.repeat(33) }] }), primary_type: 'M' },
 ];
 
 const SOCS = [
@@ -285,6 +341,21 @@ const SOCS = [
   { id: 'span-zero-means-length', identifier: '66'.repeat(32), payload: 'ef'.repeat(40), span: '0' },
   { id: 'span-max', identifier: '77'.repeat(32), payload: '01', span: (2n ** 64n - 1n).toString() },
 ];
+
+// The named primary type's tree (design 0002, "The named primary type"):
+// the type and every type it reaches, in the request's order. Each field's
+// base is its type up to the first `[`, as ethers' splitArray reads it; a
+// base that names no type is a primitive (or an alias), which ethers checks.
+function namedTree(types, primary) {
+  const reached = new Set();
+  const visit = (name) => {
+    if (reached.has(name) || !Object.hasOwn(types, name)) return;
+    reached.add(name);
+    for (const field of types[name]) visit(field.type.split('[')[0]);
+  };
+  visit(primary);
+  return Object.fromEntries(Object.entries(types).filter(([name]) => reached.has(name)));
+}
 
 function keyFor(reference, mnemonicFor, { mnemonicId, key }) {
   const mnemonic = mnemonicFor(mnemonicId);
@@ -403,19 +474,40 @@ async function buildSigning(reference, mnemonicFor, meta) {
   }
 
   const typedDataReports = [];
-  for (const { id, typed_data: data, report, ...parameters } of TYPED_DATA_REPORTS) {
+  const signed = (signer, data) => settle(async () => ({
+    signature: await signer.wallet.signTypedData(data.domain, data.types, data.message),
+    hash: ethers.TypedDataEncoder.hash(data.domain, data.types, data.message),
+  }));
+  for (const { id, typed_data: data, report, deviation, ...parameters } of TYPED_DATA_REPORTS) {
     for (const signer of accounts) {
-      const result = withPayload(await settle(async () => ({
-        signature: await signer.wallet.signTypedData(data.domain, data.types, data.message),
-        hash: ethers.TypedDataEncoder.hash(data.domain, data.types, data.message),
-      })), data, undefined);
-      assert.equal(result.status, 'success', `${id}: ethers signs every report case`);
+      const result = withPayload(await signed(signer, data), data, undefined);
+      // What the core answers where it isn't ethers' (named-primary): a
+      // refusal, or ethers' result over the named type's tree alone.
+      let core;
+      if (deviation) {
+        assert.equal(deviation, NAMED_PRIMARY, id);
+        if (report) {
+          const tree = { ...data, types: namedTree(data.types, parameters.primary_type) };
+          core = withPayload(await signed(signer, tree), tree, undefined);
+          assert.equal(core.status, 'success', `${id}: ethers signs the named type's tree`);
+          assert.equal(core.payload.primaryType, parameters.primary_type, `${id}: the named type is the tree's root`);
+          assert.notDeepEqual(core, result, `${id}: no deviation`);
+        } else {
+          core = { status: 'error' };
+          assert.equal(result.status, 'success', `${id}: ethers refuses it too, no deviation`);
+        }
+      } else {
+        assert.equal(result.status, report ? 'success' : 'error', `${id}: the core answers as ethers`);
+      }
       typedDataReports.push({
         id: `${id}/${signer.id}`, keyId: signer.id, typed_data: data,
         // Present only when the case passes it: null is a value.
         ...('primary_type' in parameters ? { primary_type: parameters.primary_type } : {}),
         ...('chain_id' in parameters ? { chain_id: parameters.chain_id } : {}),
-        report, result,
+        ...(deviation ? { deviation } : {}),
+        ...(report ? { report } : {}),
+        result,
+        ...(core ? { core } : {}),
       });
     }
   }
@@ -453,11 +545,12 @@ async function buildSigning(reference, mnemonicFor, meta) {
       quantities: 'decimal or 0x-hex strings, as on the core wire',
       bytes: '0x-prefixed lowercase hex',
       signature: '65 bytes r || s || v with v in {27, 28}, 0x hex',
-      deviation: 'ethers signs these; the core must reject them (design 0002)',
+      deviation: 'ethers signs these; the core must reject them (design 0002). In typedDataReports, named-primary marks a case the core answers as its core says, not as ethers (result)',
       typed_data_json: 'typed data as JSON text, which ethers signs as JSON.parse reads it; the core must read the text the same way',
       payload: "TypedDataEncoder.getPayload's output, for each typed-data case the core accepts: the core's view is it, with primaryType as primary_type (design 0002, #88)",
       reference: 'for a type or field named __proto__, which the core refuses (proto-name): ethers\' TypedDataEncoder.hash and getPayload of the input alone, beside the signing result',
-      report: 'the view\'s named_type and chain for the primary_type and chain_id given, from the design text: ethers ignores both',
+      report: 'the view\'s named_type and chain for the primary_type and chain_id given, from the design text: ethers ignores both. A report case without one is refused by the core',
+      core: "for a report case marked deviation named-primary (design 0002, The named primary type): what the core answers instead of result, ethers' own: a refusal, or ethers' signature, hash and getPayload over the named type and the types it reaches alone, of which it is the single root",
       transactionDecoding: "signed bytes as the intent store checks them (verifySigned and signerOf, wallet/intent-store.js): ethers' Transaction.from, a signature, type 0 or 2, tx.serialized equal to raw. verdict is the first check that fails: undecodable (Transaction.from throws; message is ethers'), unsigned, unsupported_type (type), unserializable (tx.serialized throws; message is ethers'), not_canonical; or accepted, with the fields ethers decoded (decimal strings, lowercase addresses; v as a legacy transaction carries it; s as written), digest (tx.unsignedHash), hash (keccak256 of raw) and signer (tx.from, null where it throws). Entries marked deviation tx-other-types are types 1, 3 and 4 that ethers refuses before its type check; core is the core's answer",
     },
     keys: keys.map(({ id, mnemonicId, key, address }) => ({ id, mnemonicId, key, address })),

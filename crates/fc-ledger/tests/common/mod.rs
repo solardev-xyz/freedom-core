@@ -503,6 +503,7 @@ pub fn typed_operation(
         &typed["domain"],
         &typed["types"],
         &typed["message"],
+        None,
         hash,
     )
 }

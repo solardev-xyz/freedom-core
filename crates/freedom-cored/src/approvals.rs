@@ -619,18 +619,6 @@ fn presented_receipt(params: &Value) -> Option<Zeroizing<String>> {
         .map(|receipt| Zeroizing::new(receipt.to_owned()))
 }
 
-/// Whether the core's view of typed data (fc-evm's `TypedDataView`, whose
-/// `types` are every type the request lists) declares a `SafeTx` or a
-/// `SafeMessage`, as [`fc_approval::safe::is_safe_typed_data`] reads the
-/// request's own. A view that doesn't parse is treated as one: no rule is
-/// chosen for it.
-fn declares_safe_types(view: &str) -> bool {
-    match serde_json::from_str::<Value>(view) {
-        Ok(view) => fc_approval::safe::is_safe_typed_data(&view),
-        Err(_) => true,
-    }
-}
-
 /// What `sign.*` signs, for its authorization: its public work done.
 pub enum Signed<'a> {
     Transaction {
@@ -1760,7 +1748,11 @@ impl Approvals {
     /// once the dApp store has moved), what it never answers, and the rate,
     /// counting nothing. `sign.*` under `{ standing }` decides again, and
     /// counts. A Safe's typed data is never a rule's (APR-4b), so the
-    /// rule isn't chosen for it: the page is asked (APR-4d).
+    /// rule isn't chosen for it: the page is asked (APR-4d). Whether it is
+    /// a Safe's comes with the query, from the request's own `types`, every
+    /// type declared (`TypedView::safes`), as `sign.*` (`Signed::is_safes`)
+    /// and `approval.check` judge it: a type the named primary type doesn't
+    /// reach, which the view leaves out, counts too.
     pub fn page_rule(
         &self,
         key: &str,
@@ -1772,10 +1764,10 @@ impl Approvals {
         let viewed;
         let signed = match query.signed {
             Page::Message(bytes) => RuleSigned::Message(bytes),
-            Page::TypedData { view, .. } if declares_safe_types(view) => {
+            Page::TypedData { safes: true, .. } => {
                 return RuleNow::NotCovered;
             }
-            Page::TypedData { hash, view } => {
+            Page::TypedData { hash, view, .. } => {
                 let Some(hash) = fc_evm::parse_bytes(hash, "hash")
                     .ok()
                     .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
