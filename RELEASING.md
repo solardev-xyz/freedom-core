@@ -392,9 +392,9 @@ publish job that runs no repository code.
    `HOME` (0010's Amendments, 2026-12-03; src/main.rs, `relaunch`), and
    the import process stays on step 1. Its Windows rows, from the release
    commit's CI (`freedom-radicled test (windows-latest)` in `services.yml`,
-   at the bump PR's head), each line copied into the bump PR. Two rows print
-   no line of their own. For those, the bump PR copies the named test's
-   `... ok` line, since the test asserts the row:
+   at the bump PR's head), each line copied into the bump PR. Where a row
+   names tests, the bump PR copies each named test's `... ok` line, since
+   the test asserts the row; the other rows are lines their tests print:
    - the step-2 report, as `tests/process.rs` prints it to the job's log
      and summary (`freedom-radicled | rad.hello's report on Windows:
      {...}`): the statuses above, `network` `none` in `direct` mode, and
@@ -422,6 +422,12 @@ publish job that runs no repository code.
      options, read in the test's own process) and `tests/sqlite_heap.rs`'s
      `a_sort_past_the_heap_limit_fails_with_out_of_memory_instead_of_growing`
      (a process of its own, with a lowered heap limit);
+   - the reconcile (from `radicled-v0.4.2`; 0008, Reconciliation), each
+     test through the relaunched `serve`: `tests/reconcile.rs`'s
+     `a_cob_history_heartwood_leaves_out_is_left_out_not_quarantined`,
+     `a_cob_the_store_doesn_t_read_still_quarantines_its_cache`,
+     `a_cob_whose_revision_is_missing_still_quarantines_its_cache` and
+     `a_clean_home_reconciles_and_is_marked_for_the_run`;
    - `token_compat`'s `D7` and `D7.temp`, from fc-service's `test
      (windows-latest)`: `D7` (a database reopened read-only, its writer
      open and then closed, in DELETE and WAL mode, and a sort past the
