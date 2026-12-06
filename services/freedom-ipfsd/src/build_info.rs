@@ -10,7 +10,7 @@
 /// The freedom-ipfs release the pinned commit carries.
 pub const FREEDOM_IPFS_VERSION: &str = "0.4.6";
 /// The pinned commit, on freedom-ipfs's `integration/rust-core`.
-pub const FREEDOM_IPFS_COMMIT: &str = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad";
+pub const FREEDOM_IPFS_COMMIT: &str = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1";
 
 #[cfg(test)]
 mod tests {

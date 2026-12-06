@@ -191,7 +191,7 @@ On Windows, the first step (a job object and mitigation policies) refuses the se
   `nsswitch.conf` doesn't apply, so a `hosts: files` line no longer makes the report say `files_only` while names resolve. The report gives the first read; it doesn't change while the process runs.
 - **It follows the system's while the process runs** (freedom-core #616). A laptop that moves to another network gets other resolvers, and the first network's are often unreachable from the second: on a Windows desktop, after a move from home Wi-Fi to a phone hotspot, every delegated-routing request failed and uncached content returned 502 until the app restarted. So freedom-ipfs's `SharedDns` reads the configuration again:
   - **before a lookup,** once 30 s have passed since the last read. A process with no lookup reads nothing;
-  - **after a lookup that reached no server,** one whose every server failed to connect or timed out: at once, if that configuration is still the current one, at most once per 5 s.
+  - **after a lookup that reached no server:** at once, if that configuration is still the current one, at most once per 5 s. A lookup reached no server when it heard no response from any of its resolver's servers while it ran (an answer, an NXDOMAIN, a SERVFAIL: any message counts) and either failed because every server failed to connect or timed out, or was dropped by its caller after 3 s or more (freedom-core #629). The second case is the common one: with hickory's default timeouts (5 s a try and two more tries, which a resolv.conf with no `options` line gives, and Windows always), a lookup through a silent server outlives the delegated routing request's 10 s, which ends it before it fails. A refusing port looks the same, since hickory's UDP socket isn't connected and never sees the ICMP refusal. Hickory's timeouts stay as they are, so a slow resolver that answers keeps working.
 
   Reads run one at a time, on the process runtime's blocking pool, with no thread of their own. A read whose nameservers (with their zones, ports and order) or whose `timeout`, `attempts` or `edns0` differ is swapped in, and a lookup under way finishes on the configuration it began with. A read that can't be used (unreadable, unparseable, no nameserver) keeps the current configuration.
   - **Logged:** `dns configuration changed`, with the count of servers and the generation, and `dns configuration kept`, with the reason's kind alone (`unreadable`, `unparseable`), once while reads keep failing so. Never an address: an unparseable file's reason can quote one.
@@ -645,7 +645,7 @@ Through the binary, in CI's job for each OS:
       - `resolv.conf` and `/etc/hosts` are readable confined, `nsswitch.conf` isn't, and `resolution` is `resolv_conf`;
       - **`tests/dns.rs`:** a fixture DNS server named in a fixture resolv.conf answers both the delegated router's name, through the gate's HTTP resolver, and a WebSocket provider's `/dns4` name, through libp2p's DNS layer. Its search domain is never appended.
       - A malformed resolv.conf and a missing one each report `fallback` with the reason, and the fixture is never asked;
-      - **following the system's** (freedom-core #616): the fixture resolv.conf, replaced by a rename in the data directory, is read again and taken, and the stats' generation goes to 1; removed, it is kept, logged once as `unreadable`, with no address (`tests/dns.rs`). On every OS, Windows included, a fixture list of servers (`FREEDOM_IPFSD_TEST_DNS_SERVERS`) replaced under a running instance moves the next lookup to the new server, and a lookup that times out on a silent server reads the list again at once (`tests/dns_refresh.rs`). A unit test reads the system's own configuration twice (on Windows, the adapters'), and freedom-ipfs's own tests hold the reads' rules;
+      - **following the system's** (freedom-core #616): the fixture resolv.conf, replaced by a rename in the data directory, is read again and taken, and the stats' generation goes to 1; removed, it is kept, logged once as `unreadable`, with no address (`tests/dns.rs`). On every OS, Windows included, a fixture list of servers (`FREEDOM_IPFSD_TEST_DNS_SERVERS`) replaced under a running instance moves the next lookup to the new server, a lookup that times out on a silent server reads the list again at once, and so does one the delegated routing request drops at 10 s, with the resolver's default timeouts (`tests/dns_refresh.rs`). A unit test reads the system's own configuration twice (on Windows, the adapters'), and freedom-ipfs's own tests hold the reads' rules;
       - loads resolve under every `nsswitch.conf`.
     - **The random devices:** readable confined;
   - **policy changes:** `direct` → `socks5` → `direct`, and Arti's port P → Q. Each runs in a new generation with the new `--network`; the old generation's process has exited; and a private instance, recreated after each change, gets the new rules;
@@ -740,6 +740,19 @@ Each is decided (the user, 2026-10-23), as recommended. The options weighed stay
 Radicle key custody, with the AGENTS.md rules around it, is 0008's, decided there (open questions 2 and 3, #98).
 
 ## Amendments
+
+### 2026-12-06, a lookup dropped after its servers stayed silent (#629)
+
+**Seen** in ipfsd 0.6.2's step 5a (#627, observation 1), on a release binary in a container whose resolv.conf the harness rewrote, with no `options` line. After a change whose old server went silent, the next two loads returned 502 after 10.75 s each, and `network.dns.generation` stayed 0: the delegated routing request's 10 s ended the router's lookup before hickory (5 s a try, two more tries) failed it, so the read "after a lookup that reached no server" never came. Only the first lookup 30 s after the last read took the change.
+
+**Built:** freedom-ipfs #94. Each resolver's connections count the responses they receive, and each lookup notes the count when it starts. One its caller drops after 3 s or more, having heard nothing, counts as a lookup that reached no server, as one that failed so does ([Name resolution](#name-resolution-through-glibc)). It reads at once, through the same 5 s limit and the same swap on a change. A response of any kind while it ran means the network reaches a server: no read, for a failed lookup too.
+
+**Limits:**
+- A lookup dropped within 3 s reads nothing: its caller gave up, not its servers. If every caller gave up that soon, only the 30 s read would follow a change.
+- "Heard nothing" is per resolver, not per query: a response to another lookup through the same resolver while this one ran counts for it. hickory shares connections, and one query in flight, among the lookups that want it, so a response can't be told apart by lookup. Such a response means the configuration's servers answer, so a read isn't what that lookup needs.
+- After a read that changes nothing (the system's configuration didn't change), silent lookups read at most once per 5 s, as failed ones did.
+
+**What changed in the text:** *Name resolution through glibc*'s read after a lookup that reached no server, and *Tests*.
 
 ### 2026-12-06, the DNS configuration follows the system's (#616)
 

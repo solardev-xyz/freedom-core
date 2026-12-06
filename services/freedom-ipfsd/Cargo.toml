@@ -67,13 +67,15 @@ fc-service = { path = "../../crates/fc-service" }
 # and `fail_stop_on_oom`, the hook src/main.rs installs first, which ends
 # the process with exit 71 when SQLite can't allocate. Then the DNS
 # configuration that follows the system's (#93; freedom-core #616):
-# `SharedDns`, which src/dns.rs builds once for the process.
-# src/build_info.rs reports the same commit.
+# `SharedDns`, which src/dns.rs builds once for the process. Then a lookup
+# whose servers stayed silent reads it again even when its caller drops it
+# (#94; freedom-core #629): the routing request's 10 s no longer outlasts
+# the at-once read. src/build_info.rs reports the same commit.
 # freedom-ipfs-core: the memory budget's `Reservation`, which the gateway
 # crate doesn't re-export, and `CoreError`, which the test hooks inject.
-freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad" }
-freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad", features = ["socks"] }
-freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad" }
+freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1" }
+freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1", features = ["socks"] }
+freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1" }
 # The test hooks' fixture DNS configuration (src/testhooks.rs,
 # FREEDOM_IPFSD_TEST_DNS_SERVERS): a nameserver at an address and port, as
 # freedom-ipfs-net's `DnsConfig::custom` takes it. Only with `testhooks`,
@@ -98,7 +100,7 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 hickory-proto = { version = "0.26.2", default-features = false, features = ["std"] }
 # Upstream's SOCKS5 test proxy and test servers (its `test-util` feature),
 # for the `socks5` tests through the binary; the same pin as the gateway's.
-freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad", features = ["test-util"] }
+freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1", features = ["test-util"] }
 tempfile = "3"
 
 # tests/confinement.rs: the kernel's Landlock ABI, which the report must name

@@ -1038,7 +1038,7 @@ dependencies = [
 [[package]]
 name = "freedom-ipfs-addr"
 version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=1f87e6f0b47a124328e3ca388cdd813a81bc54ad#1f87e6f0b47a124328e3ca388cdd813a81bc54ad"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=b1b5d1303fa79957b65c9a55d76c725dfcde12d1#b1b5d1303fa79957b65c9a55d76c725dfcde12d1"
 dependencies = [
  "data-encoding",
  "thiserror 2.0.20",
@@ -1048,7 +1048,7 @@ dependencies = [
 [[package]]
 name = "freedom-ipfs-socks"
 version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=1f87e6f0b47a124328e3ca388cdd813a81bc54ad#1f87e6f0b47a124328e3ca388cdd813a81bc54ad"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=b1b5d1303fa79957b65c9a55d76c725dfcde12d1#b1b5d1303fa79957b65c9a55d76c725dfcde12d1"
 dependencies = [
  "freedom-ipfs-addr",
  "thiserror 2.0.20",
