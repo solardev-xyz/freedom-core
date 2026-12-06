@@ -10,7 +10,9 @@
 //! - **A change:** the file is replaced while an instance runs, and the
 //!   next lookup of the router's name asks the new server. The log says the
 //!   configuration changed, with the count of servers and no address, and
-//!   `ipfs.stats` gives its generation and when it changed.
+//!   `ipfs.stats` gives its generation and when it changed. Then the file
+//!   is removed: the configuration is kept, and the log names the reason's
+//!   kind alone.
 //! - **A lookup that reaches no server:** the configuration names a server
 //!   that never answers; the file changes, and nothing reads it (the
 //!   interval is an hour) until the router's lookup times out. That reads
@@ -44,6 +46,7 @@ const PEER: &str = "12D3KooWAC7ALVECw2xQHccT3hSUcQU7pJ3hvwV77w1kEevC5kKG";
 /// at the router afresh.
 const FIRST: &str = "/ipfs/bafkreibthszn2jjyttr656jcvkc23ugdwmgv2rhguszkkgjompuiicbwxm";
 const SECOND: &str = "/ipfs/bafkreibtzx5xeqxzrajnxalgdaufg3dxfzw5spykvlrfs5ovnowomodsde";
+const THIRD: &str = "/ipfs/bafkreigobjathcj2dxt7dew5h3ldxzdq6jsfdc6gf3ygeoxuhvaiq3e64u";
 
 /// A DNS server on a loopback UDP port: `A` records for [`ROUTER`] and
 /// [`PEER_NAME`] (127.0.0.1), NXDOMAIN for any other name; or, silent, it
@@ -268,6 +271,13 @@ fn a_changed_configuration_reaches_the_next_lookup() {
     let at = u128::from(stats["changed_at_ms"].as_u64().unwrap_or(0));
     assert!(at >= before, "{stats}");
     ipfsd.cancel(id);
+
+    // The list is gone: a read with no server, kept.
+    std::fs::remove_file(&servers).unwrap();
+    let id = ipfsd.request("ipfs.request", request("p-1", THIRD));
+    ipfsd.logged("dns configuration kept");
+    assert_eq!(dns_stats(&mut ipfsd, "p-1")["generation"], 1);
+    ipfsd.cancel(id);
     ipfsd.shutdown();
     assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
 
@@ -284,6 +294,13 @@ fn a_changed_configuration_reaches_the_next_lookup() {
         assert!(!changed[0].contains(&port.to_string()), "{}", changed[0]);
     }
     assert!(!changed[0].contains("127.0.0.1"), "{}", changed[0]);
+    let kept = lines(&stderr, "dns configuration kept");
+    assert_eq!(kept.len(), 1, "logged once: {kept:?}");
+    assert!(
+        kept[0].contains("\"reason\":\"unparseable\""),
+        "{}",
+        kept[0]
+    );
 }
 
 #[test]
