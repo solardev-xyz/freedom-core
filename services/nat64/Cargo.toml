@@ -28,7 +28,7 @@ fc-service = { path = "../../crates/fc-service" }
 # `Nat64Prefix`): freedom-ipfs-addr, the gate's pure half with no network
 # stack (freedom-ipfs #55), at the commit freedom-ipfsd pins, so both resolve
 # to one package, which freedom-ipfs-net re-exports as its gate.
-freedom-ipfs-addr = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1" }
+freedom-ipfs-addr = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "e895d0b4714acd3bd6719425a879f9a380474b1e" }
 # Discovery's one query and its answers (src/query.rs): DNS messages. It
 # encodes only its own one-question query, and decodes what the resolver
 # answers, from the network: 0.26.2 at least, whose decoder no longer

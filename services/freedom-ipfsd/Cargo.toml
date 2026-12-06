@@ -74,9 +74,9 @@ fc-service = { path = "../../crates/fc-service" }
 # triggers it. src/build_info.rs reports the same commit.
 # freedom-ipfs-core: the memory budget's `Reservation`, which the gateway
 # crate doesn't re-export, and `CoreError`, which the test hooks inject.
-freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1" }
-freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1", features = ["socks"] }
-freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1" }
+freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "e895d0b4714acd3bd6719425a879f9a380474b1e" }
+freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "e895d0b4714acd3bd6719425a879f9a380474b1e", features = ["socks"] }
+freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "e895d0b4714acd3bd6719425a879f9a380474b1e" }
 # The test hooks' fixture DNS configuration (src/testhooks.rs,
 # FREEDOM_IPFSD_TEST_DNS_SERVERS): a nameserver at an address and port, as
 # freedom-ipfs-net's `DnsConfig::custom` takes it. Only with `testhooks`,
@@ -101,7 +101,7 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 hickory-proto = { version = "0.26.2", default-features = false, features = ["std"] }
 # Upstream's SOCKS5 test proxy and test servers (its `test-util` feature),
 # for the `socks5` tests through the binary; the same pin as the gateway's.
-freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "b1b5d1303fa79957b65c9a55d76c725dfcde12d1", features = ["test-util"] }
+freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "e895d0b4714acd3bd6719425a879f9a380474b1e", features = ["test-util"] }
 tempfile = "3"
 
 # tests/confinement.rs: the kernel's Landlock ABI, which the report must name
