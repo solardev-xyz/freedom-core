@@ -303,16 +303,32 @@ const PATCHES = {
     },
   }),
   'evm-fallback': () => ({
-    text: 'An ENS name\'s address on an EVM chain other than 1 is the first record set of: the chain\'s own (ENSIP-11, `0x80000000 + chain`), the default EVM record (ENSIP-19, `0x80000000`) and the Ethereum address (`addr(node)`, coin type 60). Each is read as the chain\'s record is today, through the same method order; a conflict or an error stops there, a name with no resolver stops at once, and empty bytes and the zero address are no record. A success names the record it used (`record`: `chain`, `default` or `ethereum`); an answer carries the trust of the read it used, unless an earlier read has a lower level (`unverified` below `user-configured` below `verified`), then the first read with the lowest level. Chain 1 is unchanged.',
+    text: 'An ENS name\'s address on an EVM chain other than 1 is the first record set of: the chain\'s own (ENSIP-11, `0x80000000 + chain`), the default EVM record (ENSIP-19, `0x80000000`) and the Ethereum address (`addr(node)`, coin type 60). Each is read as the chain\'s record is today, through the same method order; a conflict or an error stops there, a name with no resolver stops at once, and empty bytes and the zero address are no record, as is, for the chain\'s and the default read only, the Universal Resolver\'s revert for a resolver without `addr(bytes32,uint256)` (exactly `UnsupportedResolverProfile(0xf1cb7e06)`, or `ResolverError` with no data), through the quorum, Direct and Myotis alike. A success names the record it used (`record`: `chain`, `default` or `ethereum`); an answer carries the trust of the read it used, unless an earlier read has a lower level (`unverified` below `user-configured` below `verified`), then the first read with the lowest level. Chain 1 is unchanged.',
     source: {
       'ens-resolver.js': {
         edits: [
           ['  // Guarded above: a contract-backed system can only reach here at chainId 1.\n',
             '  if (chainId !== 1) return __evmAddress(normalized, chainId, nameSystem, node, cacheAddressResult);\n  // Guarded above: a contract-backed system can only reach here at chainId 1.\n'],
+          // A not-found outcome keeps its revert data, which the address
+          // driver reads.
+          ["    reason: leg.reason || 'NO_RESOLVER',\n    error: leg.error?.message,\n    trust,\n",
+            "    reason: leg.reason || 'NO_RESOLVER',\n    error: leg.error?.message,\n    __revert: __revertOf(leg.error),\n    trust,\n"],
+          ["      reason: legResult.reason || 'NO_RESOLVER',\n      error: legResult.error?.message,\n",
+            "      reason: legResult.reason || 'NO_RESOLVER',\n      error: legResult.error?.message,\n      __revert: __revertOf(legResult.error),\n"],
+          ['      reason: wave.outcome.reason,\n      error: firstAgreer?.error?.message,\n',
+            '      reason: wave.outcome.reason,\n      error: firstAgreer?.error?.message,\n      __revert: __revertOf(firstAgreer?.error),\n'],
+          ["      reason: leg.reason || 'NO_RESOLVER',\n      error: leg.error?.message,\n      trust: trustFor('unverified'",
+            "      reason: leg.reason || 'NO_RESOLVER',\n      error: leg.error?.message,\n      __revert: __revertOf(leg.error),\n      trust: trustFor('unverified'"],
+          // Myotis' record operation: the same revert on a multicoin read is
+          // no record.
+          ['  const rec = await resolveMyotisEnsRecord({ method, name, coinType });\n',
+            "  const rec = await resolveMyotisEnsRecord({ method, name, coinType }).catch((err) => {\n    if (selector === MULTICOIN_ADDR_SELECTOR && __lacksMulticoin(__revertOf(err))) return { verified: false, blockNumber: null, status: 'noRecord' };\n    throw err;\n  });\n"],
         ],
         append: [
+          "function __revertOf(err) {\n  const data = err?.data;\n  return typeof data === 'string' ? data.toLowerCase() : null;\n}",
+          "function __lacksMulticoin(revert) {\n  return revert === '0x7b1c461b' + 'f1cb7e06'.padEnd(64, '0') || revert === '0x95c0c752' + (32).toString(16).padStart(64, '0') + '0'.repeat(64);\n}",
           "function __weakestTrust(trusts) {\n  const rank = (trust) => (trust?.level === 'verified' ? 2 : trust?.level === 'user-configured' ? 1 : 0);\n  let weakest = trusts[trusts.length - 1];\n  for (const trust of trusts) if (rank(trust) < rank(weakest)) weakest = trust;\n  return weakest;\n}",
-          "async function __evmAddress(normalized, chainId, nameSystem, node, cacheAddressResult) {\n  const coder = ethers.AbiCoder.defaultAbiCoder();\n  const reads = [\n    ['chain', MULTICOIN_ADDR_SELECTOR + coder.encode(['bytes32', 'uint256'], [node, ensCoinType(chainId)]).slice(2), true],\n    ['default', MULTICOIN_ADDR_SELECTOR + coder.encode(['bytes32', 'uint256'], [node, 0x80000000n]).slice(2), true],\n    ['ethereum', ADDR_SELECTOR + node.slice(2), false],\n  ];\n  const trusts = [];\n  for (const [record, callData, multicoin] of reads) {\n    const consensus = await consensusResolve(normalized, callData, 'addr', {\n      callResolver: nameSystem.contractAddress ? nameNftResolverCall : universalResolverCall,\n      nameSystem,\n    });\n    const { trust } = consensus;\n    trusts.push(trust);\n    if (consensus.outcome === 'conflict') {\n      return cacheAddressResult(normalized, { success: false, name: normalized, system: nameSystem.id, reason: 'CONFLICT', trust, groups: consensus.groups });\n    }\n    if (consensus.outcome === 'not_found') {\n      if (consensus.reason === 'NO_CONTENTHASH') {\n        return cacheAddressResult(normalized, { success: false, name: normalized, system: nameSystem.id, reason: 'RESOLUTION_ERROR', error: consensus.error, trust });\n      }\n      if (consensus.reason === 'NO_RESOLVER') break;\n      continue;\n    }\n    if (!consensus.resolvedData || consensus.resolvedData === '0x') continue;\n    let address;\n    try {\n      [address] = coder.decode([multicoin ? 'bytes' : 'address'], consensus.resolvedData);\n      if (multicoin && address === '0x') address = ethers.ZeroAddress;\n      if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error('Invalid EVM address record');\n      address = ethers.getAddress(address);\n    } catch (err) {\n      log.warn(`[ens] Failed to decode addr bytes for ${nameForLog(normalized)}: ${err.message}`);\n      return cacheAddressResult(normalized, { success: false, name: normalized, system: nameSystem.id, reason: 'RESOLUTION_ERROR', error: err.message, trust });\n    }\n    if (address === ethers.ZeroAddress) continue;\n    return cacheAddressResult(normalized, { success: true, name: normalized, system: nameSystem.id, address, record, trust: __weakestTrust(trusts) });\n  }\n  return cacheAddressResult(normalized, { ...noAddressResult(normalized), system: nameSystem.id, trust: __weakestTrust(trusts) });\n}",
+          "async function __evmAddress(normalized, chainId, nameSystem, node, cacheAddressResult) {\n  const coder = ethers.AbiCoder.defaultAbiCoder();\n  const reads = [\n    ['chain', MULTICOIN_ADDR_SELECTOR + coder.encode(['bytes32', 'uint256'], [node, ensCoinType(chainId)]).slice(2), true],\n    ['default', MULTICOIN_ADDR_SELECTOR + coder.encode(['bytes32', 'uint256'], [node, 0x80000000n]).slice(2), true],\n    ['ethereum', ADDR_SELECTOR + node.slice(2), false],\n  ];\n  const trusts = [];\n  for (const [record, callData, multicoin] of reads) {\n    const consensus = await consensusResolve(normalized, callData, 'addr', {\n      callResolver: nameSystem.contractAddress ? nameNftResolverCall : universalResolverCall,\n      nameSystem,\n    });\n    const { trust } = consensus;\n    trusts.push(trust);\n    if (consensus.outcome === 'conflict') {\n      return cacheAddressResult(normalized, { success: false, name: normalized, system: nameSystem.id, reason: 'CONFLICT', trust, groups: consensus.groups });\n    }\n    if (consensus.outcome === 'not_found') {\n      if (consensus.reason === 'NO_CONTENTHASH') {\n        if (multicoin && __lacksMulticoin(consensus.__revert)) continue;\n        return cacheAddressResult(normalized, { success: false, name: normalized, system: nameSystem.id, reason: 'RESOLUTION_ERROR', error: consensus.error, trust });\n      }\n      if (consensus.reason === 'NO_RESOLVER') break;\n      continue;\n    }\n    if (!consensus.resolvedData || consensus.resolvedData === '0x') continue;\n    let address;\n    try {\n      [address] = coder.decode([multicoin ? 'bytes' : 'address'], consensus.resolvedData);\n      if (multicoin && address === '0x') address = ethers.ZeroAddress;\n      if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error('Invalid EVM address record');\n      address = ethers.getAddress(address);\n    } catch (err) {\n      log.warn(`[ens] Failed to decode addr bytes for ${nameForLog(normalized)}: ${err.message}`);\n      return cacheAddressResult(normalized, { success: false, name: normalized, system: nameSystem.id, reason: 'RESOLUTION_ERROR', error: err.message, trust });\n    }\n    if (address === ethers.ZeroAddress) continue;\n    return cacheAddressResult(normalized, { success: true, name: normalized, system: nameSystem.id, address, record, trust: __weakestTrust(trusts) });\n  }\n  return cacheAddressResult(normalized, { ...noAddressResult(normalized), system: nameSystem.id, trust: __weakestTrust(trusts) });\n}",
         ],
       },
     },
@@ -1943,7 +1959,8 @@ function deviationScenarios(ethers, base, GOOD, lookupVia, contentAnswer) {
  * own record, else the default EVM record (2147483648), else the Ethereum
  * address. `addressReads` are reference scenarios the patch leaves as they
  * are: the reference reads the chain's record once, and the core stops there
- * too (a name with no resolver, an error, a revert, a conflict).
+ * too (a name with no resolver, an error, a revert that isn't a missing
+ * multicoin profile, a conflict); and chain 1's error stays one.
  */
 function evmFallbackScenarios(ethers, base, one, order) {
   const coder = ethers.AbiCoder.defaultAbiCoder();
@@ -1959,6 +1976,11 @@ function evmFallbackScenarios(ethers, base, one, order) {
   const address = (name = 'vitalik.eth', chainId = GNOSIS) => ({ fn: 'resolveEnsAddress', args: chainId === 1 ? [name] : [name, chainId] });
   const deviation = (id, world, steps = [{ call: address() }]) => ({ id: `deviation-evm-fallback-${id}`, deviation: 'evm-fallback', patches: ['evm-fallback'], world, steps });
   const EMPTY = urMulticoin('0x');
+  // The Universal Resolver's reverts for a resolver without
+  // addr(bytes32,uint256): ResolverError(0x) and
+  // UnsupportedResolverProfile(0xf1cb7e06).
+  const LACKS_MULTICOIN = ethers.id('ResolverError(bytes)').slice(0, 10) + coder.encode(['bytes'], ['0x']).slice(2);
+  const UNSUPPORTED_MULTICOIN = ethers.id('UnsupportedResolverProfile(bytes4)').slice(0, 10) + coder.encode(['bytes4'], ['0xf1cb7e06']).slice(2);
   return [
     // Only the Ethereum address is set: the user's report (Gnosis).
     deviation('ethereum', base({ calls: { 'resolve:addr-multicoin': EMPTY, 'resolve:addr': urAddress(ETHEREUM_ACCOUNT) } })),
@@ -1988,6 +2010,21 @@ function evmFallbackScenarios(ethers, base, one, order) {
       calls: { [CHAIN]: EMPTY },
       myotis: { enabled: true, ready: true, block: 23_456_789, calls: { [CHAIN]: { unavailable: true }, [DEFAULT]: EMPTY, 'resolve:addr': urAddress(ETHEREUM_ACCOUNT) } },
     })),
+    // A resolver from before multicoin records, with only addr(bytes32)
+    // and no fallback: the chain's and the default read revert without
+    // data, which the Universal Resolver wraps as ResolverError(0x). Neither
+    // is a record; the Ethereum address is.
+    deviation('old-resolver', base({ calls: { 'resolve:addr-multicoin': revert(LACKS_MULTICOIN), 'resolve:addr': urAddress(ETHEREUM_ACCOUNT) } })),
+    // One whose fallback answers with nothing: UnsupportedResolverProfile.
+    deviation('unsupported-profile', base({ calls: { 'resolve:addr-multicoin': revert(UNSUPPORTED_MULTICOIN), 'resolve:addr': urAddress(ETHEREUM_ACCOUNT) } })),
+    // Through Myotis: its record operations prove the same reverts.
+    deviation('old-resolver-myotis', base({
+      network: order(['myotis']),
+      myotis: { enabled: true, ready: true, block: 23_456_789, calls: { 'resolve:addr-multicoin': { revert: LACKS_MULTICOIN }, 'resolve:addr': urAddress(ETHEREUM_ACCOUNT) } },
+    })),
+    // Only the chain's and the default read: the Ethereum read's revert
+    // is an error.
+    deviation('old-resolver-ethereum-error', base({ calls: { 'resolve:addr-multicoin': revert(LACKS_MULTICOIN), 'resolve:addr': revert(LACKS_MULTICOIN) } })),
     // Each chain has its own cache entry: mainnet reads again, and Gnosis
     // is answered from its own.
     deviation('cache', base({ calls: { 'resolve:addr-multicoin': EMPTY, 'resolve:addr': urAddress(ETHEREUM_ACCOUNT) } }), [
@@ -1995,12 +2032,13 @@ function evmFallbackScenarios(ethers, base, one, order) {
       { after: 1000, call: address('vitalik.eth', 1) },
       { after: 1000, call: address() },
     ]),
-    ...evmFallbackUnchanged(base, one, address, urMulticoin, urAddress, revert, ETHEREUM_ACCOUNT, CHAIN),
+    ...evmFallbackUnchanged(ethers, base, one, address, urMulticoin, urAddress, revert, ETHEREUM_ACCOUNT, CHAIN, LACKS_MULTICOIN),
   ];
 }
 
 /** The reference scenarios `evm-fallback` must leave as they are. */
-function evmFallbackUnchanged(base, one, address, urMulticoin, urAddress, revert, account, chain) {
+function evmFallbackUnchanged(ethers, base, one, address, urMulticoin, urAddress, revert, account, chain, lacksMulticoin) {
+  const coder = ethers.AbiCoder.defaultAbiCoder();
   return [
     // No resolver: no record of any kind, so one read.
     one('address-multicoin-no-resolver', base({ calls: { resolve: revert('0x77209fe8') } }), address()),
@@ -2009,6 +2047,18 @@ function evmFallbackUnchanged(base, one, address, urMulticoin, urAddress, revert
     // The resolver reverts the chain's read (not ResolverNotFound): an
     // error too.
     one('address-multicoin-revert', base({ calls: { [chain]: revert('0x12345678'), 'resolve:addr': urAddress(account) } }), address()),
+    // The resolver's own error, wrapped as ResolverError(Error("boom")):
+    // not the multicoin profile missing.
+    one('address-multicoin-resolver-error', base({
+      calls: { [chain]: revert(ethers.id('ResolverError(bytes)').slice(0, 10) + coder.encode(['bytes'], [ethers.id('Error(string)').slice(0, 10) + coder.encode(['string'], ['boom']).slice(2)]).slice(2)), 'resolve:addr': urAddress(account) },
+    }), address()),
+    // UnsupportedResolverProfile for another profile than
+    // addr(bytes32,uint256).
+    one('address-multicoin-other-profile', base({
+      calls: { [chain]: revert(ethers.id('UnsupportedResolverProfile(bytes4)').slice(0, 10) + coder.encode(['bytes4'], ['0x3b3b57de']).slice(2)), 'resolve:addr': urAddress(account) },
+    }), address()),
+    // Chain 1: the revert of a resolver without the profile stays an error.
+    one('address-mainnet-resolver-error', base({ calls: { 'resolve:addr': revert(lacksMulticoin) } }), address('vitalik.eth', 1)),
     // The endpoints disagree on the chain's record: a conflict, not the
     // next record.
     one('address-multicoin-conflict', base({
@@ -2023,7 +2073,8 @@ function evmFallbackUnchanged(base, one, address, urMulticoin, urAddress, revert
 // Generation runs each with the patch too, and fails if anything differs.
 const EVM_FALLBACK_UNCHANGED = [
   'address-agree', 'address-zero-is-no-address', 'wns-address-on-l2',
-  'address-multicoin-no-resolver', 'address-multicoin-error', 'address-multicoin-revert', 'address-multicoin-conflict',
+  'address-multicoin-no-resolver', 'address-multicoin-error', 'address-multicoin-revert', 'address-multicoin-resolver-error',
+  'address-multicoin-other-profile', 'address-mainnet-resolver-error', 'address-multicoin-conflict',
 ];
 
 /** A scenario recorded with main's #1076 (reference patch `no-colibri-names`). */

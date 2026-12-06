@@ -218,6 +218,13 @@ pub(crate) async fn address(
                     ("groups", groups),
                 ])));
             }
+            // A resolver from before multicoin records has neither the
+            // chain's record nor the default one: the next read.
+            Consensus::NotFound {
+                reason: "NO_CONTENTHASH",
+                error: Some(error),
+                ..
+            } if *multicoin && lacks_multicoin(&error) => continue,
             Consensus::NotFound {
                 reason: "NO_CONTENTHASH",
                 error,
@@ -281,6 +288,16 @@ pub(crate) async fn address(
     let mut fields = no_address(normalized);
     fields.extend([("system", s(id)), ("trust", weakest_trust(&trusts))]);
     Ok(store(obj(fields)))
+}
+
+/// Whether a read failed only because the resolver has no
+/// `addr(bytes32,uint256)` ([`ur::lacks_multicoin`], on the revert data
+/// ethers extracts).
+fn lacks_multicoin(error: &CallError) -> bool {
+    matches!(
+        error,
+        CallError::Rpc(RpcError::CallException { data: Some(data), .. }) if ur::lacks_multicoin(data)
+    )
 }
 
 /// The trust of an answer that rests on several reads (design 0004,

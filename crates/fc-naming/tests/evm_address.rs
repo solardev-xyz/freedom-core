@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fc_naming::jsjson::JsValue;
-use fc_naming::session::ens::{Answer, Config, Request, Verified, VerifiedOp};
+use fc_naming::session::ens::{Answer, Config, Request, Thrown, Verified, VerifiedOp};
 use fc_naming::session::exec::Effect;
 use fc_naming::session::machine::Machine;
 use fc_naming::session::random::Mulberry32;
@@ -55,6 +55,17 @@ fn record(address: Option<&str>) -> JsValue {
 /// `records` by its coin type (absent: no record). The coin types asked, in
 /// order, and the result.
 fn lookup(chain: f64, records: &[(u64, &str)]) -> (Vec<u64>, JsValue) {
+    let (asked, outcome) = lookup_outcome(chain, records, &[]);
+    (asked, outcome.expect("a result"))
+}
+
+/// [`lookup`], where the operations for the coin types in `reverts` prove
+/// that revert, and the outcome may be an error.
+fn lookup_outcome(
+    chain: f64,
+    records: &[(u64, &str)],
+    reverts: &[(u64, Vec<u8>)],
+) -> (Vec<u64>, Result<JsValue, Thrown>) {
     let mut machine = machine();
     let caller = machine.resolve_address("vitalik.eth", chain);
     let mut asked = Vec::new();
@@ -72,6 +83,10 @@ fn lookup(chain: f64, records: &[(u64, &str)]) -> (Vec<u64>, JsValue) {
             {
                 assert_eq!(method, "addr");
                 asked.push(coin_type);
+                if let Some((_, data)) = reverts.iter().find(|(coin, _)| *coin == coin_type) {
+                    machine.complete(id, Answer::Verified(Verified::Revert(data.clone())));
+                    continue;
+                }
                 let address = records
                     .iter()
                     .find(|(coin, _)| *coin == coin_type)
@@ -85,7 +100,7 @@ fn lookup(chain: f64, records: &[(u64, &str)]) -> (Vec<u64>, JsValue) {
             .into_iter()
             .find(|r| r.caller == caller)
         {
-            return (asked, reply.outcome.expect("a result"));
+            return (asked, reply.outcome);
         }
     }
     panic!("no reply; asked {asked:?}");
@@ -183,4 +198,50 @@ fn chain_1_reads_the_ethereum_address_alone() {
     let (asked, result) = lookup(1.0, &[(DEFAULT, DEFAULT_ADDRESS)]);
     assert_eq!(asked, vec![ETHEREUM]);
     assert_eq!(field(&result, "reason"), Some("NO_ADDRESS"));
+}
+
+/// The Universal Resolver's revert for a resolver without
+/// `addr(bytes32,uint256)`: `ResolverError` with no data.
+fn lacks_multicoin() -> Vec<u8> {
+    let mut data = vec![0x95, 0xc0, 0xc7, 0x52];
+    data.extend_from_slice(&[0; 31]);
+    data.push(0x20);
+    data.extend_from_slice(&[0; 32]);
+    data
+}
+
+/// A resolver from before multicoin records: the chain's and the default
+/// read revert, which is no record, and the Ethereum address answers.
+#[test]
+fn a_resolver_without_multicoin_records_gives_the_ethereum_address() {
+    let (asked, outcome) = lookup_outcome(
+        GNOSIS,
+        &[(ETHEREUM, ETHEREUM_ADDRESS)],
+        &[(CHAIN, lacks_multicoin()), (DEFAULT, lacks_multicoin())],
+    );
+    let result = outcome.expect("a result");
+    assert_eq!(asked, vec![CHAIN, DEFAULT, ETHEREUM]);
+    assert_eq!(field(&result, "record"), Some("ethereum"));
+    // Any other revert on the chain's read still ends the lookup there.
+    let mut other = lacks_multicoin();
+    other[67] = 1;
+    let (asked, outcome) =
+        lookup_outcome(GNOSIS, &[(ETHEREUM, ETHEREUM_ADDRESS)], &[(CHAIN, other)]);
+    assert_eq!(asked, vec![CHAIN]);
+    assert!(outcome.is_err(), "{outcome:?}");
+    // On the Ethereum read, and on chain 1, the same revert is an error.
+    let (asked, outcome) = lookup_outcome(
+        GNOSIS,
+        &[],
+        &[
+            (CHAIN, lacks_multicoin()),
+            (DEFAULT, lacks_multicoin()),
+            (ETHEREUM, lacks_multicoin()),
+        ],
+    );
+    assert_eq!(asked, vec![CHAIN, DEFAULT, ETHEREUM]);
+    assert!(outcome.is_err(), "{outcome:?}");
+    let (asked, outcome) = lookup_outcome(1.0, &[], &[(ETHEREUM, lacks_multicoin())]);
+    assert_eq!(asked, vec![ETHEREUM]);
+    assert!(outcome.is_err(), "{outcome:?}");
 }

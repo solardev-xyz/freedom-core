@@ -168,6 +168,18 @@ pub(crate) async fn myotis_ens(
         coin_type,
     };
     let outcome = verified(ctx, op).await;
+    // A resolver from before multicoin records: the chain's or the default
+    // record is no record, as the quorum reads it (design 0004, Address on
+    // any EVM chain).
+    if let Verified::Revert(data) = &outcome
+        && multicoin
+        && ur::lacks_multicoin(data)
+    {
+        return Ok(Some(Consensus::Data {
+            resolved: crate::abi::encode(&[crate::abi::Token::Dynamic(&[])]),
+            trust: myotis_trust(false, JsValue::Null, system.id()),
+        }));
+    }
     let Verified::Result(record) = &outcome else {
         return Err(ur_error(&outcome, lookup.name));
     };
