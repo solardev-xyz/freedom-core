@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfsd"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "fc-nat64",
  "fc-protocol",
