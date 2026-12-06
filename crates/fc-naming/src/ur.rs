@@ -25,6 +25,12 @@ pub const RESOLVER_NOT_FOUND: [u8; 4] = [0x77, 0x20, 0x9f, 0xe8];
 pub const RESOLVER_NOT_CONTRACT: [u8; 4] = [0x1e, 0x95, 0x35, 0xf2];
 pub const REVERSE_ADDRESS_MISMATCH: [u8; 4] = [0xef, 0x9c, 0x03, 0xce];
 pub const OFFCHAIN_LOOKUP: [u8; 4] = [0x55, 0x6f, 0x18, 0x30];
+/// `UnsupportedResolverProfile(bytes4 selector)`: the resolver answered the
+/// call with nothing.
+pub const UNSUPPORTED_RESOLVER_PROFILE: [u8; 4] = [0x7b, 0x1c, 0x46, 0x1b];
+/// `ResolverError(bytes errorData)`: the resolver reverted with
+/// `errorData`.
+pub const RESOLVER_ERROR: [u8; 4] = [0x95, 0xc0, 0xc7, 0x52];
 
 const fn hex20(text: &str) -> [u8; 20] {
     let bytes = text.as_bytes();
@@ -90,6 +96,22 @@ pub fn addr_multicoin_call(node: &[u8; 32], coin_type: u64) -> Vec<u8> {
         ADDR_MULTICOIN,
         abi::encode(&[Token::Word(*node), Token::Word(word_from_u64(coin_type))]),
     )
+}
+
+/// Whether a Universal Resolver revert says the name's resolver has no
+/// `addr(bytes32,uint256)`, as a resolver from before ENSIP-9's multicoin
+/// records: exactly `UnsupportedResolverProfile(0xf1cb7e06)` (the call
+/// answered with nothing), or `ResolverError` with no data (the resolver
+/// reverted without any, as a contract without the function and without a
+/// fallback does). A revert with any other data is the resolver's own
+/// error (design 0004, Address on any EVM chain).
+pub fn lacks_multicoin(revert: &[u8]) -> bool {
+    // A bytes4 is left-aligned in its word.
+    let mut profile = [0u8; 32];
+    profile[..4].copy_from_slice(&ADDR_MULTICOIN);
+    let unsupported = with_selector(UNSUPPORTED_RESOLVER_PROFILE, profile.to_vec());
+    let empty = with_selector(RESOLVER_ERROR, abi::encode(&[Token::Dynamic(&[])]));
+    revert == unsupported.as_slice() || revert == empty.as_slice()
 }
 
 pub fn reverse_resolve_call(address: &[u8; 20]) -> Vec<u8> {
@@ -315,6 +337,50 @@ mod tests {
     fn selector(signature: &str) -> [u8; 4] {
         let hash = Keccak256::digest(signature.as_bytes());
         [hash[0], hash[1], hash[2], hash[3]]
+    }
+
+    /// The Universal Resolver's own encodings (ethers' AbiCoder), exactly:
+    /// any other selector, profile, data or length is the resolver's error.
+    #[test]
+    fn a_resolver_without_multicoin_records_is_recognised_exactly() {
+        assert_eq!(
+            UNSUPPORTED_RESOLVER_PROFILE,
+            selector("UnsupportedResolverProfile(bytes4)")
+        );
+        assert_eq!(RESOLVER_ERROR, selector("ResolverError(bytes)"));
+        let unsupported =
+            hex::decode("7b1c461bf1cb7e0600000000000000000000000000000000000000000000000000000000")
+                .unwrap();
+        let empty = hex::decode(concat!(
+            "95c0c752",
+            "0000000000000000000000000000000000000000000000000000000000000020",
+            "0000000000000000000000000000000000000000000000000000000000000000"
+        ))
+        .unwrap();
+        assert!(lacks_multicoin(&unsupported));
+        assert!(lacks_multicoin(&empty));
+        // Another profile, data inside ResolverError, a trailing byte, a
+        // truncation, other errors.
+        let mut other_profile = unsupported.clone();
+        other_profile[4..8].copy_from_slice(&ADDR);
+        let mut with_data = empty.clone();
+        with_data[67] = 1;
+        with_data.push(0xaa);
+        with_data.extend_from_slice(&[0; 31]);
+        let mut trailing = unsupported.clone();
+        trailing.push(0);
+        for revert in [
+            other_profile,
+            with_data,
+            trailing,
+            unsupported[..35].to_vec(),
+            empty[..36].to_vec(),
+            RESOLVER_ERROR.to_vec(),
+            RESOLVER_NOT_FOUND.to_vec(),
+            Vec::new(),
+        ] {
+            assert!(!lacks_multicoin(&revert), "{}", hex::encode(&revert));
+        }
     }
 
     #[test]
