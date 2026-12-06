@@ -351,7 +351,9 @@ publish job that runs no repository code.
        `finished` and nothing `refused`, on a fresh profile and on one an
        earlier release used. An ACL walk stopped unfinished with a refusal,
        or a fallback to `job`, is a finding: record the walk's `refusal`
-       text, which names the call that refused (#619). CI's `confine-logon`
+       text, which names the call that refused. In a Microsoft account's
+       administrator account `GetSecurityInfo` refused every walk until the
+       walk read through `GetKernelObjectSecurity` (#619). CI's `confine-logon`
        job runs the toy service as a local filtered administrator and as a
        standard user, but not the packaged services, a Microsoft account,
        or a desktop session's token;

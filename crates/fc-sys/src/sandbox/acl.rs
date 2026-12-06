@@ -3,7 +3,9 @@
 //!
 //! - **A [`SecurityDescriptor`]** is a self-relative descriptor a call
 //!   allocated (`ConvertStringSecurityDescriptorToSecurityDescriptorW`,
-//!   `GetNamedSecurityInfoW`, `GetSecurityInfo`), owned and freed on drop
+//!   `GetNamedSecurityInfoW`, `GetSecurityInfo`), or one
+//!   `GetKernelObjectSecurity` wrote into a buffer allocated for it
+//!   ([`SecurityDescriptor::of_kernel_object`]), owned and freed on drop
 //!   ([`super::Local`]). [`SecurityDescriptor::to_sddl`] is SDDL out
 //!   (`ConvertSecurityDescriptorToStringSecurityDescriptorW`), for
 //!   read-backs and logs; [`SecurityDescriptor::dacl`] and
@@ -284,6 +286,77 @@ impl SecurityDescriptor {
         let descriptor = Local::adopt(descriptor);
         status(code)?;
         SecurityDescriptor::adopted(descriptor)
+    }
+
+    /// The parts `parts` names of the object `handle` is open on, read
+    /// through that handle alone (`GetKernelObjectSecurity`, which is the
+    /// kernel's own query, `NtQuerySecurityObject`): the read
+    /// [`set_kernel_object`] writes back. The call is asked for the size it
+    /// needs first (no buffer: `ERROR_INSUFFICIENT_BUFFER` and the size), then
+    /// into a zeroed buffer of that size, a few times at most if the size
+    /// grew meanwhile. The handle needs `READ_CONTROL` for the owner, group,
+    /// DACL and label (`ERROR_ACCESS_DENIED` without it), and
+    /// `ACCESS_SYSTEM_SECURITY` for the SACL.
+    ///
+    /// The ACL walk reads with this, not [`SecurityDescriptor::of_handle`]:
+    /// in a Microsoft account's filtered administrator token on Windows 11,
+    /// `GetSecurityInfo` refused the DACL and label asked together with error
+    /// 5, through a handle open with `READ_CONTROL`, and this call read them
+    /// (#619).
+    #[allow(unsafe_code)]
+    pub fn of_kernel_object(
+        handle: BorrowedHandle<'_>,
+        parts: u32,
+    ) -> io::Result<SecurityDescriptor> {
+        use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+        use windows_sys::Win32::Security::GetKernelObjectSecurity;
+        use windows_sys::Win32::System::Memory::{LPTR, LocalAlloc};
+        let mut needed: u32 = 0;
+        // SAFETY: the handle is open for its borrow. With no buffer (NULL, 0)
+        // the call writes only `needed`, which is ours.
+        let ok = unsafe {
+            GetKernelObjectSecurity(
+                handle.as_raw_handle(),
+                parts,
+                std::ptr::null_mut(),
+                0,
+                &raw mut needed,
+            )
+        };
+        if ok != 0 {
+            // Every descriptor has a header, so an empty buffer can't hold one.
+            return Err(win32_error(ERROR_INVALID_SECURITY_DESCR));
+        }
+        let mut error = io::Error::last_os_error();
+        for _ in 0..4 {
+            if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) || needed == 0 {
+                return Err(error);
+            }
+            let size = needed;
+            // SAFETY: LocalAlloc takes integers and reads no memory of ours.
+            let buffer = Local::adopt(unsafe { LocalAlloc(LPTR, size as usize) });
+            if buffer.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the handle is open for its borrow; `buffer` is a zeroed
+            // allocation of `size` bytes this function owns, into which the
+            // call writes at most `size` bytes; `needed` is ours.
+            let ok = unsafe {
+                GetKernelObjectSecurity(
+                    handle.as_raw_handle(),
+                    parts,
+                    buffer.as_ptr(),
+                    size,
+                    &raw mut needed,
+                )
+            };
+            if ok != 0 {
+                return SecurityDescriptor::adopted(buffer);
+            }
+            // Read before `buffer`'s drop, whose LocalFree may set another.
+            error = io::Error::last_os_error();
+        }
+        Err(win32_error(ERROR_INSUFFICIENT_BUFFER))
     }
 
     /// Its DACL (`GetSecurityDescriptorDacl`), borrowed from it.
@@ -593,7 +666,9 @@ mod tests {
     use std::os::windows::io::AsHandle;
     use std::path::PathBuf;
 
-    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_INVALID_SECURITY_DESCR};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INVALID_SECURITY_DESCR,
+    };
 
     use super::*;
     use crate::sandbox::sid::{EVERYONE, USERS};
@@ -770,6 +845,113 @@ mod tests {
             aces(&read.to_sddl(info::LABEL).unwrap(), 'S'),
             ["(ML;OICI;NW;;;LW)"]
         );
+    }
+
+    /// `path` opened itself (a directory too), with `access` alone, as the
+    /// walk opens an entry.
+    fn open_with(path: &std::path::Path, access: u32) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .access_mode(access)
+            .custom_flags(crate::windows::flags::BACKUP_SEMANTICS)
+            .open(path)
+    }
+
+    /// The parts `parts` of what `handle` is open on, as SDDL, read through
+    /// `GetKernelObjectSecurity` and through `GetSecurityInfo`.
+    fn both_reads(handle: BorrowedHandle<'_>, parts: u32) -> (String, String) {
+        let kernel = SecurityDescriptor::of_kernel_object(handle, parts)
+            .unwrap()
+            .to_sddl(parts)
+            .unwrap();
+        let info = SecurityDescriptor::of_handle(handle, ObjectKind::File, parts)
+            .unwrap()
+            .to_sddl(parts)
+            .unwrap();
+        (kernel, info)
+    }
+
+    /// The walk's read (#619): an ordinary directory's DACL and label, and a
+    /// file's in it, read through the handle alone, spell as SDDL exactly as
+    /// `GetSecurityInfo`'s read of the same handle does: before and after a
+    /// Low label and an entry for G, each part alone and both together. A
+    /// handle without `READ_CONTROL` is refused.
+    #[test]
+    fn the_kernel_read_spells_as_get_security_info_s() {
+        const READ_CONTROL: u32 = 0x0002_0000;
+        const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        let dir = TempDir::new("kernel-read");
+        let file = dir.0.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let parts = [info::DACL | info::LABEL, info::DACL, info::LABEL];
+        let check = |stage: &str| {
+            for path in [&dir.0, &file] {
+                let opened = open_with(path, READ_CONTROL).unwrap();
+                for part in parts {
+                    let (kernel, info) = both_reads(opened.as_handle(), part);
+                    assert_eq!(kernel, info, "{stage}, {path:?}, parts {part:#x}");
+                }
+            }
+        };
+        check("as made");
+        let both = SecurityDescriptor::of_kernel_object(
+            open_with(&dir.0, READ_CONTROL).unwrap().as_handle(),
+            info::DACL | info::LABEL,
+        )
+        .unwrap()
+        .to_sddl(info::DACL | info::LABEL)
+        .unwrap();
+        assert!(!aces(&both, 'D').is_empty(), "{both}");
+        assert!(aces(&both, 'S').is_empty(), "{both}");
+
+        let g = g();
+        let low = SecurityDescriptor::from_sddl("S:(ML;OICI;NW;;;LW)").unwrap();
+        let before = SecurityDescriptor::of_path(&dir.0, info::DACL).unwrap();
+        let Dacl::Acl(old) = before.dacl().unwrap() else {
+            panic!("no DACL");
+        };
+        let merged = Acl::merged(
+            Some(old),
+            &[Entry {
+                sid: &g,
+                access: GRANT_MASK,
+                mode: Mode::Grant,
+                inheritance: inherit::OBJECT | inherit::CONTAINER,
+            }],
+        )
+        .unwrap();
+        for path in [&dir.0, &file] {
+            set_path(
+                path,
+                &Update {
+                    dacl: Some((merged.as_acl(), Inheritance::Unchanged)),
+                    label: low.sacl().unwrap(),
+                    ..Update::default()
+                },
+            )
+            .unwrap();
+        }
+        check("labelled, with G's entry");
+        let both = SecurityDescriptor::of_kernel_object(
+            open_with(&dir.0, READ_CONTROL).unwrap().as_handle(),
+            info::DACL | info::LABEL,
+        )
+        .unwrap()
+        .to_sddl(info::DACL | info::LABEL)
+        .unwrap();
+        assert_eq!(aces(&both, 'S'), ["(ML;OICI;NW;;;LW)"], "{both}");
+        let g_string = g.to_string_sid().unwrap();
+        assert!(
+            aces(&both, 'D')
+                .iter()
+                .any(|entry| entry.ends_with(&format!(";;;{g_string})"))),
+            "{both}"
+        );
+
+        let without = open_with(&dir.0, FILE_READ_ATTRIBUTES).unwrap();
+        let refused =
+            SecurityDescriptor::of_kernel_object(without.as_handle(), info::DACL).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(ERROR_ACCESS_DENIED as i32));
     }
 
     /// A restricted token's own object gains an entry for G, through each
