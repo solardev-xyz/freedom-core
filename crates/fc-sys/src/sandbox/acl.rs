@@ -857,52 +857,86 @@ mod tests {
             .open(path)
     }
 
-    /// The parts `parts` of what `handle` is open on, as SDDL, read through
-    /// `GetKernelObjectSecurity` and through `GetSecurityInfo`.
-    fn both_reads(handle: BorrowedHandle<'_>, parts: u32) -> (String, String) {
-        let kernel = SecurityDescriptor::of_kernel_object(handle, parts)
-            .unwrap()
-            .to_sddl(parts)
-            .unwrap();
-        let info = SecurityDescriptor::of_handle(handle, ObjectKind::File, parts)
-            .unwrap()
-            .to_sddl(parts)
-            .unwrap();
-        (kernel, info)
+    /// `entry` (one SDDL entry) without `ID`, the inherited mark, in its
+    /// flags: the walk compares entries so (fc-service's `unmarked`).
+    fn unmarked(entry: &str) -> String {
+        let inner = &entry[1..entry.len() - 1];
+        let mut fields = inner.splitn(3, ';');
+        let (kind, flags, rest) = (
+            fields.next().unwrap(),
+            fields.next().unwrap(),
+            fields.next().unwrap(),
+        );
+        let flags: String = flags
+            .as_bytes()
+            .chunks(2)
+            .filter(|pair| *pair != b"ID")
+            .map(|pair| String::from_utf8_lossy(pair).into_owned())
+            .collect();
+        format!("({kind};{flags};{rest})")
+    }
+
+    /// The entries of `part` in `sddl`, each [`unmarked`].
+    fn unmarked_aces(sddl: &str, part: char) -> Vec<String> {
+        aces(sddl, part)
+            .iter()
+            .map(|entry| unmarked(entry))
+            .collect()
     }
 
     /// The walk's read (#619): an ordinary directory's DACL and label, and a
-    /// file's in it, read through the handle alone, spell as SDDL exactly as
-    /// `GetSecurityInfo`'s read of the same handle does: before and after a
-    /// Low label and an entry for G, each part alone and both together. A
-    /// handle without `READ_CONTROL` is refused.
+    /// file's in it, read through the handle alone (`GetKernelObjectSecurity`)
+    /// with both parts together, hold the entries `GetSecurityInfo`'s read of
+    /// the same handle holds, in the same order, as the walk compares them:
+    /// without the inherited mark, which `GetSecurityInfo` may add where the
+    /// stored descriptor lacks it (seen on windows-latest, for a DACL read
+    /// alone). Each part read alone through the handle is that part of the
+    /// read of both. Checked as made, then after a Low label and an entry for
+    /// G; a handle without `READ_CONTROL` is refused.
     #[test]
-    fn the_kernel_read_spells_as_get_security_info_s() {
+    fn the_kernel_read_holds_get_security_info_s_entries() {
         const READ_CONTROL: u32 = 0x0002_0000;
         const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+        let both = info::DACL | info::LABEL;
+        let read = |path: &std::path::Path, parts: u32| -> (String, String) {
+            let opened = open_with(path, READ_CONTROL).unwrap();
+            let kernel = SecurityDescriptor::of_kernel_object(opened.as_handle(), parts)
+                .unwrap()
+                .to_sddl(parts)
+                .unwrap();
+            let info = SecurityDescriptor::of_handle(opened.as_handle(), ObjectKind::File, parts)
+                .unwrap()
+                .to_sddl(parts)
+                .unwrap();
+            (kernel, info)
+        };
         let dir = TempDir::new("kernel-read");
         let file = dir.0.join("file");
         std::fs::write(&file, b"x").unwrap();
-        let parts = [info::DACL | info::LABEL, info::DACL, info::LABEL];
-        let check = |stage: &str| {
+        let check = |stage: &str| -> String {
+            let mut dir_both = String::new();
             for path in [&dir.0, &file] {
-                let opened = open_with(path, READ_CONTROL).unwrap();
-                for part in parts {
-                    let (kernel, info) = both_reads(opened.as_handle(), part);
-                    assert_eq!(kernel, info, "{stage}, {path:?}, parts {part:#x}");
+                let (kernel, info) = read(path, both);
+                for part in ['D', 'S'] {
+                    assert_eq!(
+                        unmarked_aces(&kernel, part),
+                        unmarked_aces(&info, part),
+                        "{stage}, {path:?}: {kernel} against {info}"
+                    );
+                }
+                let (dacl, _) = read(path, info::DACL);
+                let (label, _) = read(path, info::LABEL);
+                assert_eq!(aces(&dacl, 'D'), aces(&kernel, 'D'), "{stage}, {path:?}");
+                assert_eq!(aces(&label, 'S'), aces(&kernel, 'S'), "{stage}, {path:?}");
+                if path == &dir.0 {
+                    dir_both = kernel;
                 }
             }
+            dir_both
         };
-        check("as made");
-        let both = SecurityDescriptor::of_kernel_object(
-            open_with(&dir.0, READ_CONTROL).unwrap().as_handle(),
-            info::DACL | info::LABEL,
-        )
-        .unwrap()
-        .to_sddl(info::DACL | info::LABEL)
-        .unwrap();
-        assert!(!aces(&both, 'D').is_empty(), "{both}");
-        assert!(aces(&both, 'S').is_empty(), "{both}");
+        let as_made = check("as made");
+        assert!(!aces(&as_made, 'D').is_empty(), "{as_made}");
+        assert!(aces(&as_made, 'S').is_empty(), "{as_made}");
 
         let g = g();
         let low = SecurityDescriptor::from_sddl("S:(ML;OICI;NW;;;LW)").unwrap();
@@ -931,21 +965,14 @@ mod tests {
             )
             .unwrap();
         }
-        check("labelled, with G's entry");
-        let both = SecurityDescriptor::of_kernel_object(
-            open_with(&dir.0, READ_CONTROL).unwrap().as_handle(),
-            info::DACL | info::LABEL,
-        )
-        .unwrap()
-        .to_sddl(info::DACL | info::LABEL)
-        .unwrap();
-        assert_eq!(aces(&both, 'S'), ["(ML;OICI;NW;;;LW)"], "{both}");
+        let changed = check("labelled, with G's entry");
+        assert_eq!(aces(&changed, 'S'), ["(ML;OICI;NW;;;LW)"], "{changed}");
         let g_string = g.to_string_sid().unwrap();
         assert!(
-            aces(&both, 'D')
+            aces(&changed, 'D')
                 .iter()
                 .any(|entry| entry.ends_with(&format!(";;;{g_string})"))),
-            "{both}"
+            "{changed}"
         );
 
         let without = open_with(&dir.0, FILE_READ_ATTRIBUTES).unwrap();
