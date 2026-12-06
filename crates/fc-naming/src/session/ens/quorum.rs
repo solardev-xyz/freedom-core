@@ -164,7 +164,11 @@ pub(crate) enum Consensus {
     },
     NotFound {
         reason: &'static str,
+        /// The first agreeing endpoint's error, which the answer shows.
         error: Option<CallError>,
+        /// Every agreeing endpoint's error, in the order they agreed: the
+        /// whole evidence for the negative (one, from a single source).
+        errors: Vec<Option<CallError>>,
         trust: JsValue,
     },
     Conflict {
@@ -242,6 +246,7 @@ pub(crate) async fn single_source(
         Leg::Data { resolved } => Ok(Consensus::Data { resolved, trust }),
         Leg::NotFound { reason, error } => Ok(Consensus::NotFound {
             reason,
+            errors: vec![error.clone()],
             error,
             trust,
         }),
@@ -376,17 +381,20 @@ pub(crate) async fn via_quorum(
             });
         }
         WaveOutcome::AgreedNotFound { reason, endpoints } => {
-            let first_error = wave
-                .results
-                .iter()
-                .find(|(e, _)| e == &endpoints[0])
-                .and_then(|(_, leg)| match leg {
-                    Leg::NotFound { error, .. } => error.clone(),
-                    _ => None,
-                });
+            let error_of = |endpoint: &Endpoint| {
+                wave.results
+                    .iter()
+                    .find(|(e, _)| e == endpoint)
+                    .and_then(|(_, leg)| match leg {
+                        Leg::NotFound { error, .. } => error.clone(),
+                        _ => None,
+                    })
+            };
+            let errors: Vec<Option<CallError>> = endpoints.iter().map(error_of).collect();
             return Ok(Consensus::NotFound {
                 reason,
-                error: first_error,
+                error: errors.first().cloned().flatten(),
+                errors,
                 trust: trust_for(agreed(endpoints), endpoints, &[]),
             });
         }
@@ -404,6 +412,7 @@ pub(crate) async fn via_quorum(
         }),
         Verdict::UnverifiedNotFound(endpoint, reason, error) => Ok(Consensus::NotFound {
             reason,
+            errors: vec![error.clone()],
             error,
             trust: trust_for("unverified", &[endpoint], &[]),
         }),
@@ -479,6 +488,7 @@ pub(crate) async fn direct(ctx: &Ctx, lookup: &Lookup<'_>) -> Option<Consensus> 
         Leg::Data { resolved } => Some(Consensus::Data { resolved, trust }),
         Leg::NotFound { reason, error } => Some(Consensus::NotFound {
             reason,
+            errors: vec![error.clone()],
             error,
             trust,
         }),

@@ -219,12 +219,21 @@ pub(crate) async fn address(
                 ])));
             }
             // A resolver from before multicoin records has neither the
-            // chain's record nor the default one: the next read.
+            // chain's record nor the default one: the next read. Only when
+            // every endpoint behind the negative says so; any other revert
+            // among them is an error, whichever finished first.
             Consensus::NotFound {
                 reason: "NO_CONTENTHASH",
-                error: Some(error),
+                errors,
                 ..
-            } if *multicoin && lacks_multicoin(&error) => continue,
+            } if *multicoin
+                && !errors.is_empty()
+                && errors
+                    .iter()
+                    .all(|error| error.as_ref().is_some_and(lacks_multicoin)) =>
+            {
+                continue;
+            }
             Consensus::NotFound {
                 reason: "NO_CONTENTHASH",
                 error,

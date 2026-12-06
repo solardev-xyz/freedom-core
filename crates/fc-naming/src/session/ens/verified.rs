@@ -201,6 +201,18 @@ pub(crate) async fn myotis_ens(
         }
     };
     let dynamic = method == "contenthash" || multicoin;
+    // A name with no resolver, which main's adapter tells apart for an
+    // address record: no record of any kind, as the quorum's NO_RESOLVER,
+    // so an address lookup stops at once (design 0004, Address on any EVM
+    // chain).
+    if status == Some("noResolver") && method == "addr" {
+        return Ok(Some(Consensus::NotFound {
+            reason: "NO_RESOLVER",
+            error: None,
+            errors: vec![None],
+            trust,
+        }));
+    }
     if status == Some("noRecord") {
         return Ok(Some(Consensus::Data {
             resolved: encode(&[], dynamic),
