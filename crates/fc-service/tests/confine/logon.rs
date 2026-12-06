@@ -31,10 +31,18 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use std::os::windows::io::{AsHandle as _, BorrowedHandle};
+
 use fc_service::confine::MARKER;
-use fc_sys::sandbox::acl::{SecurityDescriptor, info};
+use fc_sys::sandbox::acl::{
+    self as sacl, Acl, Dacl, Entry, Inheritance, Mode, ObjectKind, SecurityDescriptor, Update, info,
+};
+use fc_sys::sandbox::desktop::{
+    Desktop, WindowStation, process_window_station_name, thread_desktop_name,
+};
 use fc_sys::sandbox::process::spawn_with_token;
 use fc_sys::sandbox::sid::ADMINISTRATORS;
+use fc_sys::sandbox::sid::Sid;
 use fc_sys::sandbox::token::{Elevation, Token, access, logon_interactive};
 
 use crate::relaunch::{End, libuv_job, new_fixture, protect, run, toy_command};
@@ -47,6 +55,11 @@ pub const COPY: &str = "--logon-copy";
 
 /// How long a copy may run: two toys, each within its own watchdog.
 const COPY_WATCHDOG: Duration = Duration::from_secs(300);
+
+/// `GENERIC_ALL`, and `READ_CONTROL | WRITE_DAC`, which a window station's
+/// or desktop's DACL is merged through.
+const GENERIC_ALL: u32 = 0x1000_0000;
+const READ_WRITE_DAC: u32 = 0x0002_0000 | 0x0004_0000;
 
 /// An account under test, and what its logon token must be.
 struct Account {
@@ -190,12 +203,19 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
         .iter()
         .map(|(name, value)| (name.as_os_str(), value.as_os_str()))
         .collect();
+    // `CreateProcessWithTokenW` leaves granting the account this process's
+    // window station and desktop to its caller, and the copy, which loads
+    // user32, can't start on them otherwise.
+    let granted = grant_desktop(&token.user().unwrap());
+    lines.push(format!(
+        "PARENT the account granted the desktop: {granted:?}"
+    ));
     // The mechanism alone first: cmd.exe under the token writes a file.
     let probe = home.join("probe.txt");
     let cmd = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join("System32")
         .join("cmd.exe");
-    let probe_line = format!("echo probe>\"{}\"", probe.display());
+    let probe_line = format!("echo probe>{}", probe.display());
     match spawn_with_token(
         &token,
         &cmd,
@@ -233,6 +253,41 @@ fn run_as(root: &Path, program: &Path, account: &Account) -> Vec<String> {
     check(&mut lines, "the copy ended within its watchdog", exited);
     check(&mut lines, "the copy exits 0", code == Some(0));
     lines
+}
+
+/// Merges an entry granting `user` everything into this process's window
+/// station's DACL and its thread's desktop's.
+fn grant_desktop(user: &Sid) -> std::io::Result<()> {
+    let station = WindowStation::open(&process_window_station_name()?, READ_WRITE_DAC)?;
+    merge(station.as_handle(), user)?;
+    let desktop = Desktop::open(&thread_desktop_name()?, READ_WRITE_DAC)?;
+    merge(desktop.as_handle(), user)
+}
+
+fn merge(handle: BorrowedHandle<'_>, user: &Sid) -> std::io::Result<()> {
+    let current = SecurityDescriptor::of_handle(handle, ObjectKind::Window, info::DACL)?;
+    let old = match current.dacl()? {
+        Dacl::Acl(acl) => Some(acl),
+        Dacl::Null => return Ok(()),
+        Dacl::Absent => None,
+    };
+    let merged = Acl::merged(
+        old,
+        &[Entry {
+            sid: user,
+            access: GENERIC_ALL,
+            mode: Mode::Grant,
+            inheritance: 0,
+        }],
+    )?;
+    sacl::set_handle(
+        handle,
+        ObjectKind::Window,
+        &Update {
+            dacl: Some((merged.as_acl(), Inheritance::Unchanged)),
+            ..Update::default()
+        },
+    )
 }
 
 // -------------------------------------------------------------------
