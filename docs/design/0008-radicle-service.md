@@ -533,6 +533,15 @@ The rules this design relies on, as 0007 specifies them:
   - A read still queued at its deadline is removed before work starts, and answered `deadline`. A running read past it is cancelled, and answered `deadline` if its head hasn't been written.
   - **After the head there is no service deadline.** A stalled or paused body is main's to judge: 0006's pull-driven idle timer cancels a body that leaves a pull unanswered for 60 s, and a paused reader is never timed out. The service ends a stream early only with `abort`: `cancelled`, `stopped` or `internal`. Its caps are checked before the head (a JSON read's JSON is complete before it, and a blob's size comes from its header), so `too_large` is always a reply, never an abort.
 - **Network operations:** `timeout_ms` + 30 s, from admission. A network operation past it gets `deadline`, but keeps its slot until libradicle returns, and its token is flipped. A clone's progress stops with that answer.
+  - **Main's `timeout_ms` for a clone** (freedom-browser #1450, for #1448):
+    - **15 minutes** for a seed or a sync the user starts, a private window's seed included;
+    - **120 s** for the background clone of Freedom's repository, as [Today](#today) has it.
+
+    libradicle uses the bound as the clone's overall budget and as each peer attempt's timeout (`FetchPolicy::from_timeout`). One seed's fetch of a repository of heartwood's size takes about 5 minutes, and heartwood's worker fetch can't be cancelled, so a shorter bound only reported a failure while the fetch went on and landed.
+
+    **The cost:** a peer that connects and then stalls can hold a seed for the whole bound, and its pool thread with it. 8 such clones fill the network pool ([Pools and budgets](#pools-and-budgets)) for as long.
+    - **Up to radicled 0.4.2,** libradicle checks the overall budget only before each attempt and hands the attempt the whole per-peer timeout. So an attempt started just before the overall deadline can run another 15 minutes. heartwood's handle also waits for a fetch's answer with no bound, and heartwood can queue a fetch behind another from the same peer, or attach it to one already running, without counting the time queued. The service answers `deadline` at 15 minutes 30 s, but the clone keeps its slot until libradicle returns: nearly 30 minutes, or longer behind another peer's fetch.
+    - **solardev-xyz/libradicle#50** bounds every wait in the clone path by what is left of the budget, at heartwood's boundary. Until a release pins it, the slot's hold isn't bounded by the clone's own `timeout_ms`.
 - **Writes:** 60 s, and 300 s for the import in its own process, with the outcome rules in [Writes](#writes).
 - **The node's reactor** (#340, #363): heartwood answers the node's sessions, a repository's seeders, an announcement of refs and an unseed only through its reactor. Every call that waits on it waits at most its request's deadline left, then lets go of the node:
   - `status` and `node_info` (sessions), and `seeders`, `repo_meta` and `repos_meta` (seeders): a read, which answers `deadline`;
