@@ -767,6 +767,55 @@ fn a_signature_recovers_to_the_account_over_what_was_confirmed() {
         None,
     );
     refused(&mismatched, "invalid_argument", None);
+    // A named primary type (fc-evm, deviation `named-primary`): the phone
+    // gets the named type's tree alone, MetaMask's test dApp's `Group`
+    // left out, which hashes to eth-sig-util's digest (10.0.1, V4).
+    let metamask = json!({
+        "domain": { "chainId": "1", "name": "Ether Mail", "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC", "version": "1" },
+        "types": {
+            "Group": [{ "name": "name", "type": "string" }, { "name": "members", "type": "Person[]" }],
+            "Mail": [{ "name": "from", "type": "Person" }, { "name": "to", "type": "Person[]" }, { "name": "contents", "type": "string" }, { "name": "attachment", "type": "bytes" }],
+            "Person": [{ "name": "name", "type": "string" }, { "name": "wallets", "type": "address[]" }],
+        },
+        "message": {
+            "contents": "Hello, Bob!",
+            "from": { "name": "Cow", "wallets": ["0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826", "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"] },
+            "to": [{ "name": "Bob", "wallets": ["0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB", "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57", "0xB0B0b0b0b0b0B000000000000000000000000000"] }],
+            "attachment": "0x",
+        },
+    });
+    let eth_sig_util = "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427";
+    let issued = world.call(
+        &site(),
+        "approval.issue",
+        json!({ "kind": "sign-typed-data", "account": ACCOUNT, "handle": HANDLE,
+                "payload": { "typed_data": metamask, "primary_type": "Mail" } }),
+    );
+    assert_eq!(issued["result"]["hash"], eth_sig_util, "{issued}");
+    let token = issued["result"]["token"].as_str().unwrap().to_owned();
+    let opened = world.job(
+        &site(),
+        "typed_data",
+        json!({ "typed_data": metamask, "expected_hash": eth_sig_util, "primary_type": "Mail" }),
+        Some(json!({ "token": token, "handle": HANDLE })),
+    );
+    let relayed: Value =
+        serde_json::from_str(opened["result"]["request"]["params"][1].as_str().unwrap())
+            .unwrap_or_else(|e| panic!("{opened}: {e}"));
+    assert_eq!(relayed["primaryType"], "Mail");
+    let mut types = relayed["types"].clone();
+    let types = types.as_object_mut().unwrap();
+    assert!(types.shift_remove("EIP712Domain").is_some());
+    let mut names: Vec<&String> = types.keys().collect();
+    names.sort();
+    assert_eq!(names, ["Mail", "Person"]);
+    let rehashed = fc_evm::typed_data_hash(
+        &relayed["domain"],
+        &Value::Object(types.clone()),
+        &relayed["message"],
+    )
+    .unwrap();
+    assert_eq!(fc_evm::to_hex(&rehashed), eth_sig_util);
 }
 
 /// A payment's hash read at the answer: visible and the same, verified;

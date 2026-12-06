@@ -192,15 +192,18 @@ impl TypedStream {
 /// in decimal, no leading zero (`array-suffix-written-form`). The hash's
 /// `encodeType` keeps the written suffix (ethers' `uint8[02]`), the
 /// device's has its own (`uint8[2]`), so their digests would differ.
-/// `types` is the request fc-evm parsed into `parsed`.
+/// `types` is the request fc-evm parsed into `parsed`; the types checked
+/// are the ones the device is sent, `parsed.types` but `EIP712Domain`
+/// (with a named primary type, a type it doesn't reach is neither hashed
+/// nor sent).
 pub(crate) fn check_written_forms(types: &Value, parsed: &ParsedTypedData) -> Result<(), Refusal> {
     let object = types.as_object().ok_or(Refusal::Inconsistent)?;
-    for (name, list) in object {
-        let ty = parsed
-            .types
-            .iter()
-            .find(|ty| ty.name == *name)
-            .ok_or(Refusal::Inconsistent)?;
+    let (domain, sent) = parsed.types.split_last().ok_or(Refusal::Inconsistent)?;
+    if domain.name != "EIP712Domain" {
+        return Err(Refusal::Inconsistent);
+    }
+    for ty in sent {
+        let list = object.get(&ty.name).ok_or(Refusal::Inconsistent)?;
         let list = list.as_array().ok_or(Refusal::Inconsistent)?;
         if list.len() != ty.fields.len() {
             return Err(Refusal::Inconsistent);
