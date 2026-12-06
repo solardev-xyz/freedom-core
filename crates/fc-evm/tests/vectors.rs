@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use fc_evm::{
     ParsedTypedData, Transaction, TypedBase, TypedValue, ViewRequest, keccak256, parse_bytes,
-    parse_json, parse_unsigned, sign_message, sign_typed_data, to_hex, typed_data_hash,
-    typed_data_parse, typed_data_view,
+    parse_json, parse_unsigned, sign_digest, sign_message, sign_typed_data, to_hex,
+    typed_data_hash, typed_data_hash_named, typed_data_parse, typed_data_view,
 };
 use fc_keys::{Mnemonic, Secp256k1Key, freedom};
 use serde_json::Value;
@@ -66,11 +66,22 @@ fn keys() -> BTreeMap<String, Secp256k1Key> {
 const UNBOUNDED: usize = usize::MAX;
 
 /// Checks `typed_data_parse` against the hash and the view of a case the
-/// core accepts: the same digest from its two hashes, `getPayload`'s types
+/// core accepts: the same digest from its two hashes, the view's types
 /// (EIP712Domain last), and every value the view shows, in its order.
-fn check_parse(id: &str, data: &Value, hash: &[u8; 32], view: &Value) {
-    let parsed = typed_data_parse(&data["domain"], &data["types"], &data["message"])
-        .unwrap_or_else(|e| panic!("{id}: {e}"));
+fn check_parse(
+    id: &str,
+    data: &Value,
+    primary_type: Option<&Value>,
+    hash: &[u8; 32],
+    view: &Value,
+) {
+    let parsed = typed_data_parse(
+        &data["domain"],
+        &data["types"],
+        &data["message"],
+        primary_type,
+    )
+    .unwrap_or_else(|e| panic!("{id}: {e}"));
     assert_eq!(&parsed.hash, hash, "{id}");
     let mut whole = vec![0x19, 0x01];
     whole.extend_from_slice(&parsed.domain_separator);
@@ -206,7 +217,7 @@ fn check_view(id: &str, data: &Value, request: &ViewRequest<'_>, expected: &Valu
     );
     assert_eq!(
         hashed.hash,
-        typed_data_hash(domain, types, message).unwrap(),
+        typed_data_hash_named(domain, types, message, request.primary_type).unwrap(),
         "{id}"
     );
     let view: Value = serde_json::from_str(&hashed.view).unwrap();
@@ -330,7 +341,7 @@ fn typed_data() {
                 "{id}: expected a rejection, the core signed it"
             );
             assert!(
-                typed_data_parse(domain, types, message).is_err(),
+                typed_data_parse(domain, types, message, None).is_err(),
                 "{id}: the parse accepted what the hash refuses"
             );
             continue;
@@ -353,7 +364,7 @@ fn typed_data() {
             max_len: UNBOUNDED,
         };
         let view = check_view(id, data, &request, &case["result"]);
-        check_parse(id, data, &hash, &view);
+        check_parse(id, data, None, &hash, &view);
         // Without parameters: never a match.
         assert_eq!(view["named_type"], "unknown", "{id}");
         let has_chain = domain.get("chainId").is_some_and(|c| !c.is_null());
@@ -395,7 +406,10 @@ fn typed_data() {
 
 /// The reports (#88, tests 4 and 5): `named_type` and `chain` for the
 /// `primary_type` and `chain_id` given, as the design text expects them,
-/// while the hash and signature are ethers', whatever they say.
+/// while the hash and signature are ethers', whatever the chain says. A
+/// named primary type is the type signed (deviation `named-primary`): where
+/// that differs from ethers, the case's `core` is the answer, a refusal or
+/// ethers' over the named type's tree alone.
 #[test]
 fn typed_data_reports() {
     let keys = keys();
@@ -404,34 +418,62 @@ fn typed_data_reports() {
         .unwrap()
         .clone();
     let mut seen = std::collections::BTreeSet::new();
+    let (mut refused, mut named) = (0, 0);
     for case in &cases {
         let id = case["id"].as_str().unwrap();
         let key = keys[case["keyId"].as_str().unwrap()].signing_key();
         let data = &case["typed_data"];
-        let signature = sign_typed_data(key, &data["domain"], &data["types"], &data["message"])
-            .unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(
-            to_hex(&signature),
-            case["result"]["signature"].as_str().unwrap(),
-            "{id}"
-        );
+        let (domain, types, message) = (&data["domain"], &data["types"], &data["message"]);
+        let expected = match case.get("deviation") {
+            Some(deviation) => {
+                assert_eq!(deviation, "named-primary", "{id}");
+                named += 1;
+                &case["core"]
+            }
+            None => &case["result"],
+        };
+        let primary_type = case.get("primary_type");
         let request = ViewRequest {
-            primary_type: case.get("primary_type"),
+            primary_type,
             chain_id: case
                 .get("chain_id")
                 .map(|c| parse_unsigned(c.as_str().unwrap()).unwrap()),
             max_len: UNBOUNDED,
         };
-        let view = check_view(id, data, &request, &case["result"]);
+        if expected["status"] == "error" {
+            assert!(case.get("report").is_none(), "{id}");
+            let viewed = typed_data_view(domain, types, message, &request);
+            assert!(viewed.is_err(), "{id}: the core signed what it refuses");
+            assert!(
+                typed_data_hash_named(domain, types, message, primary_type).is_err(),
+                "{id}"
+            );
+            assert!(
+                typed_data_parse(domain, types, message, primary_type).is_err(),
+                "{id}: the parse accepted what the hash refuses"
+            );
+            refused += 1;
+            continue;
+        }
+        let hash = typed_data_hash_named(domain, types, message, primary_type)
+            .unwrap_or_else(|e| panic!("{id}: {e}"));
+        let signature = sign_digest(key, &hash).unwrap();
+        assert_eq!(
+            to_hex(&signature),
+            expected["signature"].as_str().unwrap(),
+            "{id}"
+        );
+        let view = check_view(id, data, &request, expected);
+        check_parse(id, data, primary_type, &hash, &view);
         for report in ["named_type", "chain"] {
             assert_eq!(view[report], case["report"][report], "{id}: {report}");
             seen.insert((report, view[report].as_str().unwrap().to_owned()));
         }
     }
-    // Every value of both reports is exercised.
+    // Every value of both reports is exercised; a named type never
+    // mismatches (it is signed, or refused).
     for (report, value) in [
         ("named_type", "match"),
-        ("named_type", "mismatch"),
         ("named_type", "unknown"),
         ("chain", "match"),
         ("chain", "mismatch"),
@@ -443,6 +485,96 @@ fn typed_data_reports() {
             "{report} {value}"
         );
     }
+    assert!(!seen.contains(&("named_type", "mismatch".to_owned())));
+    assert!(refused >= 60, "only {refused} refusals");
+    assert!(named >= 40, "only {named} named-primary cases");
+}
+
+/// The MetaMask test dApp's "Sign Typed Data V4" (MetaMask/test-dapp
+/// 017a9f6b, `signTypedDataV4-sign.js`), whose unused `Group` the core once
+/// refused (the field report of 2026-12-06), hashes to MetaMask's digest:
+/// `TypedDataUtils.eip712Hash(JSON.parse(text), "V4")` of
+/// `@metamask/eth-sig-util` 10.0.1 (Node v24.15.0), for the dApp's text on
+/// chain 1 and on Sepolia. The text is the dApp's `JSON.stringify(msgParams)`
+/// byte for byte; main strips `EIP712Domain` and passes `primaryType` beside
+/// the rest, as here.
+#[test]
+fn the_metamask_test_dapp_v4_hashes_as_eth_sig_util() {
+    let text = |chain: u64| {
+        format!(
+            r#"{{"domain":{{"chainId":"{chain}","name":"Ether Mail","verifyingContract":"0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC","version":"1"}},"message":{{"contents":"Hello, Bob!","from":{{"name":"Cow","wallets":["0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826","0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"]}},"to":[{{"name":"Bob","wallets":["0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB","0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57","0xB0B0b0b0b0b0B000000000000000000000000000"]}}],"attachment":"0x"}},"primaryType":"Mail","types":{{"EIP712Domain":[{{"name":"name","type":"string"}},{{"name":"version","type":"string"}},{{"name":"chainId","type":"uint256"}},{{"name":"verifyingContract","type":"address"}}],"Group":[{{"name":"name","type":"string"}},{{"name":"members","type":"Person[]"}}],"Mail":[{{"name":"from","type":"Person"}},{{"name":"to","type":"Person[]"}},{{"name":"contents","type":"string"}},{{"name":"attachment","type":"bytes"}}],"Person":[{{"name":"name","type":"string"}},{{"name":"wallets","type":"address[]"}}]}}}}"#
+        )
+    };
+    for (chain, eth_sig_util) in [
+        (
+            1,
+            "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427",
+        ),
+        (
+            11_155_111,
+            "0x883b2315149383b36affdb25883e98f1d53970d5c41b0952d17a111db537e6ec",
+        ),
+    ] {
+        let sent = text(chain);
+        assert_eq!(sent.len(), if chain == 1 { 976 } else { 983 });
+        let mut dapp = parse_json(&sent).unwrap();
+        let primary = dapp["primaryType"].clone();
+        // Main's `toCoreTypedData`: the types less EIP712Domain, in their
+        // order (whichever map serde_json was built with).
+        let core_types: serde_json::Map<String, Value> = dapp["types"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| *name != "EIP712Domain")
+            .map(|(name, fields)| (name.clone(), fields.clone()))
+            .collect();
+        dapp["types"] = Value::Object(core_types);
+        let (domain, types, message) = (&dapp["domain"], &dapp["types"], &dapp["message"]);
+        let request = ViewRequest {
+            primary_type: Some(&primary),
+            chain_id: Some(fc_evm::U256::from_u64(chain)),
+            max_len: UNBOUNDED,
+        };
+        let hashed = typed_data_view(domain, types, message, &request).unwrap();
+        assert_eq!(to_hex(&hashed.hash), eth_sig_util, "chain {chain}");
+        // Group plays no part, and isn't shown.
+        assert!(
+            hashed.view.starts_with(r#"{"types":{"Mail":"#),
+            "chain {chain}: {}",
+            hashed.view
+        );
+        assert!(!hashed.view.contains("Group"), "chain {chain}");
+        let view: Value = serde_json::from_str(&hashed.view).unwrap();
+        let shown: Vec<&String> = view["types"].as_object().unwrap().keys().collect();
+        assert_eq!(shown.len(), 3, "chain {chain}");
+        assert_eq!(view["named_type"], "match");
+        assert_eq!(view["chain"], "match");
+        assert_eq!(
+            typed_data_parse(domain, types, message, Some(&primary))
+                .unwrap()
+                .hash,
+            hashed.hash
+        );
+        // Without the name, ethers' rule refuses it, as the field report
+        // saw.
+        let error = typed_data_hash(domain, types, message).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            r#"invalid typed data: ambiguous primary types or unused types: ["Group", "Mail"]"#
+        );
+    }
+    // The vector is the same request on chain 1.
+    let vector = load("signing.json")["typedDataReports"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "named-metamask-test-dapp-v4/account-0")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        vector["core"]["hash"],
+        "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427"
+    );
 }
 
 /// Typed data given as JSON text (#87): `parse_json` reads every number as

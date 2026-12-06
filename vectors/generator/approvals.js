@@ -359,7 +359,13 @@ const typed = addCase({ id: 'sign-typed-data/base', kind: 'sign-typed-data', acc
 variant(typed, 'key-order', { payload: reversedKeys({ ...clone(MAIL), primaryType: 'Mail' }) });
 variant(typed, 'contents', { payload: { ...clone(MAIL), primaryType: 'Mail', message: { ...clone(MAIL.message), contents: 'Hello, Alice!' } } });
 variant(typed, 'domain-chain', { payload: { ...clone(MAIL), primaryType: 'Mail', domain: { ...MAIL.domain, chainId: 100 } } });
-variant(typed, 'primary-type', { payload: { ...clone(MAIL), primaryType: 'Person' } });
+// A named primary type is the type signed (design 0002, "The named primary
+// type"): another declared type over its own message is another request,
+// over Mail's it is refused; a type Mail doesn't reach changes the request,
+// not the hash.
+variant(typed, 'primary-type', { payload: { ...clone(MAIL), primaryType: 'Person', message: clone(MAIL.message.from) } });
+addCase({ ...typed, id: 'sign-typed-data/primary-type-other-message', payload: { ...clone(MAIL), primaryType: 'Person' }, deviation: 'token-strict' });
+variant(typed, 'unused-type', { payload: { ...clone(MAIL), types: { ...clone(MAIL.types), Group: [{ name: 'name', type: 'string' }] }, primaryType: 'Mail' }, sameHash: true });
 variant(typed, 'no-primary-type', { payload: clone(MAIL) });
 // The same EIP-712 hash: a field the types don't declare, at the top of
 // the message (its view lists it) and in a nested struct (its view doesn't).

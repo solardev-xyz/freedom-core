@@ -177,6 +177,7 @@ fn stream(typed: &Value, primary: &str, hash: &[u8; 32]) -> Vec<Vec<u8>> {
         &typed["domain"],
         &types,
         &typed["message"],
+        None,
         hash,
     )
     .unwrap();

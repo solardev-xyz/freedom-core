@@ -553,6 +553,7 @@ fn ledger_operation(
         &reserved["domain"],
         &reserved["types"],
         &reserved["message"],
+        None,
         &device.built.digest,
     )
     .map_err(device_refusal)

@@ -1450,6 +1450,75 @@ fn the_ledger_signs_what_the_vault_signs() {
     }
 }
 
+/// Typed data that names its primary type (fc-evm, deviation
+/// `named-primary`; the field report of 2026-12-06, a Ledger Stax on
+/// MetaMask's test dApp): `sign.typed_data`'s `primary_type` reaches the
+/// device's operation, so the Ledger is defined `Mail`'s tree alone, never
+/// `Group`, and signs what the vault signs, over eth-sig-util's digest.
+#[test]
+fn the_ledger_is_defined_the_named_types_tree() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = with_vault(root.path());
+    let mut id = 10;
+    let typed = json!({
+        "domain": { "chainId": "1", "name": "Ether Mail", "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC", "version": "1" },
+        "types": {
+            "Group": [{ "name": "name", "type": "string" }, { "name": "members", "type": "Person[]" }],
+            "Mail": [{ "name": "from", "type": "Person" }, { "name": "to", "type": "Person[]" }, { "name": "contents", "type": "string" }, { "name": "attachment", "type": "bytes" }],
+            "Person": [{ "name": "name", "type": "string" }, { "name": "wallets", "type": "address[]" }],
+        },
+        "message": {
+            "contents": "Hello, Bob!",
+            "from": { "name": "Cow", "wallets": ["0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826", "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"] },
+            "to": [{ "name": "Bob", "wallets": ["0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB", "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57", "0xB0B0b0b0b0b0B000000000000000000000000000"] }],
+            "attachment": "0x",
+        },
+    });
+    // `@metamask/eth-sig-util` 10.0.1's `eip712Hash(…, "V4")`.
+    let hash = "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427";
+    let params = |key: Value| {
+        json!({ "key": key, "typed_data": typed, "expected_hash": hash,
+            "primary_type": "Mail", "chain_id": "1" })
+    };
+    let vault = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "sign.typed_data",
+        params(account(0)),
+    );
+    assert!(result(&vault)["signature"].is_string(), "{vault}");
+    let mut main = Main::new(None);
+    main.device.typed_hash = Some(device::unhex(hash).try_into().unwrap());
+    let (sent, ledger) = signed_with(
+        &mut core,
+        &mut id,
+        &shell(),
+        "sign.typed_data",
+        params(ledger_key(LIVE)),
+        main.all(),
+    );
+    assert_eq!(result(&ledger), result(&vault));
+    let defined: Vec<String> = sent
+        .iter()
+        .map(Asked::bytes)
+        .filter(|apdu| apdu[..4] == [0xe0, 0x1a, 0x00, 0x00])
+        .map(|apdu| String::from_utf8(apdu[5..].to_vec()).unwrap())
+        .collect();
+    assert_eq!(defined, ["EIP712Domain", "Mail", "Person"]);
+    assert!(
+        !sent
+            .iter()
+            .any(|asked| asked.bytes().windows(5).any(|w| w == b"Group")),
+        "an APDU names Group"
+    );
+    // Without the name, it is refused before any APDU, as ethers refuses it.
+    let mut unnamed = params(ledger_key(LIVE));
+    unnamed.as_object_mut().unwrap().remove("primary_type");
+    let refused = unasked(&mut core, &mut id, &shell(), "sign.typed_data", unnamed);
+    assert_eq!(error_code(&refused), "invalid_argument", "{refused}");
+}
+
 /// A Safe approval with a Ledger owner (APR-4, its end asynchronous): the
 /// Ledger's signature fixes the SafeTx when it comes back, as a vault
 /// owner's does; one checked before a vault owner fixed another SafeTx is
@@ -1790,7 +1859,8 @@ fn the_hash_only_form_comes_only_after_main_shows_its_warning() {
     assert_eq!(sent.len(), 4, "{reply}");
     assert!(sent[2].apdu.starts_with("e01a0000"), "{:?}", sent[2]);
     let parsed =
-        fc_evm::typed_data_parse(&typed["domain"], &typed["types"], &typed["message"]).unwrap();
+        fc_evm::typed_data_parse(&typed["domain"], &typed["types"], &typed["message"], None)
+            .unwrap();
     let mut data = fc_ledger::LedgerPath::parse(LIVE_PATH).unwrap().encode();
     data.extend_from_slice(&parsed.domain_separator);
     data.extend_from_slice(&parsed.struct_hash);

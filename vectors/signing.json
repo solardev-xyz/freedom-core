@@ -17,11 +17,12 @@
     "quantities": "decimal or 0x-hex strings, as on the core wire",
     "bytes": "0x-prefixed lowercase hex",
     "signature": "65 bytes r || s || v with v in {27, 28}, 0x hex",
-    "deviation": "ethers signs these; the core must reject them (design 0002)",
+    "deviation": "ethers signs these; the core must reject them (design 0002). In typedDataReports, named-primary marks a case the core answers as its core says, not as ethers (result)",
     "typed_data_json": "typed data as JSON text, which ethers signs as JSON.parse reads it; the core must read the text the same way",
     "payload": "TypedDataEncoder.getPayload's output, for each typed-data case the core accepts: the core's view is it, with primaryType as primary_type (design 0002, #88)",
     "reference": "for a type or field named __proto__, which the core refuses (proto-name): ethers' TypedDataEncoder.hash and getPayload of the input alone, beside the signing result",
-    "report": "the view's named_type and chain for the primary_type and chain_id given, from the design text: ethers ignores both",
+    "report": "the view's named_type and chain for the primary_type and chain_id given, from the design text: ethers ignores both. A report case without one is refused by the core",
+    "core": "for a report case marked deviation named-primary (design 0002, The named primary type): what the core answers instead of result, ethers' own: a refusal, or ethers' signature, hash and getPayload over the named type and the types it reaches alone, of which it is the single root",
     "transactionDecoding": "signed bytes as the intent store checks them (verifySigned and signerOf, wallet/intent-store.js): ethers' Transaction.from, a signature, type 0 or 2, tx.serialized equal to raw. verdict is the first check that fails: undecodable (Transaction.from throws; message is ethers'), unsigned, unsupported_type (type), unserializable (tx.serialized throws; message is ethers'), not_canonical; or accepted, with the fields ethers decoded (decimal strings, lowercase addresses; v as a legacy transaction carries it; s as written), digest (tx.unsignedHash), hash (keccak256 of raw) and signer (tx.from, null where it throws). Entries marked deviation tx-other-types are types 1, 3 and 4 that ethers refuses before its type check; core is the core's answer"
   },
   "keys": [
@@ -37462,10 +37463,7 @@
         }
       },
       "primary_type": "Person",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x77429b07c7d6041ebe42bdc44bcb4ac0227539e3dfae28ab8e805cc1c3c2d2e2082209f00e4d8e946d359c6ad8f9f4403c5a68394c67d27ced71ac55e2c86e881b",
@@ -37529,6 +37527,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -37579,10 +37580,7 @@
         }
       },
       "primary_type": "Person",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x04ad0ed9cb12fde1380883e4290e87f97420f41d2316e580bcc274559c39e85d017d7046d1f8597ef48b475d0888ef641eab692b6128015d2b182835267ad6481b",
@@ -37646,6 +37644,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -37696,10 +37697,7 @@
         }
       },
       "primary_type": "Person",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x447018282f78aaeea1f9068516a336029c68ec654d554b770290fd06181f2d337f9977fa40d4734d6d599d0920581e25c4bf347395f74e8c93ce175a25941c6a1c",
@@ -37763,6 +37761,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -37813,10 +37814,7 @@
         }
       },
       "primary_type": "Order",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x77429b07c7d6041ebe42bdc44bcb4ac0227539e3dfae28ab8e805cc1c3c2d2e2082209f00e4d8e946d359c6ad8f9f4403c5a68394c67d27ced71ac55e2c86e881b",
@@ -37880,6 +37878,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -37930,10 +37931,7 @@
         }
       },
       "primary_type": "Order",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x04ad0ed9cb12fde1380883e4290e87f97420f41d2316e580bcc274559c39e85d017d7046d1f8597ef48b475d0888ef641eab692b6128015d2b182835267ad6481b",
@@ -37997,6 +37995,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -38047,10 +38048,7 @@
         }
       },
       "primary_type": "Order",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x447018282f78aaeea1f9068516a336029c68ec654d554b770290fd06181f2d337f9977fa40d4734d6d599d0920581e25c4bf347395f74e8c93ce175a25941c6a1c",
@@ -38114,6 +38112,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -38164,10 +38165,7 @@
         }
       },
       "primary_type": "EIP712Domain",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x77429b07c7d6041ebe42bdc44bcb4ac0227539e3dfae28ab8e805cc1c3c2d2e2082209f00e4d8e946d359c6ad8f9f4403c5a68394c67d27ced71ac55e2c86e881b",
@@ -38231,6 +38229,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -38281,10 +38282,7 @@
         }
       },
       "primary_type": "EIP712Domain",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x04ad0ed9cb12fde1380883e4290e87f97420f41d2316e580bcc274559c39e85d017d7046d1f8597ef48b475d0888ef641eab692b6128015d2b182835267ad6481b",
@@ -38348,6 +38346,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -38398,10 +38399,7 @@
         }
       },
       "primary_type": "EIP712Domain",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x447018282f78aaeea1f9068516a336029c68ec654d554b770290fd06181f2d337f9977fa40d4734d6d599d0920581e25c4bf347395f74e8c93ce175a25941c6a1c",
@@ -38465,6 +38463,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -38515,10 +38516,7 @@
         }
       },
       "primary_type": "mail",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x77429b07c7d6041ebe42bdc44bcb4ac0227539e3dfae28ab8e805cc1c3c2d2e2082209f00e4d8e946d359c6ad8f9f4403c5a68394c67d27ced71ac55e2c86e881b",
@@ -38582,6 +38580,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -38632,10 +38633,7 @@
         }
       },
       "primary_type": "mail",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x04ad0ed9cb12fde1380883e4290e87f97420f41d2316e580bcc274559c39e85d017d7046d1f8597ef48b475d0888ef641eab692b6128015d2b182835267ad6481b",
@@ -38699,6 +38697,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -38749,10 +38750,7 @@
         }
       },
       "primary_type": "mail",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x447018282f78aaeea1f9068516a336029c68ec654d554b770290fd06181f2d337f9977fa40d4734d6d599d0920581e25c4bf347395f74e8c93ce175a25941c6a1c",
@@ -38816,6 +38814,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39186,10 +39187,7 @@
         }
       },
       "primary_type": true,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x2bd05d93ac6462d000dc5d4778d3d85d45b6795e37f656be3c96aafdf18061736d6d9fcd8f251c01b0f1a26c5420469a140915d2898038dc39c0799d93496c181c",
@@ -39217,6 +39215,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39239,10 +39240,7 @@
         }
       },
       "primary_type": true,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x0db1dccb464b196ba39a82fdca7a209ea5c77da6588f2d1751d90606c4309bea781ad9e4c37e0dc31419267a7b000883328d8bf3ace1f0c48da97eeaf731c77d1b",
@@ -39270,6 +39268,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39292,10 +39293,7 @@
         }
       },
       "primary_type": true,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0xee145d4c26ff5fe071bb88c2b21a881a11b3654cf1d67b41e427db3c5a5848ee043c2110e435610901fecc2fe6951fe7061b12b60761675da983d341bb48d10e1b",
@@ -39323,6 +39321,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39504,10 +39505,7 @@
         }
       },
       "primary_type": false,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x3f9e52a4481c7363eac338cb15dcf3f44a64fe7c797e12a8968ef0e6cd43b1547d4df8dc2898bcb9826492248f19d5f05d116d3a7b7b23ddd61b759ad325f05f1b",
@@ -39535,6 +39533,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39557,10 +39558,7 @@
         }
       },
       "primary_type": false,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0xc85f53f6f994c8c74c805e62263ac9da33f5851c6ce44f38d6382b46d6af11572c7552ac5705c9c3d253e801ac0eeb7fdb47d5191e436abd83cbb5efdb8e6c251b",
@@ -39588,6 +39586,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39610,10 +39611,7 @@
         }
       },
       "primary_type": false,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x03088ca23b4649c1528d3aa0f017dcf7d7c93fa3f5ba97afa16c9e62fe294822177591a8fa9c4dbe6f484e4d3586b802b310dab33c8cfbbf00b9569d71b524601b",
@@ -39641,6 +39639,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39663,10 +39664,7 @@
         }
       },
       "primary_type": null,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0xe64988cfb98b50a61a1e8b7b9cc603a66849b103ccc0d4ef87111c069b8becd44dc42f90cdbfa7fbcfa2830caa795ae3227dd0f3444f2e57f65bb8f05720f0731b",
@@ -39694,6 +39692,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39716,10 +39717,7 @@
         }
       },
       "primary_type": null,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0xa5b2257d94c3161593de6082250d336de3676c45c91cd2a5f99d5f01788259905c94774f2ac0406d5875e0aec2b55db81e473a1f8e91b096d50017447b29b76b1c",
@@ -39747,6 +39745,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -39769,10 +39770,7 @@
         }
       },
       "primary_type": null,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x1642c1b7f1018aa55c8d23dc7d50f357a69055810df2fdaf8a2fe415edd71ee451f609554178d63e8a46669b98fcffcbef7dab87eeb90e6ff0c1ec1504151d801b",
@@ -39800,6 +39798,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40009,10 +40010,7 @@
         }
       },
       "primary_type": 1,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x77429b07c7d6041ebe42bdc44bcb4ac0227539e3dfae28ab8e805cc1c3c2d2e2082209f00e4d8e946d359c6ad8f9f4403c5a68394c67d27ced71ac55e2c86e881b",
@@ -40076,6 +40074,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40126,10 +40127,7 @@
         }
       },
       "primary_type": 1,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x04ad0ed9cb12fde1380883e4290e87f97420f41d2316e580bcc274559c39e85d017d7046d1f8597ef48b475d0888ef641eab692b6128015d2b182835267ad6481b",
@@ -40193,6 +40191,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40243,10 +40244,7 @@
         }
       },
       "primary_type": 1,
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x447018282f78aaeea1f9068516a336029c68ec654d554b770290fd06181f2d337f9977fa40d4734d6d599d0920581e25c4bf347395f74e8c93ce175a25941c6a1c",
@@ -40310,6 +40308,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40362,10 +40363,7 @@
       "primary_type": [
         "Mail"
       ],
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x77429b07c7d6041ebe42bdc44bcb4ac0227539e3dfae28ab8e805cc1c3c2d2e2082209f00e4d8e946d359c6ad8f9f4403c5a68394c67d27ced71ac55e2c86e881b",
@@ -40429,6 +40427,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40481,10 +40482,7 @@
       "primary_type": [
         "Mail"
       ],
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x04ad0ed9cb12fde1380883e4290e87f97420f41d2316e580bcc274559c39e85d017d7046d1f8597ef48b475d0888ef641eab692b6128015d2b182835267ad6481b",
@@ -40548,6 +40546,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40600,10 +40601,7 @@
       "primary_type": [
         "Mail"
       ],
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x447018282f78aaeea1f9068516a336029c68ec654d554b770290fd06181f2d337f9977fa40d4734d6d599d0920581e25c4bf347395f74e8c93ce175a25941c6a1c",
@@ -40667,6 +40665,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40719,10 +40720,7 @@
       "primary_type": {
         "Mail": []
       },
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x77429b07c7d6041ebe42bdc44bcb4ac0227539e3dfae28ab8e805cc1c3c2d2e2082209f00e4d8e946d359c6ad8f9f4403c5a68394c67d27ced71ac55e2c86e881b",
@@ -40786,6 +40784,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40838,10 +40839,7 @@
       "primary_type": {
         "Mail": []
       },
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x04ad0ed9cb12fde1380883e4290e87f97420f41d2316e580bcc274559c39e85d017d7046d1f8597ef48b475d0888ef641eab692b6128015d2b182835267ad6481b",
@@ -40905,6 +40903,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -40957,10 +40958,7 @@
       "primary_type": {
         "Mail": []
       },
-      "report": {
-        "named_type": "mismatch",
-        "chain": "absent"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x447018282f78aaeea1f9068516a336029c68ec654d554b770290fd06181f2d337f9977fa40d4734d6d599d0920581e25c4bf347395f74e8c93ce175a25941c6a1c",
@@ -41024,6 +41022,9 @@
             "contents": "Hello, Bob!"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -43631,10 +43632,7 @@
       },
       "primary_type": "Mail",
       "chain_id": "100",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "mismatch"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0xc05925d9840f992c5feef8393b003ec4af61f2a0498499053dadb0fde334f84329de905deda59d70662374b020815daee8cdc5739db01e87363d3023c112759a1b",
@@ -43667,6 +43665,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -43691,10 +43692,7 @@
       },
       "primary_type": "Mail",
       "chain_id": "100",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "mismatch"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0x5b70802bf463f5f22390d91b9da7e2ea4da5864b9ab42da0c18f02fd46449e2c12f636dde8d128e6305a544b689ed7127a55b0276e9316cc7f3b68a7eb657ee71c",
@@ -43727,6 +43725,9 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
       }
     },
     {
@@ -43751,10 +43752,7 @@
       },
       "primary_type": "Mail",
       "chain_id": "100",
-      "report": {
-        "named_type": "mismatch",
-        "chain": "mismatch"
-      },
+      "deviation": "named-primary",
       "result": {
         "status": "success",
         "signature": "0xd6b7aaacd5b3b359af6ddba5b1e0c2e4fb94e87911e46dd5846d070b7b5fbcc027e196f45fe6bdbd468bd4a3aa0befaad0f955c9e4a5548eb0eec0c1eaea971f1b",
@@ -43787,6 +43785,5877 @@
             "v": "1"
           }
         }
+      },
+      "core": {
+        "status": "error"
+      }
+    },
+    {
+      "id": "named-metamask-test-dapp-v4/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "primary_type": "Mail",
+      "chain_id": "1",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "match"
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      },
+      "core": {
+        "status": "success",
+        "signature": "0xee7139a407f08d2ac90f7306cea0ecc93b7f81298ca1e8fac057bf90214d6d0127de280923f3e71b5978c5f7df41cad265339592ac277188a273ba14f340404f1b",
+        "hash": "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427",
+        "payload": {
+          "types": {
+            "Mail": [
+              {
+                "name": "from",
+                "type": "Person"
+              },
+              {
+                "name": "to",
+                "type": "Person[]"
+              },
+              {
+                "name": "contents",
+                "type": "string"
+              },
+              {
+                "name": "attachment",
+                "type": "bytes"
+              }
+            ],
+            "Person": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "wallets",
+                "type": "address[]"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "chainId",
+                "type": "uint256"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "Ether Mail",
+            "version": "1",
+            "chainId": "0x1",
+            "verifyingContract": "0xcccccccccccccccccccccccccccccccccccccccc"
+          },
+          "primaryType": "Mail",
+          "message": {
+            "from": {
+              "name": "Cow",
+              "wallets": [
+                "0xcd2a3d9f938e13cd947ec05abc7fe734df8dd826",
+                "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+              ]
+            },
+            "to": [
+              {
+                "name": "Bob",
+                "wallets": [
+                  "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "0xb0bdabea57b0bdabea57b0bdabea57b0bdabea57",
+                  "0xb0b0b0b0b0b0b000000000000000000000000000"
+                ]
+              }
+            ],
+            "contents": "Hello, Bob!",
+            "attachment": "0x"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-metamask-test-dapp-v4/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "primary_type": "Mail",
+      "chain_id": "1",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "match"
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      },
+      "core": {
+        "status": "success",
+        "signature": "0x671b59bc092f5051385f00c2178de877b066bc193aedb075b0a34e73b31fb8226124c03fadf9bdc7e1a7fdadf290fdd3ffd74a66ed8dd231953857380f6495641b",
+        "hash": "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427",
+        "payload": {
+          "types": {
+            "Mail": [
+              {
+                "name": "from",
+                "type": "Person"
+              },
+              {
+                "name": "to",
+                "type": "Person[]"
+              },
+              {
+                "name": "contents",
+                "type": "string"
+              },
+              {
+                "name": "attachment",
+                "type": "bytes"
+              }
+            ],
+            "Person": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "wallets",
+                "type": "address[]"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "chainId",
+                "type": "uint256"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "Ether Mail",
+            "version": "1",
+            "chainId": "0x1",
+            "verifyingContract": "0xcccccccccccccccccccccccccccccccccccccccc"
+          },
+          "primaryType": "Mail",
+          "message": {
+            "from": {
+              "name": "Cow",
+              "wallets": [
+                "0xcd2a3d9f938e13cd947ec05abc7fe734df8dd826",
+                "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+              ]
+            },
+            "to": [
+              {
+                "name": "Bob",
+                "wallets": [
+                  "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "0xb0bdabea57b0bdabea57b0bdabea57b0bdabea57",
+                  "0xb0b0b0b0b0b0b000000000000000000000000000"
+                ]
+              }
+            ],
+            "contents": "Hello, Bob!",
+            "attachment": "0x"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-metamask-test-dapp-v4/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "primary_type": "Mail",
+      "chain_id": "1",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "match"
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      },
+      "core": {
+        "status": "success",
+        "signature": "0xc3ed30a20c56c421c2a97ea7e65281f9886933d93da90ac899c158aef675b6b860423e6413a6aa47d646f4abb816c58e8e631ecd46709764337afa2d4c02d4e21b",
+        "hash": "0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427",
+        "payload": {
+          "types": {
+            "Mail": [
+              {
+                "name": "from",
+                "type": "Person"
+              },
+              {
+                "name": "to",
+                "type": "Person[]"
+              },
+              {
+                "name": "contents",
+                "type": "string"
+              },
+              {
+                "name": "attachment",
+                "type": "bytes"
+              }
+            ],
+            "Person": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "wallets",
+                "type": "address[]"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "chainId",
+                "type": "uint256"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "Ether Mail",
+            "version": "1",
+            "chainId": "0x1",
+            "verifyingContract": "0xcccccccccccccccccccccccccccccccccccccccc"
+          },
+          "primaryType": "Mail",
+          "message": {
+            "from": {
+              "name": "Cow",
+              "wallets": [
+                "0xcd2a3d9f938e13cd947ec05abc7fe734df8dd826",
+                "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+              ]
+            },
+            "to": [
+              {
+                "name": "Bob",
+                "wallets": [
+                  "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                  "0xb0bdabea57b0bdabea57b0bdabea57b0bdabea57",
+                  "0xb0b0b0b0b0b0b000000000000000000000000000"
+                ]
+              }
+            ],
+            "contents": "Hello, Bob!",
+            "attachment": "0x"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-unused-type/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      },
+      "core": {
+        "status": "success",
+        "signature": "0x750cc371d1bb2722567920dde1e197fac8463098ce381eef2cff9f7774b0d0d518035f23ff1b95d9bfdb78bc2ff0c093c00b025fa763e547d4a05d41794fe8961c",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-unused-type/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      },
+      "core": {
+        "status": "success",
+        "signature": "0x94faabbac664bc89812a30a93e59fd2baa2e5b59d8fb34dd4a909d461f88a31d4657b068592dbf9ead28dcf221ea62898e10c687d1618b5c4918d2c9652c0ba81b",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-unused-type/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      },
+      "core": {
+        "status": "success",
+        "signature": "0x91a758626e9288483952a74f18060dbae88120ef24025d33d5911d361c3204036d3d38b6d193917cf54fd54e7274b789d6725ac359e1686a472ea8106abcd07c1b",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-non-root-type/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "Ether Mail",
+          "version": "1",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
+        },
+        "types": {
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallet",
+              "type": "address"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            }
+          ]
+        },
+        "message": {
+          "name": "Cow",
+          "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
+        }
+      },
+      "primary_type": "Person",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "error",
+        "message": "Cannot read properties of undefined (reading 'name')"
+      },
+      "core": {
+        "status": "success",
+        "signature": "0xd1586c408c18442163104adc244c9f13b5951520dd96fd287e78120f7b7ef9c57d22bf81b12d76cd9844f8f9f041ce44aec1eb6a7dda59ad535f26f65da7145c1c",
+        "hash": "0x0cbc77a978b5d5163330e83804fa15ca8fdd35d117c19adb3f434a04fea19584",
+        "payload": {
+          "types": {
+            "Person": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "wallet",
+                "type": "address"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "Ether Mail",
+            "version": "1",
+            "verifyingContract": "0xcccccccccccccccccccccccccccccccccccccccc"
+          },
+          "primaryType": "Person",
+          "message": {
+            "name": "Cow",
+            "wallet": "0xcd2a3d9f938e13cd947ec05abc7fe734df8dd826"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-non-root-type/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "Ether Mail",
+          "version": "1",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
+        },
+        "types": {
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallet",
+              "type": "address"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            }
+          ]
+        },
+        "message": {
+          "name": "Cow",
+          "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
+        }
+      },
+      "primary_type": "Person",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "error",
+        "message": "Cannot read properties of undefined (reading 'name')"
+      },
+      "core": {
+        "status": "success",
+        "signature": "0xff8007aa9008f3021a54385544034c9fd81e6f46a7f4526c679eea4c60df70fd41d3aeb5fbf1dd9a5fb9d63cfeaf6767c26c42556a87b32c78dceb0eec7c383a1b",
+        "hash": "0x0cbc77a978b5d5163330e83804fa15ca8fdd35d117c19adb3f434a04fea19584",
+        "payload": {
+          "types": {
+            "Person": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "wallet",
+                "type": "address"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "Ether Mail",
+            "version": "1",
+            "verifyingContract": "0xcccccccccccccccccccccccccccccccccccccccc"
+          },
+          "primaryType": "Person",
+          "message": {
+            "name": "Cow",
+            "wallet": "0xcd2a3d9f938e13cd947ec05abc7fe734df8dd826"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-non-root-type/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "Ether Mail",
+          "version": "1",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
+        },
+        "types": {
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallet",
+              "type": "address"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            }
+          ]
+        },
+        "message": {
+          "name": "Cow",
+          "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
+        }
+      },
+      "primary_type": "Person",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "error",
+        "message": "Cannot read properties of undefined (reading 'name')"
+      },
+      "core": {
+        "status": "success",
+        "signature": "0xad830932d2c80b58355784a730c8d4a465b65716a5a43dd2ec62fea46b27662f2bb0e1feade95e39cc5293705796c188ca8b9f585e8015734d4060ad2ea1c3c41c",
+        "hash": "0x0cbc77a978b5d5163330e83804fa15ca8fdd35d117c19adb3f434a04fea19584",
+        "payload": {
+          "types": {
+            "Person": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "wallet",
+                "type": "address"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "Ether Mail",
+            "version": "1",
+            "verifyingContract": "0xcccccccccccccccccccccccccccccccccccccccc"
+          },
+          "primaryType": "Person",
+          "message": {
+            "name": "Cow",
+            "wallet": "0xcd2a3d9f938e13cd947ec05abc7fe734df8dd826"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-unreachable-cycle/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "A": [
+            {
+              "name": "b",
+              "type": "B"
+            }
+          ],
+          "B": [
+            {
+              "name": "a",
+              "type": "A"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x750cc371d1bb2722567920dde1e197fac8463098ce381eef2cff9f7774b0d0d518035f23ff1b95d9bfdb78bc2ff0c093c00b025fa763e547d4a05d41794fe8961c",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "A": [
+              {
+                "name": "b",
+                "type": "B"
+              }
+            ],
+            "B": [
+              {
+                "name": "a",
+                "type": "A"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      },
+      "core": {
+        "status": "success",
+        "signature": "0x750cc371d1bb2722567920dde1e197fac8463098ce381eef2cff9f7774b0d0d518035f23ff1b95d9bfdb78bc2ff0c093c00b025fa763e547d4a05d41794fe8961c",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-unreachable-cycle/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "A": [
+            {
+              "name": "b",
+              "type": "B"
+            }
+          ],
+          "B": [
+            {
+              "name": "a",
+              "type": "A"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x94faabbac664bc89812a30a93e59fd2baa2e5b59d8fb34dd4a909d461f88a31d4657b068592dbf9ead28dcf221ea62898e10c687d1618b5c4918d2c9652c0ba81b",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "A": [
+              {
+                "name": "b",
+                "type": "B"
+              }
+            ],
+            "B": [
+              {
+                "name": "a",
+                "type": "A"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      },
+      "core": {
+        "status": "success",
+        "signature": "0x94faabbac664bc89812a30a93e59fd2baa2e5b59d8fb34dd4a909d461f88a31d4657b068592dbf9ead28dcf221ea62898e10c687d1618b5c4918d2c9652c0ba81b",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      }
+    },
+    {
+      "id": "named-unreachable-cycle/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "A": [
+            {
+              "name": "b",
+              "type": "B"
+            }
+          ],
+          "B": [
+            {
+              "name": "a",
+              "type": "A"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "deviation": "named-primary",
+      "report": {
+        "named_type": "match",
+        "chain": "absent"
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x91a758626e9288483952a74f18060dbae88120ef24025d33d5911d361c3204036d3d38b6d193917cf54fd54e7274b789d6725ac359e1686a472ea8106abcd07c1b",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "A": [
+              {
+                "name": "b",
+                "type": "B"
+              }
+            ],
+            "B": [
+              {
+                "name": "a",
+                "type": "A"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      },
+      "core": {
+        "status": "success",
+        "signature": "0x91a758626e9288483952a74f18060dbae88120ef24025d33d5911d361c3204036d3d38b6d193917cf54fd54e7274b789d6725ac359e1686a472ea8106abcd07c1b",
+        "hash": "0x3137164f162dde7c2b2492a119828892b2d73675f5ccf63072eb336353f22b15",
+        "payload": {
+          "types": {
+            "M": [
+              {
+                "name": "v",
+                "type": "uint8"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "R"
+          },
+          "primaryType": "M",
+          "message": {
+            "v": "1"
+          }
+        }
+      }
+    },
+    {
+      "id": "unnamed-metamask-test-dapp-v4/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "chain_id": "1",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      }
+    },
+    {
+      "id": "unnamed-metamask-test-dapp-v4/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "chain_id": "1",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      }
+    },
+    {
+      "id": "unnamed-metamask-test-dapp-v4/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "chain_id": "1",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      }
+    },
+    {
+      "id": "unnamed-unused-type/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "unnamed-unused-type/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "unnamed-unused-type/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-undeclared-type-beside-unused/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "primary_type": "Order",
+      "chain_id": "1",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      }
+    },
+    {
+      "id": "named-undeclared-type-beside-unused/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "primary_type": "Order",
+      "chain_id": "1",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      }
+    },
+    {
+      "id": "named-undeclared-type-beside-unused/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "chainId": "1",
+          "name": "Ether Mail",
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC",
+          "version": "1"
+        },
+        "types": {
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "members",
+              "type": "Person[]"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person[]"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            },
+            {
+              "name": "attachment",
+              "type": "bytes"
+            }
+          ],
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallets",
+              "type": "address[]"
+            }
+          ]
+        },
+        "message": {
+          "contents": "Hello, Bob!",
+          "from": {
+            "name": "Cow",
+            "wallets": [
+              "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826",
+              "0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF"
+            ]
+          },
+          "to": [
+            {
+              "name": "Bob",
+              "wallets": [
+                "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB",
+                "0xB0BdaBea57B0BDABeA57b0bdABEA57b0BDabEa57",
+                "0xB0B0b0b0b0b0B000000000000000000000000000"
+              ]
+            }
+          ],
+          "attachment": "0x"
+        }
+      },
+      "primary_type": "Order",
+      "chain_id": "1",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"Group\", \"Mail\""
+      }
+    },
+    {
+      "id": "named-unused-bad-width/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint7"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "invalid numeric width"
+      }
+    },
+    {
+      "id": "named-unused-bad-width/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint7"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "invalid numeric width"
+      }
+    },
+    {
+      "id": "named-unused-bad-width/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint7"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "invalid numeric width"
+      }
+    },
+    {
+      "id": "named-unused-unknown-type/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "Missing"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "unknown type \"Missing\""
+      }
+    },
+    {
+      "id": "named-unused-unknown-type/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "Missing"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "unknown type \"Missing\""
+      }
+    },
+    {
+      "id": "named-unused-unknown-type/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "Missing"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "unknown type \"Missing\""
+      }
+    },
+    {
+      "id": "named-unused-field-not-identifier/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "a b",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-field-not-identifier/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "a b",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-field-not-identifier/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "a b",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-field-proto/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "__proto__",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-field-proto/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "__proto__",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-field-proto/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "__proto__",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-duplicate-field/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            },
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "duplicate variable name \"x\" in \"U\""
+      }
+    },
+    {
+      "id": "named-unused-duplicate-field/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            },
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "duplicate variable name \"x\" in \"U\""
+      }
+    },
+    {
+      "id": "named-unused-duplicate-field/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8"
+            },
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "duplicate variable name \"x\" in \"U\""
+      }
+    },
+    {
+      "id": "named-unused-primitive-name/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "bool": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"bool\""
+      }
+    },
+    {
+      "id": "named-unused-primitive-name/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "bool": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"bool\""
+      }
+    },
+    {
+      "id": "named-unused-primitive-name/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "bool": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"bool\""
+      }
+    },
+    {
+      "id": "named-unused-type-not-identifier/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U V": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U V\""
+      }
+    },
+    {
+      "id": "named-unused-type-not-identifier/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U V": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U V\""
+      }
+    },
+    {
+      "id": "named-unused-type-not-identifier/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U V": [
+            {
+              "name": "x",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U V\""
+      }
+    },
+    {
+      "id": "named-unused-too-many-fields/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "f0",
+              "type": "uint8"
+            },
+            {
+              "name": "f1",
+              "type": "uint8"
+            },
+            {
+              "name": "f2",
+              "type": "uint8"
+            },
+            {
+              "name": "f3",
+              "type": "uint8"
+            },
+            {
+              "name": "f4",
+              "type": "uint8"
+            },
+            {
+              "name": "f5",
+              "type": "uint8"
+            },
+            {
+              "name": "f6",
+              "type": "uint8"
+            },
+            {
+              "name": "f7",
+              "type": "uint8"
+            },
+            {
+              "name": "f8",
+              "type": "uint8"
+            },
+            {
+              "name": "f9",
+              "type": "uint8"
+            },
+            {
+              "name": "f10",
+              "type": "uint8"
+            },
+            {
+              "name": "f11",
+              "type": "uint8"
+            },
+            {
+              "name": "f12",
+              "type": "uint8"
+            },
+            {
+              "name": "f13",
+              "type": "uint8"
+            },
+            {
+              "name": "f14",
+              "type": "uint8"
+            },
+            {
+              "name": "f15",
+              "type": "uint8"
+            },
+            {
+              "name": "f16",
+              "type": "uint8"
+            },
+            {
+              "name": "f17",
+              "type": "uint8"
+            },
+            {
+              "name": "f18",
+              "type": "uint8"
+            },
+            {
+              "name": "f19",
+              "type": "uint8"
+            },
+            {
+              "name": "f20",
+              "type": "uint8"
+            },
+            {
+              "name": "f21",
+              "type": "uint8"
+            },
+            {
+              "name": "f22",
+              "type": "uint8"
+            },
+            {
+              "name": "f23",
+              "type": "uint8"
+            },
+            {
+              "name": "f24",
+              "type": "uint8"
+            },
+            {
+              "name": "f25",
+              "type": "uint8"
+            },
+            {
+              "name": "f26",
+              "type": "uint8"
+            },
+            {
+              "name": "f27",
+              "type": "uint8"
+            },
+            {
+              "name": "f28",
+              "type": "uint8"
+            },
+            {
+              "name": "f29",
+              "type": "uint8"
+            },
+            {
+              "name": "f30",
+              "type": "uint8"
+            },
+            {
+              "name": "f31",
+              "type": "uint8"
+            },
+            {
+              "name": "f32",
+              "type": "uint8"
+            },
+            {
+              "name": "f33",
+              "type": "uint8"
+            },
+            {
+              "name": "f34",
+              "type": "uint8"
+            },
+            {
+              "name": "f35",
+              "type": "uint8"
+            },
+            {
+              "name": "f36",
+              "type": "uint8"
+            },
+            {
+              "name": "f37",
+              "type": "uint8"
+            },
+            {
+              "name": "f38",
+              "type": "uint8"
+            },
+            {
+              "name": "f39",
+              "type": "uint8"
+            },
+            {
+              "name": "f40",
+              "type": "uint8"
+            },
+            {
+              "name": "f41",
+              "type": "uint8"
+            },
+            {
+              "name": "f42",
+              "type": "uint8"
+            },
+            {
+              "name": "f43",
+              "type": "uint8"
+            },
+            {
+              "name": "f44",
+              "type": "uint8"
+            },
+            {
+              "name": "f45",
+              "type": "uint8"
+            },
+            {
+              "name": "f46",
+              "type": "uint8"
+            },
+            {
+              "name": "f47",
+              "type": "uint8"
+            },
+            {
+              "name": "f48",
+              "type": "uint8"
+            },
+            {
+              "name": "f49",
+              "type": "uint8"
+            },
+            {
+              "name": "f50",
+              "type": "uint8"
+            },
+            {
+              "name": "f51",
+              "type": "uint8"
+            },
+            {
+              "name": "f52",
+              "type": "uint8"
+            },
+            {
+              "name": "f53",
+              "type": "uint8"
+            },
+            {
+              "name": "f54",
+              "type": "uint8"
+            },
+            {
+              "name": "f55",
+              "type": "uint8"
+            },
+            {
+              "name": "f56",
+              "type": "uint8"
+            },
+            {
+              "name": "f57",
+              "type": "uint8"
+            },
+            {
+              "name": "f58",
+              "type": "uint8"
+            },
+            {
+              "name": "f59",
+              "type": "uint8"
+            },
+            {
+              "name": "f60",
+              "type": "uint8"
+            },
+            {
+              "name": "f61",
+              "type": "uint8"
+            },
+            {
+              "name": "f62",
+              "type": "uint8"
+            },
+            {
+              "name": "f63",
+              "type": "uint8"
+            },
+            {
+              "name": "f64",
+              "type": "uint8"
+            },
+            {
+              "name": "f65",
+              "type": "uint8"
+            },
+            {
+              "name": "f66",
+              "type": "uint8"
+            },
+            {
+              "name": "f67",
+              "type": "uint8"
+            },
+            {
+              "name": "f68",
+              "type": "uint8"
+            },
+            {
+              "name": "f69",
+              "type": "uint8"
+            },
+            {
+              "name": "f70",
+              "type": "uint8"
+            },
+            {
+              "name": "f71",
+              "type": "uint8"
+            },
+            {
+              "name": "f72",
+              "type": "uint8"
+            },
+            {
+              "name": "f73",
+              "type": "uint8"
+            },
+            {
+              "name": "f74",
+              "type": "uint8"
+            },
+            {
+              "name": "f75",
+              "type": "uint8"
+            },
+            {
+              "name": "f76",
+              "type": "uint8"
+            },
+            {
+              "name": "f77",
+              "type": "uint8"
+            },
+            {
+              "name": "f78",
+              "type": "uint8"
+            },
+            {
+              "name": "f79",
+              "type": "uint8"
+            },
+            {
+              "name": "f80",
+              "type": "uint8"
+            },
+            {
+              "name": "f81",
+              "type": "uint8"
+            },
+            {
+              "name": "f82",
+              "type": "uint8"
+            },
+            {
+              "name": "f83",
+              "type": "uint8"
+            },
+            {
+              "name": "f84",
+              "type": "uint8"
+            },
+            {
+              "name": "f85",
+              "type": "uint8"
+            },
+            {
+              "name": "f86",
+              "type": "uint8"
+            },
+            {
+              "name": "f87",
+              "type": "uint8"
+            },
+            {
+              "name": "f88",
+              "type": "uint8"
+            },
+            {
+              "name": "f89",
+              "type": "uint8"
+            },
+            {
+              "name": "f90",
+              "type": "uint8"
+            },
+            {
+              "name": "f91",
+              "type": "uint8"
+            },
+            {
+              "name": "f92",
+              "type": "uint8"
+            },
+            {
+              "name": "f93",
+              "type": "uint8"
+            },
+            {
+              "name": "f94",
+              "type": "uint8"
+            },
+            {
+              "name": "f95",
+              "type": "uint8"
+            },
+            {
+              "name": "f96",
+              "type": "uint8"
+            },
+            {
+              "name": "f97",
+              "type": "uint8"
+            },
+            {
+              "name": "f98",
+              "type": "uint8"
+            },
+            {
+              "name": "f99",
+              "type": "uint8"
+            },
+            {
+              "name": "f100",
+              "type": "uint8"
+            },
+            {
+              "name": "f101",
+              "type": "uint8"
+            },
+            {
+              "name": "f102",
+              "type": "uint8"
+            },
+            {
+              "name": "f103",
+              "type": "uint8"
+            },
+            {
+              "name": "f104",
+              "type": "uint8"
+            },
+            {
+              "name": "f105",
+              "type": "uint8"
+            },
+            {
+              "name": "f106",
+              "type": "uint8"
+            },
+            {
+              "name": "f107",
+              "type": "uint8"
+            },
+            {
+              "name": "f108",
+              "type": "uint8"
+            },
+            {
+              "name": "f109",
+              "type": "uint8"
+            },
+            {
+              "name": "f110",
+              "type": "uint8"
+            },
+            {
+              "name": "f111",
+              "type": "uint8"
+            },
+            {
+              "name": "f112",
+              "type": "uint8"
+            },
+            {
+              "name": "f113",
+              "type": "uint8"
+            },
+            {
+              "name": "f114",
+              "type": "uint8"
+            },
+            {
+              "name": "f115",
+              "type": "uint8"
+            },
+            {
+              "name": "f116",
+              "type": "uint8"
+            },
+            {
+              "name": "f117",
+              "type": "uint8"
+            },
+            {
+              "name": "f118",
+              "type": "uint8"
+            },
+            {
+              "name": "f119",
+              "type": "uint8"
+            },
+            {
+              "name": "f120",
+              "type": "uint8"
+            },
+            {
+              "name": "f121",
+              "type": "uint8"
+            },
+            {
+              "name": "f122",
+              "type": "uint8"
+            },
+            {
+              "name": "f123",
+              "type": "uint8"
+            },
+            {
+              "name": "f124",
+              "type": "uint8"
+            },
+            {
+              "name": "f125",
+              "type": "uint8"
+            },
+            {
+              "name": "f126",
+              "type": "uint8"
+            },
+            {
+              "name": "f127",
+              "type": "uint8"
+            },
+            {
+              "name": "f128",
+              "type": "uint8"
+            },
+            {
+              "name": "f129",
+              "type": "uint8"
+            },
+            {
+              "name": "f130",
+              "type": "uint8"
+            },
+            {
+              "name": "f131",
+              "type": "uint8"
+            },
+            {
+              "name": "f132",
+              "type": "uint8"
+            },
+            {
+              "name": "f133",
+              "type": "uint8"
+            },
+            {
+              "name": "f134",
+              "type": "uint8"
+            },
+            {
+              "name": "f135",
+              "type": "uint8"
+            },
+            {
+              "name": "f136",
+              "type": "uint8"
+            },
+            {
+              "name": "f137",
+              "type": "uint8"
+            },
+            {
+              "name": "f138",
+              "type": "uint8"
+            },
+            {
+              "name": "f139",
+              "type": "uint8"
+            },
+            {
+              "name": "f140",
+              "type": "uint8"
+            },
+            {
+              "name": "f141",
+              "type": "uint8"
+            },
+            {
+              "name": "f142",
+              "type": "uint8"
+            },
+            {
+              "name": "f143",
+              "type": "uint8"
+            },
+            {
+              "name": "f144",
+              "type": "uint8"
+            },
+            {
+              "name": "f145",
+              "type": "uint8"
+            },
+            {
+              "name": "f146",
+              "type": "uint8"
+            },
+            {
+              "name": "f147",
+              "type": "uint8"
+            },
+            {
+              "name": "f148",
+              "type": "uint8"
+            },
+            {
+              "name": "f149",
+              "type": "uint8"
+            },
+            {
+              "name": "f150",
+              "type": "uint8"
+            },
+            {
+              "name": "f151",
+              "type": "uint8"
+            },
+            {
+              "name": "f152",
+              "type": "uint8"
+            },
+            {
+              "name": "f153",
+              "type": "uint8"
+            },
+            {
+              "name": "f154",
+              "type": "uint8"
+            },
+            {
+              "name": "f155",
+              "type": "uint8"
+            },
+            {
+              "name": "f156",
+              "type": "uint8"
+            },
+            {
+              "name": "f157",
+              "type": "uint8"
+            },
+            {
+              "name": "f158",
+              "type": "uint8"
+            },
+            {
+              "name": "f159",
+              "type": "uint8"
+            },
+            {
+              "name": "f160",
+              "type": "uint8"
+            },
+            {
+              "name": "f161",
+              "type": "uint8"
+            },
+            {
+              "name": "f162",
+              "type": "uint8"
+            },
+            {
+              "name": "f163",
+              "type": "uint8"
+            },
+            {
+              "name": "f164",
+              "type": "uint8"
+            },
+            {
+              "name": "f165",
+              "type": "uint8"
+            },
+            {
+              "name": "f166",
+              "type": "uint8"
+            },
+            {
+              "name": "f167",
+              "type": "uint8"
+            },
+            {
+              "name": "f168",
+              "type": "uint8"
+            },
+            {
+              "name": "f169",
+              "type": "uint8"
+            },
+            {
+              "name": "f170",
+              "type": "uint8"
+            },
+            {
+              "name": "f171",
+              "type": "uint8"
+            },
+            {
+              "name": "f172",
+              "type": "uint8"
+            },
+            {
+              "name": "f173",
+              "type": "uint8"
+            },
+            {
+              "name": "f174",
+              "type": "uint8"
+            },
+            {
+              "name": "f175",
+              "type": "uint8"
+            },
+            {
+              "name": "f176",
+              "type": "uint8"
+            },
+            {
+              "name": "f177",
+              "type": "uint8"
+            },
+            {
+              "name": "f178",
+              "type": "uint8"
+            },
+            {
+              "name": "f179",
+              "type": "uint8"
+            },
+            {
+              "name": "f180",
+              "type": "uint8"
+            },
+            {
+              "name": "f181",
+              "type": "uint8"
+            },
+            {
+              "name": "f182",
+              "type": "uint8"
+            },
+            {
+              "name": "f183",
+              "type": "uint8"
+            },
+            {
+              "name": "f184",
+              "type": "uint8"
+            },
+            {
+              "name": "f185",
+              "type": "uint8"
+            },
+            {
+              "name": "f186",
+              "type": "uint8"
+            },
+            {
+              "name": "f187",
+              "type": "uint8"
+            },
+            {
+              "name": "f188",
+              "type": "uint8"
+            },
+            {
+              "name": "f189",
+              "type": "uint8"
+            },
+            {
+              "name": "f190",
+              "type": "uint8"
+            },
+            {
+              "name": "f191",
+              "type": "uint8"
+            },
+            {
+              "name": "f192",
+              "type": "uint8"
+            },
+            {
+              "name": "f193",
+              "type": "uint8"
+            },
+            {
+              "name": "f194",
+              "type": "uint8"
+            },
+            {
+              "name": "f195",
+              "type": "uint8"
+            },
+            {
+              "name": "f196",
+              "type": "uint8"
+            },
+            {
+              "name": "f197",
+              "type": "uint8"
+            },
+            {
+              "name": "f198",
+              "type": "uint8"
+            },
+            {
+              "name": "f199",
+              "type": "uint8"
+            },
+            {
+              "name": "f200",
+              "type": "uint8"
+            },
+            {
+              "name": "f201",
+              "type": "uint8"
+            },
+            {
+              "name": "f202",
+              "type": "uint8"
+            },
+            {
+              "name": "f203",
+              "type": "uint8"
+            },
+            {
+              "name": "f204",
+              "type": "uint8"
+            },
+            {
+              "name": "f205",
+              "type": "uint8"
+            },
+            {
+              "name": "f206",
+              "type": "uint8"
+            },
+            {
+              "name": "f207",
+              "type": "uint8"
+            },
+            {
+              "name": "f208",
+              "type": "uint8"
+            },
+            {
+              "name": "f209",
+              "type": "uint8"
+            },
+            {
+              "name": "f210",
+              "type": "uint8"
+            },
+            {
+              "name": "f211",
+              "type": "uint8"
+            },
+            {
+              "name": "f212",
+              "type": "uint8"
+            },
+            {
+              "name": "f213",
+              "type": "uint8"
+            },
+            {
+              "name": "f214",
+              "type": "uint8"
+            },
+            {
+              "name": "f215",
+              "type": "uint8"
+            },
+            {
+              "name": "f216",
+              "type": "uint8"
+            },
+            {
+              "name": "f217",
+              "type": "uint8"
+            },
+            {
+              "name": "f218",
+              "type": "uint8"
+            },
+            {
+              "name": "f219",
+              "type": "uint8"
+            },
+            {
+              "name": "f220",
+              "type": "uint8"
+            },
+            {
+              "name": "f221",
+              "type": "uint8"
+            },
+            {
+              "name": "f222",
+              "type": "uint8"
+            },
+            {
+              "name": "f223",
+              "type": "uint8"
+            },
+            {
+              "name": "f224",
+              "type": "uint8"
+            },
+            {
+              "name": "f225",
+              "type": "uint8"
+            },
+            {
+              "name": "f226",
+              "type": "uint8"
+            },
+            {
+              "name": "f227",
+              "type": "uint8"
+            },
+            {
+              "name": "f228",
+              "type": "uint8"
+            },
+            {
+              "name": "f229",
+              "type": "uint8"
+            },
+            {
+              "name": "f230",
+              "type": "uint8"
+            },
+            {
+              "name": "f231",
+              "type": "uint8"
+            },
+            {
+              "name": "f232",
+              "type": "uint8"
+            },
+            {
+              "name": "f233",
+              "type": "uint8"
+            },
+            {
+              "name": "f234",
+              "type": "uint8"
+            },
+            {
+              "name": "f235",
+              "type": "uint8"
+            },
+            {
+              "name": "f236",
+              "type": "uint8"
+            },
+            {
+              "name": "f237",
+              "type": "uint8"
+            },
+            {
+              "name": "f238",
+              "type": "uint8"
+            },
+            {
+              "name": "f239",
+              "type": "uint8"
+            },
+            {
+              "name": "f240",
+              "type": "uint8"
+            },
+            {
+              "name": "f241",
+              "type": "uint8"
+            },
+            {
+              "name": "f242",
+              "type": "uint8"
+            },
+            {
+              "name": "f243",
+              "type": "uint8"
+            },
+            {
+              "name": "f244",
+              "type": "uint8"
+            },
+            {
+              "name": "f245",
+              "type": "uint8"
+            },
+            {
+              "name": "f246",
+              "type": "uint8"
+            },
+            {
+              "name": "f247",
+              "type": "uint8"
+            },
+            {
+              "name": "f248",
+              "type": "uint8"
+            },
+            {
+              "name": "f249",
+              "type": "uint8"
+            },
+            {
+              "name": "f250",
+              "type": "uint8"
+            },
+            {
+              "name": "f251",
+              "type": "uint8"
+            },
+            {
+              "name": "f252",
+              "type": "uint8"
+            },
+            {
+              "name": "f253",
+              "type": "uint8"
+            },
+            {
+              "name": "f254",
+              "type": "uint8"
+            },
+            {
+              "name": "f255",
+              "type": "uint8"
+            },
+            {
+              "name": "f256",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-too-many-fields/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "f0",
+              "type": "uint8"
+            },
+            {
+              "name": "f1",
+              "type": "uint8"
+            },
+            {
+              "name": "f2",
+              "type": "uint8"
+            },
+            {
+              "name": "f3",
+              "type": "uint8"
+            },
+            {
+              "name": "f4",
+              "type": "uint8"
+            },
+            {
+              "name": "f5",
+              "type": "uint8"
+            },
+            {
+              "name": "f6",
+              "type": "uint8"
+            },
+            {
+              "name": "f7",
+              "type": "uint8"
+            },
+            {
+              "name": "f8",
+              "type": "uint8"
+            },
+            {
+              "name": "f9",
+              "type": "uint8"
+            },
+            {
+              "name": "f10",
+              "type": "uint8"
+            },
+            {
+              "name": "f11",
+              "type": "uint8"
+            },
+            {
+              "name": "f12",
+              "type": "uint8"
+            },
+            {
+              "name": "f13",
+              "type": "uint8"
+            },
+            {
+              "name": "f14",
+              "type": "uint8"
+            },
+            {
+              "name": "f15",
+              "type": "uint8"
+            },
+            {
+              "name": "f16",
+              "type": "uint8"
+            },
+            {
+              "name": "f17",
+              "type": "uint8"
+            },
+            {
+              "name": "f18",
+              "type": "uint8"
+            },
+            {
+              "name": "f19",
+              "type": "uint8"
+            },
+            {
+              "name": "f20",
+              "type": "uint8"
+            },
+            {
+              "name": "f21",
+              "type": "uint8"
+            },
+            {
+              "name": "f22",
+              "type": "uint8"
+            },
+            {
+              "name": "f23",
+              "type": "uint8"
+            },
+            {
+              "name": "f24",
+              "type": "uint8"
+            },
+            {
+              "name": "f25",
+              "type": "uint8"
+            },
+            {
+              "name": "f26",
+              "type": "uint8"
+            },
+            {
+              "name": "f27",
+              "type": "uint8"
+            },
+            {
+              "name": "f28",
+              "type": "uint8"
+            },
+            {
+              "name": "f29",
+              "type": "uint8"
+            },
+            {
+              "name": "f30",
+              "type": "uint8"
+            },
+            {
+              "name": "f31",
+              "type": "uint8"
+            },
+            {
+              "name": "f32",
+              "type": "uint8"
+            },
+            {
+              "name": "f33",
+              "type": "uint8"
+            },
+            {
+              "name": "f34",
+              "type": "uint8"
+            },
+            {
+              "name": "f35",
+              "type": "uint8"
+            },
+            {
+              "name": "f36",
+              "type": "uint8"
+            },
+            {
+              "name": "f37",
+              "type": "uint8"
+            },
+            {
+              "name": "f38",
+              "type": "uint8"
+            },
+            {
+              "name": "f39",
+              "type": "uint8"
+            },
+            {
+              "name": "f40",
+              "type": "uint8"
+            },
+            {
+              "name": "f41",
+              "type": "uint8"
+            },
+            {
+              "name": "f42",
+              "type": "uint8"
+            },
+            {
+              "name": "f43",
+              "type": "uint8"
+            },
+            {
+              "name": "f44",
+              "type": "uint8"
+            },
+            {
+              "name": "f45",
+              "type": "uint8"
+            },
+            {
+              "name": "f46",
+              "type": "uint8"
+            },
+            {
+              "name": "f47",
+              "type": "uint8"
+            },
+            {
+              "name": "f48",
+              "type": "uint8"
+            },
+            {
+              "name": "f49",
+              "type": "uint8"
+            },
+            {
+              "name": "f50",
+              "type": "uint8"
+            },
+            {
+              "name": "f51",
+              "type": "uint8"
+            },
+            {
+              "name": "f52",
+              "type": "uint8"
+            },
+            {
+              "name": "f53",
+              "type": "uint8"
+            },
+            {
+              "name": "f54",
+              "type": "uint8"
+            },
+            {
+              "name": "f55",
+              "type": "uint8"
+            },
+            {
+              "name": "f56",
+              "type": "uint8"
+            },
+            {
+              "name": "f57",
+              "type": "uint8"
+            },
+            {
+              "name": "f58",
+              "type": "uint8"
+            },
+            {
+              "name": "f59",
+              "type": "uint8"
+            },
+            {
+              "name": "f60",
+              "type": "uint8"
+            },
+            {
+              "name": "f61",
+              "type": "uint8"
+            },
+            {
+              "name": "f62",
+              "type": "uint8"
+            },
+            {
+              "name": "f63",
+              "type": "uint8"
+            },
+            {
+              "name": "f64",
+              "type": "uint8"
+            },
+            {
+              "name": "f65",
+              "type": "uint8"
+            },
+            {
+              "name": "f66",
+              "type": "uint8"
+            },
+            {
+              "name": "f67",
+              "type": "uint8"
+            },
+            {
+              "name": "f68",
+              "type": "uint8"
+            },
+            {
+              "name": "f69",
+              "type": "uint8"
+            },
+            {
+              "name": "f70",
+              "type": "uint8"
+            },
+            {
+              "name": "f71",
+              "type": "uint8"
+            },
+            {
+              "name": "f72",
+              "type": "uint8"
+            },
+            {
+              "name": "f73",
+              "type": "uint8"
+            },
+            {
+              "name": "f74",
+              "type": "uint8"
+            },
+            {
+              "name": "f75",
+              "type": "uint8"
+            },
+            {
+              "name": "f76",
+              "type": "uint8"
+            },
+            {
+              "name": "f77",
+              "type": "uint8"
+            },
+            {
+              "name": "f78",
+              "type": "uint8"
+            },
+            {
+              "name": "f79",
+              "type": "uint8"
+            },
+            {
+              "name": "f80",
+              "type": "uint8"
+            },
+            {
+              "name": "f81",
+              "type": "uint8"
+            },
+            {
+              "name": "f82",
+              "type": "uint8"
+            },
+            {
+              "name": "f83",
+              "type": "uint8"
+            },
+            {
+              "name": "f84",
+              "type": "uint8"
+            },
+            {
+              "name": "f85",
+              "type": "uint8"
+            },
+            {
+              "name": "f86",
+              "type": "uint8"
+            },
+            {
+              "name": "f87",
+              "type": "uint8"
+            },
+            {
+              "name": "f88",
+              "type": "uint8"
+            },
+            {
+              "name": "f89",
+              "type": "uint8"
+            },
+            {
+              "name": "f90",
+              "type": "uint8"
+            },
+            {
+              "name": "f91",
+              "type": "uint8"
+            },
+            {
+              "name": "f92",
+              "type": "uint8"
+            },
+            {
+              "name": "f93",
+              "type": "uint8"
+            },
+            {
+              "name": "f94",
+              "type": "uint8"
+            },
+            {
+              "name": "f95",
+              "type": "uint8"
+            },
+            {
+              "name": "f96",
+              "type": "uint8"
+            },
+            {
+              "name": "f97",
+              "type": "uint8"
+            },
+            {
+              "name": "f98",
+              "type": "uint8"
+            },
+            {
+              "name": "f99",
+              "type": "uint8"
+            },
+            {
+              "name": "f100",
+              "type": "uint8"
+            },
+            {
+              "name": "f101",
+              "type": "uint8"
+            },
+            {
+              "name": "f102",
+              "type": "uint8"
+            },
+            {
+              "name": "f103",
+              "type": "uint8"
+            },
+            {
+              "name": "f104",
+              "type": "uint8"
+            },
+            {
+              "name": "f105",
+              "type": "uint8"
+            },
+            {
+              "name": "f106",
+              "type": "uint8"
+            },
+            {
+              "name": "f107",
+              "type": "uint8"
+            },
+            {
+              "name": "f108",
+              "type": "uint8"
+            },
+            {
+              "name": "f109",
+              "type": "uint8"
+            },
+            {
+              "name": "f110",
+              "type": "uint8"
+            },
+            {
+              "name": "f111",
+              "type": "uint8"
+            },
+            {
+              "name": "f112",
+              "type": "uint8"
+            },
+            {
+              "name": "f113",
+              "type": "uint8"
+            },
+            {
+              "name": "f114",
+              "type": "uint8"
+            },
+            {
+              "name": "f115",
+              "type": "uint8"
+            },
+            {
+              "name": "f116",
+              "type": "uint8"
+            },
+            {
+              "name": "f117",
+              "type": "uint8"
+            },
+            {
+              "name": "f118",
+              "type": "uint8"
+            },
+            {
+              "name": "f119",
+              "type": "uint8"
+            },
+            {
+              "name": "f120",
+              "type": "uint8"
+            },
+            {
+              "name": "f121",
+              "type": "uint8"
+            },
+            {
+              "name": "f122",
+              "type": "uint8"
+            },
+            {
+              "name": "f123",
+              "type": "uint8"
+            },
+            {
+              "name": "f124",
+              "type": "uint8"
+            },
+            {
+              "name": "f125",
+              "type": "uint8"
+            },
+            {
+              "name": "f126",
+              "type": "uint8"
+            },
+            {
+              "name": "f127",
+              "type": "uint8"
+            },
+            {
+              "name": "f128",
+              "type": "uint8"
+            },
+            {
+              "name": "f129",
+              "type": "uint8"
+            },
+            {
+              "name": "f130",
+              "type": "uint8"
+            },
+            {
+              "name": "f131",
+              "type": "uint8"
+            },
+            {
+              "name": "f132",
+              "type": "uint8"
+            },
+            {
+              "name": "f133",
+              "type": "uint8"
+            },
+            {
+              "name": "f134",
+              "type": "uint8"
+            },
+            {
+              "name": "f135",
+              "type": "uint8"
+            },
+            {
+              "name": "f136",
+              "type": "uint8"
+            },
+            {
+              "name": "f137",
+              "type": "uint8"
+            },
+            {
+              "name": "f138",
+              "type": "uint8"
+            },
+            {
+              "name": "f139",
+              "type": "uint8"
+            },
+            {
+              "name": "f140",
+              "type": "uint8"
+            },
+            {
+              "name": "f141",
+              "type": "uint8"
+            },
+            {
+              "name": "f142",
+              "type": "uint8"
+            },
+            {
+              "name": "f143",
+              "type": "uint8"
+            },
+            {
+              "name": "f144",
+              "type": "uint8"
+            },
+            {
+              "name": "f145",
+              "type": "uint8"
+            },
+            {
+              "name": "f146",
+              "type": "uint8"
+            },
+            {
+              "name": "f147",
+              "type": "uint8"
+            },
+            {
+              "name": "f148",
+              "type": "uint8"
+            },
+            {
+              "name": "f149",
+              "type": "uint8"
+            },
+            {
+              "name": "f150",
+              "type": "uint8"
+            },
+            {
+              "name": "f151",
+              "type": "uint8"
+            },
+            {
+              "name": "f152",
+              "type": "uint8"
+            },
+            {
+              "name": "f153",
+              "type": "uint8"
+            },
+            {
+              "name": "f154",
+              "type": "uint8"
+            },
+            {
+              "name": "f155",
+              "type": "uint8"
+            },
+            {
+              "name": "f156",
+              "type": "uint8"
+            },
+            {
+              "name": "f157",
+              "type": "uint8"
+            },
+            {
+              "name": "f158",
+              "type": "uint8"
+            },
+            {
+              "name": "f159",
+              "type": "uint8"
+            },
+            {
+              "name": "f160",
+              "type": "uint8"
+            },
+            {
+              "name": "f161",
+              "type": "uint8"
+            },
+            {
+              "name": "f162",
+              "type": "uint8"
+            },
+            {
+              "name": "f163",
+              "type": "uint8"
+            },
+            {
+              "name": "f164",
+              "type": "uint8"
+            },
+            {
+              "name": "f165",
+              "type": "uint8"
+            },
+            {
+              "name": "f166",
+              "type": "uint8"
+            },
+            {
+              "name": "f167",
+              "type": "uint8"
+            },
+            {
+              "name": "f168",
+              "type": "uint8"
+            },
+            {
+              "name": "f169",
+              "type": "uint8"
+            },
+            {
+              "name": "f170",
+              "type": "uint8"
+            },
+            {
+              "name": "f171",
+              "type": "uint8"
+            },
+            {
+              "name": "f172",
+              "type": "uint8"
+            },
+            {
+              "name": "f173",
+              "type": "uint8"
+            },
+            {
+              "name": "f174",
+              "type": "uint8"
+            },
+            {
+              "name": "f175",
+              "type": "uint8"
+            },
+            {
+              "name": "f176",
+              "type": "uint8"
+            },
+            {
+              "name": "f177",
+              "type": "uint8"
+            },
+            {
+              "name": "f178",
+              "type": "uint8"
+            },
+            {
+              "name": "f179",
+              "type": "uint8"
+            },
+            {
+              "name": "f180",
+              "type": "uint8"
+            },
+            {
+              "name": "f181",
+              "type": "uint8"
+            },
+            {
+              "name": "f182",
+              "type": "uint8"
+            },
+            {
+              "name": "f183",
+              "type": "uint8"
+            },
+            {
+              "name": "f184",
+              "type": "uint8"
+            },
+            {
+              "name": "f185",
+              "type": "uint8"
+            },
+            {
+              "name": "f186",
+              "type": "uint8"
+            },
+            {
+              "name": "f187",
+              "type": "uint8"
+            },
+            {
+              "name": "f188",
+              "type": "uint8"
+            },
+            {
+              "name": "f189",
+              "type": "uint8"
+            },
+            {
+              "name": "f190",
+              "type": "uint8"
+            },
+            {
+              "name": "f191",
+              "type": "uint8"
+            },
+            {
+              "name": "f192",
+              "type": "uint8"
+            },
+            {
+              "name": "f193",
+              "type": "uint8"
+            },
+            {
+              "name": "f194",
+              "type": "uint8"
+            },
+            {
+              "name": "f195",
+              "type": "uint8"
+            },
+            {
+              "name": "f196",
+              "type": "uint8"
+            },
+            {
+              "name": "f197",
+              "type": "uint8"
+            },
+            {
+              "name": "f198",
+              "type": "uint8"
+            },
+            {
+              "name": "f199",
+              "type": "uint8"
+            },
+            {
+              "name": "f200",
+              "type": "uint8"
+            },
+            {
+              "name": "f201",
+              "type": "uint8"
+            },
+            {
+              "name": "f202",
+              "type": "uint8"
+            },
+            {
+              "name": "f203",
+              "type": "uint8"
+            },
+            {
+              "name": "f204",
+              "type": "uint8"
+            },
+            {
+              "name": "f205",
+              "type": "uint8"
+            },
+            {
+              "name": "f206",
+              "type": "uint8"
+            },
+            {
+              "name": "f207",
+              "type": "uint8"
+            },
+            {
+              "name": "f208",
+              "type": "uint8"
+            },
+            {
+              "name": "f209",
+              "type": "uint8"
+            },
+            {
+              "name": "f210",
+              "type": "uint8"
+            },
+            {
+              "name": "f211",
+              "type": "uint8"
+            },
+            {
+              "name": "f212",
+              "type": "uint8"
+            },
+            {
+              "name": "f213",
+              "type": "uint8"
+            },
+            {
+              "name": "f214",
+              "type": "uint8"
+            },
+            {
+              "name": "f215",
+              "type": "uint8"
+            },
+            {
+              "name": "f216",
+              "type": "uint8"
+            },
+            {
+              "name": "f217",
+              "type": "uint8"
+            },
+            {
+              "name": "f218",
+              "type": "uint8"
+            },
+            {
+              "name": "f219",
+              "type": "uint8"
+            },
+            {
+              "name": "f220",
+              "type": "uint8"
+            },
+            {
+              "name": "f221",
+              "type": "uint8"
+            },
+            {
+              "name": "f222",
+              "type": "uint8"
+            },
+            {
+              "name": "f223",
+              "type": "uint8"
+            },
+            {
+              "name": "f224",
+              "type": "uint8"
+            },
+            {
+              "name": "f225",
+              "type": "uint8"
+            },
+            {
+              "name": "f226",
+              "type": "uint8"
+            },
+            {
+              "name": "f227",
+              "type": "uint8"
+            },
+            {
+              "name": "f228",
+              "type": "uint8"
+            },
+            {
+              "name": "f229",
+              "type": "uint8"
+            },
+            {
+              "name": "f230",
+              "type": "uint8"
+            },
+            {
+              "name": "f231",
+              "type": "uint8"
+            },
+            {
+              "name": "f232",
+              "type": "uint8"
+            },
+            {
+              "name": "f233",
+              "type": "uint8"
+            },
+            {
+              "name": "f234",
+              "type": "uint8"
+            },
+            {
+              "name": "f235",
+              "type": "uint8"
+            },
+            {
+              "name": "f236",
+              "type": "uint8"
+            },
+            {
+              "name": "f237",
+              "type": "uint8"
+            },
+            {
+              "name": "f238",
+              "type": "uint8"
+            },
+            {
+              "name": "f239",
+              "type": "uint8"
+            },
+            {
+              "name": "f240",
+              "type": "uint8"
+            },
+            {
+              "name": "f241",
+              "type": "uint8"
+            },
+            {
+              "name": "f242",
+              "type": "uint8"
+            },
+            {
+              "name": "f243",
+              "type": "uint8"
+            },
+            {
+              "name": "f244",
+              "type": "uint8"
+            },
+            {
+              "name": "f245",
+              "type": "uint8"
+            },
+            {
+              "name": "f246",
+              "type": "uint8"
+            },
+            {
+              "name": "f247",
+              "type": "uint8"
+            },
+            {
+              "name": "f248",
+              "type": "uint8"
+            },
+            {
+              "name": "f249",
+              "type": "uint8"
+            },
+            {
+              "name": "f250",
+              "type": "uint8"
+            },
+            {
+              "name": "f251",
+              "type": "uint8"
+            },
+            {
+              "name": "f252",
+              "type": "uint8"
+            },
+            {
+              "name": "f253",
+              "type": "uint8"
+            },
+            {
+              "name": "f254",
+              "type": "uint8"
+            },
+            {
+              "name": "f255",
+              "type": "uint8"
+            },
+            {
+              "name": "f256",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-too-many-fields/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "f0",
+              "type": "uint8"
+            },
+            {
+              "name": "f1",
+              "type": "uint8"
+            },
+            {
+              "name": "f2",
+              "type": "uint8"
+            },
+            {
+              "name": "f3",
+              "type": "uint8"
+            },
+            {
+              "name": "f4",
+              "type": "uint8"
+            },
+            {
+              "name": "f5",
+              "type": "uint8"
+            },
+            {
+              "name": "f6",
+              "type": "uint8"
+            },
+            {
+              "name": "f7",
+              "type": "uint8"
+            },
+            {
+              "name": "f8",
+              "type": "uint8"
+            },
+            {
+              "name": "f9",
+              "type": "uint8"
+            },
+            {
+              "name": "f10",
+              "type": "uint8"
+            },
+            {
+              "name": "f11",
+              "type": "uint8"
+            },
+            {
+              "name": "f12",
+              "type": "uint8"
+            },
+            {
+              "name": "f13",
+              "type": "uint8"
+            },
+            {
+              "name": "f14",
+              "type": "uint8"
+            },
+            {
+              "name": "f15",
+              "type": "uint8"
+            },
+            {
+              "name": "f16",
+              "type": "uint8"
+            },
+            {
+              "name": "f17",
+              "type": "uint8"
+            },
+            {
+              "name": "f18",
+              "type": "uint8"
+            },
+            {
+              "name": "f19",
+              "type": "uint8"
+            },
+            {
+              "name": "f20",
+              "type": "uint8"
+            },
+            {
+              "name": "f21",
+              "type": "uint8"
+            },
+            {
+              "name": "f22",
+              "type": "uint8"
+            },
+            {
+              "name": "f23",
+              "type": "uint8"
+            },
+            {
+              "name": "f24",
+              "type": "uint8"
+            },
+            {
+              "name": "f25",
+              "type": "uint8"
+            },
+            {
+              "name": "f26",
+              "type": "uint8"
+            },
+            {
+              "name": "f27",
+              "type": "uint8"
+            },
+            {
+              "name": "f28",
+              "type": "uint8"
+            },
+            {
+              "name": "f29",
+              "type": "uint8"
+            },
+            {
+              "name": "f30",
+              "type": "uint8"
+            },
+            {
+              "name": "f31",
+              "type": "uint8"
+            },
+            {
+              "name": "f32",
+              "type": "uint8"
+            },
+            {
+              "name": "f33",
+              "type": "uint8"
+            },
+            {
+              "name": "f34",
+              "type": "uint8"
+            },
+            {
+              "name": "f35",
+              "type": "uint8"
+            },
+            {
+              "name": "f36",
+              "type": "uint8"
+            },
+            {
+              "name": "f37",
+              "type": "uint8"
+            },
+            {
+              "name": "f38",
+              "type": "uint8"
+            },
+            {
+              "name": "f39",
+              "type": "uint8"
+            },
+            {
+              "name": "f40",
+              "type": "uint8"
+            },
+            {
+              "name": "f41",
+              "type": "uint8"
+            },
+            {
+              "name": "f42",
+              "type": "uint8"
+            },
+            {
+              "name": "f43",
+              "type": "uint8"
+            },
+            {
+              "name": "f44",
+              "type": "uint8"
+            },
+            {
+              "name": "f45",
+              "type": "uint8"
+            },
+            {
+              "name": "f46",
+              "type": "uint8"
+            },
+            {
+              "name": "f47",
+              "type": "uint8"
+            },
+            {
+              "name": "f48",
+              "type": "uint8"
+            },
+            {
+              "name": "f49",
+              "type": "uint8"
+            },
+            {
+              "name": "f50",
+              "type": "uint8"
+            },
+            {
+              "name": "f51",
+              "type": "uint8"
+            },
+            {
+              "name": "f52",
+              "type": "uint8"
+            },
+            {
+              "name": "f53",
+              "type": "uint8"
+            },
+            {
+              "name": "f54",
+              "type": "uint8"
+            },
+            {
+              "name": "f55",
+              "type": "uint8"
+            },
+            {
+              "name": "f56",
+              "type": "uint8"
+            },
+            {
+              "name": "f57",
+              "type": "uint8"
+            },
+            {
+              "name": "f58",
+              "type": "uint8"
+            },
+            {
+              "name": "f59",
+              "type": "uint8"
+            },
+            {
+              "name": "f60",
+              "type": "uint8"
+            },
+            {
+              "name": "f61",
+              "type": "uint8"
+            },
+            {
+              "name": "f62",
+              "type": "uint8"
+            },
+            {
+              "name": "f63",
+              "type": "uint8"
+            },
+            {
+              "name": "f64",
+              "type": "uint8"
+            },
+            {
+              "name": "f65",
+              "type": "uint8"
+            },
+            {
+              "name": "f66",
+              "type": "uint8"
+            },
+            {
+              "name": "f67",
+              "type": "uint8"
+            },
+            {
+              "name": "f68",
+              "type": "uint8"
+            },
+            {
+              "name": "f69",
+              "type": "uint8"
+            },
+            {
+              "name": "f70",
+              "type": "uint8"
+            },
+            {
+              "name": "f71",
+              "type": "uint8"
+            },
+            {
+              "name": "f72",
+              "type": "uint8"
+            },
+            {
+              "name": "f73",
+              "type": "uint8"
+            },
+            {
+              "name": "f74",
+              "type": "uint8"
+            },
+            {
+              "name": "f75",
+              "type": "uint8"
+            },
+            {
+              "name": "f76",
+              "type": "uint8"
+            },
+            {
+              "name": "f77",
+              "type": "uint8"
+            },
+            {
+              "name": "f78",
+              "type": "uint8"
+            },
+            {
+              "name": "f79",
+              "type": "uint8"
+            },
+            {
+              "name": "f80",
+              "type": "uint8"
+            },
+            {
+              "name": "f81",
+              "type": "uint8"
+            },
+            {
+              "name": "f82",
+              "type": "uint8"
+            },
+            {
+              "name": "f83",
+              "type": "uint8"
+            },
+            {
+              "name": "f84",
+              "type": "uint8"
+            },
+            {
+              "name": "f85",
+              "type": "uint8"
+            },
+            {
+              "name": "f86",
+              "type": "uint8"
+            },
+            {
+              "name": "f87",
+              "type": "uint8"
+            },
+            {
+              "name": "f88",
+              "type": "uint8"
+            },
+            {
+              "name": "f89",
+              "type": "uint8"
+            },
+            {
+              "name": "f90",
+              "type": "uint8"
+            },
+            {
+              "name": "f91",
+              "type": "uint8"
+            },
+            {
+              "name": "f92",
+              "type": "uint8"
+            },
+            {
+              "name": "f93",
+              "type": "uint8"
+            },
+            {
+              "name": "f94",
+              "type": "uint8"
+            },
+            {
+              "name": "f95",
+              "type": "uint8"
+            },
+            {
+              "name": "f96",
+              "type": "uint8"
+            },
+            {
+              "name": "f97",
+              "type": "uint8"
+            },
+            {
+              "name": "f98",
+              "type": "uint8"
+            },
+            {
+              "name": "f99",
+              "type": "uint8"
+            },
+            {
+              "name": "f100",
+              "type": "uint8"
+            },
+            {
+              "name": "f101",
+              "type": "uint8"
+            },
+            {
+              "name": "f102",
+              "type": "uint8"
+            },
+            {
+              "name": "f103",
+              "type": "uint8"
+            },
+            {
+              "name": "f104",
+              "type": "uint8"
+            },
+            {
+              "name": "f105",
+              "type": "uint8"
+            },
+            {
+              "name": "f106",
+              "type": "uint8"
+            },
+            {
+              "name": "f107",
+              "type": "uint8"
+            },
+            {
+              "name": "f108",
+              "type": "uint8"
+            },
+            {
+              "name": "f109",
+              "type": "uint8"
+            },
+            {
+              "name": "f110",
+              "type": "uint8"
+            },
+            {
+              "name": "f111",
+              "type": "uint8"
+            },
+            {
+              "name": "f112",
+              "type": "uint8"
+            },
+            {
+              "name": "f113",
+              "type": "uint8"
+            },
+            {
+              "name": "f114",
+              "type": "uint8"
+            },
+            {
+              "name": "f115",
+              "type": "uint8"
+            },
+            {
+              "name": "f116",
+              "type": "uint8"
+            },
+            {
+              "name": "f117",
+              "type": "uint8"
+            },
+            {
+              "name": "f118",
+              "type": "uint8"
+            },
+            {
+              "name": "f119",
+              "type": "uint8"
+            },
+            {
+              "name": "f120",
+              "type": "uint8"
+            },
+            {
+              "name": "f121",
+              "type": "uint8"
+            },
+            {
+              "name": "f122",
+              "type": "uint8"
+            },
+            {
+              "name": "f123",
+              "type": "uint8"
+            },
+            {
+              "name": "f124",
+              "type": "uint8"
+            },
+            {
+              "name": "f125",
+              "type": "uint8"
+            },
+            {
+              "name": "f126",
+              "type": "uint8"
+            },
+            {
+              "name": "f127",
+              "type": "uint8"
+            },
+            {
+              "name": "f128",
+              "type": "uint8"
+            },
+            {
+              "name": "f129",
+              "type": "uint8"
+            },
+            {
+              "name": "f130",
+              "type": "uint8"
+            },
+            {
+              "name": "f131",
+              "type": "uint8"
+            },
+            {
+              "name": "f132",
+              "type": "uint8"
+            },
+            {
+              "name": "f133",
+              "type": "uint8"
+            },
+            {
+              "name": "f134",
+              "type": "uint8"
+            },
+            {
+              "name": "f135",
+              "type": "uint8"
+            },
+            {
+              "name": "f136",
+              "type": "uint8"
+            },
+            {
+              "name": "f137",
+              "type": "uint8"
+            },
+            {
+              "name": "f138",
+              "type": "uint8"
+            },
+            {
+              "name": "f139",
+              "type": "uint8"
+            },
+            {
+              "name": "f140",
+              "type": "uint8"
+            },
+            {
+              "name": "f141",
+              "type": "uint8"
+            },
+            {
+              "name": "f142",
+              "type": "uint8"
+            },
+            {
+              "name": "f143",
+              "type": "uint8"
+            },
+            {
+              "name": "f144",
+              "type": "uint8"
+            },
+            {
+              "name": "f145",
+              "type": "uint8"
+            },
+            {
+              "name": "f146",
+              "type": "uint8"
+            },
+            {
+              "name": "f147",
+              "type": "uint8"
+            },
+            {
+              "name": "f148",
+              "type": "uint8"
+            },
+            {
+              "name": "f149",
+              "type": "uint8"
+            },
+            {
+              "name": "f150",
+              "type": "uint8"
+            },
+            {
+              "name": "f151",
+              "type": "uint8"
+            },
+            {
+              "name": "f152",
+              "type": "uint8"
+            },
+            {
+              "name": "f153",
+              "type": "uint8"
+            },
+            {
+              "name": "f154",
+              "type": "uint8"
+            },
+            {
+              "name": "f155",
+              "type": "uint8"
+            },
+            {
+              "name": "f156",
+              "type": "uint8"
+            },
+            {
+              "name": "f157",
+              "type": "uint8"
+            },
+            {
+              "name": "f158",
+              "type": "uint8"
+            },
+            {
+              "name": "f159",
+              "type": "uint8"
+            },
+            {
+              "name": "f160",
+              "type": "uint8"
+            },
+            {
+              "name": "f161",
+              "type": "uint8"
+            },
+            {
+              "name": "f162",
+              "type": "uint8"
+            },
+            {
+              "name": "f163",
+              "type": "uint8"
+            },
+            {
+              "name": "f164",
+              "type": "uint8"
+            },
+            {
+              "name": "f165",
+              "type": "uint8"
+            },
+            {
+              "name": "f166",
+              "type": "uint8"
+            },
+            {
+              "name": "f167",
+              "type": "uint8"
+            },
+            {
+              "name": "f168",
+              "type": "uint8"
+            },
+            {
+              "name": "f169",
+              "type": "uint8"
+            },
+            {
+              "name": "f170",
+              "type": "uint8"
+            },
+            {
+              "name": "f171",
+              "type": "uint8"
+            },
+            {
+              "name": "f172",
+              "type": "uint8"
+            },
+            {
+              "name": "f173",
+              "type": "uint8"
+            },
+            {
+              "name": "f174",
+              "type": "uint8"
+            },
+            {
+              "name": "f175",
+              "type": "uint8"
+            },
+            {
+              "name": "f176",
+              "type": "uint8"
+            },
+            {
+              "name": "f177",
+              "type": "uint8"
+            },
+            {
+              "name": "f178",
+              "type": "uint8"
+            },
+            {
+              "name": "f179",
+              "type": "uint8"
+            },
+            {
+              "name": "f180",
+              "type": "uint8"
+            },
+            {
+              "name": "f181",
+              "type": "uint8"
+            },
+            {
+              "name": "f182",
+              "type": "uint8"
+            },
+            {
+              "name": "f183",
+              "type": "uint8"
+            },
+            {
+              "name": "f184",
+              "type": "uint8"
+            },
+            {
+              "name": "f185",
+              "type": "uint8"
+            },
+            {
+              "name": "f186",
+              "type": "uint8"
+            },
+            {
+              "name": "f187",
+              "type": "uint8"
+            },
+            {
+              "name": "f188",
+              "type": "uint8"
+            },
+            {
+              "name": "f189",
+              "type": "uint8"
+            },
+            {
+              "name": "f190",
+              "type": "uint8"
+            },
+            {
+              "name": "f191",
+              "type": "uint8"
+            },
+            {
+              "name": "f192",
+              "type": "uint8"
+            },
+            {
+              "name": "f193",
+              "type": "uint8"
+            },
+            {
+              "name": "f194",
+              "type": "uint8"
+            },
+            {
+              "name": "f195",
+              "type": "uint8"
+            },
+            {
+              "name": "f196",
+              "type": "uint8"
+            },
+            {
+              "name": "f197",
+              "type": "uint8"
+            },
+            {
+              "name": "f198",
+              "type": "uint8"
+            },
+            {
+              "name": "f199",
+              "type": "uint8"
+            },
+            {
+              "name": "f200",
+              "type": "uint8"
+            },
+            {
+              "name": "f201",
+              "type": "uint8"
+            },
+            {
+              "name": "f202",
+              "type": "uint8"
+            },
+            {
+              "name": "f203",
+              "type": "uint8"
+            },
+            {
+              "name": "f204",
+              "type": "uint8"
+            },
+            {
+              "name": "f205",
+              "type": "uint8"
+            },
+            {
+              "name": "f206",
+              "type": "uint8"
+            },
+            {
+              "name": "f207",
+              "type": "uint8"
+            },
+            {
+              "name": "f208",
+              "type": "uint8"
+            },
+            {
+              "name": "f209",
+              "type": "uint8"
+            },
+            {
+              "name": "f210",
+              "type": "uint8"
+            },
+            {
+              "name": "f211",
+              "type": "uint8"
+            },
+            {
+              "name": "f212",
+              "type": "uint8"
+            },
+            {
+              "name": "f213",
+              "type": "uint8"
+            },
+            {
+              "name": "f214",
+              "type": "uint8"
+            },
+            {
+              "name": "f215",
+              "type": "uint8"
+            },
+            {
+              "name": "f216",
+              "type": "uint8"
+            },
+            {
+              "name": "f217",
+              "type": "uint8"
+            },
+            {
+              "name": "f218",
+              "type": "uint8"
+            },
+            {
+              "name": "f219",
+              "type": "uint8"
+            },
+            {
+              "name": "f220",
+              "type": "uint8"
+            },
+            {
+              "name": "f221",
+              "type": "uint8"
+            },
+            {
+              "name": "f222",
+              "type": "uint8"
+            },
+            {
+              "name": "f223",
+              "type": "uint8"
+            },
+            {
+              "name": "f224",
+              "type": "uint8"
+            },
+            {
+              "name": "f225",
+              "type": "uint8"
+            },
+            {
+              "name": "f226",
+              "type": "uint8"
+            },
+            {
+              "name": "f227",
+              "type": "uint8"
+            },
+            {
+              "name": "f228",
+              "type": "uint8"
+            },
+            {
+              "name": "f229",
+              "type": "uint8"
+            },
+            {
+              "name": "f230",
+              "type": "uint8"
+            },
+            {
+              "name": "f231",
+              "type": "uint8"
+            },
+            {
+              "name": "f232",
+              "type": "uint8"
+            },
+            {
+              "name": "f233",
+              "type": "uint8"
+            },
+            {
+              "name": "f234",
+              "type": "uint8"
+            },
+            {
+              "name": "f235",
+              "type": "uint8"
+            },
+            {
+              "name": "f236",
+              "type": "uint8"
+            },
+            {
+              "name": "f237",
+              "type": "uint8"
+            },
+            {
+              "name": "f238",
+              "type": "uint8"
+            },
+            {
+              "name": "f239",
+              "type": "uint8"
+            },
+            {
+              "name": "f240",
+              "type": "uint8"
+            },
+            {
+              "name": "f241",
+              "type": "uint8"
+            },
+            {
+              "name": "f242",
+              "type": "uint8"
+            },
+            {
+              "name": "f243",
+              "type": "uint8"
+            },
+            {
+              "name": "f244",
+              "type": "uint8"
+            },
+            {
+              "name": "f245",
+              "type": "uint8"
+            },
+            {
+              "name": "f246",
+              "type": "uint8"
+            },
+            {
+              "name": "f247",
+              "type": "uint8"
+            },
+            {
+              "name": "f248",
+              "type": "uint8"
+            },
+            {
+              "name": "f249",
+              "type": "uint8"
+            },
+            {
+              "name": "f250",
+              "type": "uint8"
+            },
+            {
+              "name": "f251",
+              "type": "uint8"
+            },
+            {
+              "name": "f252",
+              "type": "uint8"
+            },
+            {
+              "name": "f253",
+              "type": "uint8"
+            },
+            {
+              "name": "f254",
+              "type": "uint8"
+            },
+            {
+              "name": "f255",
+              "type": "uint8"
+            },
+            {
+              "name": "f256",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-name-too-long/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-name-too-long/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-name-too-long/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-too-many-dimensions/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8[][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-too-many-dimensions/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8[][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
+      }
+    },
+    {
+      "id": "named-unused-too-many-dimensions/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "R"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "v",
+              "type": "uint8"
+            }
+          ],
+          "U": [
+            {
+              "name": "x",
+              "type": "uint8[][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]"
+            }
+          ]
+        },
+        "message": {
+          "v": 1
+        }
+      },
+      "primary_type": "M",
+      "result": {
+        "status": "error",
+        "message": "ambiguous primary types or unused types: \"M\", \"U\""
       }
     }
   ],

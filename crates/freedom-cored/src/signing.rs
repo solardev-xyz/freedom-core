@@ -704,8 +704,17 @@ fn handle_parsed(
                 ));
             }
             let (domain, types, message) = typed_data(&fields["typed_data"])?;
+            // The named primary type, as the hash above read it.
+            let primary_type = fields.get("primary_type");
             let (account, signing) = signing(checks, signer, |account| {
-                Operation::sign_typed_data(account, domain, types, message, &hashed.hash)
+                Operation::sign_typed_data(
+                    account,
+                    domain,
+                    types,
+                    message,
+                    primary_type,
+                    &hashed.hash,
+                )
             })?;
             let after = authorize(
                 checks,

@@ -1229,7 +1229,12 @@ fn build(case: &Case) -> R<(Operation, Expect)> {
             Ok((operation, Expect::Message(digest)))
         }
         "sign.typed_data" => {
-            let r = members(request, at, &["typed_data", "expected_hash"], &[])?;
+            let r = members(
+                request,
+                at,
+                &["typed_data", "expected_hash"],
+                &["primary_type"],
+            )?;
             let expected: [u8; 32] = parse_bytes(text(r, "expected_hash", at)?, "expected_hash")
                 .map_err(|e| refused(&e))?
                 .try_into()
@@ -1240,7 +1245,8 @@ fn build(case: &Case) -> R<(Operation, Expect)> {
                 &["domain", "types", "message"],
                 &[],
             )?;
-            let parsed = typed_data_parse(&t["domain"], &t["types"], &t["message"])
+            let primary_type = r.get("primary_type");
+            let parsed = typed_data_parse(&t["domain"], &t["types"], &t["message"], primary_type)
                 .map_err(|e| refused(&e))?;
             if parsed.hash != expected {
                 return Err("refused: the typed data doesn't hash to expected_hash".into());
@@ -1250,6 +1256,7 @@ fn build(case: &Case) -> R<(Operation, Expect)> {
                 &t["domain"],
                 &t["types"],
                 &t["message"],
+                primary_type,
                 &parsed.hash,
             )
             .map_err(|e| refused(&e))?;
