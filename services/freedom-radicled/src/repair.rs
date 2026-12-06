@@ -252,6 +252,9 @@ impl Repairer for Online {
             Ok(Progress::More) => return Turn::More,
             Ok(Progress::Done) => {
                 handle.repositories.open(rid);
+                for left_out in &did.left_out_first {
+                    crate::reconcile::log_left_out(rid, left_out);
+                }
                 log::info(
                     "an online repair is done; its repository is open",
                     json!({
@@ -259,6 +262,7 @@ impl Repairer for Online {
                         "namespaces": did.namespaces,
                         "resigned": did.resigned,
                         "cache": did.cache,
+                        "left_out": did.left_out,
                     }),
                 );
             }

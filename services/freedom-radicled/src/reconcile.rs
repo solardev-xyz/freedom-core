@@ -28,8 +28,14 @@
 //!    - **a failure outside any one repository:** `recovery_failed`, its
 //!      message naming the step, and nothing deleted.
 //!
-//! **Messages and logs** carry counts, repository IDs and the kind of an
-//! I/O error, never a path.
+//! **A COB history heartwood's own load leaves out** (a change whose
+//! signature doesn't verify, or whose actions don't apply) is left out of
+//! the cache as heartwood leaves it out, not quarantined. Each is logged
+//! ([`log_left_out`]), and the reply counts them (`repaired.left_out`).
+//!
+//! **Messages and logs** carry counts, repository IDs, COB and change IDs
+//! and the kind of an I/O error, never a path, nor a COB's error text,
+//! which may name a ref.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,9 +43,11 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use fc_protocol::error::{ErrorBody, ErrorCode};
+use fc_service::log;
 use radicle::git::UserInfo;
 use radicle::prelude::{NodeId, RepoId};
 use radicle::storage::git::Storage;
+use radicle::storage::git::reconcile::cache::LeftOut;
 use radicle::storage::git::reconcile::driver::{self, Context, Ending, Report, Stop, Watch};
 use radicle::storage::git::reconcile::quarantine::{self, Quarantine, Record};
 use radicle::storage::git::reconcile::state::State;
@@ -194,6 +202,10 @@ pub fn run(
         crate::oom::check_heartwood(&e);
         failure(&e)
     })?;
+    // Whatever the ending: what was left out was, this run.
+    for (rid, left_out) in &report.left_out_first {
+        log_left_out(*rid, left_out);
+    }
     match report.ending {
         Ending::Done => {
             // Every earlier identity is checked, or its repositories
@@ -218,6 +230,25 @@ pub fn run(
             "the service is shutting down",
         ))),
     }
+}
+
+/// Logs a COB history the cache rebuild left out of `rid`'s cache, as
+/// heartwood's own load leaves it out: the COB, whether it has no row, how
+/// many changes, the first, and why, as a fixed name. Not the error's text,
+/// which may name a ref.
+pub fn log_left_out(rid: RepoId, left_out: &LeftOut) {
+    log::warn(
+        "the cache rebuild left out a COB history heartwood leaves out; its repository isn't quarantined",
+        json!({
+            "rid": rid.to_string(),
+            "kind": left_out.kind.as_str(),
+            "cob": left_out.id.to_string(),
+            "whole": left_out.whole,
+            "changes": left_out.changes,
+            "first": left_out.first.to_string(),
+            "why": left_out.why.as_str(),
+        }),
+    );
 }
 
 /// A failure's message: its step, never a path.
@@ -281,7 +312,8 @@ pub(crate) fn record_error(e: &quarantine::Error) -> String {
 }
 
 /// `rad.reconcile`'s reply: `{ was_dirty, repaired, quarantined: { count,
-/// first } }`.
+/// first } }`. `repaired.left_out` counts the COBs whose history the cache
+/// rebuilds left out, whole or in part, as heartwood leaves it out.
 fn reply(report: &Report) -> Value {
     json!({
         "was_dirty": report.dirty,
@@ -292,6 +324,7 @@ fn reply(report: &Report) -> Value {
             "namespaces": report.namespaces,
             "resigned": report.resigned.len(),
             "caches": report.caches,
+            "left_out": report.left_out,
             "quarantined": report.newly_quarantined.len(),
         },
         "quarantined": {
