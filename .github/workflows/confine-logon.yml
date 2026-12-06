@@ -50,8 +50,13 @@ env:
 
 jobs:
   logon-windows:
-    name: confine (Windows, a filtered administrator and a standard user)
-    runs-on: windows-latest
+    name: confine (${{ matrix.os }}, a filtered administrator and a standard user)
+    strategy:
+      fail-fast: false
+      matrix:
+        # The probe branch also tries Windows 11's client build (#619).
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -75,7 +80,7 @@ jobs:
           (Get-FileHash probe\fc619-probe.exe -Algorithm SHA256).Hash | Tee-Object probe\SHA256.txt
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: fc619-probe
+          name: fc619-probe-${{ matrix.os }}
           path: probe/
           retention-days: 30
       # An administrator and a standard user, each with a random password
