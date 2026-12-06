@@ -34,9 +34,10 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at #47's head (913e3a51, on `integration/rust-core` after #46's
-# merge: heartwood at 5fb2ece6, heartwood #35's head, whose reconcile
-# leaves out a COB history heartwood leaves out instead of quarantining),
+# libradicle at #47's head (28c9d34d, on `integration/rust-core` after #46's
+# merge: heartwood at e1de01e2, heartwood #35's head after its review round
+# 1, whose reconcile leaves out a COB history heartwood leaves out instead
+# of quarantining),
 # built with `no-spawn`,
 # explicitly (0008, "Spawn and lock"): serving runs in process and `git gc`
 # is skipped. It carries the upstream changes 0008 lists for the service's
@@ -94,10 +95,12 @@ fc-seal = { path = "../../crates/fc-seal" }
 # doesn't verify or whose actions don't apply, a COB with no root),
 # reporting it (`cache::LeftOut`), instead of quarantining the repository,
 # as it had heartwood's own for its issue 696fb92a and its older patches;
-# what the store fails to read still quarantines (0008, "Reconciliation"). Pinned by commit until those
+# what the store fails to read still quarantines, and so does an object a
+# change's parents reach that the store doesn't hold (0008,
+# "Reconciliation"). Pinned by commit until those
 # changes are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "913e3a517fc6bda14f9d606ed57f66006c4b1a52", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "28c9d34d8a75ca92743ece937c17f50114b56e1c", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with
@@ -115,7 +118,7 @@ libz-sys = { version = "1", default-features = false, features = ["static"] }
 # identity's public forms (`did:key`, the node ID), the reconciliation
 # driver, and the inventory mode `rad.start` takes. Already in libradicle's
 # graph.
-radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "5fb2ece6bfc3804e1f068bb8c30556f1b132665b" }
+radicle = { git = "https://github.com/solardev-xyz/heartwood", rev = "e1de01e26f8e6c299c47b4399c98215024a12a5e" }
 # The dial gate's address policy (0008, "The address policy": "one table and
 # one classifier serve both services"): 0007's target classification, its
 # table of refused blocks and the configured-target exemption, as

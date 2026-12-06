@@ -4,13 +4,14 @@
 
 /// The libradicle version the pinned commit carries.
 pub const LIBRADICLE_VERSION: &str = "0.8.0";
-/// The pinned commit: libradicle#47's head (heartwood at 5fb2ece6,
-/// heartwood #35's head: the reconcile cache rebuild loads each COB as
-/// heartwood's own load does, leaves out what it leaves out, a commit that
-/// isn't a change, a change whose signature doesn't verify or whose actions
-/// don't apply, a COB with no root, and reports it, instead of
-/// quarantining the repository; what the store fails to read still
-/// quarantines), on `integration/rust-core` after #46's
+/// The pinned commit: libradicle#47's head (heartwood at e1de01e2,
+/// heartwood #35's head after its review round 1: the reconcile cache
+/// rebuild loads each COB as heartwood's own load does, leaves out what it
+/// leaves out, a commit that isn't a change, a change whose signature
+/// doesn't verify or whose actions don't apply, a COB with no root, and
+/// reports it, instead of quarantining the repository; what the store fails
+/// to read still quarantines, and so does an object a change's parents
+/// reach that the store doesn't hold), on `integration/rust-core` after #46's
 /// merge (heartwood at 2124367b, heartwood #34: the COB caches' patch and
 /// issue counts by status in one pass, with no sort), #45's
 /// (`process_init` takes libgit2's owner validation, `OwnerValidation`),
@@ -33,7 +34,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "913e3a517fc6bda14f9d606ed57f66006c4b1a52";
+pub const LIBRADICLE_COMMIT: &str = "28c9d34d8a75ca92743ece937c17f50114b56e1c";
 
 #[cfg(test)]
 mod tests {

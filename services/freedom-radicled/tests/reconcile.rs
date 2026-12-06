@@ -285,6 +285,42 @@ fn a_cob_the_store_doesn_t_read_still_quarantines_its_cache() {
     assert!(evidence.contains("hash mismatch"), "{evidence}");
 }
 
+/// An object a COB's change reaches through its parents, missing from the
+/// store, is the store's failure too (heartwood #35, round 1): an issue
+/// whose root names as its identity revision a commit of its own, a parent
+/// of the change, which is then gone, as a store that lost it would leave
+/// it. A dirty start quarantines the repository's cache, with the evidence
+/// kept, rather than leaving the issue out.
+#[test]
+fn a_cob_whose_revision_is_missing_still_quarantines_its_cache() {
+    let dirs = Dirs::new();
+    let rid = fixture::repository(&dirs.home, &SEED, "missing");
+    let issue = fixture::missing_revision_issue(&dirs.home, rid, &OTHER_SEED);
+    fixture::mark(&dirs.home, &[NID]);
+
+    let mut radicled = identified(&dirs, Some(&SEED), &[]);
+    let reply = reconcile(&mut radicled);
+    let result = &reply["result"];
+    assert_eq!(
+        repaired(&reply, "quarantined"),
+        1,
+        "{}",
+        context(&reply, &dirs)
+    );
+    assert_eq!(
+        repaired(&reply, "left_out"),
+        0,
+        "{}",
+        context(&reply, &dirs)
+    );
+    let entry = &result["quarantined"]["first"][0];
+    assert_eq!(entry["rid"], rid.to_string(), "{reply}");
+    assert_eq!(entry["kind"], "cache", "{reply}");
+    assert_eq!(entry["unit"], format!("cache@issue:{issue}"), "{reply}");
+    let evidence = fixture::evidence(&dirs.home);
+    assert!(evidence.contains("not found"), "{evidence}");
+}
+
 /// The cutoff: `deadline`, and the process ends, with the marker and the
 /// progress kept; a retry in a new process finishes.
 #[test]

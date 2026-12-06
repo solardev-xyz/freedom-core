@@ -546,6 +546,93 @@ pub fn corrupt_issue(home: &Path, rid: RepoId, namespace: &str) -> String {
     id
 }
 
+/// An issue of `rid` in `home` that `seed`'s identity opened under its own
+/// namespace, and signed, whose root change names as its identity revision
+/// a commit of its own, a child of the identity's head with its document,
+/// which is then gone from the store, as a store that lost it would leave
+/// it. The revision is a parent of the change, as heartwood writes it, so
+/// git's connectivity guarantees the store holds it: its absence is the
+/// store's failure, not the history's (heartwood #35, round 1). Its ID.
+pub fn missing_revision_issue(home: &Path, rid: RepoId, seed: &[u8; 32]) -> String {
+    use radicle::cob::change::Storage as _;
+    use radicle::cob::object::Storage as _;
+    use radicle::crypto::Signer as _;
+    use radicle::prelude::{ReadRepository as _, ReadStorage as _, SignRepository as _};
+
+    let signer = radicle::crypto::SigningKey::from_seed(radicle::crypto::Seed::new(*seed));
+    let storage = radicle::Storage::open(
+        home.join("storage"),
+        radicle::git::UserInfo {
+            alias: radicle::node::Alias::new("fixture"),
+            key: *signer.public_key(),
+        },
+    )
+    .unwrap();
+    let repo = storage.repository(rid).unwrap();
+    let revision = {
+        let head = repo
+            .backend
+            .find_commit(repo.identity_head().unwrap().into())
+            .unwrap();
+        let author = git2::Signature::now("fixture", "fixture@example.com").unwrap();
+        repo.backend
+            .commit(
+                None,
+                &author,
+                &author,
+                "A revision of its own",
+                &head.tree().unwrap(),
+                &[&head],
+            )
+            .unwrap()
+    };
+    let actions = [
+        radicle::issue::Action::Comment {
+            body: "Its revision is gone".to_owned(),
+            reply_to: None,
+            embeds: vec![],
+        },
+        radicle::issue::Action::Edit {
+            title: radicle::cob::Title::new("A missing revision").unwrap(),
+        },
+    ];
+    let contents = actions
+        .iter()
+        .map(|action| serde_json::to_vec(action).unwrap())
+        .collect::<Vec<_>>();
+    let entry = repo
+        .store(
+            Some(revision.into()),
+            vec![],
+            &signer,
+            radicle::cob::change::Template {
+                type_name: radicle::issue::TYPENAME.clone(),
+                tips: vec![],
+                message: "Create issue".to_owned(),
+                embeds: vec![],
+                contents: radicle::cob::Contents::from_vec(contents).unwrap(),
+            },
+        )
+        .unwrap();
+    let id = radicle::cob::ObjectId::from(entry.id);
+    repo.update(
+        signer.public_key(),
+        &radicle::issue::TYPENAME,
+        &id,
+        &entry.id,
+    )
+    .unwrap();
+    repo.sign_refs(&signer).unwrap();
+    let hex = revision.to_string();
+    let loose = storage_of(home, rid)
+        .join("objects")
+        .join(&hex[..2])
+        .join(&hex[2..]);
+    assert!(loose.exists(), "the revision is a loose object");
+    std::fs::remove_file(loose).unwrap();
+    id.to_string()
+}
+
 /// The issues of `rid` in `home`'s COB cache: each one's JSON.
 pub fn issues(home: &Path, rid: RepoId) -> Vec<String> {
     let db = sqlite::open(home.join("cobs").join("cache.db")).unwrap();
