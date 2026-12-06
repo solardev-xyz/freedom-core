@@ -18,6 +18,7 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 repository = "https://github.com/solardev-xyz/freedom-core"
+license = "MPL-2.0"
 workspace = "../freedom-ipfsd"
 
 [dependencies]
@@ -27,7 +28,7 @@ fc-service = { path = "../../crates/fc-service" }
 # `Nat64Prefix`): freedom-ipfs-addr, the gate's pure half with no network
 # stack (freedom-ipfs #55), at the commit freedom-ipfsd pins, so both resolve
 # to one package, which freedom-ipfs-net re-exports as its gate.
-freedom-ipfs-addr = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "8083b764e082429c62eed1a22ba42acf17a7681f" }
+freedom-ipfs-addr = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "1f87e6f0b47a124328e3ca388cdd813a81bc54ad" }
 # Discovery's one query and its answers (src/query.rs): DNS messages. It
 # encodes only its own one-question query, and decodes what the resolver
 # answers, from the network: 0.26.2 at least, whose decoder no longer

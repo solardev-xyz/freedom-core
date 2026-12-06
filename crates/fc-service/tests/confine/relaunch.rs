@@ -54,7 +54,7 @@ pub const CASE: &str = "relaunch";
 /// The toy's environment, set by the parent on the broker, which its child
 /// inherits.
 const SET: &str = "FC_TOY_SET";
-const DATA: &str = "FC_TOY_DATA";
+pub(crate) const DATA: &str = "FC_TOY_DATA";
 const LOCKS: &str = "FC_TOY_LOCKS";
 const OUTSIDE: &str = "FC_TOY_OUTSIDE";
 /// `<step>:<Win32 code>`: the broker's forced refusal.
@@ -550,15 +550,15 @@ fn data_works(data: &Path) -> io::Result<()> {
 /// A toy's directories: `data` (the grant, with a file and a subdirectory),
 /// `locks` (its gate's), and `outside` (the canary, the user's alone; and a
 /// Medium file that grants G).
-struct Fixture {
+pub(crate) struct Fixture {
     _root: tempfile::TempDir,
-    data: PathBuf,
+    pub(crate) data: PathBuf,
     locks: PathBuf,
     outside: PathBuf,
 }
 
 /// Sets `path`'s DACL to the protected one `sddl` spells.
-fn protect(path: &Path, sddl: &str) {
+pub(crate) fn protect(path: &Path, sddl: &str) {
     let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
     let Dacl::Acl(dacl) = descriptor.dacl().unwrap() else {
         panic!("no DACL in {sddl}");
@@ -573,7 +573,7 @@ fn protect(path: &Path, sddl: &str) {
     .unwrap();
 }
 
-fn new_fixture(user: &str) -> Fixture {
+pub(crate) fn new_fixture(user: &str) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let data = root.path().join("data");
     let locks = root.path().join("locks");
@@ -613,7 +613,7 @@ fn new_fixture(user: &str) -> Fixture {
 
 /// The toy, as main starts a service: piped stdio, under set `set`, with
 /// `fixture`'s directories, and its data directory as its grant if `grant`.
-fn toy_command(fixture: &Fixture, grant: bool, set: &str) -> Command {
+pub(crate) fn toy_command(fixture: &Fixture, grant: bool, set: &str) -> Command {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .env("FC_CONFINE_CASE", CASE)
@@ -633,7 +633,7 @@ fn toy_command(fixture: &Fixture, grant: bool, set: &str) -> Command {
 }
 
 /// libuv's job for each child it spawns.
-fn libuv_job() -> Job {
+pub(crate) fn libuv_job() -> Job {
     let job = Job::new().unwrap();
     job.set_limits(crate::windows::LIBUV_JOB).unwrap();
     job
@@ -641,7 +641,7 @@ fn libuv_job() -> Job {
 
 /// How a run ends once the toy has served its line.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum End {
+pub(crate) enum End {
     /// Its `end` line: it exits as told.
     Normal,
     /// The broker killed (`TerminateProcess`).
@@ -652,24 +652,24 @@ enum End {
 
 /// A run: its lines (the toy's, then the parent's own checks), its exit
 /// code, and the PID it printed.
-struct Ran {
-    lines: Vec<String>,
-    code: Option<u32>,
+pub(crate) struct Ran {
+    pub(crate) lines: Vec<String>,
+    pub(crate) code: Option<u32>,
     pid: Option<u32>,
 }
 
 impl Ran {
-    fn has(&self, line: &str) -> bool {
+    pub(crate) fn has(&self, line: &str) -> bool {
         self.lines.iter().any(|found| found == line)
     }
 
-    fn role(&self) -> Option<&str> {
+    pub(crate) fn role(&self) -> Option<&str> {
         self.lines
             .iter()
             .find_map(|line| line.strip_prefix("ROLE "))
     }
 
-    fn report(&self) -> Option<serde_json::Value> {
+    pub(crate) fn report(&self) -> Option<serde_json::Value> {
         self.lines
             .iter()
             .find_map(|line| line.strip_prefix("REPORT "))
@@ -687,7 +687,7 @@ impl Ran {
 
 /// Starts `command` (inside `outer`, put there before it runs, as libuv
 /// does), answers its `READY` with a line, then ends it as `end` says.
-fn run(mut command: Command, outer: Option<Job>, end: End) -> Ran {
+pub(crate) fn run(mut command: Command, outer: Option<Job>, end: End) -> Ran {
     if outer.is_some() {
         command.env(GO, "1");
     }

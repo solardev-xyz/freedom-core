@@ -4,7 +4,10 @@ Freedom Browser ships `freedom-cored` inside the app. Each freedom-browser
 change that needs a newer core pins a freedom-core release (design 0001,
 "Migration in freedom-browser").
 
-0. **Notices.** The archives ship two notice files next to the binary.
+0. **Notices.** The archives ship freedom-core's licence and two notice
+   files next to the binary.
+   - `LICENSE` is the repository's own, MPL-2.0. The Package step checks
+     that each archive holds it, byte for byte.
    - `THIRD-PARTY-NOTICES` is generated and committed. It holds the licenses
      and notices of every crate statically linked into `freedom-cored` on any
      release target, plus the toolchain's runtime: the standard library's
@@ -157,7 +160,9 @@ publish job that runs no repository code.
    in the script) is re-checked. Every shipped crate that declares `links`
    must be such an entry, or be listed in the script's `LINKS_CHECKED` with
    why its own files cover it. The archives also ship
-   `THIRD-PARTY-NOTICES-rust-std.html` from the toolchain that built them.
+   `THIRD-PARTY-NOTICES-rust-std.html` from the toolchain that built them,
+   and the repository's `LICENSE` (MPL-2.0) beside THIRD-PARTY-NOTICES,
+   which the Package step checks each archive holds, byte for byte.
 1. **Bump the version** in a PR: `version` in
    `services/freedom-ipfsd/Cargo.toml`, and its own `Cargo.lock`'s line
    for the package, by hand; then `cargo metadata --locked --offline
@@ -284,6 +289,11 @@ publish job that runs no repository code.
        `confine: every case passed`, which covers each forced fallback, the
        relayed exit codes, the handle check's refusals and the window
        station's DACL;
+     - the relaunch as other accounts: the line `confine: every logon case
+       passed` from the latest `confine-logon` run on main (the workflow
+       runs when confinement's code changes), where a local administrator's
+       filtered token and a standard user's each relaunch the toy service
+       under S0 and S1 (#619);
      - fc-service's confinement test on Windows: `cmd.exe` refused, inside a
        job made as libuv makes one and with none;
      - the restricted token's verdict (0010's Amendments, 2026-12-03): the
@@ -335,6 +345,23 @@ publish job that runs no repository code.
        one, and Myotis's checkpoint check adds colibrid's `checkpoint`
        process (logged from freedom-browser#1434). A fallback to step 1 is
        a finding;
+     - **the administrator account,** not elevated: Freedom started from
+       the Start menu in an account that is a member of Administrators,
+       with UAC on, so its token is the filtered one (`whoami /groups`
+       shows `BUILTIN\Administrators` as "Group used for deny only" and
+       `Medium Mandatory Level`; record that output, and whether the
+       account is a Microsoft account or a local one). Each of the four
+       services, freedom-cored `serve`, ipfsd, radicled and colibrid,
+       reports `restricted-token+job` in its confinement line, with `walk`
+       `finished` and nothing `refused`, on a fresh profile and on one an
+       earlier release used. An ACL walk stopped unfinished with a refusal,
+       or a fallback to `job`, is a finding: record the walk's `refusal`
+       text, which names the call that refused. In a Microsoft account's
+       administrator account `GetSecurityInfo` refused every walk until the
+       walk read through `GetKernelObjectSecurity` (#619). CI's `confine-logon`
+       job runs the toy service as a local filtered administrator and as a
+       standard user, but not the packaged services, a Microsoft account,
+       or a desktop session's token;
      - the browser works through each of them: the vault unlocked and a
        message signed, a page through IPFS, a Radicle repository opened, and
        an Ethereum read verified through Colibri;
@@ -533,7 +560,8 @@ repository code.
    listed in the script's `LINKS_CHECKED` with why its own files cover it.
    Texts for crates that ship none are vendored in
    `services/freedom-radicled/notices/` (its README lists them). The
-   archives also ship `THIRD-PARTY-NOTICES-rust-std.html`.
+   archives also ship `THIRD-PARTY-NOTICES-rust-std.html`, and the
+   repository's `LICENSE` (MPL-2.0) beside THIRD-PARTY-NOTICES.
 1. **Bump the version** in a PR: `version` in
    `services/freedom-radicled/Cargo.toml`, and its own `Cargo.lock`'s line
    for the package, by hand; then `cargo metadata --locked --offline
@@ -560,8 +588,10 @@ repository code.
    - checks that the binary was compiled with each SQLite option of
      `services/freedom-radicled/.cargo/config.toml` ("SQLite's options in
      the binary"; "What the tag fixes", below);
-   - packages the binary with both notice files, then unpacks the archive
-     and runs its binary on the four native builds: usage exits 64, and one
+   - packages the binary with `LICENSE` and both notice files, then
+     unpacks the archive, checks that it holds all four and that its
+     `LICENSE` is the repository's, byte for byte, and runs its binary on
+     the four native builds: usage exits 64, and one
      `rad.hello` (`scripts/radicled-hello.py`). The handshake spawns `serve`
      as main does, with a cleared environment, and checks the reply against
      `Cargo.lock`: the version, libradicle's version and commit, a 32-byte
@@ -668,7 +698,8 @@ publish job that runs no repository code.
    libunwind; their texts are in `notices/`. The license gate
    (`scripts/colibri-license-gate.py`) checks, in CI, what each tree
    compiled into the build may carry. The archives also ship
-   `THIRD-PARTY-NOTICES-rust-std.html`.
+   `THIRD-PARTY-NOTICES-rust-std.html`, and the repository's `LICENSE`
+   (MPL-2.0) beside THIRD-PARTY-NOTICES.
 1. **Bump the version** in a PR: `version` in
    `services/freedom-colibrid/Cargo.toml`, and its own `Cargo.lock`. The
    C core's version (196611, `colibri.hello`'s `client_version`) is the
@@ -702,8 +733,9 @@ publish job that runs no repository code.
    - checks that the binary names no `FREEDOM_COLIBRID_TEST_*` variable, and
      that the release build's own command refuses the `testhooks` feature,
      with and without release debug assertions;
-   - smoke-tests the four native builds (usage exits 64) and packages the
-     binary with both notice files.
+   - smoke-tests the four native builds (usage exits 64), packages the
+     binary with `LICENSE` and both notice files, and checks that the
+     archive's `LICENSE` is the repository's, byte for byte.
 
    Then the publish job assembles `SHA256SUMS`, attests every archive and
    `SHA256SUMS`, and publishes, as freedom-ipfsd's does.

@@ -31,6 +31,6 @@ pub(crate) fn hex_byte(pair: &[u8]) -> Option<u8> {
 pub use fc_json as jsjson;
 
 pub use contenthash::{Content, cid_v1_bytes_to_base32, encode_base58, parse_contenthash};
-pub use ens::{ETH_COIN_TYPE, coin_type, dns_encode, namehash};
+pub use ens::{DEFAULT_EVM_COIN_TYPE, ETH_COIN_TYPE, coin_type, dns_encode, namehash};
 pub use error::Error;
 pub use normalize::{MAX_NAME_BYTES, js_trim, normalize_ens, normalize_tezos};

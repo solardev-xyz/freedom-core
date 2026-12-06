@@ -158,28 +158,30 @@ pub(crate) async fn address(
             ),
         ])));
     }
-    let multicoin = chain_id != 1;
-    let call_data = if multicoin {
+    // Chain 1 reads Ether's record alone, as today. Any other EVM chain
+    // reads, in order, its own record (ENSIP-11), the default EVM record
+    // (ENSIP-19) and Ether's, and takes the first one set (design 0004,
+    // Address on any EVM chain).
+    let reads: Vec<(Option<&str>, Vec<u8>, bool)> = if chain_id == 1 {
+        vec![(None, ur::addr_call(&node), false)]
+    } else {
         #[allow(clippy::cast_precision_loss)]
         let coin = coin_type(chain_id as f64)?;
-        ur::addr_multicoin_call(&node, coin)
-    } else {
-        ur::addr_call(&node)
+        vec![
+            (Some("chain"), ur::addr_multicoin_call(&node, coin), true),
+            (
+                Some("default"),
+                ur::addr_multicoin_call(&node, crate::DEFAULT_EVM_COIN_TYPE),
+                true,
+            ),
+            (Some("ethereum"), ur::addr_call(&node), false),
+        ]
     };
     let resolver = if system.registry().is_some() {
         Resolver::NameNft(system)
     } else {
         Resolver::Ur
     };
-    let lookup = Lookup {
-        name: normalized,
-        call_data: &call_data,
-        system: id,
-        resolver,
-        prefetch: false,
-    };
-    let consensus = consensus_resolve(ctx, machine, &lookup).await?;
-    let trust = consensus.trust().clone();
     let failure = |reason: &str, error: Option<String>, trust: JsValue| {
         let mut fields = vec![
             ("success", JsValue::Bool(false)),
@@ -191,67 +193,143 @@ pub(crate) async fn address(
         fields.push(("trust", trust));
         obj(fields)
     };
-    let none = |trust: JsValue| {
-        let mut fields = no_address(normalized);
-        fields.extend([("system", s(id)), ("trust", trust)]);
-        obj(fields)
-    };
-    match consensus {
-        Consensus::Conflict { groups, .. } => Ok(store(obj(vec![
-            ("success", JsValue::Bool(false)),
-            ("name", s(normalized)),
-            ("system", s(id)),
-            ("reason", s("CONFLICT")),
-            ("trust", trust),
-            ("groups", groups),
-        ]))),
-        Consensus::NotFound {
-            reason: "NO_CONTENTHASH",
-            error,
-            ..
-        } => Ok(store(failure(
-            "RESOLUTION_ERROR",
-            error.map(|e| e.display()),
-            trust,
-        ))),
-        Consensus::NotFound { .. } => Ok(store(none(trust))),
-        Consensus::Data { resolved, .. } => {
-            if resolved.is_empty() {
-                return Ok(store(none(trust)));
+    // The trust of every read so far: an answer rests on the empty reads
+    // before it too.
+    let mut trusts: Vec<JsValue> = Vec::with_capacity(reads.len());
+    for (record, call_data, multicoin) in &reads {
+        let lookup = Lookup {
+            name: normalized,
+            call_data,
+            system: id,
+            resolver,
+            prefetch: false,
+        };
+        let consensus = consensus_resolve(ctx, machine, &lookup).await?;
+        let trust = consensus.trust().clone();
+        trusts.push(trust.clone());
+        let resolved = match consensus {
+            Consensus::Conflict { groups, .. } => {
+                return Ok(store(obj(vec![
+                    ("success", JsValue::Bool(false)),
+                    ("name", s(normalized)),
+                    ("system", s(id)),
+                    ("reason", s("CONFLICT")),
+                    ("trust", trust),
+                    ("groups", groups),
+                ])));
             }
-            let kind = if multicoin {
-                Kind::Bytes
-            } else {
-                Kind::Address
-            };
-            let decoded = crate::abi::decode(&[kind], &resolved)
-                .ok()
-                .and_then(|f| f.into_iter().next());
-            let address: Option<[u8; 20]> = match decoded {
-                Some(Ok(Value::Address(address))) => Some(address),
-                Some(Ok(Value::Bytes(bytes))) if bytes.is_empty() => Some([0; 20]),
-                Some(Ok(Value::Bytes(bytes))) => <[u8; 20]>::try_from(bytes.as_slice()).ok(),
-                _ => None,
-            };
-            let Some(address) = address else {
+            // A resolver from before multicoin records has neither the
+            // chain's record nor the default one: the next read. Only when
+            // every endpoint behind the negative says so; any other revert
+            // among them is an error, whichever finished first.
+            Consensus::NotFound {
+                reason: "NO_CONTENTHASH",
+                errors,
+                ..
+            } if *multicoin
+                && !errors.is_empty()
+                && errors
+                    .iter()
+                    .all(|error| error.as_ref().is_some_and(lacks_multicoin)) =>
+            {
+                continue;
+            }
+            Consensus::NotFound {
+                reason: "NO_CONTENTHASH",
+                error,
+                ..
+            } => {
                 return Ok(store(failure(
                     "RESOLUTION_ERROR",
-                    Some("Invalid EVM address record".into()),
+                    error.map(|e| e.display()),
                     trust,
                 )));
-            };
-            if address == [0; 20] {
-                return Ok(store(none(trust)));
             }
-            Ok(store(obj(vec![
-                ("success", JsValue::Bool(true)),
-                ("name", s(normalized)),
-                ("system", s(id)),
-                ("address", s(&checksum(&address))),
-                ("trust", trust),
-            ])))
+            // A name with no resolver has no record of any kind.
+            Consensus::NotFound {
+                reason: "NO_RESOLVER",
+                ..
+            } => break,
+            Consensus::NotFound { .. } => continue,
+            Consensus::Data { resolved, .. } => resolved,
+        };
+        if resolved.is_empty() {
+            continue;
+        }
+        let kind = if *multicoin {
+            Kind::Bytes
+        } else {
+            Kind::Address
+        };
+        let decoded = crate::abi::decode(&[kind], &resolved)
+            .ok()
+            .and_then(|f| f.into_iter().next());
+        let address: Option<[u8; 20]> = match decoded {
+            Some(Ok(Value::Address(address))) => Some(address),
+            Some(Ok(Value::Bytes(bytes))) if bytes.is_empty() => Some([0; 20]),
+            Some(Ok(Value::Bytes(bytes))) => <[u8; 20]>::try_from(bytes.as_slice()).ok(),
+            _ => None,
+        };
+        let Some(address) = address else {
+            return Ok(store(failure(
+                "RESOLUTION_ERROR",
+                Some("Invalid EVM address record".into()),
+                trust,
+            )));
+        };
+        // The zero address is no record, as empty bytes are: Myotis
+        // reports both as `noRecord`.
+        if address == [0; 20] {
+            continue;
+        }
+        let mut fields = vec![
+            ("success", JsValue::Bool(true)),
+            ("name", s(normalized)),
+            ("system", s(id)),
+            ("address", s(&checksum(&address))),
+        ];
+        if let Some(record) = record {
+            fields.push(("record", s(record)));
+        }
+        fields.push(("trust", weakest_trust(&trusts)));
+        return Ok(store(obj(fields)));
+    }
+    let mut fields = no_address(normalized);
+    fields.extend([("system", s(id)), ("trust", weakest_trust(&trusts))]);
+    Ok(store(obj(fields)))
+}
+
+/// Whether a read failed only because the resolver has no
+/// `addr(bytes32,uint256)` ([`ur::lacks_multicoin`], on the revert data
+/// ethers extracts).
+fn lacks_multicoin(error: &CallError) -> bool {
+    matches!(
+        error,
+        CallError::Rpc(RpcError::CallException { data: Some(data), .. }) if ur::lacks_multicoin(data)
+    )
+}
+
+/// The trust of an answer that rests on several reads (design 0004,
+/// Address on any EVM chain): the last read's, unless an earlier one has a
+/// lower level (`unverified` below `user-configured` below `verified`);
+/// then the first read with the lowest level. An address taken from the
+/// Ethereum record is only as sure as the reads that found the chain's own
+/// record and the default one empty.
+pub(crate) fn weakest_trust(trusts: &[JsValue]) -> JsValue {
+    let rank = |trust: &JsValue| match trust.get("level").and_then(JsValue::as_str) {
+        Some("verified") => 2,
+        Some("user-configured") => 1,
+        _ => 0,
+    };
+    let Some(mut weakest) = trusts.last() else {
+        return JsValue::Null;
+    };
+    for trust in trusts {
+        if rank(trust) < rank(weakest) {
+            weakest = trust;
         }
     }
+    weakest.clone()
 }
 
 /// EIP-55, as ethers' `getAddress` writes it.

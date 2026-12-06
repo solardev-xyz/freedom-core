@@ -649,3 +649,57 @@ fn verified_operations_name_the_lookups_they_serve() {
     }
     assert_eq!(replied, BTreeSet::from([10, 12]));
 }
+
+/// On a chain other than 1, `naming.resolve_address` reads the chain's own
+/// record, the default EVM record and the Ethereum address in turn, each a
+/// verified operation, and the result names the record it used (design
+/// 0004, Address on any EVM chain). Main passes `record` through.
+#[test]
+fn an_address_on_another_chain_names_the_record_it_used() {
+    let (_root, data, locks) = dirs();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let mut myotis = snapshot();
+    myotis["policy"]["order"] = json!(["myotis"]);
+    myotis["myotis_enabled"] = json!(true);
+    let configured = core.call(2, "naming.configure", myotis);
+    assert!(configured["result"].is_object(), "{configured}");
+    let ready = json!({ "ready": true, "enabled": true });
+    let lifecycle = core.call(3, "naming.availability", ready);
+    assert_eq!(lifecycle["result"], json!({ "lifecycle": 1 }));
+    core.send(&request(
+        10,
+        "naming.resolve_address",
+        json!({ "name": "vitalik.eth", "chain_id": 100, "private": false }),
+    ));
+    let none = json!({ "verified": false, "block_number": null, "status": "noRecord" });
+    let ethereum = json!({
+        "verified": false, "block_number": null, "status": "ok",
+        "address_hex": "0xabababababababababababababababababababab",
+    });
+    let mut coins = Vec::new();
+    for record in [none.clone(), none, ethereum] {
+        let (name, op) = next_verified(&mut core);
+        assert_eq!(name, "vitalik.eth");
+        assert_eq!(op["params"]["method"], "addr", "{op}");
+        coins.push(op["params"]["coin_type"].clone());
+        answer(&mut core, &op, record);
+    }
+    assert_eq!(
+        coins,
+        vec![
+            json!(2_147_483_748_u64),
+            json!(2_147_483_648_u64),
+            json!(60)
+        ]
+    );
+    let reply = core.response(10);
+    let result = &reply["result"]["result"];
+    assert_eq!(result["success"], true, "{reply}");
+    assert_eq!(result["record"], "ethereum", "{reply}");
+    assert_eq!(
+        result["address"],
+        "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB"
+    );
+    assert_eq!(result["trust"]["method"], "myotis");
+}

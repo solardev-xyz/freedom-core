@@ -216,21 +216,33 @@ jobs:
           name="freedom-ipfsd-${VERSION}-${{ matrix.asset }}"
           dist="$GITHUB_WORKSPACE/dist"
           mkdir -p "$dist"
-          # The binary, plus the notices of the code it statically links:
-          # its own THIRD-PARTY-NOTICES, and the Rust project's notice file
-          # for the standard library, from the toolchain that built it.
+          # The binary, the repository's licence (LICENSE, MPL-2.0), and the
+          # notices of the code it statically links: its own
+          # THIRD-PARTY-NOTICES, and the Rust project's notice file for the
+          # standard library, from the toolchain that built it.
+          cp ../../LICENSE LICENSE
           sysroot="$(rustc --print sysroot)"
           if command -v cygpath >/dev/null; then sysroot="$(cygpath -u "$sysroot")"; fi
           cp "$sysroot/share/doc/rust/COPYRIGHT-library.html" THIRD-PARTY-NOTICES-rust-std.html
-          notices="THIRD-PARTY-NOTICES THIRD-PARTY-NOTICES-rust-std.html"
+          texts="LICENSE THIRD-PARTY-NOTICES THIRD-PARTY-NOTICES-rust-std.html"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
             archive="$name.zip"
             (cd target/${{ matrix.target }}/release && 7z a -tzip "$dist/$archive" freedom-ipfsd.exe >/dev/null)
-            7z a -tzip "$dist/$archive" $notices >/dev/null
+            7z a -tzip "$dist/$archive" $texts >/dev/null
           else
             archive="$name.tar.gz"
-            tar -czf "$dist/$archive" -C target/${{ matrix.target }}/release freedom-ipfsd -C "$PWD" $notices
+            tar -czf "$dist/$archive" -C target/${{ matrix.target }}/release freedom-ipfsd -C "$PWD" $texts
           fi
+          # The archive holds LICENSE, byte for byte the repository's.
+          rm -rf license-check && mkdir license-check
+          if [[ "$archive" == *.zip ]]; then
+            7z x -olicense-check "$dist/$archive" LICENSE >/dev/null
+          else
+            tar -xzf "$dist/$archive" -C license-check LICENSE
+          fi
+          cmp license-check/LICENSE ../../LICENSE
+          rm -rf license-check
+          echo "$archive ships LICENSE"
           (cd "$dist" && (sha256sum "$archive" 2>/dev/null || shasum -a 256 "$archive") > "$archive.sha256")
           cat "$dist/$archive.sha256"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

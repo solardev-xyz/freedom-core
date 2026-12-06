@@ -1,0 +1,93 @@
+name: Confinement as other accounts
+
+# The restricted token's relaunch (design 0010, D4) as an administrator
+# account under UAC, with its filtered token, and as a standard user
+# (#619). GitHub's Windows runners run elevated, so the other confinement
+# tests never meet a filtered administrator's token. This job makes two local
+# accounts, logs each on as a desktop logon would (`LogonUserW`,
+# interactive), and runs the confinement test's toy service under each.
+# It runs when confinement's code or tests change.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/fc-service/src/confine/**"
+      - "crates/fc-service/src/confine.rs"
+      - "crates/fc-service/tests/confine.rs"
+      - "crates/fc-service/tests/confine/**"
+      - "crates/fc-service/Cargo.toml"
+      - "crates/fc-sys/src/sandbox/**"
+      - "crates/fc-sys/src/windows.rs"
+      - "crates/fc-sys/Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/confine-logon.yml"
+  pull_request:
+    paths:
+      - "crates/fc-service/src/confine/**"
+      - "crates/fc-service/src/confine.rs"
+      - "crates/fc-service/tests/confine.rs"
+      - "crates/fc-service/tests/confine/**"
+      - "crates/fc-service/Cargo.toml"
+      - "crates/fc-sys/src/sandbox/**"
+      - "crates/fc-sys/src/windows.rs"
+      - "crates/fc-sys/Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/confine-logon.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: confine-logon-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  logon-windows:
+    name: confine (Windows, a filtered administrator and a standard user)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Build the confinement test
+        run: cargo test --locked -p fc-service --test confine --no-run
+      # An administrator and a standard user, each with a random password
+      # that lives only in this job. Windows PowerShell, whose LocalAccounts
+      # module makes them.
+      - name: Two local accounts
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function New-Secret {
+            $bytes = New-Object byte[] 18
+            [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+            'Fc1!' + [Convert]::ToBase64String($bytes)
+          }
+          $admin = New-Secret
+          $standard = New-Secret
+          Write-Output "::add-mask::$admin"
+          Write-Output "::add-mask::$standard"
+          New-LocalUser -Name fcadmin -Password (ConvertTo-SecureString $admin -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          Add-LocalGroupMember -Group Administrators -Member fcadmin
+          New-LocalUser -Name fcuser -Password (ConvertTo-SecureString $standard -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires | Out-Null
+          Get-LocalGroupMember -Group Administrators | Format-Table -AutoSize
+          Get-LocalGroupMember -Group Users | Format-Table -AutoSize
+          # UAC's settings: an administrator's interactive logon is split
+          # only with EnableLUA on.
+          Get-ItemProperty HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System |
+            Select-Object EnableLUA, ConsentPromptBehaviorAdmin, FilterAdministratorToken | Format-List
+          Get-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\Lsa |
+            Select-Object nodefaultadminowner | Format-List
+          Get-Service seclogon | Format-List Name, Status, StartType
+          [IO.File]::AppendAllText($env:GITHUB_ENV, "FC_CONFINE_LOGON=admin=fcadmin:$admin;standard=fcuser:$standard`n")
+      - name: The relaunch as each account
+        run: cargo test --locked -p fc-service --test confine

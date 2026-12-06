@@ -25,6 +25,12 @@
 //! asked on the fixture's port (`FREEDOM_IPFSD_TEST_DNS_PORT`), since a
 //! resolv.conf names no port. A malformed file and a missing one are the
 //! fallback: reported with the reason, and the fixture is never asked.
+//!
+//! The configuration follows the file while the process runs (freedom-core
+//! #616): replaced by a rename inside the data directory, which confinement
+//! grants as a directory, it is read again and taken; removed, it is kept,
+//! and the log names the reason's kind alone. tests/dns_refresh.rs follows
+//! a fixture configuration on every OS.
 //! Unix: Windows reads its configuration from the system, not a file.
 
 #![cfg(all(unix, feature = "testhooks"))]
@@ -53,6 +59,9 @@ const PEER: &str = "12D3KooWAC7ALVECw2xQHccT3hSUcQU7pJ3hvwV77w1kEevC5kKG";
 const SEARCH: &str = "corp.example";
 /// A block nobody has: its lookup goes to the router.
 const ABSENT: &str = "/ipfs/bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy";
+/// Two more, each looked up at the router afresh.
+const ABSENT_2: &str = "/ipfs/bafkreibthszn2jjyttr656jcvkc23ugdwmgv2rhguszkkgjompuiicbwxm";
+const ABSENT_3: &str = "/ipfs/bafkreigobjathcj2dxt7dew5h3ldxzdq6jsfdc6gf3ygeoxuhvaiq3e64u";
 
 /// A DNS server on a loopback UDP port: `A` records for [`ROUTER`] and
 /// [`PEER_NAME`] (127.0.0.1), no data for their other types, NXDOMAIN for
@@ -193,6 +202,11 @@ fn wait_for(timeout: Duration, done: impl Fn() -> bool) -> bool {
 /// directory, unless `None`: a file that isn't there), its nameservers on
 /// the fixture's port, and the address table on.
 fn spawn(dirs: &Dirs, resolv_conf: Option<&str>, dns: &Dns) -> Ipfsd {
+    spawn_with(dirs, resolv_conf, dns, &[])
+}
+
+/// [`spawn`], with more of the environment.
+fn spawn_with(dirs: &Dirs, resolv_conf: Option<&str>, dns: &Dns, env: &[(&str, &str)]) -> Ipfsd {
     std::fs::create_dir_all(&dirs.data).unwrap();
     let path = dirs.data.join("resolv.conf");
     if let Some(text) = resolv_conf {
@@ -200,13 +214,12 @@ fn spawn(dirs: &Dirs, resolv_conf: Option<&str>, dns: &Dns) -> Ipfsd {
     }
     let path = path.to_str().unwrap().to_string();
     let port = dns.port.to_string();
-    Ipfsd::persistent(
-        dirs,
-        &[
-            ("FREEDOM_IPFSD_TEST_RESOLV_CONF", &path),
-            ("FREEDOM_IPFSD_TEST_DNS_PORT", &port),
-        ],
-    )
+    let mut all = vec![
+        ("FREEDOM_IPFSD_TEST_RESOLV_CONF", path.as_str()),
+        ("FREEDOM_IPFSD_TEST_DNS_PORT", port.as_str()),
+    ];
+    all.extend_from_slice(env);
+    Ipfsd::persistent(dirs, &all)
 }
 
 /// An instance whose delegated router is `router`, by name.
@@ -219,7 +232,11 @@ fn instance(id: &str, router: &Listener) -> Value {
 }
 
 fn request(id: &str) -> Value {
-    let mut params = get(id, ABSENT);
+    request_for(id, ABSENT)
+}
+
+fn request_for(id: &str, path: &str) -> Value {
+    let mut params = get(id, path);
     params["headers_ms"] = json!(10_000);
     params
 }
@@ -332,5 +349,76 @@ fn a_resolv_conf_that_cant_be_used_is_reported_as_the_fallback_and_never_asked()
         assert_eq!(canary.accepted(), 0);
         ipfsd.shutdown();
         assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
+    }
+}
+
+/// The resolv.conf replaced by a rename while the process runs, confined: in
+/// the data directory, which confinement grants as a directory, the new file
+/// is read (every lookup reads first here) and taken, a change of options
+/// alone (`timeout`) counting. Removed, it is kept: the log names the
+/// reason's kind, never an address, and the stats keep the generation.
+#[test]
+fn a_resolv_conf_replaced_while_confined_is_followed() {
+    let dns = Dns::start();
+    let canary = Listener::start(None);
+    let router = router(&canary);
+    let dirs = Dirs::new();
+    let mut ipfsd = spawn_with(
+        &dirs,
+        Some("nameserver 127.0.0.1\n"),
+        &dns,
+        &[("FREEDOM_IPFSD_TEST_DNS_REREAD_MS", "0")],
+    );
+    let hello = ipfsd.hello();
+    assert_eq!(hello["result"]["confinement"]["resolution"], "resolv_conf");
+    ipfsd.start(instance("p-1", &router));
+    let id = ipfsd.request("ipfs.request", request("p-1"));
+    assert!(wait_for(Duration::from_secs(10), || dns.asked(ROUTER)));
+    ipfsd.cancel(id);
+    let generation = |ipfsd: &mut Ipfsd| {
+        let stats = ipfsd.call("ipfs.stats", json!({ "instance": "p-1" }));
+        stats["result"]["network"]["dns"]["generation"].clone()
+    };
+    assert_eq!(generation(&mut ipfsd), 0);
+
+    // Replaced by a rename, as NetworkManager writes it.
+    let path = dirs.data.join("resolv.conf");
+    let next = dirs.data.join("resolv.conf.next");
+    std::fs::write(&next, "nameserver 127.0.0.1\noptions timeout:3\n").unwrap();
+    std::fs::rename(&next, &path).unwrap();
+    let id = ipfsd.request("ipfs.request", request_for("p-1", ABSENT_2));
+    ipfsd.logged("dns configuration changed");
+    assert_eq!(generation(&mut ipfsd), 1);
+    ipfsd.cancel(id);
+
+    // Removed: kept.
+    std::fs::remove_file(&path).unwrap();
+    let id = ipfsd.request("ipfs.request", request_for("p-1", ABSENT_3));
+    ipfsd.logged("dns configuration kept");
+    assert_eq!(generation(&mut ipfsd), 1);
+    ipfsd.cancel(id);
+    ipfsd.shutdown();
+    assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
+
+    let stderr = ipfsd.stderr();
+    let line = |msg: &str| {
+        let msg = format!("\"msg\":\"{msg}\"");
+        stderr
+            .lines()
+            .filter(|line| line.contains(&msg))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let changed = line("dns configuration changed");
+    let kept = line("dns configuration kept");
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert!(changed[0].contains("\"servers\":1"), "{}", changed[0]);
+    assert_eq!(kept.len(), 1, "logged once: {kept:?}");
+    assert!(kept[0].contains("\"reason\":\"unreadable\""), "{}", kept[0]);
+    for logged in changed.iter().chain(&kept) {
+        assert!(
+            !logged.contains("127.0.0.1") && !logged.contains("resolv.conf"),
+            "{logged}"
+        );
     }
 }

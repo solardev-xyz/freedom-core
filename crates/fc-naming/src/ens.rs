@@ -8,6 +8,10 @@ use crate::Error;
 /// SLIP-44 coin type of Ether, used for chain 1.
 pub const ETH_COIN_TYPE: u64 = 60;
 
+/// ENSIP-19's default EVM coin type (`0x80000000`, chain 0): the address a
+/// name gives every EVM chain it sets no record of its own for.
+pub const DEFAULT_EVM_COIN_TYPE: u64 = 0x8000_0000;
+
 /// ethers' `ensNameSplit`: ENSIP-15 first (ethers normalizes again, without
 /// trimming), then the UTF-8 labels, none of them empty.
 fn split(name: &str) -> Result<Vec<Vec<u8>>, Error> {

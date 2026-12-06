@@ -23,7 +23,7 @@
 //! by #158).
 
 use freedom_ipfs_gateway::net::gate::{ConfiguredTargets, Target, parse_url};
-use freedom_ipfs_gateway::net::{Addresses, DnsConfig, Nat64Handle, Network};
+use freedom_ipfs_gateway::net::{Addresses, Nat64Handle, Network, SharedDns};
 
 use crate::testhooks;
 
@@ -70,15 +70,16 @@ pub fn is_onion(endpoint: &str) -> bool {
 /// would be one more `Addresses` choice here.
 ///
 /// Under `direct`, its own lookups (the gate's HTTP resolver's, libp2p's
-/// DNS layer's and `/dnsaddr`'s) ask `dns`, the process's configuration
-/// (`dns.rs`), which `confinement.resolution` reports; without one, the
-/// system's, read now.
+/// DNS layer's and `/dnsaddr`'s) ask `dns`, the process's one configuration
+/// (`dns.rs`), which every instance shares, so a change the system makes
+/// reaches them all; without one, the system's, read now and followed for
+/// this network alone.
 pub fn network(
     policy: NetworkPolicy,
     routers: &[String],
     doh_endpoint: &str,
     nat64: Nat64Handle,
-    dns: Option<&DnsConfig>,
+    dns: Option<&SharedDns>,
 ) -> Result<Network, &'static str> {
     let mut configured = ConfiguredTargets::new();
     for router in routers {
@@ -100,7 +101,7 @@ pub fn network(
     }
     .map_err(|_| "the network policy can't be built")?;
     match dns {
-        Some(dns) => Network::with_dns(upstream, dns.clone()),
+        Some(dns) => Network::with_shared_dns(upstream, dns.clone()),
         None => Network::new(upstream),
     }
     .map_err(|_| "the network can't be built")

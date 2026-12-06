@@ -51,6 +51,8 @@ ignore = [
 ]
 
 [licenses]
+# Every crate is checked, our own included (no `[licenses.private]`
+# ignore): they are MPL-2.0, the repository's LICENSE.
 confidence-threshold = 0.9
 unused-allowed-license = "allow"
 # heartwood's signal handling (radicle-signals) uses two small crates under
@@ -72,10 +74,6 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-
-[licenses.private]
-# Workspace crates are unpublished and carry no license yet.
-ignore = true
 
 [bans]
 # libradicle's graph is on RustCrypto's digest-0.10 generation (heartwood's

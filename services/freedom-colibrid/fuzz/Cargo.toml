@@ -17,6 +17,7 @@ name = "freedom-colibrid-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
+license = "MPL-2.0"
 
 [package.metadata]
 cargo-fuzz = true

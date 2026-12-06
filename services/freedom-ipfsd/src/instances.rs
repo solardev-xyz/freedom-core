@@ -334,6 +334,12 @@ impl Instances {
         self.discovery.stats()
     }
 
+    /// The process's DNS configuration's generation and last change, for
+    /// `ipfs.stats` (`dns.rs`).
+    pub fn dns(&self) -> serde_json::Value {
+        crate::dns::stats(self.dns.as_ref())
+    }
+
     pub fn with_live<R>(&self, instance_id: &str, f: impl FnOnce(&Running) -> R) -> Option<R> {
         match self.lock().active.get(instance_id) {
             Some(Slot {
@@ -592,7 +598,7 @@ impl Instances {
             &start.routing.delegated_routers,
             &start.routing.doh_endpoint,
             self.discovery.handle(),
-            self.dns.as_ref().map(|dns| &dns.config),
+            self.dns.as_ref().map(|dns| &dns.shared),
         ) {
             Ok(network) => network,
             Err(message) => {
