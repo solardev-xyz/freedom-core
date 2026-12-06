@@ -28,4 +28,9 @@ The Rust toolchain is pinned in `rust-toolchain.toml`. See [AGENTS.md](AGENTS.md
 
 > **The test vectors contain test mnemonics and keys. They are public. Never send funds to any address derived from them.**
 
-No license has been chosen yet.
+## Licence
+
+freedom-core is licensed under the [Mozilla Public License 2.0](LICENSE)
+(MPL-2.0), the same as [Freedom Browser](https://github.com/solardev-xyz/freedom-browser).
+Third-party components keep their own licences, listed in each release's
+`THIRD-PARTY-NOTICES`.

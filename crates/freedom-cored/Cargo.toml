@@ -6,6 +6,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
+license.workspace = true
 
 # The workspace lints, `forbid(unsafe_code)` included: the crate that holds
 # the keys has no unsafe code. Its one OS call std lacks (GetDriveTypeW) is
