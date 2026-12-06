@@ -177,11 +177,16 @@ impl Device {
 }
 
 /// What a rule would answer: the bytes `sign.message` signs, or the core's
-/// view of the typed data.
+/// view of the typed data, with whether the request is a Safe's
+/// ([`TypedView::safes`]).
 #[derive(Debug, Clone, Copy)]
 pub enum Signed<'a> {
     Message(&'a [u8]),
-    TypedData { hash: &'a str, view: &'a str },
+    TypedData {
+        hash: &'a str,
+        view: &'a str,
+        safes: bool,
+    },
 }
 
 /// A request the site's rule may answer, for the core to judge with its
@@ -211,14 +216,22 @@ pub enum RuleNow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RuleSigned {
     Message(Vec<u8>),
-    TypedData { hash: String, view: String },
+    TypedData {
+        hash: String,
+        view: String,
+        safes: bool,
+    },
 }
 
 impl RuleSigned {
     fn borrowed(&self) -> Signed<'_> {
         match self {
             RuleSigned::Message(bytes) => Signed::Message(bytes),
-            RuleSigned::TypedData { hash, view } => Signed::TypedData { hash, view },
+            RuleSigned::TypedData { hash, view, safes } => Signed::TypedData {
+                hash,
+                view,
+                safes: *safes,
+            },
         }
     }
 }
@@ -233,11 +246,19 @@ pub struct Sign {
 }
 
 /// The core's view of typed data, `typed_data.hash`'s reply: the hash as
-/// hex text, and the view as JSON text.
+/// hex text, and the view as JSON text; and whether the request is a
+/// Safe's, which no standing rule answers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypedView {
     pub hash: String,
     pub view: String,
+    /// Whether the request's typed data declares a `SafeTx` or a
+    /// `SafeMessage` anywhere in its `types`, reached by the primary type
+    /// or not (`fc_approval::safe::is_safe_typed_data`), as `sign.*` and
+    /// `approval.check` judge it. The view lists only the named primary
+    /// type's tree (design 0002, "The named primary type"), so it can't
+    /// say.
+    pub safes: bool,
 }
 
 /// A signature past its checks: asked on `eth.sign`, or answered by the
@@ -859,6 +880,7 @@ impl Sign {
         let signed = RuleSigned::TypedData {
             hash: viewed.hash.clone(),
             view: viewed.view.clone(),
+            safes: viewed.safes,
         };
         let shown = vec![
             prop(

@@ -230,6 +230,7 @@ fn every_vault_prompt_scenario_replays() {
                             Ok(TypedView {
                                 hash: scripted["hash"].as_str().unwrap().to_owned(),
                                 view: scripted["view"].to_string(),
+                                safes: fc_approval::safe::is_safe_typed_data(&sent["typed_data"]),
                             })
                         },
                     );

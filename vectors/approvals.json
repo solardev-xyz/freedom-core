@@ -5349,12 +5349,18 @@
                         "name": "amount",
                         "type": "uint256"
                       }
+                    ],
+                    "Group": [
+                      {
+                        "name": "name",
+                        "type": "string"
+                      }
                     ]
                   },
                   "domain": {
                     "chainId": 1
                   },
-                  "primaryType": "Mail",
+                  "primaryType": "Order",
                   "message": {
                     "amount": "1"
                   }
@@ -5365,10 +5371,8 @@
               "chainId": 1,
               "custody": false,
               "js": {
-                "outcome": "prompt",
-                "prompts": [
-                  "eth.sign"
-                ]
+                "outcome": "rule",
+                "prompts": []
               },
               "core": {
                 "agent": false,
@@ -5386,20 +5390,26 @@
                           "name": "amount",
                           "type": "uint256"
                         }
+                      ],
+                      "Group": [
+                        {
+                          "name": "name",
+                          "type": "string"
+                        }
                       ]
                     },
                     "message": {
                       "amount": "1"
                     }
                   },
-                  "primaryType": "Mail",
+                  "primaryType": "Order",
                   "chainId": 1,
                   "view": {
-                    "named_type": "mismatch",
+                    "named_type": "match",
                     "chain": "match"
                   }
                 },
-                "expect": "warning"
+                "expect": "covered"
               }
             },
             {
@@ -5425,7 +5435,6 @@
                   "domain": {
                     "chainId": 1
                   },
-                  "primaryType": 7,
                   "message": {
                     "amount": "1"
                   }
@@ -5433,76 +5442,6 @@
               ],
               "at": 1762000060000,
               "vaultAt": 5150000,
-              "chainId": 1,
-              "custody": false,
-              "js": {
-                "outcome": "prompt",
-                "prompts": [
-                  "eth.sign"
-                ]
-              },
-              "core": {
-                "agent": false,
-                "account": 0,
-                "accountKind": "vault",
-                "request": {
-                  "kind": "typed-data",
-                  "typedData": {
-                    "domain": {
-                      "chainId": 1
-                    },
-                    "types": {
-                      "Order": [
-                        {
-                          "name": "amount",
-                          "type": "uint256"
-                        }
-                      ]
-                    },
-                    "message": {
-                      "amount": "1"
-                    }
-                  },
-                  "primaryType": 7,
-                  "chainId": 1,
-                  "view": {
-                    "named_type": "mismatch",
-                    "chain": "match"
-                  }
-                },
-                "expect": "warning"
-              }
-            },
-            {
-              "op": "request",
-              "method": "eth_signTypedData_v4",
-              "params": [
-                "0x1111111111111111111111111111111111111111",
-                {
-                  "types": {
-                    "EIP712Domain": [
-                      {
-                        "name": "chainId",
-                        "type": "uint256"
-                      }
-                    ],
-                    "Order": [
-                      {
-                        "name": "amount",
-                        "type": "uint256"
-                      }
-                    ]
-                  },
-                  "domain": {
-                    "chainId": 1
-                  },
-                  "message": {
-                    "amount": "1"
-                  }
-                }
-              ],
-              "at": 1762000060000,
-              "vaultAt": 5180000,
               "chainId": 1,
               "custody": false,
               "js": {
@@ -5570,7 +5509,7 @@
                 }
               ],
               "at": 1762000060000,
-              "vaultAt": 5210000,
+              "vaultAt": 5180000,
               "chainId": 1,
               "custody": true,
               "js": {
@@ -18982,6 +18921,111 @@
           ]
         },
         "message": {
+          "name": "Cow",
+          "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
+        },
+        "primaryType": "Person"
+      },
+      "page": {
+        "handle": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "key": "https://app.example"
+      },
+      "js": {
+        "facts": {
+          "walletIndex": 0,
+          "payloadHash": "e8b3cadabb0c6e768ce97e0368e3ab91ed3298ca2876327845136975a107f92d"
+        }
+      },
+      "core": {
+        "account": 0,
+        "payload": {
+          "typed_data": {
+            "domain": {
+              "name": "Ether Mail",
+              "version": "1",
+              "chainId": 1,
+              "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
+            },
+            "types": {
+              "Person": [
+                {
+                  "name": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "wallet",
+                  "type": "address"
+                }
+              ],
+              "Mail": [
+                {
+                  "name": "from",
+                  "type": "Person"
+                },
+                {
+                  "name": "to",
+                  "type": "Person"
+                },
+                {
+                  "name": "contents",
+                  "type": "string"
+                }
+              ]
+            },
+            "message": {
+              "name": "Cow",
+              "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
+            }
+          },
+          "primary_type": "Person"
+        },
+        "page": {
+          "origin": "https://app.example",
+          "frame": 1,
+          "navigation": 1,
+          "handle": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        }
+      },
+      "expect": "issued"
+    },
+    {
+      "id": "sign-typed-data/primary-type-other-message",
+      "kind": "sign-typed-data",
+      "account": 0,
+      "payload": {
+        "domain": {
+          "name": "Ether Mail",
+          "version": "1",
+          "chainId": 1,
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
+        },
+        "types": {
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallet",
+              "type": "address"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            }
+          ]
+        },
+        "message": {
           "from": {
             "name": "Cow",
             "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
@@ -19061,6 +19105,139 @@
           "handle": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
         }
       },
+      "deviation": "token-strict",
+      "expect": "refused"
+    },
+    {
+      "id": "sign-typed-data/unused-type",
+      "kind": "sign-typed-data",
+      "account": 0,
+      "payload": {
+        "domain": {
+          "name": "Ether Mail",
+          "version": "1",
+          "chainId": 1,
+          "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
+        },
+        "types": {
+          "Person": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "wallet",
+              "type": "address"
+            }
+          ],
+          "Mail": [
+            {
+              "name": "from",
+              "type": "Person"
+            },
+            {
+              "name": "to",
+              "type": "Person"
+            },
+            {
+              "name": "contents",
+              "type": "string"
+            }
+          ],
+          "Group": [
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ]
+        },
+        "message": {
+          "from": {
+            "name": "Cow",
+            "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
+          },
+          "to": {
+            "name": "Bob",
+            "wallet": "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB"
+          },
+          "contents": "Hello, Bob!"
+        },
+        "primaryType": "Mail"
+      },
+      "page": {
+        "handle": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "key": "https://app.example"
+      },
+      "js": {
+        "facts": {
+          "walletIndex": 0,
+          "payloadHash": "1a49a8a066f8ce10e9e9b40121a9d40183189e21a7b0860ab8ffed274445bb22"
+        }
+      },
+      "core": {
+        "account": 0,
+        "payload": {
+          "typed_data": {
+            "domain": {
+              "name": "Ether Mail",
+              "version": "1",
+              "chainId": 1,
+              "verifyingContract": "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
+            },
+            "types": {
+              "Person": [
+                {
+                  "name": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "wallet",
+                  "type": "address"
+                }
+              ],
+              "Mail": [
+                {
+                  "name": "from",
+                  "type": "Person"
+                },
+                {
+                  "name": "to",
+                  "type": "Person"
+                },
+                {
+                  "name": "contents",
+                  "type": "string"
+                }
+              ],
+              "Group": [
+                {
+                  "name": "name",
+                  "type": "string"
+                }
+              ]
+            },
+            "message": {
+              "from": {
+                "name": "Cow",
+                "wallet": "0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826"
+              },
+              "to": {
+                "name": "Bob",
+                "wallet": "0xbBbBBBBbbBBBbbbBbbBbbbbBBbBbbbbBbBbbBBbB"
+              },
+              "contents": "Hello, Bob!"
+            }
+          },
+          "primary_type": "Mail"
+        },
+        "page": {
+          "origin": "https://app.example",
+          "frame": 1,
+          "navigation": 1,
+          "handle": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        }
+      },
+      "sameHash": true,
       "expect": "issued"
     },
     {
@@ -27110,6 +27287,15 @@
     {
       "a": "sign-typed-data/base",
       "b": "sign-typed-data/primary-type",
+      "js": "apart",
+      "changed": [
+        "payloadHash"
+      ],
+      "core": "apart"
+    },
+    {
+      "a": "sign-typed-data/base",
+      "b": "sign-typed-data/unused-type",
       "js": "apart",
       "changed": [
         "payloadHash"

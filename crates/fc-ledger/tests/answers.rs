@@ -417,7 +417,8 @@ fn the_hash_only_form_only_after_6d00_to_the_first_definition_and_mains_word() {
     let run = run_device(&mut op, &mut device);
     assert!(run.done.is_ok());
     let typed = &case["request"]["typed_data"];
-    let parsed = typed_data_parse(&typed["domain"], &typed["types"], &typed["message"]).unwrap();
+    let parsed =
+        typed_data_parse(&typed["domain"], &typed["types"], &typed["message"], None).unwrap();
     let path = account(&case["record"]).path.encode();
     let mut want = vec![0xe0, 0x0c, 0x00, 0x00, (path.len() + 64) as u8];
     want.extend_from_slice(&path);

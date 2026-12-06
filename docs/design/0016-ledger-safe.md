@@ -783,6 +783,11 @@ Once decided:
 - ***Phone owners*:** main relays a Safe owner's job to `target`, the window's phone panel from PHN-3; main's binding still runs before anything leaves main; the user sees the code in the phone panel, in the same place.
 - **Nothing in the core changes:** `target` and `sender` stay webContents ids, now the panel's, and `wrong_sender` refuses the chrome's.
 
+**2026-12-06, the named primary type** (0002's [amendment](0002-signing.md#amendment-the-named-primary-type-2026-12-06), from the user's Ledger Stax on MetaMask's test dApp): a request's `primary_type` is the type signed, MetaMask's rule, and the types it doesn't reach play no part. Where this text says otherwise:
+- **The grammar's definitions row:** with a named primary type, "the bound typed data's types" are the named type and the types it reaches (fc-evm's parse, the view's `types`), with `EIP712Domain`; a type the named type doesn't reach is never defined on the device. Without one, every type, as before. `fc-ledger`'s `Operation::sign_typed_data` takes the request's `primary_type`, and `array-suffix-written-form` checks only the types the device is sent.
+- **Main's typed-data binding** of `sign.typed_data` must apply the same rule: with a `primaryType` (main's own `primary_type` param), the named type's tree, not ethers' inference over every type. Until main does, main refuses the core's stream for typed data with unused types or a named type other than the root (its ethers hash differs or fails), so nothing is signed; typed data whose named type is the root and reaches every type streams as before.
+- **Messages (EIP-1271):** a dApp's typed data for a Safe has the digest of its named type (`fc-approval`'s `Approved::message`, as its view has), not ethers' inferred root. Main's SafeMessage binding (above) must follow. The core's own `SafeTx` and `SafeMessage`, one type each under the Safe's domain, and x402's authorizations are hashed and streamed as before.
+
 ## Options weighed
 
 - **HID in the core** (hidapi): a C dependency and per-OS device code in the core, and a device grant for D7. In Stage 1 it protects against nothing the core's checks don't, and mobile needs another transport anyway.

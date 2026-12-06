@@ -457,15 +457,20 @@ impl Operation {
     /// then `E0 0C 00 01`; or, after a `6D00` to the first `E0 1A` and
     /// main's `hash_only: "shown"`, the hash-only form (Q23). Either is
     /// recovered over `confirmed`, the hash the user confirmed, which must
-    /// be the typed data's.
+    /// be the typed data's. `primary_type` is the request's, any JSON
+    /// value, or `None` when it named none: a named primary type is the one
+    /// signed, and only the types it reaches are defined on the device
+    /// (fc-evm, deviation `named-primary`).
     pub fn sign_typed_data(
         account: Account,
         domain: &Value,
         types: &Value,
         message: &Value,
+        primary_type: Option<&Value>,
         confirmed: &[u8; 32],
     ) -> Result<Self, Refusal> {
-        let parsed = typed_data_parse(domain, types, message).map_err(Refusal::TypedData)?;
+        let parsed =
+            typed_data_parse(domain, types, message, primary_type).map_err(Refusal::TypedData)?;
         if parsed.hash != *confirmed {
             return Err(Refusal::HashMismatch);
         }

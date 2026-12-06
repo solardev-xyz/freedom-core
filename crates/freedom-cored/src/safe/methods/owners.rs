@@ -282,7 +282,14 @@ pub(super) fn tx_operation(
 ) -> Result<Operation, Refusal> {
     let typed = tx.typed_data(safe);
     let types = json!({ "SafeTx": typed["types"]["SafeTx"].clone() });
-    Operation::sign_typed_data(account, &typed["domain"], &types, &typed["message"], hash)
+    Operation::sign_typed_data(
+        account,
+        &typed["domain"],
+        &types,
+        &typed["message"],
+        None,
+        hash,
+    )
 }
 
 /// A Ledger owner's operation over the SafeMessage `{ message: digest }`
@@ -296,7 +303,14 @@ pub(super) fn message_operation(
 ) -> Result<Operation, Refusal> {
     let typed = fc_safe::SafeMessage::new(*digest).typed_data(safe);
     let types = json!({ "SafeMessage": typed["types"]["SafeMessage"].clone() });
-    Operation::sign_typed_data(account, &typed["domain"], &types, &typed["message"], hash)
+    Operation::sign_typed_data(
+        account,
+        &typed["domain"],
+        &types,
+        &typed["message"],
+        None,
+        hash,
+    )
 }
 
 /// The Safe's pending entry as the store holds it and as the codec reads

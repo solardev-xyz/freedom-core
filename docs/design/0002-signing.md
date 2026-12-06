@@ -117,12 +117,13 @@ Byte strings are `0x`-prefixed hex. They are lowercase in replies; requests take
 
 - `sign.typed_data { key, typed_data: { domain, types, message }, expected_hash, primary_type?, chain_id? }` → `{ signature, view }`. It signs only if the digest is `expected_hash`, the hash the user confirmed.
 - `typed_data.hash { typed_data, primary_type?, chain_id? }` → `{ hash, view }`: the same digest, with no key. It is public, works while locked, and applies the same validation and limits.
-- `view` is what is signed, for the approval UI to render; `primary_type` and `chain_id` are compared with the data and reported in it, and change nothing that is signed ([What the user is shown](#amendment-what-the-user-is-shown-88), decided).
+- `view` is what is signed, for the approval UI to render; `chain_id` is compared with the data and reported in it, and changes nothing that is signed ([What the user is shown](#amendment-what-the-user-is-shown-88), decided). `primary_type`, when given, is the type signed ([The named primary type](#amendment-the-named-primary-type-2026-12-06)).
 
-This is EIP-712 with ethers v6 `TypedDataEncoder` semantics, which is what `Wallet.signTypedData(domain, types, message)` does today. Main already strips `EIP712Domain` from `types` and leaves `primaryType` out of `typed_data`; it keeps doing both, and passes the dApp's `primaryType` beside it as `primary_type`.
+This is EIP-712 with ethers v6 `TypedDataEncoder` semantics, which is what `Wallet.signTypedData(domain, types, message)` does today, but for the primary type a request names, which is MetaMask's rule ([The named primary type](#amendment-the-named-primary-type-2026-12-06)). Main already strips `EIP712Domain` from `types` and leaves `primaryType` out of `typed_data`; it keeps doing both, and passes the dApp's `primaryType` beside it as `primary_type`.
 
 - **Types:**
-  - The primary type is inferred as the single type that no other type references. No root, several roots (unused types count), a cycle reachable from the primary type, a duplicate field name, an unknown type and an ill-formed width (`uint7`, `uint08`, `bytes33`) are errors, as in ethers.
+  - **With `primary_type`,** it is the primary type: a string naming a type of `types`, else an error. The types it doesn't reach play no part in the hash, the view or a device's definitions, but each is parsed and checked as below, used or not ([The named primary type](#amendment-the-named-primary-type-2026-12-06), deviation `named-primary`).
+  - **Without it,** the primary type is inferred as the single type that no other type references. No root, several roots (unused types count), a cycle reachable from the primary type, a duplicate field name, an unknown type and an ill-formed width (`uint7`, `uint08`, `bytes33`) are errors, as in ethers.
   - A cycle that is *not* reachable from the primary type is accepted, as in ethers.
   - `uint` and `int` mean `uint256` and `int256`, unless a struct with that name exists. Array suffixes keep their written form in `encodeType`, as in ethers.
 - **Domain:**
@@ -165,7 +166,7 @@ This is EIP-712 with ethers v6 `TypedDataEncoder` semantics, which is what `Wall
 
 ## Deviations from ethers
 
-ethers accepts each input below; the core refuses it. Each is a `deviation` vector, which records that ethers signed it and requires the core to reject it, except `view-size`, whose inputs are too large for a vector and are covered by Rust tests, as the [limits](#limits)' byte caps are.
+ethers accepts each input below; the core refuses it. Each is a `deviation` vector, which records that ethers signed it and requires the core to reject it, except `view-size`, whose inputs are too large for a vector and are covered by Rust tests, as the [limits](#limits)' byte caps are. One deviation goes the other way too: with a named `primary_type` the core signs typed data that ethers refuses or reads otherwise (unused types, a type that isn't the root), and its vectors record the core's answer beside ethers' ([below](#amendment-the-named-primary-type-2026-12-06)).
 
 | Input | ethers | Core |
 |---|---|---|
@@ -179,13 +180,13 @@ ethers accepts each input below; the core refuses it. Each is a `deviation` vect
 | type 0 `chain_id` above 2^255 − 19 | at 2^255 − 18, a valid transaction for parity 0; further above, a `v` wider than 256 bits that ethers itself can't parse | error: the bound guarantees `v` fits for both parities |
 | typed data whose signing reply, with its `view` and at the largest ID, wouldn't fit one 1 MiB frame (`view-size`, [#88](#amendment-what-the-user-is-shown-88)) | signs it: ethers has no view and no frame | error, from `typed_data.hash` and `sign.typed_data` alike, at that one bound, measured before any key is derived |
 | a type named `EIP712Domain` (`domain-type`, [#88](#amendment-what-the-user-is-shown-88)) | signs it as a struct when the primary type references it, though its own `getPayload` refuses such types | error: there would be no view to match. Main strips the type from a dApp's typed data, so a dApp's request never reaches this |
+| a `primary_type` that isn't a string naming a type of `types` (an undeclared name, `EIP712Domain`, another case, `true`, `null`, a number, an array or an object), or that names a type the message doesn't fit (`named-primary`, [the named primary type](#amendment-the-named-primary-type-2026-12-06)) | ignores `primaryType`, and signs the inferred root | error. A type the request names is signed; anything else named is refused, as MetaMask refuses it |
 | a field named `__proto__`, in any struct (`proto-name`, [#88](#amendment-what-the-user-is-shown-88)) | hashes the field, but its visitor assigns it into a plain object, so its `getPayload` omits it; `signTypedData` signs that copy, without the field (as `false` for a `bool`), or fails | error: there would be no view to match, and main, in JavaScript, couldn't carry the key through ordinary objects. A type named `__proto__` is refused too; ethers fails on one |
 
-**Reported, not refused** ([#88](#amendment-what-the-user-is-shown-88)). Two cases sign exactly as ethers signs, and the view reports them for the approval UI to warn:
-- **`primary-type`:** a `primary_type` that isn't the inferred root. ethers ignores `primaryType`, and the core signs the inferred root too, byte for byte. Proposed as a refusal; the user decided on a warning, so it isn't a deviation.
+**Reported, not refused** ([#88](#amendment-what-the-user-is-shown-88)). One case signs exactly as ethers signs, and the view reports it for the approval UI to warn:
 - **`chain`:** a domain `chainId` that differs from `chain_id`, or is absent.
 
-Their vectors are parity vectors: ethers' signature, with the view's report as this document gives it.
+Its vectors are parity vectors: ethers' signature, with the view's report as this document gives it. The second case #88 reported, **`primary-type`** (a `primary_type` that isn't the inferred root, warned about and signed as ethers signs it), is gone: a named type is now the type signed, or refused (`named-primary`, [below](#amendment-the-named-primary-type-2026-12-06)), so the view never reports a mismatch.
 
 ## Limits
 
@@ -212,7 +213,7 @@ That 50 ms is the longest a signing request can hold the core's event loop. Test
 
 ## Parity contract and vectors
 
-`vectors/signing.json` comes from the pinned reference checkout, like the Phase 1 vectors (#17). It uses that checkout's own ethers 6.17.0 and bee-js 13.1.0, with keys from the Phase 1 test mnemonics. Every case records ethers' or bee-js's actual result: a success, an error, or a success marked as a deviation.
+`vectors/signing.json` comes from the pinned reference checkout, like the Phase 1 vectors (#17). It uses that checkout's own ethers 6.17.0 and bee-js 13.1.0, with keys from the Phase 1 test mnemonics. Every case records ethers' or bee-js's actual result: a success, an error, or a success marked as a deviation. A typed-data report case marked `named-primary` records the core's answer beside ethers' ([The named primary type](#amendment-the-named-primary-type-2026-12-06)).
 
 | Area | Cases |
 |---|---|
@@ -243,6 +244,8 @@ Rust tests replay every case, in the crates (#18) and over the wire through the 
 **Status:** decided by the user on 2026-10-22. The core's view of exactly what is signed is built now, not with the policy phase: `typed_data.hash` and `sign.typed_data` return it, the approval UI moves onto it, and `sign.typed_data` refuses any hash other than the one the user confirmed. A view too big for one 1 MiB reply is refused (deviation `view-size`). A `primaryType` that isn't the inferred root is warned about and signed as ethers signs it: the user overrode the proposal to refuse it. A domain `chainId` that is mismatched or absent is warned about, and signed. [Options weighed (#88)](#options-weighed-88) keeps the alternatives, as the decision's rationale.
 
 **Tightened in #112's review** (2026-10-22), consistent with [#89](#amendment-accounts-as-feed-owners-89): a typed-data request with a warning always shows its prompt, even when the site has signing auto-approve.
+
+**Superseded in part on 2026-12-06** ([The named primary type](#amendment-the-named-primary-type-2026-12-06)): a named `primaryType` is the type signed, and one that names no type of the request is refused, so the `primaryType` warning below (decision 3, `named_type: mismatch`, its tests 4, 5 and 8) has nothing left to warn about. The text below keeps the decision as it was made; the reports and the API above state what holds.
 
 ### Today
 
@@ -277,12 +280,12 @@ The core hashes and signs `{ domain, types, message }`. The approval UI builds i
   Values are normalized as `getPayload` does: integers as decimal strings, bytes and addresses as lowercase hex, and the domain's `chainId` as a hex quantity (`"0x1"`, not `1`: pinned ethers tests `Number.isSafeInteger` on a `BigInt`, which never holds).
 - **Three reports** are part of the view too:
   - **`ignored`:** the message's top-level keys the types don't declare, so the UI can say that the dApp sent fields that aren't signed.
-  - **`named_type`:** `match` when the `primary_type` parameter is a string equal to the inferred root, `mismatch` for any other value, and `unknown` without the parameter.
+  - **`named_type`:** `match` when the `primary_type` parameter is a string equal to the inferred root, `mismatch` for any other value, and `unknown` without the parameter. (Since 2026-12-06 a named type is the primary type or refused, so the view gives `match` or `unknown`: [The named primary type](#amendment-the-named-primary-type-2026-12-06).)
     - **Any JSON value is accepted,** and only a string can match. A string is compared exactly, a declared type's name or not.
     - **A non-string is always `mismatch`,** whatever the types: `true`, `false` and `null` are valid struct names, so comparing a non-string's JSON text could match a root of that name. A `null` is such a value, not an absent parameter.
     - **The view doesn't echo it.**
   - **`chain`:** `absent` when the domain has no `chainId`, or a null one, whatever the parameter. Otherwise `match` or `mismatch`, comparing the domain's `chainId` with `chain_id` (a quantity) as numbers, and `unknown` without the parameter, never `match`.
-- **Nothing reported changes what is signed.** The hash and the signature are ethers', byte for byte, whatever `primary_type` and `chain_id` say. A mismatch is reported, never refused.
+- **Nothing reported changes what is signed.** The hash and the signature are ethers', byte for byte, whatever `primary_type` and `chain_id` say. A mismatch is reported, never refused. (Since 2026-12-06 `primary_type` is the type signed: [The named primary type](#amendment-the-named-primary-type-2026-12-06).)
 - **Parity:** the reference's `getPayload` gives the view's vectors, as `TypedDataEncoder.hash` does for `hash`, with `chainId` cases at 0, 1, 2^53 − 1 and 2^53. The reports have no counterpart in ethers; their expected values come from this text.
 - **The confirmed hash.** `expected_hash` is required. The digest is part of the public work, and one that isn't `expected_hash` is `invalid_argument`, before any key is derived.
 - **Size: refused (`view-size`).** The [limits](#limits) bound the hashing work, not the view. Integers become quoted strings, so the view can outgrow its input: a `uint256[]` of 99,000 zeros beside 330,000 bytes of `bytes` is about 858 KB of request and 1,056 KB of `getPayload` output, before the reply's envelope. Signing replies leave through the vault loop, which writes whole frames of at most 1 MiB.
@@ -487,6 +490,49 @@ The write-up set these out before the decision. They stay as its rationale.
 - Removed, as tests of the method: `tests/enforced_soc.rs`, the SOC tests in `tests/grants.rs`, and the SOC cases in `tests/enforced.rs`, `tests/signing.rs` (the `socs` replay, `account_keys_never_sign_chunks`, the malformed and locked cases) and `tests/ledger_sign.rs`. The machine's SOCs keep their own tests (`tests/swarm_writes.rs`, `tests/swarm_shell.rs`, `fc-swarm-provider`'s).
 
 **Main:** nothing calls the method. Its `core-deadlines` row goes when the browser pins the release (step 9.4), whose gate is the same `unknown_method`.
+
+## Amendment: the named primary type (2026-12-06)
+
+**Status:** decided by the coordinator on 2026-12-06, from a field report. It supersedes, for `primaryType`, the user's warning of #88 (2026-10-22): there is no mismatch left to warn about.
+
+### Why
+
+The user signed with a Ledger Stax on macOS on MetaMask's test dApp (https://metamask.github.io/test-dapp/, "Sign Typed Data V4") on 2026-12-06. The dApp failed with "invalid typed data: ambiguous primary types or unused types: ["Group", "Mail"]". Its request names `primaryType: "Mail"` and defines `Group`, which nothing references. The core followed ethers v6 (`TypedDataEncoder`), which infers the primary type as the single root and refuses unused types. MetaMask (`@metamask/eth-sig-util`'s `TypedDataUtils.eip712Hash`) hashes the named `primaryType` and ignores the types it doesn't reach, and so do most wallets. Real dApps send extra types, so ethers' rule blocks real signatures, for every account kind: vault, Ledger, phone and Safe. Main already passes the dApp's `primaryType` beside the typed data as `primary_type` (#88), so the core has what it needs.
+
+### The rule
+
+**With `primary_type`** (main's, the dApp's `primaryType` as it came):
+- **It must name a type of `types`:** a string equal to one of its keys. `types` never holds `EIP712Domain`, so naming `EIP712Domain` is refused, as is an undeclared name, a name in another case, and any non-string (`true`, `false`, `null`, a number, an array, an object), even beside a type named `"true"`.
+- **It is the primary type:** `encodeType`, `hashStruct` and the digest are EIP-712's over it, and the domain separator is as before. The types it doesn't reach play no part in the hash.
+- **The view** is `getPayload` of the named type's tree alone: its `types` lists the named type and the types it reaches, in the request's order, then `EIP712Domain`; `primary_type` is the named type. `named_type` is `match`.
+- **A device** is defined the same types: a Ledger's definitions (0016's grammar) are the named type's tree and `EIP712Domain`, never a type the named type doesn't reach. The phone's request is the view's typed data, so it holds the tree alone too.
+- **Every type is still checked,** used or not: the identifier rule, no primitive names, no `__proto__`, no duplicate fields, known field types, widths, and every [limit](#limits) (the counts and the name length; the text and value caps measure only what is hashed). A malformed unused type is refused; a well-formed one is accepted.
+
+**Without `primary_type`,** ethers' rule stands: the single root, and several roots (unused types among them) refused.
+
+**A type the message doesn't fit** is refused as any typed data is: naming `Person` beside Mail's message refuses it for a missing `name`.
+
+### Deviations
+
+- **From ethers (the JS reference), `named-primary`:** ethers ignores `primaryType`. The core signs a named type ethers refuses (unused types beside it, MetaMask's test dApp among them) or doesn't sign (a type other than the root), lists only the named type's tree where ethers lists every type (a cycle the named type doesn't reach), and refuses a name ethers ignores. Each is a vector (`typedDataReports`) that records ethers' `result` and the core's answer, `core`: a refusal, or ethers' own signature, hash and `getPayload` over the named type's tree alone, of which it is the single root.
+- **From eth-sig-util, stricter:** eth-sig-util never reads a type the primary type doesn't reach, so it hashes beside an unused type that is ill formed (`uint7`, an unknown type, a name with a space). The core refuses those: one parser checks every type, so a request is accepted or refused whole, and an unused type can't carry a name or a size the core never bounded. eth-sig-util also hashes `primaryType: "EIP712Domain"` as the domain alone (`0x1901 ‖ domainSeparator`); the core refuses it.
+- **The domain separator** is still built from the domain's keys present, as ethers builds it, not from the dApp's own `EIP712Domain` list, which main strips. eth-sig-util reads that list. They agree whenever the dApp lists the fields its domain holds, in the canonical order, as MetaMask's test dApp does; this amendment doesn't change it.
+
+### Every path
+
+- **`sign.typed_data` and `typed_data.hash`** (a vault account, and `eth.sign` through 0012's `eip1193` dispatcher): `primary_type` reaches the hash and the view. A Ledger account's operation is built from the same `primary_type`, so the device is sent the tree the hash covers.
+- **0012's token binding** (`sign-typed-data`) and **standing-rule advice** read the view with the request's `primary_type`, so they bind and judge the named type.
+- **Whether typed data is a Safe's** (0012: no standing rule answers it; it takes the prompt and a token) is read from the request's own `types`, never from the view: a `SafeTx` or a `SafeMessage` declared anywhere, reached by the named type or not, makes it a Safe's, at all three points that ask: the standing-rule precheck that chooses between a prompt and a rule (`page_rule`, which gets the request's classification beside the view, `TypedView::safes`), `sign.*`'s authorization (`Signed::is_safes`) and `approval.check`. The view lists only the named type's tree, so a classification read from it would let a rule be chosen for typed data that `sign.*` then refuses, `no_rule`, with no prompt shown (Codex round 1 on #622). Conservative: a named non-Safe type beside an unused `SafeTx` is asked, never ruled.
+- **Phone jobs:** the job's hash and its relayed request are the view's.
+- **A Safe's message** from a dApp's `eth_signTypedData_v4`: its digest is the EIP-712 hash of the named type, as its view's (0016's *Messages*). The core's own typed data, `SafeTx`, `SafeMessage` and x402's authorizations, has a single type tree and is hashed as before, byte for byte.
+- **Main** (freedom-browser) binds a Ledger's stream and a Safe message's digest with ethers today (0016's *Main's typed-data binding*); it must apply the same rule, a step after the core release that has it.
+
+### Tests
+
+- **Vectors** (`signing.json`'s `typedDataReports`): MetaMask's test dApp's request on chain 1 named and unnamed; unused types with a named primary type, and without (refused); a type that isn't the root, over its own message; a cycle the named type doesn't reach; every name the core refuses; and an unused type ill formed in each way the core checks (refused). `approvals.json`: a named type other than the root is another binding, over Mail's message it is refused, and an unused type changes the request, not the hash; the standing-rule run's mismatch steps give way to an unused type beside the named one, covered.
+- **eth-sig-util's digest:** MetaMask's test dApp's text, byte for byte, hashes as `@metamask/eth-sig-util` 10.0.1's `TypedDataUtils.eip712Hash(…, "V4")` hashes it, on chain 1 and on Sepolia, and the Ledger's hash-only APDU carries its domain separator and `hashStruct`.
+- **A Ledger** is defined `EIP712Domain`, `Mail` and `Person`, never `Group`, the same stream as for the tree alone, and an unused type's array suffix isn't checked, since it isn't sent.
+- **A Safe type the named type doesn't reach,** under a site's active signing rule: `Mail` beside an unused `SafeTx`, and beside an unused `SafeMessage`, are each asked on the page's prompt, never ruled and never an unprompted `no_rule`, and `approval.check` answers not covered; the same `Mail` without them is signed by the rule, and covered.
 
 ## Open questions
 
