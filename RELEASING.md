@@ -407,7 +407,7 @@ publish job that runs no repository code.
      and it returns 502. The configuration is read as they fail
      (generation 1), and the next load asks B: 200;
    - **the resolver's default timeouts** (no `options` line: 5 s a try,
-     two attempts), once with A silent and once with A's port refusing (a
+     then two more tries), once with A silent and once with A's port refusing (a
      refusing port behaves as a silent one: the resolver's unconnected UDP
      socket never sees the refusal): the first load after the switch asks
      A alone and returns 502 when the routing request drops it at 10 s.
