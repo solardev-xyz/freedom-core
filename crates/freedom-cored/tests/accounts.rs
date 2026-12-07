@@ -3,7 +3,9 @@
 //!
 //! Every `vectors/stores.json` `vault_meta` step whose change has a method
 //! is replayed over the wire, and the answer and the file's text after it
-//! are the reference's, byte for byte. The vectors' identity core answers
+//! are the reference's, byte for byte, or the core's own where the step
+//! names a row of design 0013's Deviations (`phone-add-unchecked`, with the
+//! core's answer in its `core`). The vectors' identity core answers
 //! made-up addresses (account `n` is `0x…` of `0x1000 + n`); the test
 //! renames each to the address the core derives from the `abandon` vault,
 //! the same length, everywhere in the run. The steps with no method in
@@ -361,6 +363,7 @@ fn every_vault_meta_vector_through_the_daemon() {
     let runs = vectors.get("vault_meta").unwrap().get("runs").unwrap();
     let runs: Value = serde_json::from_str(&runs.stringify()).unwrap();
     let mut replayed: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut deviations: BTreeMap<String, usize> = BTreeMap::new();
     for run in runs.as_array().unwrap() {
         let name = run["id"].as_str().unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -384,7 +387,17 @@ fn every_vault_meta_vector_through_the_daemon() {
                 unlocked = wanted;
             }
             let before = read_meta(root.path());
-            let text = step["text"].as_str().map(|text| renamed(text, &names));
+            // A Deviations row: the core's own answer, in `core`.
+            let answered = match step["deviation"].as_str() {
+                Some(row) => {
+                    assert_eq!(row, "phone-add-unchecked", "{at}");
+                    let op = step["core"]["op"].as_str().unwrap().to_owned();
+                    *deviations.entry(op).or_default() += 1;
+                    &step["core"]
+                }
+                None => step,
+            };
+            let text = answered["text"].as_str().map(|text| renamed(text, &names));
             let Some((method, params, member)) = Some(&step["core"])
                 .filter(|c| !c.is_null())
                 .and_then(request_of)
@@ -402,7 +415,7 @@ fn every_vault_meta_vector_through_the_daemon() {
             }
             let params = renamed_value(&params, &names);
             let reply = call_as(&mut core, &mut id, &shell(), method, params);
-            if let Some(error) = step.get("error") {
+            if let Some(error) = answered.get("error") {
                 assert_eq!(code(&reply), "invalid_argument", "{at}: {reply}");
                 assert_eq!(reply["error"]["message"], error["message"], "{at}");
                 match error["code"].as_str() {
@@ -416,7 +429,7 @@ fn every_vault_meta_vector_through_the_daemon() {
                 );
             } else {
                 let got = result(&reply);
-                let expected = renamed_value(&step["result"], &names);
+                let expected = renamed_value(&answered["result"], &names);
                 if member.is_empty() {
                     assert!(expected.is_null(), "{at}");
                     assert_eq!(*got, json!({}), "{at}");
@@ -435,6 +448,12 @@ fn every_vault_meta_vector_through_the_daemon() {
             assert!(replayed.get(method).copied().unwrap_or(0) > 0, "{method}");
         }
     }
+    // Every phone add that writes a record is a `phone-add-unchecked` step.
+    assert!(
+        deviations.get("add_remote").copied().unwrap_or(0) >= 7,
+        "{deviations:?}"
+    );
+    assert_eq!(deviations.len(), 1, "{deviations:?}");
 }
 
 /// The hello echoes `vault_meta` (and `safe_pending`, PRF-5f, `payments`,

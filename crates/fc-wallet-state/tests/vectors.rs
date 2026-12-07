@@ -1,9 +1,10 @@
 //! Replays vectors/stores.json's `vault_meta`, which the pinned reference's
 //! identity-manager.js produced: every step's `core` operation, from the
 //! run's start text, gives the reference's answer, writes when it writes,
-//! and leaves the same text byte for byte; and each malformed file reads as
-//! the design says, with what the reference loads from the ones the core
-//! parses.
+//! and leaves the same text byte for byte, or, on a step that names a row
+//! of design 0013's Deviations (`phone-add-unchecked`), the core's answer
+//! the step records; and each malformed file reads as the design says,
+//! with what the reference loads from the ones the core parses.
 //!
 //! The vectors are read as JSON.parse reads them (fc-json), so a recorded
 //! lone surrogate stays one.
@@ -18,6 +19,9 @@ use fc_wallet_state::vault_meta::{
 };
 
 static UNDEFINED: JsValue = JsValue::Undefined;
+
+/// The Deviations rows a `vault_meta` step may name.
+const DEVIATIONS: [&str; 1] = ["phone-add-unchecked"];
 
 fn vectors() -> JsValue {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/stores.json");
@@ -257,6 +261,7 @@ fn runs() {
     let runs = items(field(field(&vectors, "vault_meta"), "runs"));
     assert!(runs.len() >= 28, "every run is replayed");
     let mut steps_replayed = 0;
+    let mut deviations = 0;
     for run_ in runs {
         let id = text(field(run_, "id"));
         let mut meta = match field(run_, "start") {
@@ -267,24 +272,35 @@ fn runs() {
         for (i, step) in items(field(run_, "steps")).iter().enumerate() {
             let at = format!("{id} step {i} ({})", text(field(step, "op")));
             let core = field(step, "core");
-            let expected_text = field(step, "text");
-            let wrote = boolean(field(step, "wrote"));
             if matches!(core, JsValue::Null) {
                 // Main refuses before the core is asked.
                 assert!(step.get("error").is_some(), "{at}: main's refusal");
-                assert!(!wrote, "{at}");
-                assert_eq!(&text_of(&meta), expected_text, "{at}");
+                assert!(!boolean(field(step, "wrote")), "{at}");
+                assert_eq!(&text_of(&meta), field(step, "text"), "{at}");
                 continue;
             }
+            // A Deviations row: the core's own answer is in `core`, and the
+            // reference's beside it differs.
+            let answered = match step.get("deviation") {
+                Some(row) => {
+                    assert!(DEVIATIONS.contains(&text(row)), "{at}: {row:?}");
+                    assert_ne!(field(core, "text"), field(step, "text"), "{at}");
+                    deviations += 1;
+                    core
+                }
+                None => step,
+            };
+            let expected_text = field(answered, "text");
+            let wrote = boolean(field(answered, "wrote"));
             let before = text_of(&meta);
             match run(&mut meta, step, core) {
                 Answer::Value(value, ours) => {
                     assert!(
-                        step.get("error").is_none(),
+                        answered.get("error").is_none(),
                         "{at}: the reference refused: {:?}",
-                        step.get("error")
+                        answered.get("error")
                     );
-                    let expected = field(step, "result");
+                    let expected = field(answered, "result");
                     // createNewVault's answer is the vault's mnemonic.
                     if text(field(step, "op")) != "createNewVault" {
                         assert_eq!(js(&value), js(expected), "{at}: result");
@@ -292,8 +308,11 @@ fn runs() {
                     assert_eq!(ours, wrote, "{at}: wrote");
                 }
                 Answer::Refused(refusal) => {
-                    let error = field(step, "error");
-                    assert!(step.get("result").is_none(), "{at}: refused {refusal:?}");
+                    let error = field(answered, "error");
+                    assert!(
+                        answered.get("result").is_none(),
+                        "{at}: refused {refusal:?}"
+                    );
                     assert_eq!(
                         refusal.message,
                         text(field(error, "message")),
@@ -313,6 +332,8 @@ fn runs() {
         }
     }
     assert!(steps_replayed > 150, "{steps_replayed} steps");
+    // Every phone add that writes a record.
+    assert!(deviations >= 7, "{deviations} deviations");
 }
 
 #[test]
@@ -321,9 +342,10 @@ fn every_text_reads_back_byte_for_byte() {
     let mut texts = 0;
     for run_ in items(field(field(&vectors, "vault_meta"), "runs")) {
         let starts = std::iter::once(field(run_, "start"));
+        // The core's own texts too, where a step names a Deviations row.
         let after = items(field(run_, "steps"))
             .iter()
-            .map(|step| field(step, "text"));
+            .flat_map(|step| [field(step, "text"), field(field(step, "core"), "text")]);
         for value in starts.chain(after) {
             let JsValue::String(t) = value else { continue };
             let meta = VaultMeta::load(t.as_str().as_bytes()).expect("the reference's text reads");
