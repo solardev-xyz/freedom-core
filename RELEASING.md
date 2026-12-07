@@ -42,8 +42,9 @@ change that needs a newer core pins a freedom-core release (design 0001,
    dependency selections, so don't use it here.)
    `find . -name Cargo.lock -not -path '*/target/*'` lists them all.
    `core.hello` reports this version as `core_version`.
-2. **Tag the merged commit on `main`** once its CI is green and the bump
-   PR records step 5's Windows results:
+2. **Tag the merged commit on `main`** once the bump PR records step 5's
+   Windows results, CI is green at its head, and the merged commit's tree
+   equals that head's ([below](#when-main-moves-under-a-bump-pr)):
    `git tag cored-vX.Y.Z <commit> && git push origin cored-vX.Y.Z`. Only a
    tag push publishes, and only if the tag equals `cored-v` + the workspace
    version. The service binaries get their own tags (`ipfsd-v*`,
@@ -100,7 +101,27 @@ change that needs a newer core pins a freedom-core release (design 0001,
    - the restricted token's verdict: the `token-compat verdict` line that
      fc-service's `token_compat` test prints in the same job. A verdict
      that differs from the amendment's, in the mechanism or in `serve`'s
-     configuration (S0-L), is a finding.
+     configuration (S0-L), is a finding;
+   - the relaunch as other accounts (#619): the line `confine: every logon
+     case passed`, with its run's id, from a `confine-logon` run at the
+     bump PR's head (`confine-logon.yml`, a workflow of its own). A local
+     administrator's filtered token and a standard user's each relaunch
+     the toy service under S0, S1, and S0 on a grant Administrators own,
+     each `restricted-token+job` with its walk finished. The workflow
+     starts by itself, on a pull request or a push to `main`, only when
+     the change touches its paths: fc-service's confinement code and test
+     (`crates/fc-service/src/confine/**`, `src/confine.rs`,
+     `tests/confine.rs`, `tests/confine/**`), fc-sys's sandbox and Windows
+     calls (`crates/fc-sys/src/sandbox/**`, `src/windows.rs`), both crates'
+     `Cargo.toml`, the root `Cargo.lock`, `rust-toolchain.toml` and the
+     workflow itself. A cored bump moves the root `Cargo.lock`, so its PR
+     starts a run at each head: take that run where it ran at the head
+     being tagged. Otherwise, and for every service's bump, whose diff
+     touches none of those paths, dispatch it on the bump branch once its
+     head is the one to be tagged
+     (`gh workflow run confine-logon.yml --ref <branch>`), and check that
+     the run's commit is that head. Main's latest run is no substitute: it
+     ran at whatever commit last touched those paths.
 
 **If a run fails:** a failed build publishes nothing. If the publish job fails
 after creating the draft, check that the release is still a **draft**, delete
@@ -116,6 +137,51 @@ them with the app (macOS) like its other bundled helpers.
 
 A manual run of the workflow (`workflow_dispatch`, on any ref) builds and
 smoke-tests every target without publishing.
+
+## When main moves under a bump PR
+
+Main can move while a bump PR waits for its rows: another release, or any
+other merge. On 2026-12-06 the cored bump merged while the ipfsd and
+colibrid bumps were open, and each of those merged main again after it. For
+the core and every service alike:
+- **Merge main into the bump branch.** Never rebase it: the rows already
+  recorded name its commits.
+- **Re-sync every lockfile.** The repository's workspaces take workspace
+  crates by path (step 1), so one bump's merge moves the path crates'
+  version lines in other workspaces' lockfiles: a cored bump moves them in
+  the root's, the fuzz workspace's, and ipfsd's, colibrid's and
+  radicled's. In each (`find . -name Cargo.lock -not -path '*/target/*'`),
+  `cargo metadata --locked --offline --format-version 1` must pass; where
+  it doesn't, run step 1's `cargo metadata --offline --format-version 1`
+  there and commit the version lines. Grep the lockfiles for the old
+  version too: a crate added to main while a cored bump is open carries
+  it (#565's `fc-bee`, while 0.37.0's bump was open). The PR's diff
+  against main is then the bump's lines alone again, and the body's list
+  of what the release carries is redone from `git log`.
+- **Redo the CI rows and `confine-logon` at the new head.** Every line
+  step 5 (or 5a) copies from CI comes from the head being tagged. A cored
+  bump's PR starts `confine-logon` again, since its diff still holds the
+  root `Cargo.lock`; a service's bump dispatches it again (step 5).
+- **Redo the dry run only if something the service builds changed:** its
+  sources, the path crates it links, its lockfile beyond those crates'
+  version lines, its release workflow, `rust-toolchain.toml`, the notices
+  script or `LICENSE`. Then run the workflow on the branch again and redo
+  at least the Linux x86-64 binary's rows and the CI rows. A merge that
+  moves only path crates' version lines leaves the dry run standing, but
+  the tagged binary's bytes can then differ from the dry run's (the
+  crates' versions go into the build), so the next release's "before"
+  rows use the published binary, not this dry run's.
+- **Merge concurrent bumps one at a time.** Since one bump's merge moves
+  the others' lockfiles, each bump still open merges main after it,
+  re-syncs, and is green again at its new head before it merges.
+- **Tag only when the merge commit's tree equals the green head's tree**
+  (`git diff --quiet <head> <merge commit>`). Merge main in again if it
+  moved after the head, so the squash merge's tree is the head's. Then
+  the head's CI, rows and dry run are the tagged tree's, and the tag
+  needn't wait for main's own runs at the merge commit (main's CI queues
+  behind its vectors job). If the trees differ, main moved between the
+  head and the merge: wait for main's CI at the merge commit, and redo the
+  rows the difference touches, before tagging.
 
 ## Build provenance
 
@@ -168,8 +234,10 @@ publish job that runs no repository code.
    for the package, by hand; then `cargo metadata --locked --offline
    --format-version 1` in `services/freedom-ipfsd` must pass. `ipfs.hello` reports it as
    `service_version`, and it is independent of the core's version.
-2. **Tag the merged commit on `main`** once its CI is green and the bump PR
-   records a result for every item in step 5a:
+2. **Tag the merged commit on `main`** once the bump PR records a result
+   for every item in step 5a and its CI is green, as for the core (its
+   step 2, and [When main moves under a bump
+   PR](#when-main-moves-under-a-bump-pr)):
    `git tag ipfsd-vX.Y.Z <commit> && git push origin ipfsd-vX.Y.Z`. Only a
    tag equal to `ipfsd-v` + that version publishes.
 3. **The workflow** builds every target, smoke-tests the four native builds
@@ -292,11 +360,11 @@ publish job that runs no repository code.
        `confine: every case passed`, which covers each forced fallback, the
        relayed exit codes, the handle check's refusals and the window
        station's DACL;
-     - the relaunch as other accounts: the line `confine: every logon case
-       passed` from the latest `confine-logon` run on main (the workflow
-       runs when confinement's code changes), where a local administrator's
-       filtered token and a standard user's each relaunch the toy service
-       under S0 and S1 (#619);
+     - the relaunch as other accounts (#619): the line `confine: every
+       logon case passed`, with its run's id, from `confine-logon` at the
+       bump PR's head, as for the core (its step 5). A service's bump
+       doesn't start that workflow, so dispatch it on the bump branch
+       (`gh workflow run confine-logon.yml --ref <branch>`);
      - fc-service's confinement test on Windows: `cmd.exe` refused, inside a
        job made as libuv makes one and with none;
      - the restricted token's verdict (0010's Amendments, 2026-12-03): the
@@ -308,6 +376,61 @@ publish job that runs no repository code.
 
      The dry run's native macOS and Windows builds pass the workflow's smoke
      test.
+
+   From `ipfsd-v0.6.2`, rows on the dry run's Linux x86-64 release binary:
+   **the DNS configuration follows the system's** (design 0010, "Name
+   resolution through glibc"; freedom-core #616 and #618, and from
+   `ipfsd-v0.6.3` #630, for #629). The release binary reads
+   `/etc/resolv.conf` alone (only a `testhooks` build reads a fixture), so
+   each run is a container on the host's network, the service spawned as
+   main spawns it, whose `/etc/resolv.conf` is a file bind-mounted
+   read-only and rewritten in place, keeping its inode: Landlock grants a
+   resolv.conf in `/etc` by its inode, and one replaced there by a rename
+   isn't read again (0010's known limit). It names the harness's own
+   nameservers on loopback: A at the start, then B. Only they answer the
+   delegated router's name (a short TTL), and the router closes each
+   connection, so each request looks its name up again. Each run's first
+   load, through A, is of a block nobody holds, so the process knows no
+   peer after it, and every later load reaches the local peer only through
+   the router. The previous release's binary, run the same way, is the
+   before:
+   - **the 30 s read** (a persistent process; A still answering): the
+     configuration rewritten to name B, and a load 31 s later. Its lookup
+     reads the configuration first and asks B: 200. `ipfs.stats`'
+     `network.dns` goes from generation 0 to 1, and the service logs one
+     `dns configuration changed` line, with `servers` (a count) and
+     `generation`. No address is in it, or anywhere in the log;
+   - **a lookup that fails** (`options timeout:2 attempts:1` in both
+     texts; an ephemeral process): the configuration rewritten to name B
+     and A made silent, then, once the router's name has left the cache, a
+     load. Its lookups through A fail inside the routing request's 10 s,
+     and it returns 502. The configuration is read as they fail
+     (generation 1), and the next load asks B: 200;
+   - **the resolver's default timeouts** (no `options` line: 5 s a try,
+     two attempts), once with A silent and once with A's port refusing (a
+     refusing port behaves as a silent one: the resolver's unconnected UDP
+     socket never sees the refusal): the first load after the switch asks
+     A alone and returns 502 when the routing request drops it at 10 s.
+     From `ipfsd-v0.6.3` that drop reads the configuration (generation 1),
+     and the next load asks B: 200.
+
+   In 0.6.3's run, with the defaults, the next load returned 200 about 16 s
+   after the switch, in both runs. On 0.6.2 the change waited for the 30 s
+   read, the first 200 at 58.6 s (#627's observation 1), and 0.6.1 never
+   read the configuration again (#616).
+
+   From the same release, the release commit's Windows CI
+   (`freedom-ipfsd test (windows-latest)` at the bump PR's head), each
+   test's `... ok` line: `tests/dns_refresh.rs`'s
+   `a_changed_configuration_reaches_the_next_lookup`,
+   `a_lookup_that_reaches_no_server_reads_the_configuration_again` and,
+   from `ipfsd-v0.6.3`,
+   `a_lookup_dropped_after_its_servers_stayed_silent_reads_the_configuration_again`,
+   each through the persistent process relaunched under the restricted
+   token; and the unit tests
+   `dns::tests::direct_follows_the_systems_configuration` (the runner's
+   adapters' servers, read and read again) and
+   `dns::tests::socks5_reads_no_configuration`.
 
    **5b. Before a signed browser release ships the tag.** Run these on the
    signed, packaged browser that pins the tag, and record the results in
@@ -410,7 +533,13 @@ publish job that runs no repository code.
      protocol 1's removal does so by construction (`freedom-cored`'s
      `only_protocol_2_is_spoken` test pins it); check the pinned binary all
      the same. A tag from before it, 0.10.0 or earlier, still accepts
-     protocol 1 and blocks the browser release.
+     protocol 1 and blocks the browser release. To probe `serve` by hand,
+     start it as main does: with `--grant-root` (required since 0.28.0)
+     and, since 0.39.0, an absolute `--data-dir` and `--lock-dir`, or it
+     exits 64 before it reads a hello. A protocol-2 hello must name that
+     `--grant-root` as its `grant_root` (and `--user-data-dir`, where given,
+     as its `user_data_dir`), or the core refuses it and exits; a protocol-1
+     hello is refused before that check.
 
    `freedom-radicled`'s first release (`radicled-v*`) runs both lists, with
    libgit2's writes in place of SQLite's (a repository created, loose
@@ -458,6 +587,23 @@ publish job that runs no repository code.
      `a_cob_the_store_doesn_t_read_still_quarantines_its_cache`,
      `a_cob_whose_revision_is_missing_still_quarantines_its_cache` and
      `a_clean_home_reconciles_and_is_marked_for_the_run`;
+   - the stop in the first gossip window (from `radicled-v0.4.3`; #612,
+     #617), through the relaunched `serve`: `tests/gossip_burst.rs`'s
+     `a_stop_with_a_gossip_burst_in_hand_is_clean`;
+   - a clone bounded by its timeout (from `radicled-v0.4.3`; #614):
+     `tests/clone.rs`'s
+     `a_clone_past_its_budget_is_failed_and_leaves_the_marker`,
+     `a_clone_past_the_clones_cap_is_busy_and_proven` and
+     `a_queued_clones_budget_ends_with_its_deadline`; `tests/network.rs`'s
+     `a_clone_let_go_of_its_stalled_fetch_leaves_the_peers_counted` (a
+     real loopback peer behind a relay that pauses, under the token);
+     `tests/writes.rs`'s
+     `a_wedged_reactor_answers_each_call_at_its_deadline_and_the_stop_names_them`,
+     whose stop names a clone's `seed` with `clone: true`; and the unit
+     tests `network::tests::a_timed_out_clone_is_uncertain_and_a_refused_one_is_busy`,
+     `network::tests::a_clones_budget_ends_with_its_deadline`,
+     `node::tests::a_clones_call_past_its_budget_doesnt_stop_the_look` and
+     `node::tests::the_stops_log_says_which_calls_are_a_clones`;
    - `token_compat`'s `D7` and `D7.temp`, from fc-service's `test
      (windows-latest)`: `D7` (a database reopened read-only, its writer
      open and then closed, in DELETE and WAL mode, and a sort past the
@@ -497,6 +643,44 @@ publish job that runs no repository code.
    This row is what catches the work on receipt coming back (heartwood
    #36). With radicled 0.4.2, before it, 3 of 8 such stops were clean, at
    1.6–5.0 s. On heartwood #36's pin, 8 of 8 were, in 50–252 ms.
+
+   Also from `radicled-v0.4.3`, on the same binary: **a clone past its
+   budget answers and lets go** (libradicle #50; freedom-core #614). Two
+   runs, each a fresh process on a fresh home, against the public seeds:
+   - start as main does, call `rad.connect_seeds`, then `rad.clone` of a
+     repository that takes longer than the budget (heartwood,
+     `rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5`) with `timeout_ms` 20,000 and
+     progress;
+   - the clone answers `failed`, "fetching <rid> timed out", at its
+     budget, 20,000 ms. Its outcome is uncertain: the dirty marker names
+     the node, and heartwood's fetch may go on (`<rid>.tmp` in storage);
+   - then `rad.shutdown`: record the stop's log line and exit. The marker
+     must stay, whether the stop is clean or not (it ended at the 5 s
+     watchdog, exit 70, in both of 0.4.3's runs). Don't require its
+     `waiting_on_node` to list the fetch with `clone: true`: heartwood
+     answers a fetch about when the clone's budget ends, so the call leaves
+     libradicle's list while heartwood's worker carries on, and the list
+     can be empty (`calls: []`). An empty list doesn't show that no fetch
+     is still writing. CI's
+     `a_wedged_reactor_answers_each_call_at_its_deadline_and_the_stop_names_them`
+     shows the flag (above);
+   - the next start: `rad.reconcile` gives `was_dirty: true`, repairs the
+     clone (`repaired.clones` 1, the `.tmp`) and quarantines nothing, and
+     its own stop is clean, the marker cleared.
+
+   With a controlled local peer reached through a relay that pauses
+   (#614's test relay), paused once a first clone is fetching:
+   - clones of the same repository with a short `timeout_ms` each answer
+     `failed` at it, their fetches joined to the stalled one, until 16
+     clones' calls wait on the node (`CLONE_WAIT_LIMIT`); the next answers
+     `busy` at once ("seed wasn't sent: 16 of the clones' calls are already
+     waiting on the node");
+   - `rad.stats`' `connected_peers` stays a number, never null, while
+     those fetches are listed past their budgets.
+
+   With radicled 0.4.2, before it, heartwood's clone with the same
+   `timeout_ms` answered `deadline` at 50 s (`timeout_ms` plus the pool's
+   30 s slack), its thread still held.
 
 Failed runs, immutable releases and the tag ruleset work as for the core
 (above). Verify a download's provenance with:
@@ -571,9 +755,11 @@ repository code.
    --format-version 1` in `services/freedom-radicled` must pass.
    `rad.hello` reports it as `service_version`, independent of the core's
    version.
-2. **Tag the merged commit on `main`** once its CI is green and the bump PR
-   records a result for every item in step 5a of freedom-ipfsd's list
-   (above), as its last paragraph adapts it for this service:
+2. **Tag the merged commit on `main`** once the bump PR records a result
+   for every item in step 5a of freedom-ipfsd's list (above), as its last
+   paragraphs adapt it for this service, and its CI is green, as for the
+   core (its step 2, and [When main moves under a bump
+   PR](#when-main-moves-under-a-bump-pr)):
    `git tag radicled-vX.Y.Z <commit> && git push origin radicled-vX.Y.Z`.
    Only a tag equal to `radicled-v` + that version publishes.
 3. **The workflow.** The first job checks the tag and the notices, and
@@ -707,8 +893,10 @@ publish job that runs no repository code.
    `services/freedom-colibrid/Cargo.toml`, and its own `Cargo.lock`. The
    C core's version (196611, `colibri.hello`'s `client_version`) is the
    pin's, independent of the service's.
-2. **Tag the merged commit on `main`** once its CI is green and the bump PR
-   records a result for every item in step 5a (below):
+2. **Tag the merged commit on `main`** once the bump PR records a result
+   for every item in step 5a (below) and its CI is green, as for the core
+   (its step 2, and [When main moves under a bump
+   PR](#when-main-moves-under-a-bump-pr)):
    `git tag colibrid-vX.Y.Z <commit> && git push origin colibrid-vX.Y.Z`.
    Only a tag equal to `colibrid-v` + that version publishes.
 3. **The workflow.** The first job checks the tag and the notices. Then each
@@ -776,4 +964,23 @@ publish job that runs no repository code.
    - **the restricted token's verdict:** the `token-compat verdict` line
      that fc-service's `token_compat` test prints in `test (windows-latest)`
      (`ci.yml`) at the same commit. A verdict that differs from the
-     amendment's for colibrid (S0-L, mechanism B) is a finding.
+     amendment's for colibrid (S0-L, mechanism B) is a finding;
+   - **the relaunch as other accounts** (#619): the line `confine: every
+     logon case passed`, with its run's id, from `confine-logon` at the
+     bump PR's head, as for the core (its step 5). A colibrid bump doesn't
+     start that workflow, so dispatch it on the bump branch
+     (`gh workflow run confine-logon.yml --ref <branch>`).
+
+   **5b. Before a signed browser release ships the tag.** freedom-ipfsd's
+   5b rows for Windows on a real desktop (above), on the signed, packaged
+   browser that pins the tag, recorded in that browser release's PR. Among
+   them, **the administrator account**, not elevated: in an account that
+   is a member of Administrators, with UAC on (its `whoami /groups`
+   recorded), each colibrid process the browser starts (the persistent
+   one for each chain in use, the private one in a private window, and
+   `checkpoint` from Myotis's checkpoint check) logs a confinement line
+   with `restricted-token+job`, `walk` `finished` and nothing `refused`, on
+   a fresh profile and on one an earlier release used. A fallback to `job`,
+   or a walk stopped unfinished with a refusal, is a finding: record the
+   walk's `refusal` text. A failure blocks that browser release, and its
+   fix ships as a new tag.
