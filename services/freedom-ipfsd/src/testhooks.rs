@@ -134,7 +134,10 @@
 //!   needs no privileged port; the report still says what the parse gave.
 //! - `FREEDOM_IPFSD_TEST_DNS_SERVERS=<path>` reads it from a file of
 //!   `address:port` lines instead, on every OS, each server asked with a
-//!   1 s timeout: a fixture configuration Windows can follow too.
+//!   1 s timeout: a fixture configuration Windows can follow too. With
+//!   `FREEDOM_IPFSD_TEST_DNS_DEFAULT_TIMEOUTS` set, its servers are asked
+//!   with the resolver's default timeouts instead (5 s a try, two more
+//!   tries), as a resolv.conf with no `options` line has them.
 //! - `FREEDOM_IPFSD_TEST_DNS_REREAD_MS=<ms>` reads it again that long after
 //!   the last read, in place of 30 s (0: before every lookup).
 
@@ -454,8 +457,10 @@ pub type DnsReader = Box<dyn Fn() -> freedom_ipfs_gateway::net::DnsConfig + Send
 ///   `FREEDOM_IPFSD_TEST_DNS_PORT` when that is set;
 /// - `FREEDOM_IPFSD_TEST_DNS_SERVERS`: a file of `address:port` lines (every
 ///   OS), read at every read, each a nameserver asked over UDP and TCP, with
-///   a 1 s timeout and one attempt; a missing file, or one with no such
-///   line, names none, a read the configuration ignores;
+///   a 1 s timeout and one attempt (with
+///   `FREEDOM_IPFSD_TEST_DNS_DEFAULT_TIMEOUTS`, the resolver's defaults:
+///   5 s and two more tries); a missing file, or one with no such line,
+///   names none, a read the configuration ignores;
 /// - `FREEDOM_IPFSD_TEST_DNS_REREAD_MS`: how long after the last read a
 ///   lookup reads again, in place of 30 s, for whichever reader.
 pub fn dns() -> Option<(DnsReader, freedom_ipfs_gateway::net::Timing)> {
@@ -485,7 +490,8 @@ pub fn dns() -> Option<(DnsReader, freedom_ipfs_gateway::net::Timing)> {
         }
         if let Some(path) = std::env::var_os("FREEDOM_IPFSD_TEST_DNS_SERVERS") {
             let path = std::path::PathBuf::from(path);
-            return Some((Box::new(move || servers_file(&path)), timing));
+            let defaults = std::env::var_os("FREEDOM_IPFSD_TEST_DNS_DEFAULT_TIMEOUTS").is_some();
+            return Some((Box::new(move || servers_file(&path, defaults)), timing));
         }
         if interval.is_some() {
             return Some((Box::new(DnsConfig::system), timing));
@@ -495,9 +501,10 @@ pub fn dns() -> Option<(DnsReader, freedom_ipfs_gateway::net::Timing)> {
 }
 
 /// The configuration a `FREEDOM_IPFSD_TEST_DNS_SERVERS` file names now
-/// ([`dns`]).
+/// ([`dns`]): with a 1 s timeout and one attempt, or with `defaults`, the
+/// resolver's own.
 #[cfg(feature = "testhooks")]
-fn servers_file(path: &std::path::Path) -> freedom_ipfs_gateway::net::DnsConfig {
+fn servers_file(path: &std::path::Path, defaults: bool) -> freedom_ipfs_gateway::net::DnsConfig {
     use freedom_ipfs_gateway::net::DnsConfig;
     use freedom_ipfs_gateway::net::resolve::compatible_options;
     use hickory_resolver::config::{NameServerConfig, ResolverConfig};
@@ -514,8 +521,10 @@ fn servers_file(path: &std::path::Path) -> freedom_ipfs_gateway::net::DnsConfig 
         })
         .collect();
     let mut options = compatible_options();
-    options.timeout = Duration::from_secs(1);
-    options.attempts = 1;
+    if !defaults {
+        options.timeout = Duration::from_secs(1);
+        options.attempts = 1;
+    }
     DnsConfig::custom(
         ResolverConfig::from_parts(None, Vec::new(), servers),
         options,

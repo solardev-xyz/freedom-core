@@ -13,11 +13,15 @@
 //!
 //! **It follows the system's while the process runs** (freedom-core #616):
 //! freedom-ipfs's `SharedDns` reads it again before a lookup once 30 s have
-//! passed since the last read, and at once after a lookup whose every
-//! server failed to connect or timed out (at most once per 5 s), and swaps
-//! it in when its nameservers change. A lookup under way finishes on the
-//! configuration it began with. A read runs on the process runtime's
-//! blocking pool: no thread of its own, so none starts before `serve`.
+//! passed since the last read, and at once (at most once per 5 s) after a
+//! lookup that heard no response from any server: one that failed because
+//! every server failed to connect or timed out, or one its caller dropped
+//! after 3 s or more, as the delegated routing request's 10 s drops a
+//! lookup hickory's default timeouts would keep for about 30 s
+//! (freedom-core #629). It swaps it in when its nameservers change. A
+//! lookup under way finishes on the configuration it began with. A read
+//! runs on the process runtime's blocking pool: no thread of its own, so
+//! none starts before `serve`.
 //! - **Logged:** each change, with the count of servers and the generation,
 //!   and a read that can't be used, with its reason's kind alone
 //!   (`unreadable`, `unparseable`), once while reads keep failing so. Never

@@ -17,6 +17,12 @@
 //!   that never answers; the file changes, and nothing reads it (the
 //!   interval is an hour) until the router's lookup times out. That reads
 //!   it again at once, and the next lookup asks the new server.
+//! - **A lookup its caller drops** (freedom-core #629): the same, with the
+//!   resolver's default timeouts (5 s a try, two more tries), so the
+//!   delegated routing request's 10 s ends the router's lookup long before
+//!   the resolver would fail it. Its servers silent all that time, the
+//!   dropped lookup reads the configuration again all the same, and the
+//!   next lookup asks the new server.
 //!
 //! tests/dns.rs follows a fixture resolv.conf replaced the same way (Unix).
 
@@ -189,17 +195,26 @@ fn name_servers(path: &Path, servers: &[SocketAddr]) {
 /// data directory (naming `servers` at the start), read again `reread_ms`
 /// after the last read.
 fn spawn(dirs: &Dirs, servers: &[SocketAddr], reread_ms: &str) -> (Ipfsd, PathBuf) {
+    spawn_with(dirs, servers, reread_ms, &[])
+}
+
+/// [`spawn`], with the test hooks in `more` too.
+fn spawn_with(
+    dirs: &Dirs,
+    servers: &[SocketAddr],
+    reread_ms: &str,
+    more: &[(&str, &str)],
+) -> (Ipfsd, PathBuf) {
     std::fs::create_dir_all(&dirs.data).unwrap();
     let path = dirs.data.join("dns-servers");
     name_servers(&path, servers);
     let file = path.to_str().unwrap().to_string();
-    let ipfsd = Ipfsd::persistent(
-        dirs,
-        &[
-            ("FREEDOM_IPFSD_TEST_DNS_SERVERS", &file),
-            ("FREEDOM_IPFSD_TEST_DNS_REREAD_MS", reread_ms),
-        ],
-    );
+    let mut env = vec![
+        ("FREEDOM_IPFSD_TEST_DNS_SERVERS", file.as_str()),
+        ("FREEDOM_IPFSD_TEST_DNS_REREAD_MS", reread_ms),
+    ];
+    env.extend_from_slice(more);
+    let ipfsd = Ipfsd::persistent(dirs, &env);
     (ipfsd, path)
 }
 
@@ -326,6 +341,72 @@ fn a_lookup_that_reaches_no_server_reads_the_configuration_again() {
     // configuration again at once.
     ipfsd.logged("dns configuration changed");
     ipfsd.cancel(id);
+    let id = ipfsd.request("ipfs.request", request("p-1", SECOND));
+    assert!(
+        wait_for(Duration::from_secs(10), || answering.asked(ROUTER)
+            && router.accepted() > 0),
+        "the next lookup didn't reach the router through the new server"
+    );
+    assert_eq!(dns_stats(&mut ipfsd, "p-1")["generation"], 1);
+    ipfsd.cancel(id);
+    ipfsd.shutdown();
+    assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
+}
+
+/// freedom-core #629: with the resolver's default timeouts, the router's
+/// lookup through a silent server outlives the delegated routing request,
+/// whose 10 s ends it while the resolver would go on for about 30 s (A and
+/// AAAA, three tries of 5 s each). The request is given 20 s, so the
+/// routing request's own timeout is what drops the lookup. Silent for far
+/// more than 3 s, the dropped lookup reads the configuration again, and
+/// the next lookup asks the new server.
+#[test]
+fn a_lookup_dropped_after_its_servers_stayed_silent_reads_the_configuration_again() {
+    let silent = Dns::start(false);
+    let answering = Dns::start(true);
+    let router = Router::start();
+    let dirs = Dirs::new();
+    let (mut ipfsd, servers) = spawn_with(
+        &dirs,
+        &[silent.addr],
+        "3600000",
+        &[("FREEDOM_IPFSD_TEST_DNS_DEFAULT_TIMEOUTS", "1")],
+    );
+    ipfsd.hello();
+    let started = ipfsd.start(instance("p-1", &router));
+    assert_eq!(started["result"]["instance"], "p-1", "{started}");
+
+    // The system's configuration changes; nothing has read it yet.
+    name_servers(&servers, &[answering.addr]);
+    let begun = Instant::now();
+    let mut params = request("p-1", FIRST);
+    params["headers_ms"] = json!(20_000);
+    let id = ipfsd.request("ipfs.request", params);
+    assert!(
+        wait_for(Duration::from_secs(10), || silent.asked(ROUTER)),
+        "the router's name wasn't asked of the silent server"
+    );
+    // Past the silence the lookup is still under way, and nothing has
+    // read the configuration.
+    std::thread::sleep(Duration::from_secs(5).saturating_sub(begun.elapsed()));
+    assert_eq!(dns_stats(&mut ipfsd, "p-1")["generation"], 0);
+    let reply = ipfsd.reply(id);
+    let status = reply["result"]["status"].as_u64().unwrap_or(0);
+    assert!(matches!(status, 502 | 504), "{reply}");
+    // The routing request dropped the lookup at 10 s, well before the
+    // resolver would have failed it: that read the configuration.
+    ipfsd.logged("dns configuration changed");
+    let read_at = begun.elapsed();
+    assert!(
+        read_at >= Duration::from_secs(9) && read_at < Duration::from_secs(20),
+        "read at {read_at:?}"
+    );
+    assert!(
+        !answering.asked(ROUTER),
+        "the dropped lookup asked the new server"
+    );
+    ipfsd.cancel(id);
+
     let id = ipfsd.request("ipfs.request", request("p-1", SECOND));
     assert!(
         wait_for(Duration::from_secs(10), || answering.asked(ROUTER)

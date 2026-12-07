@@ -211,6 +211,18 @@ jobs:
                 ;;
             esac
           done
+      - name: No test hooks in the binary
+        run: |
+          bin=target/${{ matrix.target }}/release/freedom-ipfsd
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          # Every hook reads a FREEDOM_IPFSD_TEST_* variable only with the
+          # `testhooks` feature (src/testhooks.rs): without it no name is
+          # compiled in.
+          if LC_ALL=C grep -a -q 'FREEDOM_IPFSD_TEST_' "$bin"; then
+            echo "$bin names a FREEDOM_IPFSD_TEST_* variable: built with the test hooks" >&2
+            exit 1
+          fi
+          echo "no FREEDOM_IPFSD_TEST_* name in $bin"
       - name: Package
         run: |
           name="freedom-ipfsd-${VERSION}-${{ matrix.asset }}"
@@ -245,6 +257,29 @@ jobs:
           echo "$archive ships LICENSE"
           (cd "$dist" && (sha256sum "$archive" 2>/dev/null || shasum -a 256 "$archive") > "$archive.sha256")
           cat "$dist/$archive.sha256"
+      # build.rs refuses `testhooks` in a release-profile build, debug
+      # assertions or not: the release build's own command, with the feature,
+      # fails on its error. After packaging, so the archive is the build
+      # above; before the upload, so a failure publishes nothing. With the
+      # build's RUSTFLAGS, so it reuses what the build compiled.
+      - name: The release build refuses the test hooks
+        env:
+          RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
+          GLIBC: ${{ matrix.glibc }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if [ -n "$GLIBC" ]; then
+            build=(cargo zigbuild --locked --release --target "$TARGET.$GLIBC")
+          else
+            build=(cargo build --locked --release --target "$TARGET")
+          fi
+          for config in "" "--config profile.release.debug-assertions=true"; do
+            if "${build[@]}" --features testhooks $config 2> testhooks-release.err; then
+              echo "a release build compiled with the testhooks feature ($config)" >&2
+              exit 1
+            fi
+            grep -F "the \`testhooks\` feature is for debug and test builds only" testhooks-release.err
+          done
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: freedom-ipfsd-${{ matrix.asset }}
