@@ -415,6 +415,54 @@ fn device_names() {
     assert_eq!(typed.message, "(name || \"\").trim is not a function");
 }
 
+/// `phone-add-unchecked`: a new phone record has no `addressCheck`, as one
+/// added before #1078, so it reads `unchecked` and can't own a Safe until
+/// the phone answers for it; a Ledger's still starts `matched`.
+#[test]
+fn a_phone_record_starts_unchecked() {
+    let mut m = meta(r#"{"derivedWallets": [{"index": 0, "name": "Main Wallet"}]}"#);
+    let added = m.add_remote(&s("Mine"), &s(A)).unwrap();
+    assert!(added.wrote);
+    assert_eq!(
+        added.value.stringify(),
+        format!(r#"{{"index":1000000,"name":"Mine","address":"{A}","type":"remote"}}"#)
+    );
+    let text = m.text().unwrap();
+    assert!(!text.contains("addressCheck"), "{text}");
+    assert_eq!(
+        m.record(1_000_000.0).unwrap().get("addressCheck"),
+        Some(&s(UNCHECKED))
+    );
+    let ledger = m
+        .add_ledger(
+            &s(""),
+            &s(&format!("0x{}", "c3".repeat(20))),
+            &s("44'/60'/0'/0/0"),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(ledger.get("addressCheck"), Some(&s(MATCHED)));
+
+    // The phone owner of a new Safe: refused until the phone answers as it.
+    let unchecked = safe(&mut m, "[0, 1000000]", 1.0, s("1")).unwrap_err();
+    assert_eq!(unchecked.code, Some(codes::REMOTE_ACCOUNT_UNCHECKED));
+    assert_eq!(
+        unchecked.message,
+        "\"Mine\" can't own a Safe until it has been checked on your phone. Select it, open Wallet Settings and choose Check on Phone, then try again."
+    );
+    let check = |m: &mut VaultMeta, matched| {
+        m.record_address_check(Device::Remote, 1_000_000.0, matched)
+            .value
+    };
+    assert_eq!(check(&mut m, false), Some(MISMATCHED));
+    let mismatched = safe(&mut m, "[0, 1000000]", 1.0, s("1")).unwrap_err();
+    assert_eq!(mismatched.code, Some(codes::REMOTE_ACCOUNT_UNCHECKED));
+    assert_eq!(check(&mut m, true), Some(MATCHED));
+    assert_eq!(check(&mut m, false), Some(MATCHED));
+    let done = safe(&mut m, "[0, 1000000]", 1.0, s("1")).unwrap();
+    assert_eq!(done.value.get("owners").unwrap().stringify(), "[0,1000000]");
+}
+
 #[test]
 fn shape() {
     let unreadable = |text: &str| VaultMeta::load(text.as_bytes()).unwrap_err();

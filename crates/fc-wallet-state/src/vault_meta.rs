@@ -43,12 +43,19 @@
 //!   create, import or unlock gives, and the mnemonic accounts' addresses
 //!   through the closures [`VaultMeta::list`] and [`VaultMeta::add_mnemonic`]
 //!   call where the reference asks the core (`keys.addresses`).
+//! - `phone-add-unchecked`: a new phone record starts `unchecked`, with
+//!   no `addressCheck`, as phone records before #1078 do
+//!   ([`VaultMeta::add_remote`]). The reference wrote `matched` once the
+//!   phone had signed main's challenge as the account; main now takes the
+//!   address from the phone's own connect answer instead, and the proof
+//!   comes when the account is made a Safe owner (Check on Phone) or with
+//!   the first phone signature main verifies for it.
 //! - The checks main makes before a change stay main's, as the design's
-//!   callers do: a Ledger's address read back from the device and the
-//!   phone's proof (the core is asked only once they match), and the Swarm
-//!   feed references a removal is refused for (their origins come in). A
-//!   Safe's approvals, its pending entry and its dApp grants are the
-//!   daemon's to end, by [`Removal::safe`].
+//!   callers do: a Ledger's address read back from the device (the core is
+//!   asked only once they match), the phone's connect answer naming the
+//!   address, and the Swarm feed references a removal is refused for
+//!   (their origins come in). A Safe's approvals, its pending entry and its
+//!   dApp grants are the daemon's to end, by [`Removal::safe`].
 
 use fc_json::{JsString, JsValue};
 
@@ -750,19 +757,25 @@ impl VaultMeta {
             .collect()
     }
 
-    /// `addRemoteWallet(name, address)`, once the phone has proven the
-    /// account (#1078): the record starts `matched`. Main checks
-    /// [`VaultMeta::check_device_addable`] before asking the phone, as the
-    /// reference does.
+    /// `addRemoteWallet(name, address)`, with an address main took from
+    /// the phone's own answer: one of the accounts the phone answered to
+    /// main's `eth_requestAccounts` in that window's latest connect job,
+    /// run in main's phone panel (design 0012, The phone panel). The record
+    /// starts `unchecked`: it has no `addressCheck`, as a phone record added
+    /// before #1078 has none. The phone shows it holds the account later:
+    /// a phone owner of a new Safe must be `matched` ([`VaultMeta::add_safe`]),
+    /// and Check on Phone, or any phone signature main verifies for the
+    /// account, makes it so ([`VaultMeta::record_address_check`]). The
+    /// reference had the phone sign a challenge first and wrote `matched`
+    /// (design 0013, Deviations: `phone-add-unchecked`). Main checks
+    /// [`VaultMeta::check_device_addable`] first, as the reference does.
     pub fn add_remote(
         &mut self,
         name: &JsValue,
         address: &JsValue,
     ) -> Result<Changed<JsValue>, Refusal> {
         self.check_device_addable(Kind::Remote, address)?;
-        let mut extra = object();
-        extra.set("addressCheck", string(MATCHED));
-        self.add_device(Kind::Remote, name, address, &extra)
+        self.add_device(Kind::Remote, name, address, &object())
     }
 
     /// `recordAddressCheck(type, index, matched)`: the record's check state

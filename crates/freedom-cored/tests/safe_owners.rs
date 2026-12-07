@@ -737,8 +737,8 @@ fn started_with(root: &std::path::Path, safe3: bool) -> Core {
 }
 
 /// The vault imported (A, at index 0), a second vault account B, a phone,
-/// and the 2-of-3 Safe of the three, marked deployed; Gnosis configured;
-/// the vault locked. Requests 2 to 8.
+/// matched, and the 2-of-3 Safe of the three, marked deployed; Gnosis
+/// configured; the vault locked. Requests 2 to 9.
 fn phone_world(core: &mut Core) -> PhoneWorld {
     let password = STANDARD.encode("testpass1");
     call(
@@ -766,6 +766,17 @@ fn phone_world(core: &mut Core) -> PhoneWorld {
         json!({ "name": "Phone", "address": checksum_address(&phone_address()) }),
     );
     let phone_index = phone["wallet"]["index"].as_u64().unwrap();
+    // A new phone record starts unchecked (`phone-add-unchecked`): the phone
+    // answers as the account (main's Check on Phone, or a phone signature
+    // main verified) before it can own a Safe.
+    let checked = call(
+        core,
+        5,
+        "shell",
+        "accounts.record_address_check",
+        json!({ "type": "remote", "index": phone_index, "matched": true }),
+    );
+    assert_eq!(checked["address_check"], "matched", "{checked}");
     let owners = [
         device::account_at(VAULT_PATH).address,
         fc_evm::parse_address(b["wallet"]["address"].as_str().unwrap()).unwrap(),
@@ -775,7 +786,7 @@ fn phone_world(core: &mut Core) -> PhoneWorld {
     let safe_address = checksum_address(&setup.address(&U256::from_u64(7)));
     let safe = call(
         core,
-        5,
+        6,
         "shell",
         "accounts.add_safe",
         json!({ "address": safe_address, "owners": [0, 1, phone_index], "threshold": 2,
@@ -784,13 +795,13 @@ fn phone_world(core: &mut Core) -> PhoneWorld {
     let index = safe["wallet"]["index"].as_u64().unwrap();
     call(
         core,
-        6,
+        7,
         "shell",
         "accounts.mark_safe_deployed",
         json!({ "index": index, "chain_id": 100 }),
     );
-    gnosis(core, 7);
-    call(core, 8, "shell", "vault.lock", json!({}));
+    gnosis(core, 8);
+    call(core, 9, "shell", "vault.lock", json!({}));
     PhoneWorld {
         index,
         safe_address,
@@ -888,14 +899,14 @@ fn a_phone_owner_signs_through_its_job_over_the_wire() {
     std::fs::create_dir_all(root.path().join("identity")).unwrap();
     let mut core = started(root.path());
     let w = phone_world(&mut core);
-    let prepared = proposed_locked(&mut core, &w, 9);
+    let prepared = proposed_locked(&mut core, &w, 10);
     let hash = hash_of(&prepared["safe_tx_hash"]);
     let params = json!({ "safe": w.index, "owner": w.phone_index,
                          "safe_tx_hash": prepared["safe_tx_hash"], "target": TARGET });
-    let job = phone_job(&mut core, 12, &w, "safe.sign_owner", params, &hash);
+    let job = phone_job(&mut core, 13, &w, "safe.sign_owner", params, &hash);
     let before = pending_file(&core);
     // The Safe waits for the job.
-    for (id, method) in [(13, "safe.discard"), (14, "safe.sign_owner")] {
+    for (id, method) in [(14, "safe.discard"), (15, "safe.sign_owner")] {
         send(&mut core, id, "shell", method, json!({ "safe": w.index }));
         let reply = core.response(id);
         assert_eq!(
@@ -905,16 +916,16 @@ fn a_phone_owner_signs_through_its_job_over_the_wire() {
     }
     send(
         &mut core,
-        15,
+        16,
         "chrome",
         "phone.sent",
         json!({ "job": job, "sender": TARGET + 1 }),
     );
-    assert_eq!(core.response(15)["error"]["data"]["reason"], "wrong_sender");
+    assert_eq!(core.response(16)["error"]["data"]["reason"], "wrong_sender");
     assert_eq!(
         call(
             &mut core,
-            16,
+            17,
             "chrome",
             "phone.sent",
             json!({ "job": job, "sender": TARGET })
@@ -924,16 +935,16 @@ fn a_phone_owner_signs_through_its_job_over_the_wire() {
     let answer = phone_signs_low_v(&hash);
     send(
         &mut core,
-        17,
+        18,
         "chrome",
         "phone.result",
         json!({ "job": job, "sender": TARGET + 1, "result": answer }),
     );
-    assert_eq!(core.response(17)["error"]["data"]["reason"], "wrong_sender");
+    assert_eq!(core.response(18)["error"]["data"]["reason"], "wrong_sender");
     assert_eq!(pending_file(&core), before);
     let reply = call(
         &mut core,
-        18,
+        19,
         "chrome",
         "phone.result",
         json!({ "job": job, "sender": TARGET, "result": answer }),
@@ -949,16 +960,16 @@ fn a_phone_owner_signs_through_its_job_over_the_wire() {
     );
     send(
         &mut core,
-        19,
+        20,
         "chrome",
         "phone.result",
         json!({ "job": job, "sender": TARGET, "result": answer }),
     );
-    assert_eq!(core.response(19)["error"]["data"]["reason"], "settled");
+    assert_eq!(core.response(20)["error"]["data"]["reason"], "settled");
     // Free again: the sweep, with the vault locked, answers at once.
     let state = call(
         &mut core,
-        20,
+        21,
         "shell",
         "safe.sign_owner",
         json!({ "safe": w.index }),
@@ -997,26 +1008,26 @@ fn a_phone_owner_s_signature_whose_flush_fails_is_kept_not_durable() {
         )],
     );
     let w = phone_world(&mut core);
-    let prepared = proposed_locked(&mut core, &w, 9);
+    let prepared = proposed_locked(&mut core, &w, 10);
     let hash = hash_of(&prepared["safe_tx_hash"]);
     let params = json!({ "safe": w.index, "owner": w.phone_index,
                          "safe_tx_hash": prepared["safe_tx_hash"], "target": TARGET });
-    let job = phone_job(&mut core, 12, &w, "safe.sign_owner", params, &hash);
+    let job = phone_job(&mut core, 13, &w, "safe.sign_owner", params, &hash);
     // The job holds the Safe.
     send(
         &mut core,
-        13,
+        14,
         "shell",
         "safe.sign_owner",
         json!({ "safe": w.index }),
     );
-    let reply = core.response(13);
+    let reply = core.response(14);
     assert_eq!(reply["error"]["data"]["safe"], "SAFE_BUSY", "{reply}");
     std::fs::write(&hook, "safe_pending:flush\n").unwrap();
     let answer = phone_signs_low_v(&hash);
     let reply = call(
         &mut core,
-        14,
+        15,
         "chrome",
         "phone.result",
         json!({ "job": job, "sender": TARGET, "result": answer }),
@@ -1036,7 +1047,7 @@ fn a_phone_owner_s_signature_whose_flush_fails_is_kept_not_durable() {
     // phone's signature counted.
     let state = call(
         &mut core,
-        15,
+        16,
         "shell",
         "safe.sign_owner",
         json!({ "safe": w.index }),
@@ -1078,11 +1089,11 @@ fn a_phone_owner_s_job_ends_with_its_core() {
     std::fs::create_dir_all(root.path().join("identity")).unwrap();
     let mut core = started(root.path());
     let w = phone_world(&mut core);
-    let prepared = proposed_locked(&mut core, &w, 9);
+    let prepared = proposed_locked(&mut core, &w, 10);
     let hash = hash_of(&prepared["safe_tx_hash"]);
     let params = json!({ "safe": w.index, "owner": w.phone_index,
                          "safe_tx_hash": prepared["safe_tx_hash"], "target": TARGET });
-    let job = phone_job(&mut core, 12, &w, "safe.sign_owner", params.clone(), &hash);
+    let job = phone_job(&mut core, 13, &w, "safe.sign_owner", params.clone(), &hash);
     drop(core);
     let mut core = started(root.path());
     gnosis(&mut core, 2);
@@ -1150,11 +1161,11 @@ fn a_phone_owner_signs_a_safe_message_and_a_cancel_settles_its_job() {
             hash_of(&reply["result"]["state"]["hash"]),
         )
     };
-    let (session, hash) = start(&mut core, 9);
+    let (session, hash) = start(&mut core, 10);
     let sign = |session: &str| json!({ "safe": w.index, "session": session, "owner": w.phone_index, "target": TARGET });
     let job = phone_job(
         &mut core,
-        11,
+        12,
         &w,
         "safe.message_sign",
         sign(&session),
@@ -1163,7 +1174,7 @@ fn a_phone_owner_signs_a_safe_message_and_a_cancel_settles_its_job() {
     assert_eq!(
         call(
             &mut core,
-            12,
+            13,
             "chrome",
             "safe.message_cancel",
             json!({ "safe": w.index, "session": session })
@@ -1172,25 +1183,25 @@ fn a_phone_owner_signs_a_safe_message_and_a_cancel_settles_its_job() {
     );
     send(
         &mut core,
-        13,
+        14,
         "chrome",
         "phone.sent",
         json!({ "job": job, "sender": TARGET }),
     );
-    assert_eq!(core.response(13)["error"]["data"]["reason"], "discarded");
+    assert_eq!(core.response(14)["error"]["data"]["reason"], "discarded");
     send(
         &mut core,
-        14,
+        15,
         "chrome",
         "phone.result",
         json!({ "job": job, "sender": TARGET, "result": phone_signs_low_v(&hash) }),
     );
-    let reply = core.response(14);
+    let reply = core.response(15);
     assert_eq!(reply["error"]["data"]["safe"], "SAFE_DISCARDED", "{reply}");
-    let (session, hash) = start(&mut core, 15);
+    let (session, hash) = start(&mut core, 16);
     let job = phone_job(
         &mut core,
-        17,
+        18,
         &w,
         "safe.message_sign",
         sign(&session),
@@ -1198,7 +1209,7 @@ fn a_phone_owner_signs_a_safe_message_and_a_cancel_settles_its_job() {
     );
     let reply = call(
         &mut core,
-        18,
+        19,
         "chrome",
         "phone.result",
         json!({ "job": job, "sender": TARGET, "result": phone_signs_low_v(&hash) }),
@@ -1226,7 +1237,7 @@ fn under_safe3_a_safe_message_spend_gives_no_safe_approval() {
         });
         let token = call(
             &mut core,
-            9,
+            10,
             "page",
             "approval.issue",
             json!({ "kind": "safe-message", "account": w.index, "handle": HANDLE, "payload": payload }),
@@ -1234,8 +1245,8 @@ fn under_safe3_a_safe_message_spend_gives_no_safe_approval() {
             .clone();
         let spend = json!({ "token": token, "kind": "safe-message", "account": w.index,
                             "payload": payload, "handle": HANDLE });
-        send(&mut core, 10, "page", "approval.spend", spend.clone());
-        let reply = core.response(10);
+        send(&mut core, 11, "page", "approval.spend", spend.clone());
+        let reply = core.response(11);
         if !safe3 {
             assert!(reply["result"]["safe"].is_string(), "{reply}");
             continue;
@@ -1245,20 +1256,20 @@ fn under_safe3_a_safe_message_spend_gives_no_safe_approval() {
         // is no token at all.
         let mut again = spend;
         again["kind"] = json!("dapp-send");
-        send(&mut core, 11, "page", "approval.spend", again);
+        send(&mut core, 12, "page", "approval.spend", again);
         assert_eq!(
-            core.response(11)["error"]["data"]["reason"],
+            core.response(12)["error"]["data"]["reason"],
             "unknown_token"
         );
         send(
             &mut core,
-            12,
+            13,
             "page",
             "approval.spend",
             json!({ "standing": { "paused": false }, "kind": "safe-message",
                     "account": w.index, "payload": payload }),
         );
-        assert_eq!(core.response(12)["error"]["code"], "forbidden");
+        assert_eq!(core.response(13)["error"]["code"], "forbidden");
         let digest = fc_evm::eip191_digest(b"hi");
         let safe = fc_evm::parse_address(&w.safe_address).unwrap();
         let typed = fc_safe::SafeMessage::new(digest).typed_data(&safe);
@@ -1267,7 +1278,7 @@ fn under_safe3_a_safe_message_spend_gives_no_safe_approval() {
         let hash = fc_safe::SafeMessage::new(digest).hash(&safe).unwrap();
         send(
             &mut core,
-            13,
+            14,
             "shell",
             "phone.job",
             json!({
@@ -1280,7 +1291,7 @@ fn under_safe3_a_safe_message_spend_gives_no_safe_approval() {
                 "authorization": { "safe": "00".repeat(16) }, "target": TARGET,
             }),
         );
-        let reply = core.response(13);
+        let reply = core.response(14);
         assert_eq!(reply["error"]["data"]["reason"], "unknown_token", "{reply}");
     }
 }

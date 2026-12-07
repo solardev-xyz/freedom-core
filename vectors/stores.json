@@ -10,7 +10,7 @@
   },
   "description": "Design 0013 (PRF-5a): the set-A stores the core takes over, each from the stores reference's own module, run whole over an in-memory file system, with the core's operation for each step and its reading of each malformed file.",
   "formats": {
-    "vault_meta": "identity/vault-meta.json, from the stores reference's identity-manager.js. `runs`: from a `start` text (or none), each step one of its functions (`op`, its `args`; `$nextHardwareWalletIndex` is `nextHardwareWalletIndex(meta, getWalletList(meta))` over the file) at `at` (the wall clock in milliseconds; `createdAt` is `new Date().toISOString()` at it), after `world` changed the scripted world (`unlocked`: the vault's lock; `ledger`: the address the device answers at each path; `phone`: the phone's proof, `throw` for no answer; `references`: the Swarm feed references of each wallet index), with its `result` (or `error`: `message` and `code`), the `calls` it made (`vault.*` the identity core's, `ledger.*`, `phone.*`, `feeds.*`, `safe.*` and `dapp.*` main's modules', each with its `answer` or `error`), whether it wrote the file (`wrote`) and the file's text after it (`text`, null while there is none). `core`: what the core is asked for the step once main has done its part (`op`, `args`: `new_vault` [userKnowsPassword, at, addresses], `migrate_addresses` [addresses], `add_mnemonic` [unlocked, name] with the address from the step's `vault.addresses` call, `list` with the addresses from its `vault.addresses` call, `remove` [index, the feed references' origins], and the others the function's own arguments), or null where main refuses before asking it (the device or the phone doesn't answer for the address). `malformed`: a file's `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the reference loads from it (`loaded`: `getVaultMeta()` as its `JSON.stringify` text in `json`, or a filled file's keys and `pad` length), a locked `getDerivedWallets()` (`listed`: its `result` or `error`, and whether it wrote), `getActiveWalletIndex()` (`active`), and the core's reading (`core`: `unreadable`, renamed aside and reported, with its `reason`, or `parsed`; the design's, `source: design`, with the 1 MiB bound).",
+    "vault_meta": "identity/vault-meta.json, from the stores reference's identity-manager.js. `runs`: from a `start` text (or none), each step one of its functions (`op`, its `args`; `$nextHardwareWalletIndex` is `nextHardwareWalletIndex(meta, getWalletList(meta))` over the file) at `at` (the wall clock in milliseconds; `createdAt` is `new Date().toISOString()` at it), after `world` changed the scripted world (`unlocked`: the vault's lock; `ledger`: the address the device answers at each path; `phone`: the phone's proof, `throw` for no answer; `references`: the Swarm feed references of each wallet index), with its `result` (or `error`: `message` and `code`), the `calls` it made (`vault.*` the identity core's, `ledger.*`, `phone.*`, `feeds.*`, `safe.*` and `dapp.*` main's modules', each with its `answer` or `error`), whether it wrote the file (`wrote`) and the file's text after it (`text`, null while there is none). `core`: what the core is asked for the step once main has done its part (`op`, `args`: `new_vault` [userKnowsPassword, at, addresses], `migrate_addresses` [addresses], `add_mnemonic` [unlocked, name] with the address from the step's `vault.addresses` call, `list` with the addresses from its `vault.addresses` call, `remove` [index, the feed references' origins], and the others the function's own arguments), or null where main refuses before asking it (the device or the phone doesn't answer for the address). A step where the core answers otherwise, by design 0013's Deviations table, names the row (`deviation`), and its `core` adds the core's `result`, `wrote` and `text`, which the run goes on from: `phone-add-unchecked`, an addRemoteWallet that adds the record, which the core writes with no `addressCheck` (the reference's `addDeviceWallet` with no extra fields, over the file before the step), so it reads `unchecked`. `malformed`: a file's `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the reference loads from it (`loaded`: `getVaultMeta()` as its `JSON.stringify` text in `json`, or a filled file's keys and `pad` length), a locked `getDerivedWallets()` (`listed`: its `result` or `error`, and whether it wrote), `getActiveWalletIndex()` (`active`), and the core's reading (`core`: `unreadable`, renamed aside and reported, with its `reason`, or `parsed`; the design's, `source: design`, with the 1 MiB bound).",
     "intents": "wallet-intents.jsonl, from the stores reference's src/main/wallet/intent-store.js over its lib/durable-journal.js, `crypto.randomUUID` numbered (RUN_ID at each load of the module, then the intent and handoff ids) and the clock fixed. `runs`: one live store per run, with its `limits` overrides, each step an operation (`op`, `args`, at `at`; `restart` loads the module again, a new run of main, with its `limits` for the rest of the run if it has them; `void` without a `lock` is refused) with main's `run` (the live store's RUN_ID), the `call` the store method got (ids resolved; `lock` for void and retire; withdrawOrigin's `result`; handoff's `result`: its `handoffId`, `hash` and the `raw` bytes it answers), the `uuids` `crypto.randomUUID` gave during it, its `refusal` (`code`, `message`; `code` is '' for one of JavaScript's own TypeErrors, which carry none, in a step with `typeError`) or null, the file's `records` after it, `live` (null after a `quiet` step): the live store's `usage()` (which sizes each held snapshot, cached until a new hash), `list()` and `voidRefusal` of each listed intent after it, and `load`: a fresh store loading those records, its `reason` for moving the file aside (null: loaded), the records it rewrote the file to (`compacted`, null when unchanged), `list()`, the ids of `held()`, `byKey` of each key, `heldNonces` of each account, `voidRefusal` of each listed intent, and `usage()`. `damaged`: records the reference loads, with its `reason` (null when it loads them).",
     "safe_pending": "safe-pending.json at the Freedom root, from the stores reference's wallet/safe/pending-store.js. `runs`: from a `start` text (or none), each step one of its functions in one load of the module (`get` getPending, `set` setPending, `clear` clearPending, `list` listPendingIndexes, with its `args`: the wallet index, and for `set` the entry), its `result` (null for undefined), whether it wrote the file (`wrote`) and the file's text after it (`text`, null while there is none); the core is asked the same. `malformed`: a file's `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the reference loads from it (`loaded`: its `JSON.stringify` text in `json`, or a filled file's keys and the string's length), `listPendingIndexes()` (`listed`: its `result` or `error`), `getPending(index)` (`got`; a filled file's string entry by its `length`), the file after `setPending(7, { a: 1 })` (`set`: its `text`, or its length in `bytes` past 4,096, with the set's `error` if it threw, and for a file the core parses its own verdict, `core`: `written`, the same text, or `refused` past the bound), and the core's reading (`core`: `unreadable`, renamed aside and reported, with its `reason`, or `parsed`, where the core answers and sets as the reference does). `bound`: a set at `index` of a string entry (`char` repeated `length` times) over no file, the bytes the reference writes, and the core's verdict: `written`, or `refused` (the store unchanged) past the design's 1 MiB.",
     "rpc_api_keys": "rpc-api-keys.json, from the stores reference's rpc-api-key-store.js through its rpc-manager.js, main's registry a fixed catalog of keyed providers (`catalog`). `runs`: from a `start` text (or none; `start_core`, the core's reading of it, with its `row`), each step rpc-manager's `setApiKey(id, key)` or `removeApiKey(id)` (`op`, `id`, `key`) at `at` (`Date.now()`, the record's `addedAt`), with its `result` (`success`, `error`), whether it wrote the file (`wrote`), the file's text after it (`text`, null while there is none), `hasApiKey(id)` after it (`has`), and the keys a fresh rpc-manager reads from that text (`keys`: each own property `hasApiKey` counts, in order, with `String(apiKey)` well-formed in `key`, `well_formed`, its UTF-8 `bytes`, whether `apiKey` was a `string`, or the `error` it threw). `core`: how the core's file codec takes the step with no key store: `set` (`keys[id] = { apiKey, enabled: true, addedAt }`), `remove` (`delete keys[id]` where the record is truthy), `main_refuses` (main's registry refuses the id first), or, where it deliberately differs (`row`), `refused` (an id outside the entry form) or `own_property` (`__proto__`, which the reference's assignment makes the object's prototype). `malformed`: a file's `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the key store's `readRpcApiKeys()` reads (`read`: the `JSON.stringify(value, null, 2)` text its next save writes, a filled or deeply nested file's `text_length`, with `text_sha256` where the core parses it, or the `error`, which rpc-manager reads as `{}`), the keys a fresh rpc-manager counts (`keys`, as above, or an `error` where the value isn't an object), a `setApiKey('alchemy', 'k-new')` over it (`set`: at `at`, its result or error and the text after, or its `text_length`), and the core's reading (`core`: `unreadable`, renamed aside and reported, with its `reason` and `row`, or `parsed`; the 1 MiB bound is the design's)."
@@ -1536,8 +1536,17 @@
               "args": [
                 "",
                 "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1"
-              ]
-            }
+              ],
+              "result": {
+                "index": 1000000,
+                "name": "Phone 1",
+                "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                "type": "remote"
+              },
+              "wrote": true,
+              "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+            },
+            "deviation": "phone-add-unchecked"
           },
           {
             "op": "addRemoteWallet",
@@ -1564,7 +1573,7 @@
               "code": "REMOTE_ADDRESS_MISMATCH"
             },
             "wrote": false,
-            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
             "core": null
           },
           {
@@ -1592,7 +1601,7 @@
               "code": "REMOTE_ADDRESS_UNPROVEN"
             },
             "wrote": false,
-            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
             "core": null
           },
           {
@@ -1611,7 +1620,7 @@
               "code": null
             },
             "wrote": false,
-            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
             "core": {
               "op": "add_remote",
               "args": [
@@ -1654,14 +1663,23 @@
               "addressCheck": "matched"
             },
             "wrote": true,
-            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Phone 2\",\n      \"address\": \"0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Phone 2\",\n      \"address\": \"0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
             "core": {
               "op": "add_remote",
               "args": [
                 "  ",
                 "0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2"
-              ]
-            }
+              ],
+              "result": {
+                "index": 1000001,
+                "name": "Phone 2",
+                "address": "0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2",
+                "type": "remote"
+              },
+              "wrote": true,
+              "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Phone 2\",\n      \"address\": \"0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}"
+            },
+            "deviation": "phone-add-unchecked"
           },
           {
             "op": "addRemoteWallet",
@@ -1685,7 +1703,7 @@
               "code": null
             },
             "wrote": false,
-            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Phone 2\",\n      \"address\": \"0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Phone 2\",\n      \"address\": \"0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
             "core": {
               "op": "add_remote",
               "args": [
@@ -1727,18 +1745,375 @@
                 "name": "Phone 1",
                 "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
                 "type": "remote",
-                "addressCheck": "matched"
+                "addressCheck": "unchecked"
               },
               {
                 "index": 1000001,
                 "name": "Phone 2",
                 "address": "0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2",
                 "type": "remote",
-                "addressCheck": "matched"
+                "addressCheck": "unchecked"
               }
             ],
             "wrote": false,
-            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Phone 2\",\n      \"address\": \"0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Phone 2\",\n      \"address\": \"0xb2b2b2b2b2B2b2B2B2b2b2B2B2b2B2B2b2b2b2b2\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
+            "core": {
+              "op": "list",
+              "args": []
+            }
+          }
+        ]
+      },
+      {
+        "id": "phone-add-then-safe",
+        "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    }\n  ],\n  \"activeWalletIndex\": 0\n}",
+        "steps": [
+          {
+            "op": "addRemoteWallet",
+            "args": [
+              "My phone",
+              "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1"
+            ],
+            "at": 1762000000000,
+            "calls": [
+              {
+                "fn": "phone.proveRemoteAccount",
+                "args": [
+                  "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                  null
+                ],
+                "answer": true
+              },
+              {
+                "fn": "fs.mkdirSync",
+                "args": [
+                  "/identity",
+                  {
+                    "recursive": true
+                  }
+                ]
+              }
+            ],
+            "result": {
+              "index": 1000000,
+              "name": "My phone",
+              "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+              "type": "remote",
+              "addressCheck": "matched"
+            },
+            "wrote": true,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "core": {
+              "op": "add_remote",
+              "args": [
+                "My phone",
+                "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1"
+              ],
+              "result": {
+                "index": 1000000,
+                "name": "My phone",
+                "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                "type": "remote"
+              },
+              "wrote": true,
+              "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+            },
+            "deviation": "phone-add-unchecked"
+          },
+          {
+            "op": "getWalletRecord",
+            "args": [
+              1000000
+            ],
+            "at": 1762000000001,
+            "calls": [],
+            "result": {
+              "index": 1000000,
+              "name": "My phone",
+              "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+              "type": "remote",
+              "addressCheck": "unchecked"
+            },
+            "wrote": false,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "core": {
+              "op": "record",
+              "args": [
+                1000000
+              ]
+            }
+          },
+          {
+            "op": "addSafeWallet",
+            "args": [
+              "",
+              {
+                "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+                "owners": [
+                  0,
+                  1000000
+                ],
+                "threshold": 1,
+                "saltNonce": "0"
+              }
+            ],
+            "at": 1762000000002,
+            "calls": [],
+            "error": {
+              "message": "\"My phone\" can't own a Safe until it has been checked on your phone. Select it, open Wallet Settings and choose Check on Phone, then try again.",
+              "code": "REMOTE_ACCOUNT_UNCHECKED"
+            },
+            "wrote": false,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "core": {
+              "op": "add_safe",
+              "args": [
+                "",
+                {
+                  "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+                  "owners": [
+                    0,
+                    1000000
+                  ],
+                  "threshold": 1,
+                  "saltNonce": "0"
+                }
+              ]
+            }
+          },
+          {
+            "op": "recordRemoteAddressCheck",
+            "args": [
+              1000000,
+              false
+            ],
+            "at": 1762000000003,
+            "calls": [
+              {
+                "fn": "fs.mkdirSync",
+                "args": [
+                  "/identity",
+                  {
+                    "recursive": true
+                  }
+                ]
+              }
+            ],
+            "result": "mismatched",
+            "wrote": true,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"mismatched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "core": {
+              "op": "record_address_check",
+              "args": [
+                "remote",
+                1000000,
+                false
+              ]
+            }
+          },
+          {
+            "op": "addSafeWallet",
+            "args": [
+              "",
+              {
+                "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+                "owners": [
+                  0,
+                  1000000
+                ],
+                "threshold": 1,
+                "saltNonce": "0"
+              }
+            ],
+            "at": 1762000000004,
+            "calls": [],
+            "error": {
+              "message": "\"My phone\" can't own a Safe: your phone last answered from a different account. Select this account on your phone, check it again from Wallet Settings, then try again.",
+              "code": "REMOTE_ACCOUNT_UNCHECKED"
+            },
+            "wrote": false,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"mismatched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "core": {
+              "op": "add_safe",
+              "args": [
+                "",
+                {
+                  "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+                  "owners": [
+                    0,
+                    1000000
+                  ],
+                  "threshold": 1,
+                  "saltNonce": "0"
+                }
+              ]
+            }
+          },
+          {
+            "op": "recordRemoteAddressCheck",
+            "args": [
+              1000000,
+              true
+            ],
+            "at": 1762000000005,
+            "calls": [
+              {
+                "fn": "fs.mkdirSync",
+                "args": [
+                  "/identity",
+                  {
+                    "recursive": true
+                  }
+                ]
+              }
+            ],
+            "result": "matched",
+            "wrote": true,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "core": {
+              "op": "record_address_check",
+              "args": [
+                "remote",
+                1000000,
+                true
+              ]
+            }
+          },
+          {
+            "op": "recordRemoteAddressCheck",
+            "args": [
+              1000000,
+              false
+            ],
+            "at": 1762000000006,
+            "calls": [],
+            "result": "matched",
+            "wrote": false,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+            "core": {
+              "op": "record_address_check",
+              "args": [
+                "remote",
+                1000000,
+                false
+              ]
+            }
+          },
+          {
+            "op": "addSafeWallet",
+            "args": [
+              "",
+              {
+                "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+                "owners": [
+                  0,
+                  1000000
+                ],
+                "threshold": 1,
+                "saltNonce": "0"
+              }
+            ],
+            "at": 1762000000007,
+            "calls": [
+              {
+                "fn": "fs.mkdirSync",
+                "args": [
+                  "/identity",
+                  {
+                    "recursive": true
+                  }
+                ]
+              }
+            ],
+            "result": {
+              "index": 1000001,
+              "name": "Safe 1",
+              "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+              "type": "safe",
+              "owners": [
+                0,
+                1000000
+              ],
+              "threshold": 1,
+              "saltNonce": "0",
+              "deployed": {}
+            },
+            "wrote": true,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Safe 1\",\n      \"address\": \"0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        1000000\n      ],\n      \"threshold\": 1,\n      \"saltNonce\": \"0\",\n      \"deployed\": {}\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
+            "core": {
+              "op": "add_safe",
+              "args": [
+                "",
+                {
+                  "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+                  "owners": [
+                    0,
+                    1000000
+                  ],
+                  "threshold": 1,
+                  "saltNonce": "0"
+                }
+              ]
+            }
+          },
+          {
+            "op": "getDerivedWallets",
+            "args": [],
+            "at": 1762000000008,
+            "world": {
+              "unlocked": false
+            },
+            "calls": [
+              {
+                "fn": "vault.addresses",
+                "args": [
+                  {
+                    "accounts": [
+                      0,
+                      1
+                    ],
+                    "publishers": []
+                  }
+                ],
+                "error": "Vault is locked"
+              }
+            ],
+            "result": [
+              {
+                "index": 0,
+                "name": "Main Wallet",
+                "address": "0x0000000000000000000000000000000000001000",
+                "type": "mnemonic"
+              },
+              {
+                "index": 1,
+                "name": "Second",
+                "address": "0x0000000000000000000000000000000000001001",
+                "type": "mnemonic"
+              },
+              {
+                "index": 1000000,
+                "name": "My phone",
+                "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                "type": "remote",
+                "addressCheck": "matched"
+              },
+              {
+                "index": 1000001,
+                "name": "Safe 1",
+                "address": "0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1",
+                "type": "safe",
+                "owners": [
+                  0,
+                  1000000
+                ],
+                "threshold": 1,
+                "saltNonce": "0",
+                "deployed": {}
+              }
+            ],
+            "wrote": false,
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x0000000000000000000000000000000000001001\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"My phone\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Safe 1\",\n      \"address\": \"0xC1C1c1c1C1C1C1c1c1C1C1C1c1C1C1C1c1C1c1c1\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        1000000\n      ],\n      \"threshold\": 1,\n      \"saltNonce\": \"0\",\n      \"deployed\": {}\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000002\n}",
             "core": {
               "op": "list",
               "args": []
@@ -4633,8 +5008,17 @@
               "args": [
                 "",
                 "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1"
-              ]
-            }
+              ],
+              "result": {
+                "index": 1000006,
+                "name": "Phone 1",
+                "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                "type": "remote"
+              },
+              "wrote": true,
+              "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000005,\n      \"name\": \"Ledger 1000005\",\n      \"address\": \"0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000006,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000007\n}"
+            },
+            "deviation": "phone-add-unchecked"
           },
           {
             "op": "$nextHardwareWalletIndex",
@@ -4643,7 +5027,7 @@
             "calls": [],
             "result": 1000007,
             "wrote": false,
-            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000005,\n      \"name\": \"Ledger 1000005\",\n      \"address\": \"0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000006,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\",\n      \"addressCheck\": \"matched\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000007\n}",
+            "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000005,\n      \"name\": \"Ledger 1000005\",\n      \"address\": \"0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000006,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000007\n}",
             "core": {
               "op": "next_hardware_index",
               "args": []
@@ -4708,8 +5092,17 @@
               "args": [
                 "",
                 "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1"
-              ]
-            }
+              ],
+              "result": {
+                "index": 1000010,
+                "name": "Phone 1",
+                "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                "type": "remote"
+              },
+              "wrote": true,
+              "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Ledger 1000002\",\n      \"address\": \"0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000010,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000011\n}"
+            },
+            "deviation": "phone-add-unchecked"
           }
         ]
       },
@@ -4770,8 +5163,17 @@
               "args": [
                 "",
                 "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1"
-              ]
-            }
+              ],
+              "result": {
+                "index": 1000000,
+                "name": "Phone 1",
+                "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                "type": "remote"
+              },
+              "wrote": true,
+              "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+            },
+            "deviation": "phone-add-unchecked"
           }
         ]
       },
@@ -4832,8 +5234,17 @@
               "args": [
                 "",
                 "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1"
-              ]
-            }
+              ],
+              "result": {
+                "index": 1000000,
+                "name": "Phone 1",
+                "address": "0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1",
+                "type": "remote"
+              },
+              "wrote": true,
+              "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2025-10-01T08:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x0000000000000000000000000000000000001000\",\n    \"beeWallet\": \"0xBEbeBeBEbeBebeBeBEBEbebEBeBeBebeBeBebebe\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x0000000000000000000000000000000000001000\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Phone 1\",\n      \"address\": \"0xB1B1B1B1b1B1b1b1b1B1B1B1B1b1b1B1b1b1B1B1\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+            },
+            "deviation": "phone-add-unchecked"
           }
         ]
       },

@@ -26,6 +26,17 @@
 //   is asked once main has done its part (the device's or the phone's check,
 //   the Swarm feed references), or null where main refuses before the core
 //   is asked (a device or phone that doesn't answer for the address).
+// - `deviation` on a step where the core answers otherwise, by 0013's
+//   Deviations table, with the core's `result`, `wrote` and `text` in its
+//   `core`: `phone-add-unchecked`, an addRemoteWallet that adds the record.
+//   The reference writes it `matched`, once the phone signed main's
+//   challenge (#1078). The core writes it as the reference's own
+//   `addDeviceWallet` does with no extra fields, the form of a phone record
+//   before #1078, which reads `unchecked`: main takes the address from the
+//   phone's own connect answer, and the phone shows it holds the account
+//   when it is made a Safe owner (Check on Phone) or with the first phone
+//   signature main verifies. That write runs over the file as it stood
+//   before the step, and the run goes on from the file the core wrote.
 // - on a malformed file, `core`: `unreadable` (renamed aside and reported,
 //   `vault-meta-unreadable`) or `parsed`, and the rule (`reason`). The bound
 //   (`MAX_FILE_BYTES`, 1 MiB) is the design's (`source: design`).
@@ -191,6 +202,9 @@ async function attempt(fn) {
 // What the core is asked for each step.
 
 const MAIN_REFUSALS = new Set(['LEDGER_ADDRESS_MISMATCH', 'REMOTE_ADDRESS_MISMATCH', 'REMOTE_ADDRESS_UNPROVEN']);
+
+// 0013's Deviations row a step's `deviation` names.
+const PHONE_ADD_UNCHECKED = 'phone-add-unchecked';
 
 function coreOf(step, outcome, calls) {
   const [x, y, z, w] = step.args;
@@ -372,6 +386,24 @@ function runsOf(a) {
         STEP('addRemoteWallet', ['  ', a.phone2], T + 4),
         STEP('addRemoteWallet', [5, a.other], T + 5),
         STEP('getDerivedWallets', [], T + 6, { unlocked: false }),
+      ],
+    },
+    {
+      // phone-add-unchecked: the new phone record can't own a Safe until
+      // the phone answers for it (Check on Phone, or a phone signature main
+      // verifies); a later answer from another account doesn't undo that.
+      id: 'phone-add-then-safe',
+      start: listed([main, { index: 1, name: 'Second', address: a.derived(1) }]),
+      steps: [
+        STEP('addRemoteWallet', ['My phone', a.phone1], T),
+        STEP('getWalletRecord', [1000000], T + 1),
+        STEP('addSafeWallet', ['', { address: a.safe1, owners: [0, 1000000], threshold: 1, saltNonce: '0' }], T + 2),
+        STEP('recordRemoteAddressCheck', [1000000, false], T + 3),
+        STEP('addSafeWallet', ['', { address: a.safe1, owners: [0, 1000000], threshold: 1, saltNonce: '0' }], T + 4),
+        STEP('recordRemoteAddressCheck', [1000000, true], T + 5),
+        STEP('recordRemoteAddressCheck', [1000000, false], T + 6),
+        STEP('addSafeWallet', ['', { address: a.safe1, owners: [0, 1000000], threshold: 1, saltNonce: '0' }], T + 7),
+        STEP('getDerivedWallets', [], T + 8, { unlocked: false }),
       ],
     },
     {
@@ -625,6 +657,39 @@ function runsOf(a) {
   ];
 }
 
+/**
+ * `phone-add-unchecked`: the core's answer to an addRemoteWallet the
+ * reference answered with a record. The reference's own `addDeviceWallet`
+ * with no extra fields, over the file as it stood before the step (`start`),
+ * at the step's time; the file is left as it wrote it, for the rest of the
+ * run. The two answers must differ only in the new record's `addressCheck`.
+ */
+async function phoneAddUnchecked(FakeTimers, fs, world, internals, step, start, recorded) {
+  assert.equal(typeof start, 'string', 'STOP: a phone record added with no file before it');
+  fs.files.set(FILE, start);
+  const before = fs.state.writes;
+  // Its calls (the directory's mkdir) aren't the step's.
+  world.calls = [];
+  const outcome = await at(FakeTimers, step.at, () => attempt(() => internals.addDeviceWallet('remote', ...clone(step.args))));
+  assert.deepEqual(world.calls.map((call) => call.fn), ['fs.mkdirSync'], 'STOP: the core\'s phone add asked something');
+  world.calls = [];
+  assert.equal(outcome.error, undefined, `STOP: the core's phone add refused: ${outcome.error?.message}`);
+  const wrote = fs.state.writes > before;
+  const text = fs.files.get(FILE);
+  // The reference's record and file are the core's, with `matched` added.
+  assert.equal(recorded.result.addressCheck, 'matched', 'STOP: the reference\'s phone record is not matched');
+  assert.equal(outcome.result.addressCheck, undefined, 'STOP: the core\'s phone record has an address check');
+  assert.deepEqual({ ...outcome.result, addressCheck: 'matched' }, recorded.result, 'STOP: the phone records differ beyond their check');
+  const record = (meta) => meta.derivedWallets.find((wallet) => wallet.index === recorded.result.index);
+  const reference = JSON.parse(recorded.text);
+  const core = JSON.parse(text);
+  assert.equal(record(reference).addressCheck, 'matched');
+  delete record(reference).addressCheck;
+  assert.equal(JSON.stringify(core, null, 2), JSON.stringify(reference, null, 2), 'STOP: the files differ beyond the record\'s check');
+  assert.notEqual(text, recorded.text, `STOP: ${PHONE_ADD_UNCHECKED} shows no deviation`);
+  return { deviation: PHONE_ADD_UNCHECKED, core: { ...recorded.core, ...outcome, wrote, text } };
+}
+
 async function runOf(checkout, ethers, FakeTimers, a, run) {
   const fs = memoryFs();
   if (run.start !== null) fs.files.set(FILE, run.start);
@@ -636,6 +701,7 @@ async function runOf(checkout, ethers, FakeTimers, a, run) {
     if (step.world) Object.assign(world, clone(step.world));
     world.calls = [];
     const before = fs.state.writes;
+    const startText = fs.files.get(FILE);
     const args = clone(step.args);
     const outcome = await at(FakeTimers, step.at, () => attempt(() => {
       if (step.op === '$nextHardwareWalletIndex') {
@@ -647,7 +713,7 @@ async function runOf(checkout, ethers, FakeTimers, a, run) {
       return fn(...args);
     }));
     const calls = world.calls;
-    steps.push({
+    const recorded = {
       op: step.op,
       args: plain(step.args),
       at: step.at,
@@ -657,7 +723,11 @@ async function runOf(checkout, ethers, FakeTimers, a, run) {
       wrote: fs.state.writes > before,
       text: fs.files.has(FILE) ? fs.files.get(FILE) : null,
       core: coreOf(step, outcome, calls),
-    });
+    };
+    if (step.op === 'addRemoteWallet' && outcome.result !== undefined) {
+      Object.assign(recorded, await phoneAddUnchecked(FakeTimers, fs, world, internals, step, startText, recorded));
+    }
+    steps.push(recorded);
   }
   // Nothing but vault-meta.json is written.
   assert.deepEqual([...fs.files.keys()].filter((name) => name !== FILE), [], run.id);
@@ -765,7 +835,7 @@ async function malformedOf(checkout, ethers, FakeTimers, a, c) {
   };
 }
 
-const VAULT_META_FORMAT = 'identity/vault-meta.json, from the stores reference\'s identity-manager.js. `runs`: from a `start` text (or none), each step one of its functions (`op`, its `args`; `$nextHardwareWalletIndex` is `nextHardwareWalletIndex(meta, getWalletList(meta))` over the file) at `at` (the wall clock in milliseconds; `createdAt` is `new Date().toISOString()` at it), after `world` changed the scripted world (`unlocked`: the vault\'s lock; `ledger`: the address the device answers at each path; `phone`: the phone\'s proof, `throw` for no answer; `references`: the Swarm feed references of each wallet index), with its `result` (or `error`: `message` and `code`), the `calls` it made (`vault.*` the identity core\'s, `ledger.*`, `phone.*`, `feeds.*`, `safe.*` and `dapp.*` main\'s modules\', each with its `answer` or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none). `core`: what the core is asked for the step once main has done its part (`op`, `args`: `new_vault` [userKnowsPassword, at, addresses], `migrate_addresses` [addresses], `add_mnemonic` [unlocked, name] with the address from the step\'s `vault.addresses` call, `list` with the addresses from its `vault.addresses` call, `remove` [index, the feed references\' origins], and the others the function\'s own arguments), or null where main refuses before asking it (the device or the phone doesn\'t answer for the address). `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the reference loads from it (`loaded`: `getVaultMeta()` as its `JSON.stringify` text in `json`, or a filled file\'s keys and `pad` length), a locked `getDerivedWallets()` (`listed`: its `result` or `error`, and whether it wrote), `getActiveWalletIndex()` (`active`), and the core\'s reading (`core`: `unreadable`, renamed aside and reported, with its `reason`, or `parsed`; the design\'s, `source: design`, with the 1 MiB bound).';
+const VAULT_META_FORMAT = 'identity/vault-meta.json, from the stores reference\'s identity-manager.js. `runs`: from a `start` text (or none), each step one of its functions (`op`, its `args`; `$nextHardwareWalletIndex` is `nextHardwareWalletIndex(meta, getWalletList(meta))` over the file) at `at` (the wall clock in milliseconds; `createdAt` is `new Date().toISOString()` at it), after `world` changed the scripted world (`unlocked`: the vault\'s lock; `ledger`: the address the device answers at each path; `phone`: the phone\'s proof, `throw` for no answer; `references`: the Swarm feed references of each wallet index), with its `result` (or `error`: `message` and `code`), the `calls` it made (`vault.*` the identity core\'s, `ledger.*`, `phone.*`, `feeds.*`, `safe.*` and `dapp.*` main\'s modules\', each with its `answer` or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none). `core`: what the core is asked for the step once main has done its part (`op`, `args`: `new_vault` [userKnowsPassword, at, addresses], `migrate_addresses` [addresses], `add_mnemonic` [unlocked, name] with the address from the step\'s `vault.addresses` call, `list` with the addresses from its `vault.addresses` call, `remove` [index, the feed references\' origins], and the others the function\'s own arguments), or null where main refuses before asking it (the device or the phone doesn\'t answer for the address). A step where the core answers otherwise, by design 0013\'s Deviations table, names the row (`deviation`), and its `core` adds the core\'s `result`, `wrote` and `text`, which the run goes on from: `phone-add-unchecked`, an addRemoteWallet that adds the record, which the core writes with no `addressCheck` (the reference\'s `addDeviceWallet` with no extra fields, over the file before the step), so it reads `unchecked`. `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the reference loads from it (`loaded`: `getVaultMeta()` as its `JSON.stringify` text in `json`, or a filled file\'s keys and `pad` length), a locked `getDerivedWallets()` (`listed`: its `result` or `error`, and whether it wrote), `getActiveWalletIndex()` (`active`), and the core\'s reading (`core`: `unreadable`, renamed aside and reported, with its `reason`, or `parsed`; the design\'s, `source: design`, with the 1 MiB bound).';
 
 async function buildStores(checkout, mainCheckout, meta) {
   const mainRequire = createRequire(path.join(mainCheckout, 'package.json'));
