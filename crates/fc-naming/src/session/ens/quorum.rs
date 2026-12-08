@@ -185,25 +185,38 @@ fn same_answer(a: &Leg, b: &Leg) -> bool {
     }
 }
 
-/// Deviation `cross-wave-agreement`: a first wave that settled with one
-/// answer, and the second wave that followed it, judged as one set of
-/// answers, all at the anchor's block. The endpoints of both waves are
-/// queried, and the threshold is the first wave's M.
+/// Deviation `cross-wave-agreement`: what a first wave that settled with
+/// one answer and the second wave that followed it give, all at the
+/// anchor's block.
 ///
+/// - **The second wave verifies on its own** (it agreed at its M'' with
+///   the configured M, at least 2, of distinct endpoints): it is adopted,
+///   as the reference adopts it, whatever the first wave's answer was. Its
+///   own minority is tolerated as within any wave. A second wave smaller
+///   than M, which the reference doesn't run after a first wave of M or
+///   more, agrees on fewer and can't.
 /// - **No answer in the second wave:** the first wave stands, its one
 ///   answer `unverified`.
-/// - **Every answer the same** (data by its bytes, a negative by its
-///   reason): an agreement of the distinct endpoints that gave it, first
-///   wave first, which rule 7 labels `verified` from the configured M (at
-///   least 2) of them.
-/// - **Any answer different**, in either wave: no agreement, which
-///   classifies as a conflict of both waves' answers. The second wave's
-///   prefetch is dropped, which cancels it.
+/// - **Otherwise both waves are judged as one set of answers**, queried
+///   from both waves' endpoints with the first wave's M:
+///   - **every answer the same** (data by its bytes, a negative by its
+///     reason): an agreement of the distinct endpoints that gave it, first
+///     wave first, which rule 7 labels `verified` from the configured M
+///     (at least 2) of them;
+///   - **any answer different**, in either wave: no agreement, which
+///     classifies as a conflict of both waves' answers. The second wave's
+///     prefetch is dropped, which cancels it.
 ///
 /// An endpoint counts once: a repeat of the answer it already gave is
 /// dropped. The second wave never repeats one (it runs on the endpoints
 /// the first didn't use), so this only keeps the count honest.
-pub(crate) fn pool(first: Wave, second: Wave) -> Wave {
+pub(crate) fn pool(first: Wave, second: Wave, m: f64) -> Wave {
+    if let WaveOutcome::AgreedData { endpoints, .. } | WaveOutcome::AgreedNotFound { endpoints, .. } =
+        &second.outcome
+        && agreement_level(endpoints, m) == "verified"
+    {
+        return second;
+    }
     let answered = |(_, leg): &&(Endpoint, Leg)| !matches!(leg, Leg::Error(_));
     if !second.results.iter().any(|result| answered(&result)) {
         return first;
@@ -418,9 +431,10 @@ pub(crate) async fn via_quorum(
                 .filter(|e| !first_selection.contains(e))
                 .collect();
             // Any endpoint left gets a second wave, after an unverified
-            // first wave too: its answers join the first wave's one, so a
-            // single endpoint can confirm it or conflict with it (deviation
-            // `cross-wave-agreement`; the reference asked for M' of them).
+            // first wave too: unless it verifies on its own, its answers
+            // join the first wave's one, so a single endpoint can confirm
+            // it or conflict with it (deviation `cross-wave-agreement`; the
+            // reference asked for M' of them).
             if !remaining.is_empty() {
                 #[allow(clippy::cast_precision_loss)]
                 let second_k = js::min(k, remaining.len() as f64);
@@ -439,7 +453,7 @@ pub(crate) async fn via_quorum(
                 wave = if verdict == Verdict::AllErrored {
                     second_wave
                 } else {
-                    pool(wave, second_wave)
+                    pool(wave, second_wave, m)
                 };
             }
         }
@@ -735,7 +749,7 @@ mod tests {
 
     #[test]
     fn a_lone_answer_confirmed_by_a_second_wave_of_one_is_verified() {
-        let pooled = pool(lone_first_wave(data(X)), second_wave_of_a(data(X)));
+        let pooled = pool(lone_first_wave(data(X)), second_wave_of_a(data(X)), 2.0);
         assert_eq!(
             pooled.outcome,
             WaveOutcome::AgreedData {
@@ -751,7 +765,7 @@ mod tests {
 
     #[test]
     fn a_contradicted_lone_answer_is_a_conflict() {
-        let pooled = pool(lone_first_wave(data(X)), second_wave_of_a(data(Y)));
+        let pooled = pool(lone_first_wave(data(X)), second_wave_of_a(data(Y)), 2.0);
         assert_eq!(pooled.outcome, WaveOutcome::AllSettled);
         assert_eq!(classify(&pooled), Verdict::Conflict);
         assert_eq!(
@@ -769,6 +783,7 @@ mod tests {
         let pooled = pool(
             lone_first_wave(data(X)),
             second_wave_of_a(negative("NO_RESOLVER")),
+            2.0,
         );
         assert_eq!(pooled.outcome, WaveOutcome::AllSettled);
         assert_eq!(classify(&pooled), Verdict::Conflict);
@@ -781,6 +796,7 @@ mod tests {
         let pooled = pool(
             lone_first_wave(negative("NO_RESOLVER")),
             second_wave_of_a(data(X)),
+            2.0,
         );
         assert_eq!(classify(&pooled), Verdict::Conflict);
     }
@@ -795,6 +811,7 @@ mod tests {
         let pooled = pool(
             lone_first_wave(with_error(500)),
             second_wave_of_a(with_error(501)),
+            2.0,
         );
         assert_eq!(
             pooled.outcome,
@@ -807,6 +824,7 @@ mod tests {
         let pooled = pool(
             lone_first_wave(negative("NO_CONTENTHASH")),
             second_wave_of_a(negative("NO_RESOLVER")),
+            2.0,
         );
         assert_eq!(classify(&pooled), Verdict::Conflict);
     }
@@ -828,7 +846,7 @@ mod tests {
             },
             1.0,
         );
-        let pooled = pool(first, second);
+        let pooled = pool(first, second, 2.0);
         let WaveOutcome::AgreedData {
             endpoints: agreed, ..
         } = &pooled.outcome
@@ -844,7 +862,7 @@ mod tests {
 
     #[test]
     fn a_second_wave_without_an_answer_leaves_the_first_wave() {
-        let pooled = pool(lone_first_wave(data(X)), second_wave_of_a(stalled()));
+        let pooled = pool(lone_first_wave(data(X)), second_wave_of_a(stalled()), 2.0);
         assert_eq!(pooled.outcome, WaveOutcome::AllSettled);
         assert_eq!(
             classify(&pooled),
@@ -853,48 +871,124 @@ mod tests {
         assert_eq!(pooled.queried, endpoints(&["c", "b", "d"]));
     }
 
-    #[test]
-    fn any_different_answer_in_the_second_wave_is_a_conflict() {
-        // The second wave split: a agrees with d, e doesn't.
-        let first = wave(
+    /// The first wave of five endpoints: d answers, b and c fail.
+    fn lone_d(answer: Leg, m: f64) -> Wave {
+        wave(
             &["d", "b", "c"],
-            vec![("d", data(X)), ("b", failed()), ("c", failed())],
+            vec![("d", answer), ("b", failed()), ("c", failed())],
             WaveOutcome::AllSettled,
-            2.0,
-        );
+            m,
+        )
+    }
+
+    #[test]
+    fn any_different_answer_in_a_second_wave_without_agreement_is_a_conflict() {
+        // The second wave split, so it didn't agree: a agrees with d, e
+        // doesn't.
         let split = wave(
             &["e", "a"],
             vec![("e", data(Y)), ("a", data(X))],
             WaveOutcome::AllSettled,
             2.0,
         );
-        assert_eq!(classify(&pool(first, split)), Verdict::Conflict);
-        // The second wave agreed on other data, which the reference
-        // adopted, verified.
-        let first = wave(
-            &["d", "b", "c"],
-            vec![("d", data(X)), ("b", failed()), ("c", failed())],
-            WaveOutcome::AllSettled,
-            2.0,
-        );
-        let other = wave(
-            &["e", "a"],
-            vec![("e", data(Y)), ("a", data(Y))],
-            WaveOutcome::AgreedData {
-                bytes: Y.to_vec(),
-                endpoints: endpoints(&["e", "a"]),
-            },
-            2.0,
-        );
-        let pooled = pool(first, other);
+        let pooled = pool(lone_d(data(X), 2.0), split, 2.0);
         assert_eq!(classify(&pooled), Verdict::Conflict);
         assert_eq!(
             data_buckets(&pooled),
             vec![
-                (X.to_vec(), endpoints(&["d"])),
-                (Y.to_vec(), endpoints(&["e", "a"]))
+                (X.to_vec(), endpoints(&["d", "a"])),
+                (Y.to_vec(), endpoints(&["e"]))
             ]
         );
+    }
+
+    /// A second wave that verifies on its own is the reference's answer,
+    /// whatever the first wave's one answer was, and with its own minority
+    /// tolerated as within any wave.
+    #[test]
+    fn a_second_wave_that_verifies_on_its_own_is_adopted() {
+        let agreed = WaveOutcome::AgreedData {
+            bytes: Y.to_vec(),
+            endpoints: endpoints(&["e", "a"]),
+        };
+        let other = wave(
+            &["e", "a"],
+            vec![("e", data(Y)), ("a", data(Y))],
+            agreed.clone(),
+            2.0,
+        );
+        let adopted = pool(lone_d(data(X), 2.0), other, 2.0);
+        assert_eq!(adopted.outcome, agreed);
+        assert_eq!(adopted.queried, endpoints(&["e", "a"]));
+        assert_eq!(agreement_level(&endpoints(&["e", "a"]), 2.0), "verified");
+        // f answered as d did, before e and a agreed on Y.
+        let minority = wave(
+            &["f", "e", "a"],
+            vec![("f", data(X)), ("e", data(Y)), ("a", data(Y))],
+            agreed.clone(),
+            2.0,
+        );
+        let adopted = pool(lone_d(data(X), 2.0), minority, 2.0);
+        assert_eq!(adopted.outcome, agreed);
+        assert_eq!(adopted.queried, endpoints(&["f", "e", "a"]));
+        // A negative too.
+        let negatives = wave(
+            &["e", "a"],
+            vec![
+                ("e", negative("NO_RESOLVER")),
+                ("a", negative("NO_RESOLVER")),
+            ],
+            WaveOutcome::AgreedNotFound {
+                reason: "NO_RESOLVER",
+                endpoints: endpoints(&["e", "a"]),
+            },
+            2.0,
+        );
+        let adopted = pool(lone_d(data(X), 2.0), negatives, 2.0);
+        assert!(matches!(
+            adopted.outcome,
+            WaveOutcome::AgreedNotFound {
+                reason: "NO_RESOLVER",
+                ..
+            }
+        ));
+    }
+
+    /// A second wave smaller than M' (which the reference never runs)
+    /// agrees on fewer than M, so its answers are judged with the first
+    /// wave's: under K = M = 3, d's answer and two more verify, and one
+    /// different answer is a conflict.
+    #[test]
+    fn a_second_wave_that_cant_verify_alone_is_judged_with_the_first() {
+        let two = |answer: &[u8]| {
+            wave(
+                &["e", "a"],
+                vec![("e", data(answer)), ("a", data(answer))],
+                WaveOutcome::AgreedData {
+                    bytes: answer.to_vec(),
+                    endpoints: endpoints(&["e", "a"]),
+                },
+                2.0,
+            )
+        };
+        assert_eq!(agreement_level(&endpoints(&["e", "a"]), 3.0), "unverified");
+        let pooled = pool(lone_d(data(X), 3.0), two(X), 3.0);
+        let WaveOutcome::AgreedData {
+            endpoints: agreed, ..
+        } = &pooled.outcome
+        else {
+            panic!("{:?}", pooled.outcome);
+        };
+        assert_eq!(agreed, &endpoints(&["d", "e", "a"]));
+        assert_eq!(agreement_level(agreed, 3.0), "verified");
+        assert_eq!(pooled.m, 3.0);
+        assert_eq!(pooled.queried, endpoints(&["d", "b", "c", "e", "a"]));
+        let pooled = pool(lone_d(data(X), 3.0), two(Y), 3.0);
+        assert_eq!(classify(&pooled), Verdict::Conflict);
+        // A second wave of one agrees at its M'' of 1, but one endpoint
+        // never verifies alone: pooled (the measured case).
+        let pooled = pool(lone_first_wave(data(X)), second_wave_of_a(data(Y)), 2.0);
+        assert_eq!(classify(&pooled), Verdict::Conflict);
     }
 
     #[test]
