@@ -436,6 +436,58 @@ const PATCHES = {
       },
     },
   }),
+  // The pooled agreement is labelled by reduced-quorum-wave's rule, which
+  // the core applies to every agreement: through the trust builder, so the
+  // patch composes with that deviation's and evm-fallback's edits.
+  'cross-wave-agreement': () => ({
+    text: 'After a first wave that settled with one answer, any endpoint left gets the second wave (not only M\' of them). A second wave that verifies on its own (it agreed with the configured M, at least 2, of distinct endpoints) is adopted, as the reference adopts it. Otherwise its answers join the first wave\'s, all at the anchor\'s block: if every answer is the same (data by its bytes, a negative by its reason), the distinct endpoints that gave it agree, verified only with the configured M (at least 2) of them; if any answer differs, in either wave, it is a conflict of both waves\' answers, and a prefetch the second wave kept is aborted. Joined waves\' trust queries both waves\' endpoints, with the first wave\'s M. A second wave with no answer leaves the first wave standing.',
+    source: {
+      'ens-resolver.js': {
+        edits: [
+          ["      const minRemaining = verdict.kind === 'all_errored' ? 1 : effectiveM;", '      const minRemaining = 1;'],
+          ["        const secondAgreed =\n          secondWave.outcome.kind === 'agreed_data' ||\n          secondWave.outcome.kind === 'agreed_not_found';\n        if (verdict.kind === 'all_errored' || secondAgreed) {\n          wave = secondWave;\n        }\n",
+            "        wave = verdict.kind === 'all_errored' ? secondWave : __poolWaves(wave, secondWave, desiredM);\n"],
+          ['  return { outcome, results, byData, byNegative, queried, mUsed: m };', '  return { outcome, results, byData, byNegative, queried, mUsed: m, __prefetch: prefetchHandle };'],
+          ['  const trustFor = (level, agreed, dissented = []) => buildTrust({\n    level,\n',
+            "  const trustFor = (level, agreed, dissented = []) => buildTrust({\n    level: level === 'verified' && wave.__agreed && wave.__agreed.size < Math.max(desiredM, 2) ? 'unverified' : level,\n"],
+        ],
+        append: [`function __poolWaves(first, second, desiredM) {
+  if (second.outcome.kind !== 'all_settled' && new Set(second.outcome.urls).size >= Math.max(desiredM, 2)) return second;
+  const answered = (r) => r.status === 'data' || r.status === 'not_found';
+  if (![...second.results.values()].some(answered)) return first;
+  const results = new Map([...first.results, ...second.results]);
+  const byData = new Map();
+  const byNegative = new Map();
+  for (const [url, r] of results) {
+    if (r.status === 'data') {
+      const bucket = byData.get(r.resolvedData) || new Set();
+      bucket.add(url);
+      byData.set(r.resolvedData, bucket);
+    } else if (r.status === 'not_found') {
+      const reason = r.reason || 'NO_RESOLVER';
+      const bucket = byNegative.get(reason) || new Set();
+      bucket.add(url);
+      byNegative.set(reason, bucket);
+    }
+  }
+  let outcome = { kind: 'all_settled' };
+  if (byData.size === 1 && byNegative.size === 0) {
+    const [[bytes, urls]] = byData;
+    outcome = { kind: 'agreed_data', bytes, urls: Array.from(urls) };
+  } else if (byData.size === 0 && byNegative.size === 1) {
+    const [[reason, urls]] = byNegative;
+    outcome = { kind: 'agreed_not_found', reason, urls: Array.from(urls) };
+  }
+  if (outcome.kind !== 'agreed_data' && second.__prefetch) {
+    try { second.__prefetch.abort(); } catch { /* never propagate */ }
+  }
+  const pooled = { outcome, results, byData, byNegative, queried: [...first.queried, ...second.queried], mUsed: first.mUsed };
+  if (outcome.kind !== 'all_settled') pooled.__agreed = new Set(outcome.urls);
+  return pooled;
+}`],
+      },
+    },
+  }),
   'decode-budget': (b) => ({
     text: `An OffchainLookup whose decoded strings and bytes exceed ${b.decodeBytes} bytes is malformed, failing as an ABI decode does (BUFFER_OVERRUN).`,
     source: {
@@ -1797,6 +1849,68 @@ function deviationScenarios(ethers, base, GOOD, lookupVia, contentAnswer) {
         reduced('-first-wave-not-found', base({ endpoints: ENDPOINTS.slice(0, 3), network: quorumOf(4, 4), calls: NOT_FOUND })),
       ];
     })(),
+    // Deviation cross-wave-agreement: after a first wave that settled with
+    // one answer, any endpoint left gets the second wave, and unless it
+    // verifies on its own its answers join the first wave's. With seed 7
+    // the first wave is c, b, d of four endpoints (a is left), and d, b, c
+    // of five (a and e are).
+    ...(() => {
+      const NOT_FOUND = revert('0x77209fe8'); // ResolverNotFound
+      const OTHER = contentAnswer('0xe40101fa011b20' + 'ee'.repeat(32));
+      const FIVE = [...ENDPOINTS, 'https://e.rpc.example'];
+      const quorumOf = (k, m) => ({ ...QUORUM_NETWORK, quorum: { ...QUORUM_NETWORK.quorum, k, m } });
+      // An endpoint whose eth_call never answers: its leg reaches the 5 s
+      // deadline.
+      const stalled = (host) => ({ [`${host}.rpc.example`]: { calls: { resolve: { hang: true } } } });
+      const answering = (host, answer) => ({ [`${host}.rpc.example`]: { calls: { resolve: answer } } });
+      const cross = (suffix, world) => ({ ...deviation('cross-wave-agreement', world), id: `deviation-cross-wave-agreement${suffix}` });
+      return [
+        // The case measured on 2026-12-08: c answers, b fails, d stalls; a
+        // alone is left, and its second wave of one agrees with c, so two
+        // endpoints agree: verified. The reference ran no second wave.
+        cross('', base({ hosts: { ...failing(['b']), ...stalled('d') } })),
+        // a answers other data: a conflict of both waves.
+        cross('-conflict', base({ hosts: { ...failing(['b']), ...stalled('d'), ...answering('a', OTHER) } })),
+        // a has no resolver: its negative against c's data is a conflict.
+        cross('-not-found-conflict', base({ hosts: { ...failing(['b']), ...stalled('d'), ...answering('a', NOT_FOUND) } })),
+        // c and a have no resolver: negatives agree across the waves.
+        cross('-not-found', base({ calls: { resolve: NOT_FOUND, callback: GOOD }, hosts: failing(['b', 'd']) })),
+        // a fails too: the first wave stands, its answer unverified.
+        cross('-second-wave-errors', base({ hosts: failing(['a', 'b', 'd']) })),
+        // K = M = 3: c and a agree, which is fewer than M: unverified.
+        cross('-below-m', base({ network: quorumOf(3, 3), hosts: failing(['b', 'd']) })),
+        // Five endpoints: d answers. In the second wave, a fails and e
+        // agrees with d: verified (the reference kept d's answer alone).
+        cross('-second-wave-of-two', base({ endpoints: FIVE, hosts: failing(['a', 'b', 'c']) })),
+        // a agrees with d and e doesn't, so the second wave doesn't agree:
+        // one answer that differs, in either wave, is a conflict (the
+        // reference kept d's answer, unverified).
+        cross('-second-wave-split', base({ endpoints: FIVE, hosts: { ...failing(['b', 'c']), ...answering('e', OTHER) } })),
+        // K = M = 3 with five endpoints: d answers, and the second wave of
+        // a and e (M'' = 2) agrees, too few to verify alone, so it joins
+        // d's answer: three agree, verified (the reference, needing three
+        // endpoints left, ran no second wave).
+        cross('-reduced-second-wave', base({ endpoints: FIVE, network: quorumOf(3, 3), hosts: failing(['b', 'c']) })),
+        // The same, a and e agreeing on other data: a conflict.
+        cross('-reduced-second-wave-disagrees', base({ endpoints: FIVE, network: quorumOf(3, 3), hosts: { ...failing(['b', 'c']), ...answering('a', OTHER), ...answering('e', OTHER) } })),
+      ];
+    })(),
+    // Unchanged by cross-wave-agreement (CROSS_WAVE_AGREEMENT_UNCHANGED):
+    // with five endpoints d answers alone, and a and e agree on other data
+    // in the second wave, which verifies on its own, so it is adopted,
+    // verified, as the reference adopts it, although d's answer differs;
+    // the same with a minority within the second wave.
+    ...(() => {
+      const OTHER = contentAnswer('0xe40101fa011b20' + 'ee'.repeat(32));
+      const SIX = [...ENDPOINTS, 'https://e.rpc.example', 'https://f.rpc.example'];
+      const answering = (host, answer, delay) => ({ [`${host}.rpc.example`]: { calls: { resolve: delay ? { ...answer, delay } : answer } } });
+      return [
+        { id: 'quorum-second-wave-overrules-lone-answer', world: base({ endpoints: [...ENDPOINTS, 'https://e.rpc.example'], hosts: { ...failing(['b', 'c']), ...answering('a', OTHER), ...answering('e', OTHER) } }), steps: [{ call: content() }] },
+        // Six endpoints: e answers alone; in the second wave d answers as e
+        // did, then f and a agree on other data (50 ms later).
+        { id: 'quorum-second-wave-overrules-lone-answer-minority', world: base({ endpoints: SIX, hosts: { ...failing(['b', 'c']), ...answering('f', OTHER, 50), ...answering('a', OTHER, 50) } }), steps: [{ call: content() }] },
+      ];
+    })(),
     // One session at a time, two callers per session: the third caller of
     // a running session and a second session are both busy.
     deviation('admission', base({ bounds: { sessions: 1, callersPerSession: 2 } }), [
@@ -2118,6 +2232,12 @@ const EVM_FALLBACK_UNCHANGED = [
   'address-multicoin-other-profile', 'address-multicoin-mixed-reverts-missing-first', 'address-multicoin-mixed-reverts-other-first',
   'address-mainnet-resolver-error', 'address-multicoin-conflict',
 ];
+
+// The scenarios the cross-wave-agreement patch must leave unchanged: a
+// second wave that verifies on its own is the reference's answer, even
+// against the first wave's one answer, and with a minority within it.
+// Generation runs each with the patch too, and fails if anything differs.
+const CROSS_WAVE_AGREEMENT_UNCHANGED = ['quorum-second-wave-overrules-lone-answer', 'quorum-second-wave-overrules-lone-answer-minority'];
 
 /** A scenario recorded with main's #1076 (reference patch `no-colibri-names`). */
 function noColibriNames(scenario) {
@@ -2523,9 +2643,14 @@ async function buildNamingReplay(checkout, ethers, meta) {
       const patched = await runScenario(checkout, ethers, FakeTimers, { ...scenario, patches: ['evm-fallback'] });
       if (!same(patched.steps, run.steps) || !same(patched.io, run.io)) throw new Error(`scenario ${scenario.id}: the evm-fallback patch changes it`);
     }
+    if (CROSS_WAVE_AGREEMENT_UNCHANGED.includes(scenario.id)) {
+      if (scenario.patches?.length) throw new Error(`scenario ${scenario.id}: cross-wave-agreement must leave it unpatched`);
+      const patched = await runScenario(checkout, ethers, FakeTimers, { ...scenario, patches: ['cross-wave-agreement'] });
+      if (!same(patched.steps, run.steps) || !same(patched.io, run.io)) throw new Error(`scenario ${scenario.id}: the cross-wave-agreement patch changes it`);
+    }
     out.push(run);
   }
-  for (const id of EVM_FALLBACK_UNCHANGED) {
+  for (const id of [...EVM_FALLBACK_UNCHANGED, ...CROSS_WAVE_AGREEMENT_UNCHANGED]) {
     if (!definitions.some((d) => d.id === id)) throw new Error(`scenario ${id}: missing`);
   }
   return { meta, scenarios: out };
