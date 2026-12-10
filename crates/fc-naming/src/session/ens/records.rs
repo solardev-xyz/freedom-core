@@ -138,13 +138,28 @@ pub(crate) async fn address(
     normalized: &str,
     chain_id: u64,
 ) -> Result<JsValue, Thrown> {
-    let key = chain_key(normalized, chain_id);
-    let store = |result: JsValue| cache(ctx, Store::Address, &key, result);
+    let result = address_lookup(ctx, machine, normalized, chain_id).await?;
+    Ok(cache(
+        ctx,
+        Store::Address,
+        &chain_key(normalized, chain_id),
+        result,
+    ))
+}
+
+/// [`address`]'s answer, uncached: what a reverse's forward check on chain
+/// X asks (design 0004, Reverse on any EVM chain).
+pub(crate) async fn address_lookup(
+    ctx: &Ctx,
+    machine: &crate::session::machine::Shared,
+    normalized: &str,
+    chain_id: u64,
+) -> Result<JsValue, Thrown> {
     let node = crate::namehash(normalized).map_err(|e| Thrown::new(e.to_string()))?;
     let system = NameSystem::for_name(normalized);
     let id = system.id();
     if chain_id != 1 && system.registry().is_some() {
-        return Ok(store(obj(vec![
+        return Ok(obj(vec![
             ("success", JsValue::Bool(false)),
             ("name", s(normalized)),
             ("system", s(id)),
@@ -156,7 +171,7 @@ pub(crate) async fn address(
                     label(system)
                 )),
             ),
-        ])));
+        ]));
     }
     // Chain 1 reads Ether's record alone, as today. Any other EVM chain
     // reads, in order, its own record (ENSIP-11), the default EVM record
@@ -209,14 +224,14 @@ pub(crate) async fn address(
         trusts.push(trust.clone());
         let resolved = match consensus {
             Consensus::Conflict { groups, .. } => {
-                return Ok(store(obj(vec![
+                return Ok(obj(vec![
                     ("success", JsValue::Bool(false)),
                     ("name", s(normalized)),
                     ("system", s(id)),
                     ("reason", s("CONFLICT")),
                     ("trust", trust),
                     ("groups", groups),
-                ])));
+                ]));
             }
             // A resolver from before multicoin records has neither the
             // chain's record nor the default one: the next read. Only when
@@ -239,11 +254,11 @@ pub(crate) async fn address(
                 error,
                 ..
             } => {
-                return Ok(store(failure(
+                return Ok(failure(
                     "RESOLUTION_ERROR",
                     error.map(|e| e.display()),
                     trust,
-                )));
+                ));
             }
             // A name with no resolver has no record of any kind.
             Consensus::NotFound {
@@ -271,11 +286,11 @@ pub(crate) async fn address(
             _ => None,
         };
         let Some(address) = address else {
-            return Ok(store(failure(
+            return Ok(failure(
                 "RESOLUTION_ERROR",
                 Some("Invalid EVM address record".into()),
                 trust,
-            )));
+            ));
         };
         // The zero address is no record, as empty bytes are: Myotis
         // reports both as `noRecord`.
@@ -292,11 +307,11 @@ pub(crate) async fn address(
             fields.push(("record", s(record)));
         }
         fields.push(("trust", weakest_trust(&trusts)));
-        return Ok(store(obj(fields)));
+        return Ok(obj(fields));
     }
     let mut fields = no_address(normalized);
     fields.extend([("system", s(id)), ("trust", weakest_trust(&trusts))]);
-    Ok(store(obj(fields)))
+    Ok(obj(fields))
 }
 
 /// Whether a read failed only because the resolver has no
@@ -372,7 +387,7 @@ pub(crate) fn no_reverse(address: &str, trust: Option<JsValue>) -> JsValue {
 /// resolve back, which it usually doesn't. WNS and GNS claims are
 /// normalized before their forward check already.
 pub(crate) fn ens_primary_name(address: &str, name: &str, trust: JsValue) -> JsValue {
-    if crate::normalize_ens(name).is_ok_and(|normalized| normalized == name) {
+    if is_normalized(name) {
         obj(vec![
             ("success", JsValue::Bool(true)),
             ("address", s(address)),
@@ -393,6 +408,12 @@ pub(crate) fn ens_primary_name(address: &str, name: &str, trust: JsValue) -> JsV
         fields.push(("unverifiedCause", s("unnormalized")));
         obj(fields)
     }
+}
+
+/// Whether a name is its own ENSIP-15 normalization (deviation
+/// `reverse-normalized`).
+fn is_normalized(name: &str) -> bool {
+    crate::normalize_ens(name).is_ok_and(|normalized| normalized == name)
 }
 
 pub(crate) fn unverified_reverse(
@@ -644,22 +665,44 @@ pub(crate) async fn reverse(
 ) -> Result<JsValue, Thrown> {
     #[allow(clippy::cast_precision_loss)]
     let coin = coin_type(chain_id as f64)?;
+    let result = if chain_id == 1 {
+        reverse_read(ctx, machine, address, coin, true).await?
+    } else {
+        evm_reverse(ctx, machine, address, chain_id).await?
+    };
+    Ok(cache(
+        ctx,
+        Store::Reverse,
+        &chain_key(address, chain_id),
+        result,
+    ))
+}
+
+/// One reverse through the method order, uncached: chain 1's whole lookup,
+/// or one of chain X's reverses. `name_nft`: after an empty ENS reverse,
+/// try WNS and GNS (chain 1 only).
+async fn reverse_read(
+    ctx: &Ctx,
+    machine: &crate::session::machine::Shared,
+    address: &str,
+    coin: u64,
+    name_nft: bool,
+) -> Result<JsValue, Thrown> {
     let (order, prefer_verified) = {
         let state = ctx.state.borrow();
         (state.config.order.clone(), state.config.prefer_verified)
     };
-    let key = chain_key(address, chain_id);
     let mut provisional: Option<JsValue> = None;
     let mut last_error: Option<Thrown> = None;
     for method in &order {
         let attempt = async {
             if method == "myotis" {
-                return myotis_reverse(ctx, address, coin).await;
+                return myotis_reverse(ctx, address, coin, name_nft).await;
             }
             let Some(ens) = ens_reverse_with(ctx, machine, method, address, coin).await? else {
                 return Ok(None);
             };
-            if chain_id != 1 {
+            if !name_nft {
                 return Ok(Some(ens));
             }
             contract_backed_reverse(ctx, machine, method, address, ens).await
@@ -685,16 +728,132 @@ pub(crate) async fn reverse(
             }
             continue;
         }
-        return Ok(cache(ctx, Store::Reverse, &key, result));
+        return Ok(result);
     }
     if let Some(result) = provisional {
-        return Ok(cache(ctx, Store::Reverse, &key, result));
+        return Ok(result);
     }
     Err(last_error.unwrap_or_else(|| {
         Thrown::new(format!(
             "No enabled name-resolution method could reverse-resolve {address}"
         ))
     }))
+}
+
+/// The zero address, as the machine normalizes it.
+const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+
+/// An address's primary name on an EVM chain other than 1 (design 0004,
+/// Reverse on any EVM chain): the first of the chain's own reverse, the
+/// default reverse (ENSIP-19) and the Ethereum reverse that names someone,
+/// shown only if the address lookup for the chain gives this address.
+async fn evm_reverse(
+    ctx: &Ctx,
+    machine: &crate::session::machine::Shared,
+    address: &str,
+    chain_id: u64,
+) -> Result<JsValue, Thrown> {
+    #[allow(clippy::cast_precision_loss)]
+    let coin = coin_type(chain_id as f64)?;
+    let reads = [
+        ("chain", coin),
+        ("default", crate::DEFAULT_EVM_COIN_TYPE),
+        ("ethereum", crate::ETH_COIN_TYPE),
+    ];
+    // The trust of every read so far, the forward check counting as one:
+    // an answer rests on the empty reverses before it too.
+    let mut trusts: Vec<JsValue> = Vec::with_capacity(reads.len() + 1);
+    let named = |name: &str, record: &str, trusts: &[JsValue]| {
+        obj(vec![
+            ("success", JsValue::Bool(true)),
+            ("address", s(address)),
+            ("name", s(name)),
+            ("system", s("ens")),
+            ("record", s(record)),
+            ("trust", weakest_trust(trusts)),
+        ])
+    };
+    for (record, coin) in reads {
+        let result = reverse_read(ctx, machine, address, coin, false).await?;
+        trusts.push(result.get("trust").cloned().unwrap_or(JsValue::Null));
+        let text = |key: &str| result.get(key).and_then(JsValue::as_str);
+        let claim = match text("reason") {
+            // No name: the next reverse.
+            Some("NO_REVERSE") => continue,
+            // A name the chain's reverse verified: the Universal Resolver
+            // found its chain record equal to this address, which is what
+            // the address lookup on chain X takes first. Not for the zero
+            // address, which that lookup counts as no record (#643 round
+            // 1), nor for a WNS or GNS name, which it gives no address off
+            // chain 1: those are checked as any other claim.
+            _ if result.get("success") == Some(&JsValue::Bool(true)) => {
+                let name = text("name").unwrap_or_default().to_owned();
+                if record == "chain"
+                    && address != ZERO_ADDRESS
+                    && NameSystem::for_name(&name) == NameSystem::Ens
+                {
+                    return Ok(named(&name, record, &trusts));
+                }
+                name
+            }
+            // A claim the Universal Resolver checked with this reverse's
+            // coin type and found mismatched: the address lookup decides.
+            Some("UNVERIFIED") if result.get("unverifiedCause").is_none() => {
+                match text("claimedName") {
+                    Some(claim) if !claim.is_empty() => claim.to_owned(),
+                    _ => return Ok(with_trust(result, weakest_trust(&trusts))),
+                }
+            }
+            Some("UNVERIFIED") => return Ok(with_trust(result, weakest_trust(&trusts))),
+            // A conflict or an error stops, with its own read's trust.
+            _ => return Ok(result),
+        };
+        if !is_normalized(&claim) {
+            let mut fields = unverified_reverse_fields(
+                address,
+                NameSystem::Ens,
+                Some(&claim),
+                Some(format!(
+                    "Reverse record for {address} claims a name that isn't normalized"
+                )),
+                Some(weakest_trust(&trusts)),
+            );
+            fields.push(("unverifiedCause", s("unnormalized")));
+            return Ok(obj(fields));
+        }
+        // A WNS or GNS name resolves on mainnet only: never chain X's.
+        if NameSystem::for_name(&claim).registry().is_none() {
+            let forward = address_lookup(ctx, machine, &claim, chain_id).await?;
+            trusts.push(forward.get("trust").cloned().unwrap_or(JsValue::Null));
+            if forward.get("success") == Some(&JsValue::Bool(true))
+                && forward
+                    .get("address")
+                    .and_then(JsValue::as_str)
+                    .is_some_and(|found| found.to_lowercase() == address)
+            {
+                return Ok(named(&claim, record, &trusts));
+            }
+        }
+        return Ok(unverified_reverse(
+            address,
+            NameSystem::Ens,
+            Some(&claim),
+            None,
+            Some(weakest_trust(&trusts)),
+        ));
+    }
+    Ok(no_reverse(address, Some(weakest_trust(&trusts))))
+}
+
+/// `result` with its `trust` replaced, in its place.
+fn with_trust(mut result: JsValue, trust: JsValue) -> JsValue {
+    if let JsValue::Object(members) = &mut result {
+        match members.iter_mut().find(|(key, _)| key == "trust") {
+            Some(member) => member.1 = trust,
+            None => members.push(("trust".into(), trust)),
+        }
+    }
+    result
 }
 
 #[cfg(test)]
