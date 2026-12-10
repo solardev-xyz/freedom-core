@@ -138,6 +138,13 @@ them with the app (macOS) like its other bundled helpers.
 A manual run of the workflow (`workflow_dispatch`, on any ref) builds and
 smoke-tests every target without publishing.
 
+**A job cancelled for want of a runner** (cored-v0.41.0's darwin-amd64 build
+on its tag's run, 2026-12-07) proved nothing either way. Re-run only that
+run's failed and cancelled jobs (`gh run rerun <run id> --failed`): the jobs
+that passed stand, and the run counts, as a dry run or a release, once every
+job has passed. The publish job waits for every build, so a tag's run
+publishes only then.
+
 ## When main moves under a bump PR
 
 Main can move while a bump PR waits for its rows: another release, or any
