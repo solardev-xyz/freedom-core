@@ -1481,7 +1481,7 @@ mod tests {
     #[cfg(feature = "testhooks")]
     #[test]
     fn the_view_tries_the_running_nodes_thread_and_bounds_nat64() {
-        use fc_nat64::resolvers::Learned;
+        use fc_nat64::resolvers::{Learned, Listed};
         let home = tempfile::tempdir().unwrap();
         let mut seed = [7u8; 32];
         let key = libradicle::HostKey::from_bytes(&mut seed).unwrap();
@@ -1508,8 +1508,8 @@ mod tests {
             key,
         )
         .unwrap();
-        let listed: Vec<Learned> = (0..10_000)
-            .map(|n| Learned::Unaskable(format!("fe80::{n:x}")))
+        let listed: Vec<Listed> = (0..10_000)
+            .map(|n| Learned::Unaskable(format!("fe80::{n:x}")).into())
             .collect();
         let discovery =
             nat64::Discovery::new(Arc::new(move || listed.clone()), nat64::Timing::DESIGN);

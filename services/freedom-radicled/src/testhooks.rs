@@ -928,9 +928,10 @@ pub fn at_node_down() {
 pub fn nat64_source() -> Option<crate::nat64::Source> {
     #[cfg(feature = "testhooks")]
     {
-        use fc_nat64::resolvers::Learned;
+        use fc_nat64::resolvers::{Learned, Listed};
         let list = std::env::var("FREEDOM_RADICLED_TEST_NAT64_RESOLVERS").unwrap_or_default();
-        let learned: Vec<Learned> = list
+        // No adapter: each is a group of its own, as on Linux.
+        let learned: Vec<Listed> = list
             .split(',')
             .map(str::trim)
             .filter(|item| !item.is_empty())
@@ -938,6 +939,7 @@ pub fn nat64_source() -> Option<crate::nat64::Source> {
                 Ok(addr) if addr.ip().to_canonical().is_loopback() => Learned::Ask(addr),
                 _ => Learned::Unaskable(item.to_string()),
             })
+            .map(Listed::from)
             .collect();
         Some(std::sync::Arc::new(move || learned.clone()))
     }
