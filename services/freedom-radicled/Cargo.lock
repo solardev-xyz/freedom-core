@@ -2195,7 +2195,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libradicle"
 version = "0.8.0"
-source = "git+https://github.com/solardev-xyz/libradicle?rev=1037d090c08902a9ae5ee3688223e4fe7f910192#1037d090c08902a9ae5ee3688223e4fe7f910192"
+source = "git+https://github.com/solardev-xyz/libradicle?rev=f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77#f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77"
 dependencies = [
  "dunce",
  "ed25519-dalek",

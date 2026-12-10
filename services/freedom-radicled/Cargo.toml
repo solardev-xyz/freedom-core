@@ -35,8 +35,8 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at 1037d090 (`integration/rust-core` after #47, #48, #49, #50
-# and #51: heartwood at 4d348eb2, heartwood #36's, on #35's, whose
+# libradicle at f6dd07ae (`integration/rust-core` after #47, #48, #49, #50,
+# #51, #54 and #53: heartwood at 4d348eb2, heartwood #36's, on #35's, whose
 # reconcile leaves out a COB history heartwood leaves out instead of
 # quarantining; #48: a fresh
 # home's empty `preferredSeeds` gets the shipped seed book on a dynamic
@@ -44,7 +44,10 @@ fc-seal = { path = "../../crates/fc-seal" }
 # connected only once its session is, not on heartwood's answer to a second
 # Connect; #50: every step of a clone that waits on the node's reactor waits
 # within what is left of the clone's budget, `CLONE_WAIT_LIMIT` of them at
-# once, past which a clone is `CloneBusy`),
+# once, past which a clone is `CloneBusy`; #54: serde, in its own lockfile
+# only; #53: a seed dial whose event subscription heartwood's emitter dropped
+# during a gossip burst answers from the session's state, not as a failure,
+# libradicle #52),
 # built with `no-spawn`,
 # explicitly (0008, "Spawn and lock"): serving runs in process and `git gc`
 # is skipped. It carries the upstream changes 0008 lists for the service's
@@ -113,7 +116,7 @@ fc-seal = { path = "../../crates/fc-seal" }
 # "Start, stop and reconciliation"). Pinned by commit until those
 # changes are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "1037d090c08902a9ae5ee3688223e4fe7f910192", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with
