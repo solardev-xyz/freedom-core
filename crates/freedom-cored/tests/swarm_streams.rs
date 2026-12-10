@@ -564,7 +564,12 @@ fn a_cancelled_stream_main_never_ends_ends_the_connection() {
         }
     };
     ended_with(&mut main, "swarm_stream_unterminated");
-    assert!(cancelled.elapsed() >= Duration::from_millis(900));
+    // The core's bound runs from its own clock at the cancel, which is read
+    // before the cancel is written; this clock starts only once the cancel
+    // has arrived, so a loaded runner sees less than the bound here (under
+    // 900 ms on Windows CI, run 48548468455). Half the bound still tells
+    // "at the bound" from "at once".
+    assert!(cancelled.elapsed() >= Duration::from_millis(500));
 }
 
 /// A `readFeedEntry` of the latest entry, by topic and owner.
