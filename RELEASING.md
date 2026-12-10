@@ -145,6 +145,18 @@ that passed stand, and the run counts, as a dry run or a release, once every
 job has passed. The publish job waits for every build, so a tag's run
 publishes only then.
 
+The same holds for the bump PR's own CI, Services and Colibri runs: on
+2026-12-10 GitHub's macOS arm64 runners were short all day, and jobs on
+them ended "The job was not acquired by Runner of type hosted even after
+multiple attempts" with no steps. Re-run each such run's failed jobs until
+they have run; "green at the bump PR's head" means every job has run and
+passed. After a `--failed` re-run, the jobs that passed are copied into the
+new attempt under new job ids and the commit's check list briefly drops
+them; cite a line from the attempt whose job printed it
+(`gh api repos/<repo>/actions/runs/<id>/attempts/<n>/jobs`), and read a
+job's log through `gh api repos/<repo>/actions/jobs/<job id>/logs` when
+`gh run view --log` comes back empty.
+
 ## When main moves under a bump PR
 
 Main can move while a bump PR waits for its rows: another release, or any
@@ -337,12 +349,10 @@ publish job that runs no repository code.
      - macOS's hello report;
      - fc-service's confinement test, which prints the `KERN_PROCARGS2`
        result and the Mach rights held at the confinement point;
-     - Windows's report: `job`, `exec` `partial` with the gap
-       `parent_process` (0010, "Windows"), `files` and `ipc` `unavailable`,
-       and each of `mitigations` `set`. Once the service relaunches under
-       the restricted token (0010's Amendments, 2026-12-03; WSB-5 to WSB-8),
-       its step-2 report instead, as its own Windows suite prints it from
-       the release commit's CI: `restricted-token+job`, `files` `partial`
+     - Windows's report: step 2's, since the service relaunches under the
+       restricted token (0010's Amendments, 2026-12-03; WSB-5 to WSB-8), as
+       its own Windows suite prints it from the release commit's CI:
+       `restricted-token+job`, `files` `partial`
        with the gaps `acl_grants` and `attributes`, `exec` `partial` with
        `parent_process`, `ipc` `unavailable` with its reason, `network` and
        `mitigations` as step 1's, and `walk` `finished`. A fallback to step 1
@@ -438,6 +448,19 @@ publish job that runs no repository code.
    `dns::tests::direct_follows_the_systems_configuration` (the runner's
    adapters' servers, read and read again) and
    `dns::tests::socks5_reads_no_configuration`.
+
+   From `ipfsd-v0.6.4`, **NAT64 discovery beside a stale resolver**
+   (freedom-core #642, for #615), on the release binary with the harness's
+   resolvers on loopback, and the previous release's binary as the before:
+   - a silent resolver listed beside an answering one: the service logs
+     discovery `unknown` once and then nothing more over 100 s (0.6.3
+     logged `pending` then `unknown` every round);
+   - a resolver that answered, then goes silent: `pending` once;
+   - a resolver whose port refuses: `pending` every round, as before.
+   On Linux each resolver is its own group, so the adapter grouping itself
+   shows only on Windows and macOS: fc-nat64's tests in Windows CI cover it
+   (the radicled section lists them), and 5b's real-desktop check covers
+   the stale RDNSS resolver after a renumbering.
 
    **5b. Before a signed browser release ships the tag.** Run these on the
    signed, packaged browser that pins the tag, and record the results in
@@ -623,13 +646,39 @@ publish job that runs no repository code.
      (fc-nat64 is a member of freedom-ipfsd's workspace; the job sets
      `FC_NAT64_TEST_OS_RESOLVERS=required`): the unit tests' count, with
      `the_loopback_adapter_carries_no_placeholders_route` (Windows only)
-     and `the_os_list_reads` each `... ok`;
+     and `the_os_list_reads` each `... ok`, and, from `radicled-v0.4.4`
+     and `ipfsd-v0.6.4`, the adapter grouping's tests (freedom-core #642):
+     `a_timeout_beside_an_answer_on_its_adapter_doesnt_count`,
+     `an_adapter_whose_resolvers_all_time_out_is_unknown`,
+     `a_refusal_beside_an_answer_on_its_adapter_still_counts`,
+     `a_timeout_waits_for_its_adapters_other_resolvers`,
+     `a_resolver_silent_again_publishes_no_pending`,
+     `a_resolver_that_answered_then_goes_silent_still_publishes_pending`,
+     `a_timeout_excused_last_round_still_ends_a_known_state_at_once` and
+     `a_resolver_listed_twice_keeps_every_adapter_that_lists_it`;
    - the `token-compat verdict` line, from fc-service's `test
      (windows-latest)`, as above.
 
    The dry run's Windows smoke test (`scripts/radicled-hello.py`, on the
    release binary) logs that binary's own report: it must be the step-2
    report too. A fallback to step 1 there, or in CI, is a finding.
+
+   From `radicled-v0.4.4`, a row on the dry run's Linux x86-64 release
+   binary: **`rad.connect_seeds` right after a fresh start** (libradicle
+   #52 and #53; freedom-core #647). Make 8 runs, each a fresh process on a
+   fresh home against the public seeds, and the same 8 on the previous
+   release's binary as the before, alternating:
+   - start as main does and call `rad.connect_seeds` at once;
+   - record each reply's `connected`, its time and its failures list, and
+     the node's own count of connected peers at the reply;
+   - no failure may read "command channel is not connected", and
+     `connected` may never be below the node's own count. Either is a
+     finding.
+   A dial's subscription is dropped only when a burst of node events
+   overflows it during the dial, which the binary can't force:
+   libradicle's overflow tests cover the fix, and this row shows it on the
+   live network (0.4.3 showed the false failure in 5 of 8 such runs on
+   2026-12-10, and 0.4.4 in none of 16 fresh starts).
 
    From `radicled-v0.4.3`, a row on the dry run's Linux x86-64 release
    binary: **the stop in the first gossip window** (design 0008, *Start,
