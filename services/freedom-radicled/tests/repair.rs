@@ -35,7 +35,8 @@ const FAILED: &str = "an online repair failed outside its repository";
 const HOLDS: &str = "test hook: a repair turn holds the node";
 const RETURNED: &str = "test hook: the write has returned";
 const FENCED: &str = "test hook: the stop has fenced the pools";
-const UNREPAIRED: &str = "an outcome is unknown: a write's whose repository isn't repaired, or a clone's that was cut off; the dirty marker stays";
+const UNREPAIRED: &str =
+    "a write's outcome is unknown and its repository isn't repaired; the dirty marker stays";
 
 /// How long a repair of a fixture's repository may take, unheld: a hang
 /// guard, never a timing assertion. On Windows CI each of a repair's units

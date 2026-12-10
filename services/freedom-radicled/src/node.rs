@@ -199,7 +199,13 @@
 //! `Asked::ThisCall`, `ThreadEnd::Stopped` and `HomeLock::Released`, within
 //! the time the drain left. So the node stopped because this stop asked
 //! it, it let go of its home, and heartwood's workers have finished their
-//! fetches. A node down behind the stop is `node_down` whatever the drain;
+//! fetches: heartwood's run joins its workers before it ends `Ok`, and
+//! each finishes the fetch in hand first. That proves a clone cut off this
+//! run too ([`crate::network`]): the steps libradicle let go of went on in
+//! heartwood, as its own fetches do, and have ended. A fetch heartwood ends
+//! early applies nothing: it writes its refs only once its transfer and
+//! validation are done, and a first clone is moved into place only then.
+//! A node down behind the stop is `node_down` whatever the drain;
 //! otherwise an incomplete drain leaves the stop unproven. Anything else
 //! leaves the marker, and the next start runs the full repair.
 
@@ -906,7 +912,7 @@ impl Node {
         drop(repositories);
         match decided {
             Ending::Clean if self.pools.uncertain() => log::info(
-                "the node stopped cleanly, but an outcome is unknown: a write's whose repository isn't repaired, or a clone's that was cut off; the dirty marker stays",
+                "the node stopped cleanly, but a write's outcome is unknown and its repository isn't repaired; the dirty marker stays",
                 json!({}),
             ),
             Ending::Clean => match marker::remove(home) {

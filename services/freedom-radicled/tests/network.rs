@@ -776,7 +776,9 @@ fn peers(radicled: &mut Radicled) -> serde_json::Value {
 ///   heartwood's own timeout (the clone's 60 s budget). It says nothing of
 ///   the reactor, which answers the watch's look meanwhile: the peer stays
 ///   counted, not unknown.
-/// - Cut off, the clone leaves the dirty marker.
+///
+/// What the stop then proves, the tests below pin, each with the fetch at
+/// a known point: here it resumes just before the stop.
 #[test]
 fn a_clone_let_go_of_its_stalled_fetch_leaves_the_peers_counted() {
     let (peer, rid) = Peer::serving("stalled");
@@ -824,8 +826,165 @@ fn a_clone_let_go_of_its_stalled_fetch_leaves_the_peers_counted() {
     relay.go_on();
     radicled.shutdown();
     assert!(radicled.exit_code(EXIT_TIMEOUT).is_some());
-    let log = radicled.stderr();
-    assert!(log.contains("the dirty marker stays"), "{log}");
+}
+
+/// The line a clone that let go of a step logs.
+const LET_GO: &str =
+    "the clone let go of a step, which goes on in heartwood; a clean stop proves it ended";
+
+/// A home whose node reaches a loopback peer, which seeds `stalled`,
+/// through a relay that pauses, and holds a repository of its own, `mine`,
+/// with its issue cached: one no clone touches.
+struct CutOff {
+    peer: Peer,
+    relay: Relay,
+    rid: RepoId,
+    mine: RepoId,
+    dirs: Dirs,
+}
+
+impl CutOff {
+    fn new() -> Self {
+        let (peer, rid) = Peer::serving("stalled");
+        let relay = Relay::start(peer.addr);
+        let at = format!("{}@{}", peer.nid(), relay.addr);
+        let dirs = Dirs::new();
+        configure(&dirs.home, json!({ "connect": [at.clone()] }));
+        preferred(&dirs.home, &[at]);
+        let mine = fixture::repository(&dirs.home, &SEED, "mine");
+        assert_eq!(fixture::issues(&dirs.home, mine).len(), 1);
+        Self {
+            peer,
+            relay,
+            rid,
+            mine,
+            dirs,
+        }
+    }
+
+    /// Starts the service, and clones `stalled` with the relay paused:
+    /// main's cancel cuts the clone off while heartwood's fetch stalls
+    /// mid-transfer, and the clone answers `{ cancelled }`.
+    fn cut_off(&self) -> Radicled {
+        let mut radicled = Radicled::serve(&self.dirs, &[]);
+        assert!(radicled.start()["result"].is_object());
+        assert!(
+            eventually(Duration::from_secs(30), || self.peer.connected() > 0),
+            "the node never reached its peer"
+        );
+        self.relay.pause();
+        let id = radicled.request(
+            "rad.clone",
+            json!({ "rid": self.rid.to_string(), "timeout_ms": 60_000, "progress": true }),
+        );
+        assert!(radicled.phase_within(id, "fetching", READ_TIMEOUT));
+        // The fetch is sent just after its event, and stalls at the relay.
+        std::thread::sleep(Duration::from_secs(1));
+        radicled.cancel(id);
+        let (_, reply) = radicled.progress(id);
+        assert_eq!(reply["result"], json!({ "cancelled": true }), "{reply}");
+        radicled
+    }
+
+    /// `rad.shutdown`: the stop is clean and clears the marker, though the
+    /// clone was cut off.
+    fn stop_clean(&self, mut radicled: Radicled) {
+        radicled.shutdown();
+        assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+        let log = radicled.stderr();
+        assert!(log.contains(LET_GO), "{log}");
+        assert!(log.contains("the dirty marker is cleared"), "{log}");
+        assert!(!log.contains("the dirty marker stays"), "{log}");
+        assert_eq!(fixture::marked(&self.dirs.home), None);
+    }
+
+    /// The next start, with no peer to reach: it reconciles as a clean
+    /// start, rebuilding no cache, and `mine` keeps its row. The node then
+    /// runs.
+    fn restart(self) -> (Radicled, Dirs) {
+        let Self {
+            peer,
+            relay,
+            mine,
+            dirs,
+            ..
+        } = self;
+        drop(relay);
+        drop(peer);
+        let mut radicled = Radicled::serve(&dirs, &[]);
+        let (_, reconciled) = radicled.reconciled();
+        let repaired = &reconciled["result"]["repaired"];
+        assert_eq!(reconciled["result"]["was_dirty"], false, "{reconciled}");
+        assert_eq!(repaired["caches"], 0, "{reconciled}");
+        assert_eq!(repaired["namespaces"], 0, "{reconciled}");
+        assert_eq!(repaired["clones"], 0, "{reconciled}");
+        assert_eq!(reconciled["result"]["quarantined"]["count"], 0);
+        assert_eq!(fixture::issues(&dirs.home, mine).len(), 1);
+        let started = radicled.call("rad.start", json!({ "alias": "started" }));
+        assert!(started["result"].is_object(), "{started}");
+        (radicled, dirs)
+    }
+}
+
+/// 0008, "Reconciliation": "a clone cut off is proven by a clean stop".
+/// Cut off while heartwood's fetch stalls mid-transfer, then stopped with
+/// the fetch still stalled: the reactor's end ends the fetch, which
+/// applied nothing, and heartwood's run joins its worker before the node's
+/// thread ends. So the stop is clean, the marker is cleared, and storage
+/// holds neither the repository nor a temporary clone. The next start is
+/// clean, and the repository isn't there.
+#[test]
+fn a_clone_cut_off_mid_fetch_is_proven_by_a_clean_stop() {
+    let home = CutOff::new();
+    let radicled = home.cut_off();
+    home.stop_clean(radicled);
+    let rid = home.rid;
+    assert!(!fixture::storage_of(&home.dirs.home, rid).exists());
+    let id = rid.to_string();
+    let id = id.strip_prefix("rad:").unwrap().to_owned();
+    let left: Vec<String> = std::fs::read_dir(home.dirs.home.join("storage"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(&id))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let (mut radicled, _dirs) = home.restart();
+    let reply = radicled.read("repo_info", json!({ "rid": rid.to_string() }));
+    assert!(reply.is_err(), "{reply:?}");
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+}
+
+/// 0008, "Reconciliation": "a clone cut off is proven by a clean stop".
+/// Cut off while heartwood's fetch stalls, then the relay goes on and the
+/// fetch lands in heartwood, past the clone that let go of it. The stop is
+/// clean, and by then heartwood's fetch has finished its tail: the
+/// repository is in storage and its issue in the COB cache, which the
+/// fetch wrote. The next start is clean, rebuilds nothing, and reads both.
+#[test]
+fn a_clone_cut_off_whose_fetch_lands_is_proven_by_a_clean_stop() {
+    let home = CutOff::new();
+    let mut radicled = home.cut_off();
+    home.relay.go_on();
+    let rid = home.rid;
+    let args = json!({ "rid": rid.to_string() });
+    assert!(
+        eventually(Duration::from_secs(30), || radicled
+            .read("repo_info", args.clone())
+            .is_ok()),
+        "heartwood's fetch never landed"
+    );
+    home.stop_clean(radicled);
+    assert_eq!(fixture::issues(&home.dirs.home, rid).len(), 1);
+    let (mut radicled, _dirs) = home.restart();
+    let info: serde_json::Value =
+        serde_json::from_slice(&radicled.read("repo_info", args.clone()).unwrap()).unwrap();
+    assert_eq!(info["name"], "stalled");
+    // The fixture's issue, as the peer opened it.
+    let issues = String::from_utf8(radicled.read("issues", args).unwrap()).unwrap();
+    assert!(issues.contains("First"), "{issues}");
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
 }
 
 /// The announcements `nid`'s node made that `home`'s node has stored, as

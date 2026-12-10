@@ -221,7 +221,8 @@ fn the_queue_writes_what_the_design_says() {
 }
 
 /// 0008, "Methods" and "Errors": how a clone libradicle ended is answered,
-/// and whether its outcome is proven; the add-on's texts are libradicle's.
+/// and whether libradicle answered every step it sent, the vectors'
+/// `proven`; the add-on's texts are libradicle's.
 #[test]
 fn a_clones_end_is_answered_as_the_design_says() {
     let vectors = vectors();
@@ -243,8 +244,8 @@ fn a_clones_end_is_answered_as_the_design_says() {
                 Err(e)
             }
         };
-        let (outcome, proven) = outcome(home.path(), result, main);
-        assert_eq!(proven, expect["proven"].as_bool().unwrap(), "{name}");
+        let (outcome, answered) = outcome(home.path(), result, main);
+        assert_eq!(answered, expect["proven"].as_bool().unwrap(), "{name}");
         match outcome {
             Outcome::Result(value) => {
                 assert_eq!(value, expect["result"], "{name}");
@@ -263,14 +264,14 @@ fn a_clones_end_is_answered_as_the_design_says() {
 }
 
 /// A clone's end the design gives a meaning to, whatever the vectors hold:
-/// a clone past its budget leaves the run uncertain, as the step it let go
-/// of may still change storage, and one refused by libradicle's cap on the
-/// clones' calls is `busy`, proven, as nothing of that step was sent.
+/// a clone past its budget let go of its step, which goes on in heartwood,
+/// and one refused by libradicle's cap on the clones' calls is `busy`, and
+/// let go of nothing, as nothing of that step was sent.
 #[test]
-fn a_timed_out_clone_is_uncertain_and_a_refused_one_is_busy() {
+fn a_timed_out_clone_let_go_of_its_step_and_a_refused_one_is_busy() {
     let rid = RepoId::from_str("rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5").unwrap();
-    let (outcome, proven) = outcome_of(Err(libradicle::Error::Timeout(rid)), false);
-    assert!(!proven);
+    let (outcome, answered) = outcome_of(Err(libradicle::Error::Timeout(rid)), false);
+    assert!(!answered);
     let Outcome::Error(error) = outcome else {
         panic!("{outcome:?}");
     };
@@ -283,8 +284,8 @@ fn a_timed_out_clone_is_uncertain_and_a_refused_one_is_busy() {
         waiting: libradicle::CLONE_WAIT_LIMIT,
     };
     let text = busy.to_string();
-    let (outcome, proven) = outcome_of(Err(busy), false);
-    assert!(proven);
+    let (outcome, answered) = outcome_of(Err(busy), false);
+    assert!(answered);
     assert_eq!(
         outcome,
         Outcome::Error(ErrorBody::new(ErrorCode::Busy, text))

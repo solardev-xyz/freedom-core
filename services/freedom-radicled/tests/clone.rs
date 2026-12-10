@@ -2,8 +2,9 @@
 //! 0008, "Methods", "Progress", "Deadlines" and "Errors"): the progress
 //! queue under a fast producer and a paused reader, main's cancel before
 //! and past the clone's start, the deadline, which keeps the clone's slot
-//! until it returns, how its end is answered and marked, and the
-//! refusals.
+//! until it returns, how its end is answered, that a clone cut off leaves
+//! a clean stop clean (0008, "Reconciliation": "a clone cut off is proven
+//! by a clean stop"), and the refusals.
 //!
 //! The clones that make progress here are scripted by the test hooks
 //! (`FREEDOM_RADICLED_TEST_CLONE`, src/testhooks.rs): past the clone's
@@ -70,19 +71,23 @@ fn phases(events: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn stop_keeps_marker(radicled: &mut Radicled, dirs: &Dirs, kept: bool) {
+/// The line a clone that let go of a step logs.
+const LET_GO: &str =
+    "the clone let go of a step, which goes on in heartwood; a clean stop proves it ended";
+
+/// `rad.shutdown`: the stop is clean and clears the marker, whether or not
+/// a clone was cut off; `let_go` says whether one let go of a step, and so
+/// logged it.
+fn stop_clears_marker(radicled: &mut Radicled, dirs: &Dirs, let_go: bool) {
     radicled.shutdown();
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
     let log = radicled.stderr();
-    if kept {
-        assert!(
-            log.contains("a clone's that was cut off; the dirty marker stays"),
-            "{log}"
-        );
-        assert!(fixture::marked(&dirs.home).is_some());
-    } else {
-        assert!(log.contains("the dirty marker is cleared"), "{log}");
-        assert_eq!(fixture::marked(&dirs.home), None);
+    assert!(log.contains("the dirty marker is cleared"), "{log}");
+    assert!(!log.contains("the dirty marker stays"), "{log}");
+    assert_eq!(fixture::marked(&dirs.home), None);
+    assert_eq!(log.contains(LET_GO), let_go, "{log}");
+    if let_go {
+        assert!(log.contains(&format!(r#""rid":"{RID}""#)), "{log}");
     }
 }
 
@@ -157,7 +162,7 @@ fn progress_under_a_fast_producer_is_bounded_and_ends_before_the_answer() {
     assert!(summaries >= 1);
     // Progress stops at the answer.
     assert!(!radicled.progress_after(id, Duration::from_millis(300)));
-    stop_keeps_marker(&mut radicled, &dirs, false);
+    stop_clears_marker(&mut radicled, &dirs, false);
 }
 
 /// Without `progress`, a clone sends no event.
@@ -170,13 +175,14 @@ fn a_clone_without_progress_sends_no_event() {
     let (events, reply) = radicled.progress(id);
     assert_eq!(reply["result"], json!({ "ok": true }), "{reply}");
     assert!(events.is_empty());
-    stop_keeps_marker(&mut radicled, &dirs, false);
+    stop_clears_marker(&mut radicled, &dirs, false);
 }
 
 /// 0008, "Methods": main's cancel of a clone past its start flips its
 /// token, which libradicle checks between candidates: the clone stops,
 /// its `cancelled` terminal event comes, then `{ cancelled }` as its
-/// result. Cut off, it leaves the dirty marker.
+/// result. Cut off, it lets go of its step, and a clean stop clears the
+/// marker all the same.
 #[test]
 fn main_cancels_a_running_clone_through_its_token() {
     let dirs = Dirs::new();
@@ -200,7 +206,7 @@ fn main_cancels_a_running_clone_through_its_token() {
         3,
         "{phases:?}"
     );
-    stop_keeps_marker(&mut radicled, &dirs, true);
+    stop_clears_marker(&mut radicled, &dirs, true);
 }
 
 /// Before its start, main's cancel is `cancelled` at once, as for any
@@ -239,7 +245,8 @@ fn a_clone_cancelled_before_its_start_never_runs() {
 /// and nothing of it follows; it keeps its slot until libradicle returns:
 /// with 8 such clones running, 16 more are queued and the next is `busy`.
 /// Each returns once released, and the queued ones then run. The clones
-/// the deadline cut off leave the dirty marker.
+/// the deadline cut off let go of their steps, and a clean stop clears the
+/// marker all the same.
 #[test]
 fn a_clone_past_its_deadline_is_deadline_and_keeps_its_slot() {
     let dirs = Dirs::new();
@@ -286,7 +293,7 @@ fn a_clone_past_its_deadline_is_deadline_and_keeps_its_slot() {
     for id in &cut {
         assert!(!radicled.progress_after(*id, Duration::ZERO));
     }
-    stop_keeps_marker(&mut radicled, &dirs, true);
+    stop_clears_marker(&mut radicled, &dirs, true);
 }
 
 /// A clone libradicle fails: its events, its `failed` terminal event with
@@ -304,16 +311,16 @@ fn a_failed_clone_is_failed_with_libradicles_text() {
     assert_eq!(reply["error"]["message"], message);
     let last = event(events.last().unwrap());
     assert_eq!(last, json!({ "reason": message, "phase": "failed" }));
-    stop_keeps_marker(&mut radicled, &dirs, false);
+    stop_clears_marker(&mut radicled, &dirs, false);
 }
 
 /// libradicle #50: a clone past its budget answers `Timeout`, whichever
 /// step it was at, and lets go of that step, which goes on in heartwood: a
 /// fetch can still change storage, a seed still write its policy. So it is
 /// `failed` with libradicle's text, its `failed` terminal event first, and
-/// it leaves the dirty marker, as a clone cut off does.
+/// a clean stop, which proves that step ended, clears the marker.
 #[test]
-fn a_clone_past_its_budget_is_failed_and_leaves_the_marker() {
+fn a_clone_past_its_budget_is_failed_and_a_clean_stop_clears_the_marker() {
     let dirs = Dirs::new();
     let hook = script(json!({ "failures": 1, "reason": "x", "then": "timeout" }));
     let mut radicled = started(&dirs, &[(hook.0, &hook.1)]);
@@ -324,7 +331,54 @@ fn a_clone_past_its_budget_is_failed_and_leaves_the_marker() {
     assert_eq!(reply["error"]["message"], message);
     let last = event(events.last().unwrap());
     assert_eq!(last, json!({ "reason": message, "phase": "failed" }));
-    stop_keeps_marker(&mut radicled, &dirs, true);
+    stop_clears_marker(&mut radicled, &dirs, true);
+}
+
+/// The stop cuts off a clone running past its start: its token flips,
+/// the clone returns cancelled and is answered `stopped`, never `{
+/// cancelled }`. The drain completes and the node stops cleanly, which
+/// proves what the clone let go of ended: the marker is cleared.
+#[test]
+fn a_clone_the_stop_cuts_off_leaves_the_stop_clean() {
+    let dirs = Dirs::new();
+    let hook = script(json!({ "failures": 1, "reason": "x", "then": "hold" }));
+    let mut radicled = started(&dirs, &[(hook.0, &hook.1)]);
+    let id = clone(&mut radicled, 120_000, true);
+    assert!(radicled.logs("test hook: the clone holds", READ_TIMEOUT));
+    radicled.shutdown();
+    assert_eq!(code(&radicled.reply(id)), "stopped");
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    assert!(log.contains("test hook: the clone has answered"), "{log}");
+    assert!(log.contains(LET_GO), "{log}");
+    assert!(log.contains("the dirty marker is cleared"), "{log}");
+    assert_eq!(fixture::marked(&dirs.home), None);
+}
+
+/// A clone that doesn't heed its token holds its thread past the stop's
+/// drain: answered `stopped` all the same, but the drain is incomplete,
+/// which proves nothing, so the marker stays.
+#[test]
+fn a_clone_still_running_past_the_drain_keeps_the_marker() {
+    let dirs = Dirs::new();
+    let hook = script(json!({ "failures": 0, "then": "deaf", "hold_ms": 4000 }));
+    let within = ("FREEDOM_RADICLED_TEST_SHUTDOWN_WITHIN_MS", "1000");
+    let mut radicled = started(&dirs, &[(hook.0, &hook.1), within]);
+    let id = clone(&mut radicled, 120_000, false);
+    assert!(radicled.logs("test hook: the clone holds", READ_TIMEOUT));
+    radicled.shutdown();
+    assert_eq!(code(&radicled.reply(id)), "stopped");
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    assert!(
+        log.contains("work was still running past the pools' drain"),
+        "{log}"
+    );
+    // Unproven for the drain itself, whatever the node then did.
+    assert!(log.contains("the node didn't stop cleanly"), "{log}");
+    assert!(log.contains(r#""error":"work was still running""#), "{log}");
+    assert!(!log.contains("the dirty marker is cleared"), "{log}");
+    assert!(fixture::marked(&dirs.home).is_some());
 }
 
 /// libradicle #50: with `CLONE_WAIT_LIMIT` of the clones' calls waiting on
@@ -344,7 +398,7 @@ fn a_clone_past_the_clones_cap_is_busy_and_proven() {
     assert_eq!(reply["error"]["message"], message);
     let last = event(events.last().unwrap());
     assert_eq!(last, json!({ "reason": message, "phase": "failed" }));
-    stop_keeps_marker(&mut radicled, &dirs, false);
+    stop_clears_marker(&mut radicled, &dirs, false);
 }
 
 /// 0008, "Deadlines": a clone's budget, libradicle's `overall_timeout`,
@@ -410,7 +464,7 @@ fn a_clone_with_no_seed_is_libradicles_no_seeds_failure() {
     assert_eq!(reply["error"]["message"], message);
     assert_eq!(phases(&events), ["failed"]);
     assert_eq!(event(&events[0])["reason"], message);
-    stop_keeps_marker(&mut radicled, &dirs, false);
+    stop_clears_marker(&mut radicled, &dirs, false);
 }
 
 /// The refusals before a clone's start: params (`timeout_ms` is the

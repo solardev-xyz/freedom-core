@@ -79,12 +79,14 @@
 //!   for any request: it never is `outcome_unknown`. Either way it keeps its
 //!   slot until libradicle returns (0008: "keeps its slot until libradicle
 //!   returns");
-//! - **its outcome is marked:** unless its work marks it proven
-//!   ([`Ticket::proven`]), as libradicle's call returning without being cut
-//!   off does, the run is uncertain ([`Pools::uncertain`]), and the dirty
-//!   marker stays (0008, "Reconciliation": "a clone or fetch that is
-//!   cancelled or cut off"). So does one still running past the stop's
-//!   drain, or one that panicked.
+//! - **its outcome leaves the run certain,** cut off or not (0008,
+//!   "Reconciliation": "a clone cut off is proven by a clean stop"): what
+//!   it changes in the home, heartwood's reactor and workers change, and
+//!   the steps libradicle lets go of go on there. A clean stop joins
+//!   heartwood's workers before the node's thread ends, so it proves them
+//!   ended, as it proves heartwood's own fetches ended ([`crate::node`]).
+//!   One still running past the stop's drain leaves the drain incomplete,
+//!   which proves nothing, and the dirty marker stays.
 //!
 //! **The work** runs on a pool thread, marked as request work for the panic
 //! hook. A panic is that request's `internal` error, or its stream's
@@ -246,7 +248,9 @@ impl Ticket {
 
     /// The work's outcome past the boundary is proven: its mutation
     /// returned success, or failed leaving nothing that needs a repair.
-    /// Without it, a started request leaves the run uncertain.
+    /// Without it, a request past its mutation start ([`Ticket::begin`])
+    /// leaves the run uncertain. A network operation's needs none (see the
+    /// module's doc).
     pub fn proven(&self) {
         self.boundary.proven(self.id);
     }
@@ -378,8 +382,6 @@ struct Running<A> {
     answers: A,
     /// Whether its work has passed its mutation start ([`Ticket::begin`]).
     started: bool,
-    /// Whether its work has passed its network start ([`Ticket::claim`]).
-    claimed: bool,
     /// Whether main cancelled it while it ran.
     cancelled: bool,
     /// Whether its work marked its outcome proven ([`Ticket::proven`]).
@@ -395,9 +397,10 @@ struct State<A> {
     running: Vec<Running<A>>,
     /// The pool's threads that haven't ended: its workers and its timer.
     alive: usize,
-    /// A started request, or a network operation past its start, ended
-    /// without a proven outcome that no repair covers, or was still running
-    /// past the stop's drain, or a repair was abandoned: for good.
+    /// A started request ended without a proven outcome that no repair
+    /// covers, or was still running past the stop's drain, or a repair was
+    /// abandoned: for good. A network operation past its start never makes
+    /// it so (see the module's doc).
     uncertain: bool,
     /// The repositories whose online repair is queued, oldest first: the
     /// write queue's alone.
@@ -736,11 +739,7 @@ impl<A: Answers> Pool<A> {
             }
         }
         if state.alive > 0 {
-            if state
-                .running
-                .iter()
-                .any(|r| (r.started || r.claimed) && !r.proven)
-            {
+            if state.running.iter().any(|r| r.started && !r.proven) {
                 state.uncertain = true;
             }
             let running: Vec<(u64, A, bool)> = state
@@ -802,9 +801,10 @@ impl<A: Answers> Boundary for Inner<A> {
         if !running.answers.commit(id) {
             return false;
         }
-        match start {
-            Start::Mutation => running.started = true,
-            Start::Network => running.claimed = true,
+        // Past a network start, its outcome is the stop's to prove (see the
+        // module's doc): nothing is marked.
+        if start == Start::Mutation {
+            running.started = true;
         }
         true
     }
@@ -890,7 +890,6 @@ fn next<A: Answers>(inner: &Inner<A>) -> Option<Next<A>> {
             cancel: queued.ticket.cancel.clone(),
             answers: queued.answers.clone(),
             started: false,
-            claimed: false,
             cancelled: false,
             proven: false,
             mutates: queued.mutates,
@@ -949,22 +948,14 @@ fn run<A: Answers>(inner: &Inner<A>, queued: Queued<A>) {
     let outcome = with_kind(TaskKind::REQUEST, || {
         catch_unwind(AssertUnwindSafe(|| work(&ticket)))
     });
-    let (stopping_now, expired, started, claimed, proven) = {
+    let (stopping_now, expired, started, proven) = {
         let state = inner.lock();
-        let (expired, started, claimed, proven) = state
+        let (expired, started, proven) = state
             .running
             .iter()
             .find(|r| r.id == ticket.id)
-            .map_or((false, false, false, false), |r| {
-                (r.expired, r.started, r.claimed, r.proven)
-            });
-        (
-            state.phase == Phase::Stopped,
-            expired,
-            started,
-            claimed,
-            proven,
-        )
+            .map_or((false, false, false), |r| (r.expired, r.started, r.proven));
+        (state.phase == Phase::Stopped, expired, started, proven)
     };
     let id = ticket.id;
     let internal_abort = Abort::new(AbortCode::Internal, "Internal error");
@@ -990,13 +981,11 @@ fn run<A: Answers>(inner: &Inner<A>, queued: Queued<A>) {
     // Its slot is let go of only now, after its answer: its work has
     // returned. Past its start, an outcome left unknown has its
     // repository's repair queued, before the writer's next task. Past a
-    // network start, it leaves the run uncertain.
+    // network start, nothing is marked: the stop proves it (see the
+    // module's doc).
     let repairer = inner.repairer.get();
     let mut state = inner.lock();
     let mut queued = None;
-    if claimed && !proven {
-        state.uncertain = true;
-    }
     if started && !proven {
         match mutates.filter(|mutates| mutates.repaired).zip(repairer) {
             Some((Mutates { rid, .. }, repairer)) => {

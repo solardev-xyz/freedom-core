@@ -48,15 +48,18 @@
 //!   be withdrawn. The deadline answers `deadline` and the stop `stopped`,
 //!   and the clone keeps its slot until libradicle returns: at most its
 //!   budget, and a slice, past its start.
-//! - **Its outcome is marked:** a clone that libradicle reports cancelled
-//!   (main's cancel, the deadline, the stop) or timed out (`Timeout`, its
-//!   budget spent), one past the stop's drain and one that panicked leave
-//!   the run uncertain, so the dirty marker stays (0008, "Reconciliation":
-//!   "a clone or fetch that is cancelled or cut off"). A timed-out clone
-//!   let go of whichever step it was at, and that step goes on: a fetch
-//!   heartwood queued or runs can still change storage, and a seed can
-//!   still write its policy. One that returned `Ok`, or another of
-//!   libradicle's errors, is proven: its steps were answered.
+//! - **Cut off, it leaves the run certain** (0008, "Reconciliation": "a
+//!   clone cut off is proven by a clean stop"). A clone that libradicle
+//!   reports cancelled (main's cancel, the deadline, the stop) or timed out
+//!   (`Timeout`, its budget spent) let go of whichever step it was at, and
+//!   that step goes on in heartwood: a fetch heartwood queued or runs can
+//!   still change storage, and a seed can still write its policy. That is
+//!   logged, with the repository. But libradicle's clone changes nothing in
+//!   the home itself: every change is heartwood's reactor's or a worker's,
+//!   and a clean stop joins them before the node's thread ends, so it
+//!   proves them ended, as it proves heartwood's own fetches ended
+//!   ([`crate::node`]). One that returned `Ok`, or another of libradicle's
+//!   errors, let go of nothing: its steps were answered.
 //! - **libradicle's errors:** `Gated` is refused as above. `CloneBusy` is
 //!   `busy`, with libradicle's text, as the pool's own refusal is: as many
 //!   of the clones' calls wait on the node as libradicle allows
@@ -81,6 +84,7 @@ use std::time::{Duration, Instant};
 
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_service::conn::Connection;
+use fc_service::log;
 use libradicle::{FetchPolicy, Progress};
 use radicle::node::gate::RepoState;
 use radicle::prelude::RepoId;
@@ -291,7 +295,7 @@ pub fn clone(
         if let Some(feed) = &feed {
             feed.flush();
         }
-        answer(&conn, ticket, &home, result);
+        answer(&conn, ticket, &home, clone.rid, result);
         testhooks::at_clone_end();
     });
     (work, deadline)
@@ -309,12 +313,13 @@ enum Outcome {
 }
 
 /// A clone's answer for libradicle's `result` (see the module's doc), and
-/// whether its outcome is proven. `main`: main cancelled it.
+/// whether libradicle answered every step it sent: `false` once it let go
+/// of one, which goes on in heartwood. `main`: main cancelled it.
 fn outcome(home: &Path, result: Result<(), libradicle::Error>, main: bool) -> (Outcome, bool) {
     match result {
         Ok(()) => (Outcome::Result(serde_json::json!({ "ok": true })), true),
-        // Cut off: the run stays uncertain. Main's cancel is this work's to
-        // answer; the deadline and the stop answer for themselves.
+        // Cut off: the step it was at goes on. Main's cancel is this work's
+        // to answer; the deadline and the stop answer for themselves.
         Err(libradicle::Error::Cancelled) if main => (
             Outcome::Result(serde_json::json!({ "cancelled": true })),
             false,
@@ -334,11 +339,21 @@ fn outcome(home: &Path, result: Result<(), libradicle::Error>, main: bool) -> (O
     }
 }
 
-/// A clone's answer, once libradicle has returned.
-fn answer(conn: &Connection, ticket: &Ticket, home: &Path, result: Result<(), libradicle::Error>) {
-    let (outcome, proven) = outcome(home, result, ticket.cancelled_by_main());
-    if proven {
-        ticket.proven();
+/// A clone of `rid`'s answer, once libradicle has returned.
+fn answer(
+    conn: &Connection,
+    ticket: &Ticket,
+    home: &Path,
+    rid: RepoId,
+    result: Result<(), libradicle::Error>,
+) {
+    let (outcome, answered) = outcome(home, result, ticket.cancelled_by_main());
+    if !answered {
+        // Nothing to mark: a clean stop proves it (see the module's doc).
+        log::info(
+            "the clone let go of a step, which goes on in heartwood; a clean stop proves it ended",
+            serde_json::json!({ "rid": rid.to_string() }),
+        );
     }
     match outcome {
         Outcome::Result(value) => {

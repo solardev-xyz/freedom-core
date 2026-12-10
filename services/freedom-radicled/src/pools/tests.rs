@@ -1417,8 +1417,9 @@ enum Call {
 /// A network operation's work as `rad.clone`'s runs it: once `go` is
 /// released it claims its start, and says whether it could on `began`;
 /// past it, it calls as `call` says, then answers as the clone does:
-/// `Done` for `Ok`, proven; for cancelled, the `{ cancelled }` result
-/// (`Answer::Cancelled`) only if main cancelled it, and unproven.
+/// `Done` for `Ok`; for cancelled, the `{ cancelled }` result
+/// (`Answer::Cancelled`) only if main cancelled it. Neither marks its
+/// outcome: a clean stop proves it (0008, "Reconciliation").
 fn network(
     record: &Record,
     go: &Hold,
@@ -1441,7 +1442,6 @@ fn network(
                 if call == Call::Panics {
                     panic!("a test panic past the network start");
                 }
-                ticket.proven();
                 record.answer(ticket.id, Answer::Done);
                 return;
             }
@@ -1459,7 +1459,8 @@ fn network(
 /// 0008, "Methods": past its start, main's cancel queues nothing at the
 /// connection, and the pool answers nothing either: it cancels the token,
 /// and the work answers `{ cancelled }` once libradicle returns, holding
-/// its slot until then. Cut off, the run is uncertain.
+/// its slot until then. Cut off, the run stays certain: what it let go of
+/// goes on in heartwood, which a clean stop proves ended.
 #[test]
 fn past_its_start_main_cancels_a_network_operation_through_its_token() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
@@ -1481,7 +1482,7 @@ fn past_its_start_main_cancels_a_network_operation_through_its_token() {
     assert!(cancel.is_cancelled());
     let work = network(&record, &go, &finish, &tx, Call::Heeds);
     assert_eq!(pool.submit(2, far(), record.clone(), work), Admission::Busy);
-    // A deaf call that then succeeds answers its success, proven.
+    // A deaf call that then succeeds answers its success.
     finish.release();
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(1), Some(Answer::Done));
@@ -1499,7 +1500,7 @@ fn past_its_start_main_cancels_a_network_operation_through_its_token() {
     assert!(record.cancel(&pool, 3));
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(3), Some(Answer::Cancelled));
-    assert!(uncertain(&pool));
+    assert!(!uncertain(&pool));
     assert!(pool.stop(guard()));
 }
 
@@ -1539,8 +1540,8 @@ fn a_network_operation_cancelled_before_its_start_never_starts() {
 
 /// 0008, "Deadlines": past its start, a network operation past its
 /// deadline is `deadline`, never `outcome_unknown`, its token cancelled;
-/// it keeps its slot until libradicle returns. One that then succeeds is
-/// proven; one cancelled by it leaves the run uncertain.
+/// it keeps its slot until libradicle returns. Whether it then succeeds
+/// or is cancelled by it, the run stays certain.
 #[test]
 fn past_its_start_a_network_deadline_is_deadline_and_keeps_its_slot() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
@@ -1577,7 +1578,7 @@ fn past_its_start_a_network_deadline_is_deadline_and_keeps_its_slot() {
     expire(&pool, 3);
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(3), Some(Answer::Error(ErrorCode::Deadline)));
-    assert!(uncertain(&pool));
+    assert!(!uncertain(&pool));
     assert!(pool.stop(guard()));
 }
 
@@ -1621,10 +1622,11 @@ fn a_network_operation_past_its_deadline_or_met_by_the_stop_never_starts() {
 
 /// The stop, past a network start: its token cancelled, the operation
 /// returns cancelled and is answered `stopped`, never `{ cancelled }`, and
-/// cut off. One still running past the drain is settled `stopped` too,
-/// and the drain is incomplete. Either way the run is uncertain.
+/// the run stays certain, as the stop proves what it let go of. One still
+/// running past the drain is settled `stopped` too, and the drain is
+/// incomplete, which proves nothing (the marker stays: [`crate::node`]).
 #[test]
-fn the_stop_answers_a_started_network_operation_stopped_and_marks_it() {
+fn the_stop_answers_a_started_network_operation_stopped() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
     let (tx, rx) = mpsc::channel();
     go.release();
@@ -1638,7 +1640,7 @@ fn the_stop_answers_a_started_network_operation_stopped_and_marks_it() {
     assert!(began(&rx));
     assert!(pool.stop(guard()));
     assert_eq!(record.get(1), Some(Answer::Error(ErrorCode::Stopped)));
-    assert!(uncertain(&pool));
+    assert!(!uncertain(&pool));
 
     let (record, finish) = (Record::default(), Hold::default());
     let pool = open(shape(1, 0));
@@ -1651,14 +1653,15 @@ fn the_stop_answers_a_started_network_operation_stopped_and_marks_it() {
     assert!(began(&rx));
     assert!(!pool.stop(soon(150)));
     assert_eq!(record.get(2), Some(Answer::Error(ErrorCode::Stopped)));
-    assert!(uncertain(&pool));
+    assert!(!uncertain(&pool));
     finish.release();
 }
 
 /// A panic past a network start is `internal`, never `outcome_unknown`,
-/// and leaves the run uncertain.
+/// and leaves the run certain: libradicle's clone changes nothing in the
+/// home itself, and what it sent heartwood a clean stop proves ended.
 #[test]
-fn a_panic_past_a_network_start_is_internal_and_marks_the_run() {
+fn a_panic_past_a_network_start_is_internal_and_leaves_the_run_certain() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
     let (tx, rx) = mpsc::channel();
     go.release();
@@ -1673,6 +1676,6 @@ fn a_panic_past_a_network_start_is_internal_and_marks_the_run() {
     assert!(began(&rx));
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(1), Some(Answer::Error(ErrorCode::Internal)));
-    assert!(uncertain(&pool));
+    assert!(!uncertain(&pool));
     assert!(pool.stop(guard()));
 }
