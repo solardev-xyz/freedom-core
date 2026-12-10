@@ -247,6 +247,8 @@ Rust tests replay every case, in the crates (#18) and over the wire through the 
 
 **Superseded in part on 2026-12-06** ([The named primary type](#amendment-the-named-primary-type-2026-12-06)): a named `primaryType` is the type signed, and one that names no type of the request is refused, so the `primaryType` warning below (decision 3, `named_type: mismatch`, its tests 4, 5 and 8) has nothing left to warn about. The text below keeps the decision as it was made; the reports and the API above state what holds.
 
+**Cleaned up on 2026-12-10:** the core keeps no path for `named_type: mismatch`. `fc-evm`'s view writes `named_type` from whether the request named its primary type (`match`) or not (`unknown`); `fc-eip1193`'s `eth.sign` prompt no longer has a `named-type` warning (its `typedData.warnings` are `chain-mismatch` and `chain-absent`); and `fc-approval`'s standing-rule check reads only `chain`. Nothing on the wire changed: neither the value nor the warning could occur since cored 0.40.0 (#622), and main reads `named_type` as `match` or `unknown` and the prompt's warnings as those two since freedom-browser#1469. Decision 3, main's `named_type: mismatch` warning and the `primaryType` parts of tests 4, 5 and 8 below are history.
+
 ### Today
 
 The core hashes and signs `{ domain, types, message }`. The approval UI builds its own view from the dApp's JSON (`formatTypedDataForDisplay` in `dapp-sign.js`). The two can differ:
@@ -280,7 +282,7 @@ The core hashes and signs `{ domain, types, message }`. The approval UI builds i
   Values are normalized as `getPayload` does: integers as decimal strings, bytes and addresses as lowercase hex, and the domain's `chainId` as a hex quantity (`"0x1"`, not `1`: pinned ethers tests `Number.isSafeInteger` on a `BigInt`, which never holds).
 - **Three reports** are part of the view too:
   - **`ignored`:** the message's top-level keys the types don't declare, so the UI can say that the dApp sent fields that aren't signed.
-  - **`named_type`:** `match` when the `primary_type` parameter is a string equal to the inferred root, `mismatch` for any other value, and `unknown` without the parameter. (Since 2026-12-06 a named type is the primary type or refused, so the view gives `match` or `unknown`: [The named primary type](#amendment-the-named-primary-type-2026-12-06).)
+  - **`named_type`:** `match` when the `primary_type` parameter is a string equal to the inferred root, `mismatch` for any other value, and `unknown` without the parameter. (Since 2026-12-06 a named type is the primary type or refused, so the view gives `match` or `unknown`: [The named primary type](#amendment-the-named-primary-type-2026-12-06). Since 2026-12-10 the core has no `mismatch` arm left.)
     - **Any JSON value is accepted,** and only a string can match. A string is compared exactly, a declared type's name or not.
     - **A non-string is always `mismatch`,** whatever the types: `true`, `false` and `null` are valid struct names, so comparing a non-string's JSON text could match a root of that name. A `null` is such a value, not an absent parameter.
     - **The view doesn't echo it.**

@@ -534,15 +534,19 @@ fn signature(
     }
 }
 
-/// `typedDataWarnings` of the core's view: a named type other than the
-/// inferred root, or a domain chain other than the page's, or none. A view
-/// that can't be read warns.
+/// `typedDataWarnings` of the core's view: a domain chain other than the
+/// page's, or none. A view that can't be read warns. Its `named_type`
+/// warns about nothing: a named primary type is the type signed, or
+/// refused, so it reads `match` or `unknown` (design 0002, "The named
+/// primary type").
 fn warned(view: &TypedDataView) -> bool {
     let Ok(parsed) = serde_json::from_str::<Value>(&view.view) else {
         return true;
     };
-    let field = |name: &str| parsed.get(name).and_then(Value::as_str);
-    field("named_type") == Some("mismatch") || matches!(field("chain"), Some("mismatch" | "absent"))
+    matches!(
+        parsed.get("chain").and_then(Value::as_str),
+        Some("mismatch" | "absent")
+    )
 }
 
 /// `ruleChosen` and `autoSend`: the grant exposes the account; a contract
