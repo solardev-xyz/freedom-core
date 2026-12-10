@@ -293,7 +293,10 @@ pub fn after_confinement(runtime: &tokio::runtime::Handle, dns: Option<&crate::d
         }
         if std::env::var_os("FREEDOM_IPFSD_TEST_NAT64_OS").is_some() {
             use fc_nat64::resolvers::Learned;
-            let learned = (crate::nat64::Discovery::os_source())();
+            let learned: Vec<Learned> = (crate::nat64::Discovery::os_source())()
+                .into_iter()
+                .map(|listed| listed.resolver)
+                .collect();
             let ask: Vec<std::net::SocketAddr> = learned
                 .iter()
                 .filter_map(|resolver| match resolver {
@@ -419,8 +422,9 @@ pub fn progress_counts(
 pub fn nat64_source() -> Option<crate::nat64::Source> {
     #[cfg(feature = "testhooks")]
     if let Ok(list) = std::env::var("FREEDOM_IPFSD_TEST_NAT64_RESOLVERS") {
-        use fc_nat64::resolvers::Learned;
-        let learned: Vec<Learned> = list
+        use fc_nat64::resolvers::{Learned, Listed};
+        // No adapter: each is a group of its own, as on Linux.
+        let learned: Vec<Listed> = list
             .split(',')
             .map(str::trim)
             .filter(|item| !item.is_empty())
@@ -428,6 +432,7 @@ pub fn nat64_source() -> Option<crate::nat64::Source> {
                 Ok(addr) => Learned::Ask(addr),
                 Err(_) => Learned::Unaskable(item.to_string()),
             })
+            .map(Listed::from)
             .collect();
         return Some(std::sync::Arc::new(move || learned.clone()));
     }

@@ -129,8 +129,9 @@ jobs:
           echo "exit code $code"
           [ "$code" = 64 ]
       # SQLite as this target's release build compiles it, linked and run:
-      # the sqlite module's tests, optimized. Until the payments store calls
-      # it (PRF-5g-2), the binary itself links no SQLite.
+      # the sqlite module's tests, optimized. The binary links the same
+      # SQLite: the payments store opens its database through that module
+      # (payments_store.rs, since PRF-5g-2).
       - name: Smoke test (SQLite)
         if: matrix.native
         shell: bash
