@@ -161,8 +161,18 @@ fn lookup(
     reverses: &[(u64, Says)],
     forwards: &[(u64, Says)],
 ) -> (Vec<Asked>, Result<JsValue, Thrown>) {
+    lookup_of(ACCOUNT, chain, reverses, forwards)
+}
+
+/// Looks `address`'s primary name up on `chain`.
+fn lookup_of(
+    address: &str,
+    chain: f64,
+    reverses: &[(u64, Says)],
+    forwards: &[(u64, Says)],
+) -> (Vec<Asked>, Result<JsValue, Thrown>) {
     let mut machine = machine();
-    let caller = machine.resolve_reverse(ACCOUNT, chain);
+    let caller = machine.resolve_reverse(address, chain);
     drive(&mut machine, caller, reverses, forwards)
 }
 
@@ -466,4 +476,50 @@ fn each_chain_keeps_its_own_cache_entry() {
     let (asked, address) = drive(&mut machine, caller, &[], FORWARD_ETHEREUM);
     assert_eq!(asked, vec![addr(CHAIN), addr(DEFAULT), addr(ETHEREUM)]);
     assert_eq!(field(&settled(address), "record"), Some("ethereum"));
+}
+
+const ZERO: &str = "0x0000000000000000000000000000000000000000";
+
+/// The zero address (#643 round 1): the chain's reverse names someone whose
+/// chain record is an explicit zero, which the Universal Resolver verifies.
+/// The address lookup counts a zero record as none, so it never gives the
+/// zero address: the name is checked like any claim, and is UNVERIFIED.
+/// Chain 1 keeps the reference's answer.
+#[test]
+fn the_zero_address_has_no_shortcut() {
+    let (asked, outcome) = lookup_of(
+        ZERO,
+        GNOSIS,
+        &[(CHAIN, Says::Found("vitalik.eth"))],
+        &[(CHAIN, Says::Found(ZERO)), (ETHEREUM, Says::Found(ZERO))],
+    );
+    assert_eq!(
+        asked,
+        vec![reverse(CHAIN), addr(CHAIN), addr(DEFAULT), addr(ETHEREUM)]
+    );
+    let result = settled(outcome);
+    assert_eq!(field(&result, "reason"), Some("UNVERIFIED"));
+    assert_eq!(field(&result, "claimedName"), Some("vitalik.eth"));
+    let (asked, outcome) = lookup_of(ZERO, 1.0, &[(ETHEREUM, Says::Found("vitalik.eth"))], &[]);
+    assert_eq!(asked, vec![reverse(ETHEREUM)]);
+    assert_eq!(field(&settled(outcome), "name"), Some("vitalik.eth"));
+}
+
+/// A WNS name the chain's reverse verified: the address lookup gives a
+/// NameNFT name no address off chain 1, so it is UNVERIFIED, with no
+/// forward read.
+#[test]
+fn a_namenft_name_has_no_shortcut() {
+    let (asked, outcome) = lookup(
+        GNOSIS,
+        &[
+            (CHAIN, Says::Found("alice.wei")),
+            (DEFAULT, Says::Found("vitalik.eth")),
+        ],
+        FORWARD_ETHEREUM,
+    );
+    assert_eq!(asked, vec![reverse(CHAIN)]);
+    let result = settled(outcome);
+    assert_eq!(field(&result, "reason"), Some("UNVERIFIED"));
+    assert_eq!(field(&result, "claimedName"), Some("alice.wei"));
 }

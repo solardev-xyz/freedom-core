@@ -740,6 +740,9 @@ async fn reverse_read(
     }))
 }
 
+/// The zero address, as the machine normalizes it.
+const ZERO_ADDRESS: &str = "0x0000000000000000000000000000000000000000";
+
 /// An address's primary name on an EVM chain other than 1 (design 0004,
 /// Reverse on any EVM chain): the first of the chain's own reverse, the
 /// default reverse (ENSIP-19) and the Ethereum reverse that names someone,
@@ -779,10 +782,16 @@ async fn evm_reverse(
             Some("NO_REVERSE") => continue,
             // A name the chain's reverse verified: the Universal Resolver
             // found its chain record equal to this address, which is what
-            // the address lookup on chain X takes first.
+            // the address lookup on chain X takes first. Not for the zero
+            // address, which that lookup counts as no record (#643 round
+            // 1), nor for a WNS or GNS name, which it gives no address off
+            // chain 1: those are checked as any other claim.
             _ if result.get("success") == Some(&JsValue::Bool(true)) => {
                 let name = text("name").unwrap_or_default().to_owned();
-                if record == "chain" {
+                if record == "chain"
+                    && address != ZERO_ADDRESS
+                    && NameSystem::for_name(&name) == NameSystem::Ens
+                {
                     return Ok(named(&name, record, &trusts));
                 }
                 name

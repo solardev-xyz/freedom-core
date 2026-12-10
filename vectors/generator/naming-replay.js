@@ -353,7 +353,7 @@ const PATCHES = {
   // Needs `evm-fallback` (PATCH_REQUIRES): the forward check is its
   // address lookup.
   'evm-reverse': () => ({
-    text: 'An ENS primary name on an EVM chain other than 1 comes from the first of these reverses that names someone: the chain\'s own (ENSIP-19, `0x80000000 + chain`), the default reverse (`0x80000000`) and the Ethereum reverse (coin type 60, without the WNS and GNS fallback chain 1 has), each read as the chain\'s reverse is today, through the same method order. A name the chain\'s reverse verified is shown, as the Universal Resolver checked its chain record; any other claimed name (verified with another coin type, or claimed with `ReverseAddressMismatch`) is shown only if the address lookup for the chain (`evm-fallback`: the chain\'s record, the default one, the Ethereum address) gives this address, else it is UNVERIFIED; an unnormalized claim is UNVERIFIED with `unverifiedCause: "unnormalized"`, and a WNS or GNS claim UNVERIFIED, without a forward read. A read that names someone decides: a claim that fails, a conflict or an error stops the lookup; only no name (NO_REVERSE) moves on. A success names the reverse it used (`record`: `chain`, `default` or `ethereum`); a success, NO_REVERSE and UNVERIFIED carry the trust of the last read they rest on unless an earlier one has a lower level, then the first read with the lowest level, the forward check counting as one read with its answer\'s trust; a conflict or an error carries its own read\'s. Chain 1 is unchanged.',
+    text: 'An ENS primary name on an EVM chain other than 1 comes from the first of these reverses that names someone: the chain\'s own (ENSIP-19, `0x80000000 + chain`), the default reverse (`0x80000000`) and the Ethereum reverse (coin type 60, without the WNS and GNS fallback chain 1 has), each read as the chain\'s reverse is today, through the same method order. A name the chain\'s reverse verified is shown, as the Universal Resolver checked its chain record, unless the address is the zero address (which the address lookup counts as no record) or the name is a WNS or GNS name; any other claimed name (verified with another coin type, or claimed with `ReverseAddressMismatch`) is shown only if the address lookup for the chain (`evm-fallback`: the chain\'s record, the default one, the Ethereum address) gives this address, else it is UNVERIFIED; an unnormalized claim is UNVERIFIED with `unverifiedCause: "unnormalized"`, and a WNS or GNS claim UNVERIFIED, without a forward read. A read that names someone decides: a claim that fails, a conflict or an error stops the lookup; only no name (NO_REVERSE) moves on. A success names the reverse it used (`record`: `chain`, `default` or `ethereum`); a success, NO_REVERSE and UNVERIFIED carry the trust of the last read they rest on unless an earlier one has a lower level, then the first read with the lowest level, the forward check counting as one read with its answer\'s trust; a conflict or an error carries its own read\'s. Chain 1 is unchanged.',
     source: {
       'ens-resolver.js': {
         edits: [
@@ -383,7 +383,9 @@ const PATCHES = {
             "    if (result.reason === 'NO_REVERSE') continue;",
             '    let claim;',
             '    if (result.success) {',
-            "      if (record === 'chain') return cacheReverseResult(normalizedAddress, named(result.name, record));",
+            "      if (record === 'chain' && normalizedAddress !== '0x' + '0'.repeat(40) && !nameSystemForName(result.name).contractAddress) {",
+            '        return cacheReverseResult(normalizedAddress, named(result.name, record));',
+            '      }',
             '      claim = result.name;',
             "    } else if (result.reason === 'UNVERIFIED' && result.claimedName && result.unverifiedCause === undefined) {",
             '      claim = result.claimedName;',
@@ -2356,7 +2358,8 @@ function evmReverseScenarios(ethers, base, one, order) {
   // ResolverError(Error("boom")): the resolver's own error.
   const BOOM = ethers.id('ResolverError(bytes)').slice(0, 10) + coder.encode(['bytes'], [ethers.id('Error(string)').slice(0, 10) + coder.encode(['string'], ['boom']).slice(2)]).slice(2);
   const EMPTY = urMulticoin('0x');
-  const reverse = (chainId = GNOSIS) => ({ fn: 'resolveEnsReverse', args: chainId === 1 ? [ACCOUNT] : [ACCOUNT, chainId] });
+  const reverse = (chainId = GNOSIS, address = ACCOUNT) => ({ fn: 'resolveEnsReverse', args: chainId === 1 ? [address] : [address, chainId] });
+  const ZERO = ethers.ZeroAddress;
   const deviation = (id, world, { steps = [{ call: reverse() }], patches = [] } = {}) => ({
     id: `deviation-evm-reverse-${id}`, deviation: 'evm-reverse', patches: [...patches, 'evm-fallback', 'evm-reverse'], world, steps,
   });
@@ -2376,6 +2379,17 @@ function evmReverseScenarios(ethers, base, one, order) {
     // The chain's own reverse, which the Universal Resolver verified with
     // the chain's coin type: shown at once, one read.
     deviation('chain', base({ calls: { [R_CHAIN]: urReverse('vitalik.eth'), [R_DEFAULT]: urReverse('other.eth'), [R_ETHEREUM]: urReverse('other.eth') } })),
+    // The zero address's chain reverse names someone whose chain record is
+    // an explicit zero, which the Universal Resolver verifies; the address
+    // lookup counts a zero record as none (NO_ADDRESS here), so the name
+    // is checked like any claim and is UNVERIFIED (#643 round 1). Chain 1
+    // keeps the reference's answer (`reverse-zero-address`).
+    deviation('zero-address', base({ calls: { [R_CHAIN]: urReverse('vitalik.eth'), [F_CHAIN]: urMulticoin(ZERO), [F_DEFAULT]: EMPTY, [F_ETHEREUM]: urAddress(ZERO) } }), {
+      steps: [{ call: reverse(GNOSIS, ZERO) }],
+    }),
+    // A WNS name the chain's reverse verified: the address lookup gives it
+    // no address off chain 1, so UNVERIFIED with no forward read.
+    deviation('chain-namenft', base({ calls: { [R_CHAIN]: urReverse('alice.wei'), [R_DEFAULT]: urReverse('vitalik.eth') } })),
     // The default reverse, whose name's default record is this address and
     // whose chain record is empty.
     deviation('default', base({ calls: { ...NO_CHAIN, [R_DEFAULT]: urReverse('vitalik.eth'), [R_ETHEREUM]: urReverse('other.eth'), [F_CHAIN]: EMPTY, [F_DEFAULT]: urMulticoin(ACCOUNT), [F_ETHEREUM]: urAddress(OTHER) } })),
@@ -2476,6 +2490,9 @@ function evmReverseScenarios(ethers, base, one, order) {
     one('reverse-multicoin-error', base({ calls: { ...MAINNET_ONLY, [R_CHAIN]: revert(BOOM) } }), reverse()),
     one('reverse-multicoin-old-resolver', base({ calls: { ...MAINNET_ONLY, [R_CHAIN]: revert(LACKS_MULTICOIN) } }), reverse()),
     one('reverse-multicoin-mismatch-no-claim', base({ calls: { ...MAINNET_ONLY, [R_CHAIN]: mismatch('') } }), reverse()),
+    // Chain 1 is the reference's: the zero address's primary name, as the
+    // Universal Resolver verified it.
+    one('reverse-zero-address', base({ calls: { [R_ETHEREUM]: urReverse('vitalik.eth') } }), reverse(1, ZERO)),
   ];
 }
 
