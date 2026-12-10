@@ -2,9 +2,9 @@
 //! 0008, "Methods", "Progress", "Deadlines" and "Errors"): the progress
 //! queue under a fast producer and a paused reader, main's cancel before
 //! and past the clone's start, the deadline, which keeps the clone's slot
-//! until it returns, how its end is answered, that a clone cut off leaves
-//! a clean stop clean (0008, "Reconciliation": "a clone cut off is proven
-//! by a clean stop"), and the refusals.
+//! until it returns, how its end is answered, what a clone cut off leaves
+//! for the next start to repair (0008, "Reconciliation": "a clone cut
+//! off"), and the refusals.
 //!
 //! The clones that make progress here are scripted by the test hooks
 //! (`FREEDOM_RADICLED_TEST_CLONE`, src/testhooks.rs): past the clone's
@@ -72,22 +72,35 @@ fn phases(events: &[Value]) -> Vec<String> {
 }
 
 /// The line a clone that let go of a step logs.
-const LET_GO: &str =
-    "the clone let go of a step, which goes on in heartwood; a clean stop proves it ended";
+const LET_GO: &str = "the clone let go of a step, which goes on in heartwood; its repository is repaired at the next start";
 
-/// `rad.shutdown`: the stop is clean and clears the marker, whether or not
-/// a clone was cut off; `let_go` says whether one let go of a step, and so
-/// logged it.
-fn stop_clears_marker(radicled: &mut Radicled, dirs: &Dirs, let_go: bool) {
+/// The line a clean stop logs as it records the repositories of clones
+/// cut off.
+const RECORDED: &str = "the node stopped cleanly; the repositories of clones cut off are recorded for the next start to repair";
+
+/// `rad.shutdown`: the stop is clean and clears the marker. `cut_off`
+/// says whether the clone was cut off: then it logged that it let go of a
+/// step, and the stop recorded its repository, before the marker went, for
+/// the next start to repair. Otherwise nothing is recorded.
+fn stop_clears_marker(radicled: &mut Radicled, dirs: &Dirs, cut_off: bool) {
     radicled.shutdown();
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
     let log = radicled.stderr();
     assert!(log.contains("the dirty marker is cleared"), "{log}");
     assert!(!log.contains("the dirty marker stays"), "{log}");
     assert_eq!(fixture::marked(&dirs.home), None);
-    assert_eq!(log.contains(LET_GO), let_go, "{log}");
-    if let_go {
+    assert_eq!(log.contains(LET_GO), cut_off, "{log}");
+    assert_eq!(log.contains(RECORDED), cut_off, "{log}");
+    if cut_off {
         assert!(log.contains(&format!(r#""rid":"{RID}""#)), "{log}");
+        let (recorded_at, cleared_at) = (
+            log.find(RECORDED).unwrap(),
+            log.find("the dirty marker is cleared").unwrap(),
+        );
+        assert!(recorded_at < cleared_at, "{log}");
+        assert_eq!(fixture::recorded(&dirs.home), Some(vec![RID.to_owned()]));
+    } else {
+        assert_eq!(fixture::recorded(&dirs.home), None);
     }
 }
 
@@ -181,8 +194,8 @@ fn a_clone_without_progress_sends_no_event() {
 /// 0008, "Methods": main's cancel of a clone past its start flips its
 /// token, which libradicle checks between candidates: the clone stops,
 /// its `cancelled` terminal event comes, then `{ cancelled }` as its
-/// result. Cut off, it lets go of its step, and a clean stop clears the
-/// marker all the same.
+/// result. Cut off, it lets go of its step: a clean stop records its
+/// repository for the next start, and clears the marker.
 #[test]
 fn main_cancels_a_running_clone_through_its_token() {
     let dirs = Dirs::new();
@@ -245,8 +258,8 @@ fn a_clone_cancelled_before_its_start_never_runs() {
 /// and nothing of it follows; it keeps its slot until libradicle returns:
 /// with 8 such clones running, 16 more are queued and the next is `busy`.
 /// Each returns once released, and the queued ones then run. The clones
-/// the deadline cut off let go of their steps, and a clean stop clears the
-/// marker all the same.
+/// the deadline cut off let go of their steps: a clean stop records their
+/// repository for the next start, and clears the marker.
 #[test]
 fn a_clone_past_its_deadline_is_deadline_and_keeps_its_slot() {
     let dirs = Dirs::new();
@@ -318,9 +331,9 @@ fn a_failed_clone_is_failed_with_libradicles_text() {
 /// step it was at, and lets go of that step, which goes on in heartwood: a
 /// fetch can still change storage, a seed still write its policy. So it is
 /// `failed` with libradicle's text, its `failed` terminal event first, and
-/// a clean stop, which proves that step ended, clears the marker.
+/// a clean stop records its repository for the next start's repair.
 #[test]
-fn a_clone_past_its_budget_is_failed_and_a_clean_stop_clears_the_marker() {
+fn a_clone_past_its_budget_is_failed_and_its_repository_recorded() {
     let dirs = Dirs::new();
     let hook = script(json!({ "failures": 1, "reason": "x", "then": "timeout" }));
     let mut radicled = started(&dirs, &[(hook.0, &hook.1)]);
@@ -336,10 +349,12 @@ fn a_clone_past_its_budget_is_failed_and_a_clean_stop_clears_the_marker() {
 
 /// The stop cuts off a clone running past its start: its token flips,
 /// the clone returns cancelled and is answered `stopped`, never `{
-/// cancelled }`. The drain completes and the node stops cleanly, which
-/// proves what the clone let go of ended: the marker is cleared.
+/// cancelled }`. The drain completes and the node stops cleanly: the stop
+/// records the repository and clears the marker. The next start repairs
+/// that repository alone: it isn't in storage here (the scripted clone
+/// reaches no one), so it is skipped, and the record goes.
 #[test]
-fn a_clone_the_stop_cuts_off_leaves_the_stop_clean() {
+fn a_clone_the_stop_cuts_off_is_recorded_for_the_next_start() {
     let dirs = Dirs::new();
     let hook = script(json!({ "failures": 1, "reason": "x", "then": "hold" }));
     let mut radicled = started(&dirs, &[(hook.0, &hook.1)]);
@@ -351,8 +366,88 @@ fn a_clone_the_stop_cuts_off_leaves_the_stop_clean() {
     let log = radicled.stderr();
     assert!(log.contains("test hook: the clone has answered"), "{log}");
     assert!(log.contains(LET_GO), "{log}");
+    assert!(log.contains(RECORDED), "{log}");
     assert!(log.contains("the dirty marker is cleared"), "{log}");
     assert_eq!(fixture::marked(&dirs.home), None);
+    assert_eq!(fixture::recorded(&dirs.home), Some(vec![RID.to_owned()]));
+
+    let mut radicled = Radicled::serve(&dirs, &[]);
+    let (_, reconciled) = radicled.reconciled();
+    let result = &reconciled["result"];
+    assert_eq!(result["was_dirty"], false, "{reconciled}");
+    assert_eq!(result["repaired"]["caches"], 0, "{reconciled}");
+    assert_eq!(fixture::recorded(&dirs.home), None);
+    assert_eq!(fixture::marked(&dirs.home), Some(vec![NID.to_owned()]));
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    assert!(
+        log.contains("the repositories clones cut off left are repaired"),
+        "{log}"
+    );
+    assert!(log.contains(r#""skipped":1"#), "{log}");
+}
+
+/// A write whose outcome is unknown, with no online repair, and a clone
+/// cut off, in one run: the whole home is uncertain. The clean stop keeps
+/// the marker, and records nothing: the next start repairs every
+/// repository.
+#[test]
+fn a_cut_off_clone_beside_an_unknown_write_keeps_the_marker() {
+    let dirs = Dirs::new();
+    let hook = script(json!({ "failures": 1, "reason": "x", "then": "hold" }));
+    let write = ("FREEDOM_RADICLED_TEST_HOLD_WRITE", "panic");
+    configure(&dirs.home, json!({}));
+    let mine = fixture::repository(&dirs.home, &SEED, "mine");
+    let mut radicled = Radicled::serve(&dirs, &[(hook.0, &hook.1), write]);
+    assert!(radicled.start()["result"].is_object());
+    let id = clone(&mut radicled, 120_000, true);
+    assert!(radicled.logs("test hook: the clone holds", READ_TIMEOUT));
+    radicled.cancel(id);
+    let (_, reply) = radicled.progress(id);
+    assert_eq!(reply["result"], json!({ "cancelled": true }), "{reply}");
+    let unseed = radicled.call("rad.unseed", json!({ "rid": mine.to_string() }));
+    assert_eq!(code(&unseed), "outcome_unknown", "{unseed}");
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    assert!(log.contains(LET_GO), "{log}");
+    assert!(
+        log.contains(
+            "a write's outcome is unknown and its repository isn't repaired; the dirty marker stays"
+        ),
+        "{log}"
+    );
+    assert!(!log.contains(RECORDED), "{log}");
+    assert_eq!(fixture::marked(&dirs.home), Some(vec![NID.to_owned()]));
+    assert_eq!(fixture::recorded(&dirs.home), None);
+}
+
+/// A record the stop can't write keeps the marker: here a directory stands
+/// where it goes, put there once the node runs. The next start would
+/// repair every repository.
+#[test]
+fn a_record_the_stop_cant_write_keeps_the_marker() {
+    let dirs = Dirs::new();
+    let hook = script(json!({ "failures": 1, "reason": "x", "then": "hold" }));
+    let mut radicled = started(&dirs, &[(hook.0, &hook.1)]);
+    let record = dirs.home.join("node").join("dirty-repositories");
+    std::fs::create_dir(&record).unwrap();
+    let id = clone(&mut radicled, 120_000, true);
+    assert!(radicled.logs("test hook: the clone holds", READ_TIMEOUT));
+    radicled.cancel(id);
+    let (_, reply) = radicled.progress(id);
+    assert_eq!(reply["result"], json!({ "cancelled": true }), "{reply}");
+    radicled.shutdown();
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    assert!(
+        log.contains("the repositories of clones cut off weren't recorded; the dirty marker stays"),
+        "{log}"
+    );
+    assert!(!log.contains("the dirty marker is cleared"), "{log}");
+    assert_eq!(fixture::marked(&dirs.home), Some(vec![NID.to_owned()]));
+    assert!(record.is_dir());
 }
 
 /// A clone that doesn't heed its token holds its thread past the stop's
@@ -379,6 +474,7 @@ fn a_clone_still_running_past_the_drain_keeps_the_marker() {
     assert!(log.contains(r#""error":"work was still running""#), "{log}");
     assert!(!log.contains("the dirty marker is cleared"), "{log}");
     assert!(fixture::marked(&dirs.home).is_some());
+    assert_eq!(fixture::recorded(&dirs.home), None);
 }
 
 /// libradicle #50: with `CLONE_WAIT_LIMIT` of the clones' calls waiting on

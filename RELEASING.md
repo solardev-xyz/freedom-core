@@ -592,7 +592,7 @@ publish job that runs no repository code.
      `a_stop_with_a_gossip_burst_in_hand_is_clean`;
    - a clone bounded by its timeout (from `radicled-v0.4.3`; #614):
      `tests/clone.rs`'s
-     `a_clone_past_its_budget_is_failed_and_leaves_the_marker`,
+     `a_clone_past_its_budget_is_failed_and_its_repository_recorded`,
      `a_clone_past_the_clones_cap_is_busy_and_proven` and
      `a_queued_clones_budget_ends_with_its_deadline`; `tests/network.rs`'s
      `a_clone_let_go_of_its_stalled_fetch_leaves_the_peers_counted` (a
@@ -604,6 +604,20 @@ publish job that runs no repository code.
      `network::tests::a_clones_budget_ends_with_its_deadline`,
      `node::tests::a_clones_call_past_its_budget_doesnt_stop_the_look` and
      `node::tests::the_stops_log_says_which_calls_are_a_clones`;
+   - a clone cut off leaves its repository uncertain, not the home (from
+     the release after `radicled-v0.4.3`; 0008, Reconciliation, "A clone
+     cut off"): `tests/network.rs`'s
+     `a_clone_cut_off_mid_fetch_is_recorded_and_the_next_start_skips_it`
+     and `a_clone_cut_off_whose_fetch_lands_has_its_repository_repaired_alone`
+     (a real loopback peer behind a relay that pauses);
+     `tests/clone.rs`'s
+     `a_clone_the_stop_cuts_off_is_recorded_for_the_next_start`,
+     `a_cut_off_clone_beside_an_unknown_write_keeps_the_marker` and
+     `a_clone_still_running_past_the_drain_keeps_the_marker`;
+     `tests/reconcile.rs`'s
+     `with_no_marker_the_record_repairs_its_repositories_alone`,
+     `with_the_marker_the_record_goes_with_the_full_repair` and
+     `an_unreadable_record_is_recovery_failed_and_left`;
    - `token_compat`'s `D7` and `D7.temp`, from fc-service's `test
      (windows-latest)`: `D7` (a database reopened read-only, its writer
      open and then closed, in DELETE and WAL mode, and a sort past the
@@ -652,11 +666,14 @@ publish job that runs no repository code.
      `rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5`) with `timeout_ms` 20,000 and
      progress;
    - the clone answers `failed`, "fetching <rid> timed out", at its
-     budget, 20,000 ms. Its outcome is uncertain: the dirty marker names
-     the node, and heartwood's fetch may go on (`<rid>.tmp` in storage);
-   - then `rad.shutdown`: record the stop's log line and exit. The marker
-     must stay, whether the stop is clean or not (it ended at the 5 s
-     watchdog, exit 70, in both of 0.4.3's runs). Don't require its
+     budget, 20,000 ms, and logs that it let go of a step, with the
+     repository. Its repository is uncertain: heartwood's fetch may go on
+     (`<rid>.tmp` in storage);
+   - then `rad.shutdown`: record the stop's log line and exit. If the stop
+     isn't clean (it ended at the 5 s watchdog, exit 70, in both of
+     0.4.3's runs), the marker must stay. If it is clean, it must log the
+     repository as recorded for the next start, leave
+     `node/dirty-repositories` naming it, and clear the marker. Don't require its
      `waiting_on_node` to list the fetch with `clone: true`: heartwood
      answers a fetch about when the clone's budget ends, so the call leaves
      libradicle's list while heartwood's worker carries on, and the list
@@ -664,9 +681,13 @@ publish job that runs no repository code.
      is still writing. CI's
      `a_wedged_reactor_answers_each_call_at_its_deadline_and_the_stop_names_them`
      shows the flag (above);
-   - the next start: `rad.reconcile` gives `was_dirty: true`, repairs the
-     clone (`repaired.clones` 1, the `.tmp`) and quarantines nothing, and
-     its own stop is clean, the marker cleared.
+   - the next start: `rad.reconcile` repairs the clone
+     (`repaired.clones` 1, the `.tmp`, if one is left) and quarantines
+     nothing, and its own stop is clean, the marker cleared. After a stop
+     that wasn't clean it gives `was_dirty: true` and repairs every
+     repository. After a clean one it gives `was_dirty: false`, repairs
+     the recorded repository alone (`repaired.caches` 1 if the fetch
+     landed it, 0 if not), and removes `node/dirty-repositories`.
 
    With a controlled local peer reached through a relay that pauses
    (#614's test relay), paused once a first clone is fetching:

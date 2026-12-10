@@ -9,6 +9,8 @@ mod common;
 
 use common::fixture::{self, OTHER_SEED};
 use common::*;
+use radicle::prelude::RepoId;
+use radicle::storage::git::reconcile::quarantine;
 use serde_json::{Value, json};
 
 /// A process for `dirs`, through `rad.identity` with `seed`'s key, or a
@@ -401,6 +403,119 @@ fn an_unreadable_marker_is_recovery_failed_and_left() {
     );
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
     assert_eq!(std::fs::read(&marker).unwrap(), b"{not json");
+}
+
+/// The record of the repositories clones cut off left, as a clean stop
+/// writes it, naming `rids`.
+fn record(dirs: &Dirs, rids: &[RepoId]) {
+    let node = dirs.home.join("node");
+    std::fs::create_dir_all(&node).unwrap();
+    let mut rids: Vec<String> = rids.iter().map(ToString::to_string).collect();
+    rids.sort();
+    std::fs::write(
+        node.join("dirty-repositories"),
+        json!({ "rids": rids }).to_string(),
+    )
+    .unwrap();
+}
+
+/// A home of three repositories, each with its issue's row deleted from
+/// the COB cache, as a fetch whose cache tail never ran leaves it: `cut`,
+/// which a record names with a repository storage doesn't hold, and
+/// `closed`, quarantined, which it names too; and `other`, which nothing
+/// names.
+struct Recorded {
+    dirs: Dirs,
+    cut: RepoId,
+    other: RepoId,
+}
+
+impl Recorded {
+    fn new() -> Self {
+        let dirs = Dirs::new();
+        let cut = fixture::repository(&dirs.home, &OTHER_SEED, "cut");
+        let other = fixture::repository(&dirs.home, &OTHER_SEED, "other");
+        let closed = fixture::repository(&dirs.home, &OTHER_SEED, "closed");
+        fixture::quarantine(&dirs.home, closed, quarantine::Kind::Cache);
+        for rid in [cut, other, closed] {
+            fixture::forget_cache(&dirs.home, rid);
+        }
+        let absent = RepoId::from(radicle::git::Oid::from_sha1([0xab; 20]));
+        record(&dirs, &[cut, closed, absent]);
+        Self { dirs, cut, other }
+    }
+}
+
+/// 0008, "Reconciliation": "a clone cut off". With no marker but the
+/// record, the run is a clean start's, then the repair of each recorded
+/// repository storage holds and the record doesn't quarantine: `cut`'s
+/// cache is rebuilt, `other`'s isn't, the quarantined one and the absent
+/// one are skipped. The record goes; the marker names the running identity
+/// for the run.
+#[test]
+fn with_no_marker_the_record_repairs_its_repositories_alone() {
+    let home = Recorded::new();
+    let dirs = &home.dirs;
+    let mut radicled = identified(dirs, Some(&SEED), &[]);
+    let reply = reconcile(&mut radicled);
+    let result = &reply["result"];
+    assert_eq!(result["was_dirty"], false, "{reply}");
+    assert_eq!(repaired(&reply, "caches"), 1, "{}", context(&reply, dirs));
+    assert_eq!(repaired(&reply, "quarantined"), 0, "{reply}");
+    assert_eq!(result["quarantined"]["count"], 1, "{reply}");
+    assert_eq!(fixture::issues(&dirs.home, home.cut).len(), 1);
+    assert!(fixture::issues(&dirs.home, home.other).is_empty());
+    assert_eq!(fixture::recorded(&dirs.home), None);
+    assert_eq!(fixture::marked(&dirs.home), Some(vec![NID.to_owned()]));
+    radicled.shutdown();
+    assert!(radicled.exit_code(EXIT_TIMEOUT).is_some());
+    let log = radicled.stderr();
+    assert!(
+        log.contains("the repositories clones cut off left are repaired"),
+        "{log}"
+    );
+    assert!(log.contains(r#""skipped":2"#), "{log}");
+}
+
+/// With the marker too, from another cause, the run repairs every
+/// repository, and the record goes with it.
+#[test]
+fn with_the_marker_the_record_goes_with_the_full_repair() {
+    let home = Recorded::new();
+    let dirs = &home.dirs;
+    fixture::mark(&dirs.home, &[NID]);
+    let mut radicled = identified(dirs, Some(&SEED), &[]);
+    let reply = reconcile(&mut radicled);
+    assert_eq!(reply["result"]["was_dirty"], true, "{reply}");
+    assert_eq!(repaired(&reply, "caches"), 2, "{}", context(&reply, dirs));
+    assert_eq!(fixture::issues(&dirs.home, home.cut).len(), 1);
+    assert_eq!(fixture::issues(&dirs.home, home.other).len(), 1);
+    assert_eq!(fixture::recorded(&dirs.home), None);
+    assert_eq!(fixture::marked(&dirs.home), Some(vec![NID.to_owned()]));
+}
+
+/// A record that doesn't read is `recovery_failed`, as a marker is: it is
+/// left as it was, and nothing is repaired.
+#[test]
+fn an_unreadable_record_is_recovery_failed_and_left() {
+    let home = Recorded::new();
+    let dirs = &home.dirs;
+    let path = dirs.home.join("node").join("dirty-repositories");
+    std::fs::write(&path, br#"{"rids":["not a rid"]}"#).unwrap();
+    let mut radicled = identified(dirs, Some(&SEED), &[]);
+    let reply = reconcile(&mut radicled);
+    assert_eq!(reply["error"]["code"], "recovery_failed", "{reply}");
+    assert!(
+        reply["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("the record of the repositories clones cut off left"),
+        "{reply}"
+    );
+    assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    assert_eq!(std::fs::read(&path).unwrap(), br#"{"rids":["not a rid"]}"#);
+    assert!(fixture::issues(&dirs.home, home.cut).is_empty());
+    assert_eq!(fixture::marked(&dirs.home), None);
 }
 
 /// A throwaway key between runs of the real one (0008, "successive

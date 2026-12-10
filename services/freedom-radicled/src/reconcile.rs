@@ -7,7 +7,9 @@
 //! 1. **The marker** ([`marker`]) is read: whether it was present selects
 //!    the full repair, and the identities it names are the namespaces
 //!    checked in every repository. A marker that doesn't read is
-//!    `recovery_failed`, with nothing touched.
+//!    `recovery_failed`, with nothing touched. So is the record of the
+//!    repositories clones cut off left (`node/dirty-repositories`), which a
+//!    clean stop writes in the marker's place ([`crate::node`]).
 //! 2. **It is written durably** before anything changes, naming the running
 //!    identity too, so that every mutation of this run happens while it is
 //!    present. A throwaway key isn't named: it owns no namespace and signs
@@ -18,10 +20,19 @@
 //!    Only the running identity's key signs, and only its own namespace; a
 //!    throwaway key signs nothing. No unit starts after the cutoff, 240 s
 //!    from admission ([`CUTOFF`]), and none after `rad.shutdown`.
+//!
+//!    **With no marker but that record** (0008, "Reconciliation": "a clone
+//!    cut off"), the run is a clean start's, then the repair of each
+//!    repository the record names, as a dirty start repairs each: the
+//!    namespaces named in step 2, then its COB cache, skipping one that
+//!    isn't in storage (its clone never landed) or is quarantined. No other
+//!    repository is reconciled. The reply's `was_dirty` is `false`; its
+//!    counts include these repairs. The marker written in step 2 stays
+//!    until the run is done, so a run cut off here leaves a dirty start.
 //! 4. **Its ending:**
-//!    - **done:** the marker is rewritten durably to name only the running
-//!      identity, and the reply gives the counts and the first quarantined
-//!      repositories;
+//!    - **done:** the record is removed, and the marker rewritten durably
+//!      to name only the running identity, and the reply gives the counts
+//!      and the first quarantined repositories;
 //!    - **the cutoff:** `deadline`, with the marker and the progress kept,
 //!      for a retry in a new process to continue;
 //!    - **`rad.shutdown`:** `stopped`, with the same kept;
@@ -37,6 +48,7 @@
 //! and the kind of an I/O error, never a path, nor a COB's error text,
 //! which may name a ref.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -48,7 +60,9 @@ use radicle::git::UserInfo;
 use radicle::prelude::{NodeId, RepoId};
 use radicle::storage::git::Storage;
 use radicle::storage::git::reconcile::cache::LeftOut;
-use radicle::storage::git::reconcile::driver::{self, Context, Ending, Report, Stop, Watch};
+use radicle::storage::git::reconcile::driver::{
+    self, Context, Ending, Progress, Repair, Report, Stop, Watch,
+};
 use radicle::storage::git::reconcile::quarantine::{self, Quarantine, Record};
 use radicle::storage::git::reconcile::state::State;
 use serde_json::{Value, json};
@@ -146,6 +160,8 @@ pub fn run(
     _git_config: libradicle::GitConfigIsolated,
 ) -> Result<Outcome, Failure> {
     let found = marker::read(run.home).map_err(|e| failed("the dirty marker", e))?;
+    let cut_off = marker::read_repositories(run.home)
+        .map_err(|e| failed("the record of the repositories clones cut off left", e))?;
     // Named only for an identity that can sign: see the module's doc.
     let named = match (run.signer, found.clone().unwrap_or_default()) {
         (Some(_), names) => names.with(run.own),
@@ -198,16 +214,29 @@ pub fn run(
         stop: &stop,
         watch,
     };
-    let report = driver::run(&mut cx, dirty.as_ref()).map_err(|e| {
+    let mut report = driver::run(&mut cx, dirty.as_ref()).map_err(|e| {
         crate::oom::check_heartwood(&e);
         failure(&e)
     })?;
+    // A full run repaired every repository already.
+    if let (None, Some(rids), Ending::Done) = (&found, &cut_off, report.ending) {
+        repair_cut_off(&mut cx, &named.node_ids(), rids, &mut report).map_err(|e| {
+            crate::oom::check_heartwood(&e);
+            failure(&e)
+        })?;
+    }
     // Whatever the ending: what was left out was, this run.
     for (rid, left_out) in &report.left_out_first {
         log_left_out(*rid, left_out);
     }
     match report.ending {
         Ending::Done => {
+            // Every repository a clone cut off left is repaired, by the full
+            // run or its own.
+            if cut_off.is_some() {
+                marker::remove_repositories(run.home)
+                    .map_err(|e| failed("the record of the repositories clones cut off left", e))?;
+            }
             // Every earlier identity is checked, or its repositories
             // quarantined: the marker names the running identity alone.
             let now = match run.signer {
@@ -230,6 +259,74 @@ pub fn run(
             "the service is shutting down",
         ))),
     }
+}
+
+/// The repair of each of `rids`, the repositories clones cut off left, after
+/// a clean start's run that is done (see the module's doc): as a dirty
+/// start repairs each, checking `names`' namespaces and rebuilding its COB
+/// cache, unit by unit, with the progress state, its escape and the
+/// cutoff. One that isn't in storage, or is quarantined, is skipped, as the
+/// full run lists and skips them (`reconcile::repositories`): one whose
+/// directory is there but doesn't open is repaired, and its repair's first
+/// unit quarantines it, as a full run's would. Its
+/// counts go into `report`; once every one is done, the progress state is
+/// cleared and the quarantine counted again, as the driver does at its end.
+fn repair_cut_off<S: radicle::crypto::Signer>(
+    cx: &mut Context<'_, S>,
+    names: &BTreeSet<NodeId>,
+    rids: &BTreeSet<RepoId>,
+    report: &mut Report,
+) -> Result<(), driver::Error> {
+    let stored: BTreeSet<RepoId> =
+        radicle::storage::git::reconcile::repositories(cx.storage.path())?
+            .into_iter()
+            .collect();
+    let mut repaired = Vec::new();
+    let mut skipped = 0;
+    for rid in rids {
+        if !stored.contains(rid) || cx.quarantine.get(rid)?.is_some() {
+            skipped += 1;
+            continue;
+        }
+        let mut repair = Repair::start(*rid, Some(names));
+        let stopped = loop {
+            match repair.step(cx)? {
+                Progress::More => {}
+                Progress::Done => break None,
+                Progress::Quarantined(_) => {
+                    report.newly_quarantined.push(*rid);
+                    break None;
+                }
+                Progress::Stopped(ending) => break Some(ending),
+            }
+        };
+        let did = repair.did();
+        report.locks += did.locks;
+        report.namespaces += did.namespaces;
+        if did.resigned {
+            report.resigned.push(*rid);
+        }
+        report.caches += usize::from(did.cache);
+        report.left_out += did.left_out;
+        for left_out in &did.left_out_first {
+            if report.left_out_first.len() < driver::REPORTED {
+                report.left_out_first.push((*rid, left_out.clone()));
+            }
+        }
+        if let Some(ending) = stopped {
+            report.ending = ending;
+            return Ok(());
+        }
+        repaired.push(rid.to_string());
+    }
+    cx.state.clear()?;
+    report.quarantined = cx.quarantine.count()?;
+    report.first = cx.quarantine.page(0, driver::REPORTED)?;
+    log::info(
+        "the repositories clones cut off left are repaired",
+        json!({ "rids": repaired, "skipped": skipped }),
+    );
+    Ok(())
 }
 
 /// Logs a COB history the cache rebuild left out of `rid`'s cache, as

@@ -199,16 +199,23 @@
 //! `Asked::ThisCall`, `ThreadEnd::Stopped` and `HomeLock::Released`, within
 //! the time the drain left. So the node stopped because this stop asked
 //! it, it let go of its home, and heartwood's workers have finished their
-//! fetches: heartwood's run joins its workers before it ends `Ok`, and
-//! each finishes the fetch in hand first. That proves a clone cut off this
-//! run too ([`crate::network`]): the steps libradicle let go of went on in
-//! heartwood, as its own fetches do, and have ended. A fetch heartwood ends
-//! early applies nothing: it writes its refs only once its transfer and
-//! validation are done, and a first clone is moved into place only then.
-//! A node down behind the stop is `node_down` whatever the drain;
+//! fetches. A node down behind the stop is `node_down` whatever the drain;
 //! otherwise an incomplete drain leaves the stop unproven. Anything else
 //! leaves the marker, and the next start runs the full repair.
+//!
+//! **A clone cut off this run** ([`crate::network`]) doesn't keep the
+//! marker after a proven clean stop: its repository alone is uncertain
+//! ([`Pools::cut_off`]). The steps libradicle let go of went on in
+//! heartwood, and have ended by now, but a fetch heartwood ended early can
+//! have left that repository partial: heartwood writes a fetch's refs one
+//! at a time, and installs a first clone before its identity's head, its
+//! canonical refs and its COB cache rows. So the stop records those
+//! repositories, durably, in `node/dirty-repositories`
+//! ([`marker::add_repositories`]), and only then removes the marker; the
+//! next start repairs them alone ([`crate::reconcile`]). A record that
+//! can't be written keeps the marker.
 
+use std::collections::BTreeSet;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -225,6 +232,7 @@ use fc_service::{Exit, log};
 use freedom_ipfs_addr::Nat64State;
 use radicle::node::config::{ConnectAddress, DefaultSeedingPolicy, InventoryMode};
 use radicle::node::gate::{self, RepoGate, RepoState};
+use radicle::prelude::RepoId;
 use radicle::storage::git::reconcile::quarantine::{self, Quarantine};
 use serde::Deserialize;
 use serde_json::json;
@@ -915,6 +923,7 @@ impl Node {
                 "the node stopped cleanly, but a write's outcome is unknown and its repository isn't repaired; the dirty marker stays",
                 json!({}),
             ),
+            Ending::Clean if !record_cut_off(home, &self.pools.cut_off()) => {}
             Ending::Clean => match marker::remove(home) {
                 Ok(()) => log::info(
                     "the node stopped cleanly; the dirty marker is cleared",
@@ -948,6 +957,35 @@ impl Node {
         // drops, within the connection's 5 s exit: here, or as the work that
         // still held it lets go of it.
         drop(embedded);
+    }
+}
+
+/// After a proven clean stop, records the repositories that clones cut off
+/// this run left (`cut_off`) for the next start's repair, durably, before
+/// the marker goes (see the module's doc): whether it may go. A record
+/// that can't be written, or would name more than
+/// [`marker::MAX_REPOSITORIES`], keeps the marker, and the next start
+/// repairs every repository.
+fn record_cut_off(home: &Path, cut_off: &BTreeSet<RepoId>) -> bool {
+    if cut_off.is_empty() {
+        return true;
+    }
+    let rids: Vec<String> = cut_off.iter().map(RepoId::to_string).collect();
+    match marker::add_repositories(home, cut_off) {
+        Ok(()) => {
+            log::info(
+                "the node stopped cleanly; the repositories of clones cut off are recorded for the next start to repair",
+                json!({ "rids": rids }),
+            );
+            true
+        }
+        Err(e) => {
+            log::error(
+                "the node stopped cleanly, but the repositories of clones cut off weren't recorded; the dirty marker stays",
+                json!({ "repositories": rids.len(), "error": e.to_string() }),
+            );
+            false
+        }
     }
 }
 

@@ -712,6 +712,16 @@ fn uncertain(pool: &Pool<Record>) -> bool {
     pool.inner.lock().uncertain()
 }
 
+/// The repositories `pool`'s network operations left uncertain.
+fn cut_off(pool: &Pool<Record>) -> Vec<RepoId> {
+    pool.inner.lock().cut_off.iter().copied().collect()
+}
+
+/// The repository the network operations here name at their start.
+fn cloned() -> RepoId {
+    repo(0xc1)
+}
+
 /// 0008, "Writes": main's cancel, queued by the connection before the pool
 /// hears of it, keeps a write from starting: the claim is made where the
 /// connection decides. And one the pool has heard of.
@@ -1417,9 +1427,9 @@ enum Call {
 /// A network operation's work as `rad.clone`'s runs it: once `go` is
 /// released it claims its start, and says whether it could on `began`;
 /// past it, it calls as `call` says, then answers as the clone does:
-/// `Done` for `Ok`; for cancelled, the `{ cancelled }` result
-/// (`Answer::Cancelled`) only if main cancelled it. Neither marks its
-/// outcome: a clean stop proves it (0008, "Reconciliation").
+/// `Done` for `Ok`, proven; for cancelled, the `{ cancelled }` result
+/// (`Answer::Cancelled`) only if main cancelled it, and unproven. Its start
+/// names [`cloned`].
 fn network(
     record: &Record,
     go: &Hold,
@@ -1432,7 +1442,7 @@ fn network(
         while !go.released() {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let claimed = ticket.claim();
+        let claimed = ticket.claim(cloned());
         let _ = began.send(claimed);
         if !claimed {
             return;
@@ -1442,6 +1452,7 @@ fn network(
                 if call == Call::Panics {
                     panic!("a test panic past the network start");
                 }
+                ticket.proven();
                 record.answer(ticket.id, Answer::Done);
                 return;
             }
@@ -1459,8 +1470,8 @@ fn network(
 /// 0008, "Methods": past its start, main's cancel queues nothing at the
 /// connection, and the pool answers nothing either: it cancels the token,
 /// and the work answers `{ cancelled }` once libradicle returns, holding
-/// its slot until then. Cut off, the run stays certain: what it let go of
-/// goes on in heartwood, which a clean stop proves ended.
+/// its slot until then. Cut off, it leaves its repository uncertain, and
+/// only that: not the whole run.
 #[test]
 fn past_its_start_main_cancels_a_network_operation_through_its_token() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
@@ -1482,11 +1493,12 @@ fn past_its_start_main_cancels_a_network_operation_through_its_token() {
     assert!(cancel.is_cancelled());
     let work = network(&record, &go, &finish, &tx, Call::Heeds);
     assert_eq!(pool.submit(2, far(), record.clone(), work), Admission::Busy);
-    // A deaf call that then succeeds answers its success.
+    // A deaf call that then succeeds answers its success, proven.
     finish.release();
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(1), Some(Answer::Done));
     assert!(!uncertain(&pool));
+    assert!(cut_off(&pool).is_empty());
 
     // One that heeds its token answers `{ cancelled }`, and is cut off.
     let finish = Hold::default();
@@ -1501,6 +1513,7 @@ fn past_its_start_main_cancels_a_network_operation_through_its_token() {
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(3), Some(Answer::Cancelled));
     assert!(!uncertain(&pool));
+    assert_eq!(cut_off(&pool), [cloned()]);
     assert!(pool.stop(guard()));
 }
 
@@ -1535,13 +1548,14 @@ fn a_network_operation_cancelled_before_its_start_never_starts() {
         assert_eq!(record.get(id), Some(Answer::Error(ErrorCode::Cancelled)));
     }
     assert!(!uncertain(&pool));
+    assert!(cut_off(&pool).is_empty());
     assert!(pool.stop(guard()));
 }
 
 /// 0008, "Deadlines": past its start, a network operation past its
 /// deadline is `deadline`, never `outcome_unknown`, its token cancelled;
-/// it keeps its slot until libradicle returns. Whether it then succeeds
-/// or is cancelled by it, the run stays certain.
+/// it keeps its slot until libradicle returns. One that then succeeds is
+/// proven; one cancelled by it leaves its repository uncertain.
 #[test]
 fn past_its_start_a_network_deadline_is_deadline_and_keeps_its_slot() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
@@ -1566,6 +1580,7 @@ fn past_its_start_a_network_deadline_is_deadline_and_keeps_its_slot() {
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(1), Some(Answer::Error(ErrorCode::Deadline)));
     assert!(!uncertain(&pool));
+    assert!(cut_off(&pool).is_empty());
 
     let finish = Hold::default();
     pool.submit(
@@ -1579,6 +1594,7 @@ fn past_its_start_a_network_deadline_is_deadline_and_keeps_its_slot() {
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(3), Some(Answer::Error(ErrorCode::Deadline)));
     assert!(!uncertain(&pool));
+    assert_eq!(cut_off(&pool), [cloned()]);
     assert!(pool.stop(guard()));
 }
 
@@ -1618,15 +1634,16 @@ fn a_network_operation_past_its_deadline_or_met_by_the_stop_never_starts() {
     assert!(pool.drain(guard()));
     assert_eq!(record.get(2), Some(Answer::Error(ErrorCode::Stopped)));
     assert!(!uncertain(&pool));
+    assert!(cut_off(&pool).is_empty());
 }
 
 /// The stop, past a network start: its token cancelled, the operation
 /// returns cancelled and is answered `stopped`, never `{ cancelled }`, and
-/// the run stays certain, as the stop proves what it let go of. One still
-/// running past the drain is settled `stopped` too, and the drain is
-/// incomplete, which proves nothing (the marker stays: [`crate::node`]).
+/// cut off: its repository is uncertain. One still running past the drain
+/// is settled `stopped` too, and the drain is incomplete: the whole run is
+/// uncertain.
 #[test]
-fn the_stop_answers_a_started_network_operation_stopped() {
+fn the_stop_answers_a_started_network_operation_stopped_and_marks_it() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
     let (tx, rx) = mpsc::channel();
     go.release();
@@ -1641,6 +1658,7 @@ fn the_stop_answers_a_started_network_operation_stopped() {
     assert!(pool.stop(guard()));
     assert_eq!(record.get(1), Some(Answer::Error(ErrorCode::Stopped)));
     assert!(!uncertain(&pool));
+    assert_eq!(cut_off(&pool), [cloned()]);
 
     let (record, finish) = (Record::default(), Hold::default());
     let pool = open(shape(1, 0));
@@ -1653,15 +1671,15 @@ fn the_stop_answers_a_started_network_operation_stopped() {
     assert!(began(&rx));
     assert!(!pool.stop(soon(150)));
     assert_eq!(record.get(2), Some(Answer::Error(ErrorCode::Stopped)));
-    assert!(!uncertain(&pool));
+    assert!(uncertain(&pool));
     finish.release();
 }
 
 /// A panic past a network start is `internal`, never `outcome_unknown`,
-/// and leaves the run certain: libradicle's clone changes nothing in the
-/// home itself, and what it sent heartwood a clean stop proves ended.
+/// and leaves its repository uncertain: what it sent went to heartwood for
+/// that repository alone.
 #[test]
-fn a_panic_past_a_network_start_is_internal_and_leaves_the_run_certain() {
+fn a_panic_past_a_network_start_is_internal_and_marks_the_run() {
     let (record, go, finish) = (Record::default(), Hold::default(), Hold::default());
     let (tx, rx) = mpsc::channel();
     go.release();
@@ -1677,5 +1695,6 @@ fn a_panic_past_a_network_start_is_internal_and_leaves_the_run_certain() {
     assert!(until(|| running(&pool) == 0));
     assert_eq!(record.get(1), Some(Answer::Error(ErrorCode::Internal)));
     assert!(!uncertain(&pool));
+    assert_eq!(cut_off(&pool), [cloned()]);
     assert!(pool.stop(guard()));
 }

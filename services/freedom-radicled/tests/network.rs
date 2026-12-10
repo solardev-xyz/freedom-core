@@ -829,12 +829,15 @@ fn a_clone_let_go_of_its_stalled_fetch_leaves_the_peers_counted() {
 }
 
 /// The line a clone that let go of a step logs.
-const LET_GO: &str =
-    "the clone let go of a step, which goes on in heartwood; a clean stop proves it ended";
+const LET_GO: &str = "the clone let go of a step, which goes on in heartwood; its repository is repaired at the next start";
 
-/// A home whose node reaches a loopback peer, which seeds `stalled`,
-/// through a relay that pauses, and holds a repository of its own, `mine`,
-/// with its issue cached: one no clone touches.
+/// The line a clean stop logs as it records the repositories of clones
+/// cut off.
+const RECORDED: &str = "the node stopped cleanly; the repositories of clones cut off are recorded for the next start to repair";
+
+/// A home whose node reaches a loopback peer, which seeds `stalled` with
+/// an issue, through a relay that pauses, and holds a repository of its
+/// own, `mine`, with its issue cached: one no clone touches.
 struct CutOff {
     peer: Peer,
     relay: Relay,
@@ -886,55 +889,55 @@ impl CutOff {
         radicled
     }
 
-    /// `rad.shutdown`: the stop is clean and clears the marker, though the
-    /// clone was cut off.
+    /// `rad.shutdown`: the stop is clean. The cut-off clone's repository is
+    /// recorded for the next start, then the marker is cleared.
     fn stop_clean(&self, mut radicled: Radicled) {
         radicled.shutdown();
         assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
         let log = radicled.stderr();
         assert!(log.contains(LET_GO), "{log}");
+        assert!(log.contains(RECORDED), "{log}");
         assert!(log.contains("the dirty marker is cleared"), "{log}");
         assert!(!log.contains("the dirty marker stays"), "{log}");
         assert_eq!(fixture::marked(&self.dirs.home), None);
+        assert_eq!(
+            fixture::recorded(&self.dirs.home),
+            Some(vec![self.rid.to_string()])
+        );
     }
 
-    /// The next start, with no peer to reach: it reconciles as a clean
-    /// start, rebuilding no cache, and `mine` keeps its row. The node then
-    /// runs.
-    fn restart(self) -> (Radicled, Dirs) {
+    /// The next start, with no peer to reach: a clean start's run, then the
+    /// repair of the recorded repository alone, `caches` of them rebuilt;
+    /// `mine` isn't reconciled, and the record goes. The node then runs.
+    fn restart(self, caches: u64) -> (Radicled, Dirs) {
         let Self {
-            peer,
-            relay,
-            mine,
-            dirs,
-            ..
+            peer, relay, dirs, ..
         } = self;
         drop(relay);
         drop(peer);
         let mut radicled = Radicled::serve(&dirs, &[]);
         let (_, reconciled) = radicled.reconciled();
-        let repaired = &reconciled["result"]["repaired"];
-        assert_eq!(reconciled["result"]["was_dirty"], false, "{reconciled}");
-        assert_eq!(repaired["caches"], 0, "{reconciled}");
-        assert_eq!(repaired["namespaces"], 0, "{reconciled}");
-        assert_eq!(repaired["clones"], 0, "{reconciled}");
-        assert_eq!(reconciled["result"]["quarantined"]["count"], 0);
-        assert_eq!(fixture::issues(&dirs.home, mine).len(), 1);
+        let result = &reconciled["result"];
+        assert_eq!(result["was_dirty"], false, "{reconciled}");
+        assert_eq!(result["repaired"]["caches"], caches, "{reconciled}");
+        assert_eq!(result["repaired"]["clones"], 0, "{reconciled}");
+        assert_eq!(result["quarantined"]["count"], 0, "{reconciled}");
+        assert_eq!(fixture::recorded(&dirs.home), None);
         let started = radicled.call("rad.start", json!({ "alias": "started" }));
         assert!(started["result"].is_object(), "{started}");
         (radicled, dirs)
     }
 }
 
-/// 0008, "Reconciliation": "a clone cut off is proven by a clean stop".
-/// Cut off while heartwood's fetch stalls mid-transfer, then stopped with
-/// the fetch still stalled: the reactor's end ends the fetch, which
-/// applied nothing, and heartwood's run joins its worker before the node's
-/// thread ends. So the stop is clean, the marker is cleared, and storage
-/// holds neither the repository nor a temporary clone. The next start is
-/// clean, and the repository isn't there.
+/// 0008, "Reconciliation": "a clone cut off". Cut off while heartwood's
+/// fetch stalls mid-transfer, then stopped with the fetch still stalled:
+/// the reactor's end ends the fetch, before it applied a ref, and its
+/// temporary clone is removed. The stop is clean: it records the
+/// repository and clears the marker. Storage holds neither the repository
+/// nor a temporary clone, so the next start skips it, rebuilds no cache,
+/// and the repository isn't there.
 #[test]
-fn a_clone_cut_off_mid_fetch_is_proven_by_a_clean_stop() {
+fn a_clone_cut_off_mid_fetch_is_recorded_and_the_next_start_skips_it() {
     let home = CutOff::new();
     let radicled = home.cut_off();
     home.stop_clean(radicled);
@@ -948,25 +951,32 @@ fn a_clone_cut_off_mid_fetch_is_proven_by_a_clean_stop() {
         .filter(|name| name.starts_with(&id))
         .collect();
     assert!(left.is_empty(), "{left:?}");
-    let (mut radicled, _dirs) = home.restart();
+    let mine = home.mine;
+    let (mut radicled, dirs) = home.restart(0);
+    assert_eq!(fixture::issues(&dirs.home, mine).len(), 1);
     let reply = radicled.read("repo_info", json!({ "rid": rid.to_string() }));
     assert!(reply.is_err(), "{reply:?}");
     radicled.shutdown();
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    assert!(log.contains(r#""skipped":1"#), "{log}");
 }
 
-/// 0008, "Reconciliation": "a clone cut off is proven by a clean stop".
-/// Cut off while heartwood's fetch stalls, then the relay goes on and the
-/// fetch lands in heartwood, past the clone that let go of it. The stop is
-/// clean, and by then heartwood's fetch has finished its tail: the
-/// repository is in storage and its issue in the COB cache, which the
-/// fetch wrote. The next start is clean, rebuilds nothing, and reads both.
+/// 0008, "Reconciliation": "a clone cut off". Cut off while heartwood's
+/// fetch stalls, then the relay goes on and the fetch lands in heartwood,
+/// past the clone that let go of it. The stop is clean and records the
+/// repository. heartwood installs a first clone before its COB cache rows,
+/// one at a time, so a fetch ended there leaves the repository with none:
+/// here its rows are deleted, as that leaves them, and `mine`'s too, which
+/// shows what the next start reconciles. It repairs the recorded
+/// repository alone: its issue is back in the cache, `mine`'s rows stay
+/// gone, and the repository reads.
 #[test]
-fn a_clone_cut_off_whose_fetch_lands_is_proven_by_a_clean_stop() {
+fn a_clone_cut_off_whose_fetch_lands_has_its_repository_repaired_alone() {
     let home = CutOff::new();
     let mut radicled = home.cut_off();
     home.relay.go_on();
-    let rid = home.rid;
+    let (rid, mine) = (home.rid, home.mine);
     let args = json!({ "rid": rid.to_string() });
     assert!(
         eventually(Duration::from_secs(30), || radicled
@@ -976,7 +986,11 @@ fn a_clone_cut_off_whose_fetch_lands_is_proven_by_a_clean_stop() {
     );
     home.stop_clean(radicled);
     assert_eq!(fixture::issues(&home.dirs.home, rid).len(), 1);
-    let (mut radicled, _dirs) = home.restart();
+    fixture::forget_cache(&home.dirs.home, rid);
+    fixture::forget_cache(&home.dirs.home, mine);
+    let (mut radicled, dirs) = home.restart(1);
+    assert_eq!(fixture::issues(&dirs.home, rid).len(), 1);
+    assert!(fixture::issues(&dirs.home, mine).is_empty());
     let info: serde_json::Value =
         serde_json::from_slice(&radicled.read("repo_info", args.clone()).unwrap()).unwrap();
     assert_eq!(info["name"], "stalled");
@@ -985,6 +999,8 @@ fn a_clone_cut_off_whose_fetch_lands_is_proven_by_a_clean_stop() {
     assert!(issues.contains("First"), "{issues}");
     radicled.shutdown();
     assert_eq!(radicled.exit_code(EXIT_TIMEOUT), Some(0));
+    let log = radicled.stderr();
+    assert!(log.contains(&format!(r#""rids":["{rid}"]"#)), "{log}");
 }
 
 /// The announcements `nid`'s node made that `home`'s node has stored, as

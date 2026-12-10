@@ -26,6 +26,24 @@
 //!   read. It is judged on the handle opened: the open never follows a
 //!   symlink (as above) and never waits (`O_NONBLOCK`: a FIFO opens at once,
 //!   and is then refused); on Windows, a reparse point is refused.
+//!
+//! **The repositories clones cut off left,** `node/dirty-repositories`
+//! (0008, "Reconciliation": "a clone cut off"), is a record of its own
+//! beside the marker, read, written and removed the same way:
+//! - **its form:** JSON, `{"rids": [<RID>, …]}`, each RID in its `rad:z…`
+//!   form, sorted, each once. A record that doesn't read as that is an
+//!   error, as a marker is;
+//! - **why not in the marker:** the core's switch reads the marker as
+//!   `{"node_ids": […]}` alone, refusing anything more
+//!   (`node_identity_corrupt`), so a field there would fail an older core
+//!   and this one alike;
+//! - **its bound:** a stop records at most [`MAX_REPOSITORIES`]; past that it
+//!   keeps the marker instead ([`crate::node`]);
+//! - **its meaning:** written at a clean stop, before the marker is
+//!   removed, it names the repositories whose clone was cut off this run.
+//!   With no marker, the next start repairs those alone; with one, it
+//!   repairs every repository, and the record goes with the marker's
+//!   rewrite ([`crate::reconcile`]).
 
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -33,11 +51,15 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
-use radicle::prelude::NodeId;
+use radicle::prelude::{NodeId, RepoId};
 use serde::{Deserialize, Serialize};
 
-/// The largest marker read: about 20,000 node IDs.
+/// The largest marker read: about 20,000 node IDs. The repositories'
+/// record has the same bound.
 pub const MAX_LEN: u64 = 1 << 20;
+
+/// The most repositories a stop records: about 40 KiB.
+pub const MAX_REPOSITORIES: usize = 1024;
 
 /// The marker's path in a Radicle home.
 pub fn path(home: &Path) -> PathBuf {
@@ -47,6 +69,22 @@ pub fn path(home: &Path) -> PathBuf {
 /// The temporary file a write goes through.
 fn staging(home: &Path) -> PathBuf {
     home.join("node").join("dirty.tmp")
+}
+
+/// The repositories' record's path in a Radicle home.
+pub fn repositories_path(home: &Path) -> PathBuf {
+    home.join("node").join("dirty-repositories")
+}
+
+/// The temporary file a write of the repositories' record goes through.
+fn repositories_staging(home: &Path) -> PathBuf {
+    home.join("node").join("dirty-repositories.tmp")
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepositoriesForm {
+    rids: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -74,10 +112,10 @@ impl std::fmt::Display for Error {
     /// No path: the kind of I/O error alone.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io(e) => write!(f, "the dirty marker: {}", e.kind()),
-            Self::NotAFile => f.write_str("the dirty marker isn't a file"),
-            Self::TooLarge => write!(f, "the dirty marker is larger than {MAX_LEN} bytes"),
-            Self::Malformed => f.write_str("the dirty marker doesn't read as one"),
+            Self::Io(e) => write!(f, "{}", e.kind()),
+            Self::NotAFile => f.write_str("it isn't a file"),
+            Self::TooLarge => write!(f, "it is larger than {MAX_LEN} bytes"),
+            Self::Malformed => f.write_str("it doesn't read as one"),
         }
     }
 }
@@ -134,11 +172,71 @@ impl Names {
 
 /// The marker in `home`, if there is one.
 pub fn read(home: &Path) -> Result<Option<Names>, Error> {
-    let path = path(home);
-    let file = match open_marker(&path) {
+    read_bytes(&path(home))?
+        .map(|bytes| Names::decode(&bytes))
+        .transpose()
+}
+
+/// The repositories' record in `home`, if there is one.
+pub fn read_repositories(home: &Path) -> Result<Option<BTreeSet<RepoId>>, Error> {
+    read_bytes(&repositories_path(home))?
+        .map(|bytes| decode_repositories(&bytes))
+        .transpose()
+}
+
+/// Records `rids` in `home`'s repositories' record, with those it names
+/// already, durably: once this returns, it is on disk. A record that
+/// doesn't read is an error, and is left: nothing is dropped from it.
+/// More than [`MAX_REPOSITORIES`] in all is [`Error::TooLarge`], and
+/// nothing is written.
+pub fn add_repositories(home: &Path, rids: &BTreeSet<RepoId>) -> Result<(), Error> {
+    let mut all = read_repositories(home)?.unwrap_or_default();
+    all.extend(rids.iter().copied());
+    if all.len() > MAX_REPOSITORIES {
+        return Err(Error::TooLarge);
+    }
+    write_bytes(
+        home,
+        &repositories_path(home),
+        &repositories_staging(home),
+        &encode_repositories(&all),
+    )
+}
+
+/// Removes the repositories' record from `home`, durably, as [`remove`]
+/// removes the marker.
+pub fn remove_repositories(home: &Path) -> Result<(), Error> {
+    remove_entry(home, &repositories_path(home))
+}
+
+fn encode_repositories(rids: &BTreeSet<RepoId>) -> Vec<u8> {
+    let mut rids: Vec<String> = rids.iter().map(RepoId::to_string).collect();
+    rids.sort();
+    // A list of strings always serializes.
+    serde_json::to_vec(&RepositoriesForm { rids }).unwrap_or_default()
+}
+
+fn decode_repositories(bytes: &[u8]) -> Result<BTreeSet<RepoId>, Error> {
+    let form: RepositoriesForm = serde_json::from_slice(bytes).map_err(|_| Error::Malformed)?;
+    let mut rids = BTreeSet::new();
+    for text in form.rids {
+        let rid = RepoId::from_str(&text).map_err(|_| Error::Malformed)?;
+        // The canonical form, so that a repository is named once.
+        if rid.to_string() != text {
+            return Err(Error::Malformed);
+        }
+        rids.insert(rid);
+    }
+    Ok(rids)
+}
+
+/// The bytes of the regular file at `path`, if there is one, within
+/// [`MAX_LEN`].
+fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    let file = match open_marker(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(refused(&path, e)),
+        Err(e) => return Err(refused(path, e)),
     };
     // Judged on the handle, so nothing swapped in at the path since the
     // open is read.
@@ -155,21 +253,25 @@ pub fn read(home: &Path) -> Result<Option<Names>, Error> {
     if bytes.len() as u64 > MAX_LEN {
         return Err(Error::TooLarge);
     }
-    Names::decode(&bytes).map(Some)
+    Ok(Some(bytes))
 }
 
 /// Writes the marker in `home`, naming `names`, durably: once this returns,
 /// it is on disk. Its directory, `node/`, is made if there is none.
 pub fn write(home: &Path, names: &Names) -> Result<(), Error> {
+    write_bytes(home, &path(home), &staging(home), &names.encode())
+}
+
+/// Writes `bytes` to `path` in `home`'s `node/` through `staging`, durably.
+fn write_bytes(home: &Path, path: &Path, staging: &Path, bytes: &[u8]) -> Result<(), Error> {
     let node = home.join("node");
     make_dir(&node)?;
-    let staging = staging(home);
-    clear_staging(&staging)?;
-    let mut file = create_staging(&staging).map_err(|e| refused(&staging, e))?;
-    file.write_all(&names.encode())?;
+    clear_staging(staging)?;
+    let mut file = create_staging(staging).map_err(|e| refused(staging, e))?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&staging, path(home))?;
+    fs::rename(staging, path)?;
     sync_dir(&node)?;
     Ok(())
 }
@@ -180,10 +282,14 @@ pub fn write(home: &Path, names: &Names) -> Result<(), Error> {
 /// target is untouched; a directory there is an error, and is left, as is
 /// anything when the removal fails. No marker is no error.
 pub fn remove(home: &Path) -> Result<(), Error> {
-    let path = path(home);
-    match fs::symlink_metadata(&path) {
+    remove_entry(home, &path(home))
+}
+
+/// Removes the entry at `path` in `home`'s `node/`, as [`remove`] says.
+fn remove_entry(home: &Path, path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_dir() => return Err(Error::NotAFile),
-        Ok(_) => match fs::remove_file(&path) {
+        Ok(_) => match fs::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
@@ -528,6 +634,98 @@ mod tests {
         remove(home.path()).unwrap();
         assert!(fs::symlink_metadata(path(home.path())).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"keep me");
+    }
+
+    fn rid(byte: u8) -> RepoId {
+        RepoId::from(radicle::git::Oid::from_sha1([byte; 20]))
+    }
+
+    #[test]
+    fn the_repositories_record_reads_back_sorted_once_and_adds_to_itself() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(read_repositories(home.path()).unwrap(), None);
+        add_repositories(home.path(), &[rid(2), rid(1)].into()).unwrap();
+        add_repositories(home.path(), &[rid(2), rid(3)].into()).unwrap();
+        let mut sorted: Vec<String> = [rid(1), rid(2), rid(3)]
+            .iter()
+            .map(RepoId::to_string)
+            .collect();
+        sorted.sort();
+        assert_eq!(
+            fs::read(repositories_path(home.path())).unwrap(),
+            serde_json::to_vec(&serde_json::json!({ "rids": sorted })).unwrap()
+        );
+        assert_eq!(
+            read_repositories(home.path()).unwrap(),
+            Some([rid(1), rid(2), rid(3)].into())
+        );
+        assert!(!repositories_staging(home.path()).exists());
+        // The marker is another file, untouched.
+        assert_eq!(read(home.path()).unwrap(), None);
+        remove_repositories(home.path()).unwrap();
+        assert_eq!(read_repositories(home.path()).unwrap(), None);
+        remove_repositories(home.path()).unwrap();
+    }
+
+    #[test]
+    fn the_repositories_record_is_bounded_and_left_whole_past_it() {
+        let home = tempfile::tempdir().unwrap();
+        let numbered = |fill: u8, n: u32| {
+            let mut bytes = [fill; 20];
+            bytes[..4].copy_from_slice(&n.to_be_bytes());
+            RepoId::from(radicle::git::Oid::from_sha1(bytes))
+        };
+        // Exactly as many as a stop records: written.
+        let first: BTreeSet<RepoId> = (0..MAX_REPOSITORIES as u32)
+            .map(|n| numbered(0, n))
+            .collect();
+        add_repositories(home.path(), &first).unwrap();
+        assert_eq!(read_repositories(home.path()).unwrap(), Some(first));
+        // One more: refused, and the record is as it was.
+        let more = [numbered(0xee, 0)].into();
+        let before = fs::read(repositories_path(home.path())).unwrap();
+        assert!(matches!(
+            add_repositories(home.path(), &more),
+            Err(Error::TooLarge)
+        ));
+        assert_eq!(fs::read(repositories_path(home.path())).unwrap(), before);
+    }
+
+    #[test]
+    fn what_isnt_a_repositories_record_is_refused_and_left() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join("node")).unwrap();
+        let named = rid(1).to_string();
+        let uncanonical = format!(r#"{{"rids":["{}"]}}"#, named.trim_start_matches("rad:"));
+        for bytes in [
+            &b"{not json"[..],
+            br#"{"rids":["rad:not-a-rid"]}"#,
+            br#"{"rids":[],"more":1}"#,
+            br#"{"node_ids":[]}"#,
+            uncanonical.as_bytes(),
+        ] {
+            fs::write(repositories_path(home.path()), bytes).unwrap();
+            assert!(
+                matches!(read_repositories(home.path()), Err(Error::Malformed)),
+                "{}",
+                String::from_utf8_lossy(bytes)
+            );
+            assert!(matches!(
+                add_repositories(home.path(), &[rid(2)].into()),
+                Err(Error::Malformed)
+            ));
+            assert_eq!(fs::read(repositories_path(home.path())).unwrap(), bytes);
+        }
+        fs::remove_file(repositories_path(home.path())).unwrap();
+        fs::create_dir(repositories_path(home.path())).unwrap();
+        assert!(matches!(
+            read_repositories(home.path()),
+            Err(Error::NotAFile)
+        ));
+        assert!(matches!(
+            remove_repositories(home.path()),
+            Err(Error::NotAFile)
+        ));
     }
 
     #[test]

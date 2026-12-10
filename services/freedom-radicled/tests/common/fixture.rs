@@ -674,6 +674,34 @@ pub fn cached_patches(home: &Path, rid: RepoId, count: usize, pad: usize) {
     db.execute("COMMIT").unwrap();
 }
 
+/// The record of the repositories clones cut off left, in `home`
+/// (`node/dirty-repositories`): the RIDs it names, if there is one.
+pub fn recorded(home: &Path) -> Option<Vec<String>> {
+    let bytes = std::fs::read(home.join("node").join("dirty-repositories")).ok()?;
+    let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    Some(
+        record["rids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rid| rid.as_str().unwrap().to_owned())
+            .collect(),
+    )
+}
+
+/// Deletes `rid`'s rows from `home`'s COB cache, as a fetch whose COB
+/// cache tail never ran leaves them.
+pub fn forget_cache(home: &Path, rid: RepoId) {
+    let db = sqlite::open(home.join("cobs").join("cache.db")).unwrap();
+    for table in ["issues", "patches"] {
+        let mut stmt = db
+            .prepare(format!("DELETE FROM {table} WHERE repo = ?1"))
+            .unwrap();
+        stmt.bind((1, rid.to_string().as_str())).unwrap();
+        assert_eq!(stmt.next().unwrap(), sqlite::State::Done);
+    }
+}
+
 /// Whether `home`'s reconcile state holds progress of `rid`'s repair.
 pub fn progress(home: &Path, rid: RepoId) -> bool {
     let db = sqlite::open(home.join("cobs").join("cache.db")).unwrap();
