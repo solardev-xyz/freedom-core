@@ -195,6 +195,9 @@ struct Types {
     listed: Vec<String>,
     /// The named primary type, or else the single root.
     primary: String,
+    /// Whether the request named `primary` (a name of `types`; any other
+    /// is refused), which the view reports as `named_type`.
+    named: bool,
     /// keccak256 of each reachable struct's `encodeType` with its sorted
     /// subtypes appended, computed once.
     type_hashes: BTreeMap<String, [u8; 32]>,
@@ -401,6 +404,7 @@ impl Types {
             fields,
             listed,
             primary,
+            named: named.is_some(),
             type_hashes,
         })
     }
@@ -1254,7 +1258,9 @@ pub fn typed_data_parse(
 }
 
 /// `ignored`, `named_type` and `chain` (#88). None changes what is signed:
-/// a named primary type is the primary type already, or was refused.
+/// a named primary type is the primary type already, or was refused, so
+/// `named_type` is `match` or `unknown` and has no `mismatch` to report
+/// (design 0002, "The named primary type").
 fn write_reports(
     view: &mut ViewText,
     types: &Types,
@@ -1284,12 +1290,10 @@ fn write_reports(
         view.string(key)?;
     }
     view.raw("],\"named_type\":")?;
-    // Only a string can match: true, false and null are valid struct names,
-    // so a non-string's JSON text could name the root.
-    view.raw(match request.primary_type {
-        None => "\"unknown\"",
-        Some(Value::String(named)) if *named == types.primary => "\"match\"",
-        Some(_) => "\"mismatch\"",
+    view.raw(if types.named {
+        "\"match\""
+    } else {
+        "\"unknown\""
     })?;
     view.raw(",\"chain\":")?;
     view.raw(match (chain, request.chain_id) {
@@ -1709,7 +1713,8 @@ mod tests {
 
     /// The reports compare and never change what is signed (#88): the
     /// root named or not, the chain matched or not. A named type that isn't
-    /// one of `types` is refused, so `named_type` never mismatches.
+    /// one of `types` is refused, so `named_type` never mismatches
+    /// (`named_type_is_match_or_unknown`).
     #[test]
     fn reports_change_nothing_signed() {
         let types = json!({ "true": [{ "name": "v", "type": "uint8" }] });
@@ -1741,6 +1746,91 @@ mod tests {
         assert_eq!(report(None, None), (json!("unknown"), json!("unknown")));
         assert!(viewed(Some(&json!(true)), None).is_err());
         assert!(viewed(Some(&Value::Null), None).is_err());
+    }
+
+    /// `named_type` is `match` or `unknown`, never `mismatch` (design 0002,
+    /// "The named primary type"). #88's test 4 again, whose `mismatch`
+    /// answers are refusals now: every name of `types` is the type signed
+    /// and reads `match`, whatever the chain says; every other
+    /// `primary_type` is refused (another case, an undeclared name,
+    /// `EIP712Domain`, and every non-string, `true`, `false` and `null`
+    /// beside structs of those names among them); without one, the single
+    /// root reads `unknown`, and several roots are refused.
+    #[test]
+    fn named_type_is_match_or_unknown() {
+        let v = json!([{ "name": "v", "type": "uint8" }]);
+        let message = json!({ "from": { "v": 1 }, "v": 2 });
+        let domain = json!({ "chainId": 1 });
+        // A single root, reaching a type that fits the message too; a
+        // single root named like a JSON literal; and several roots.
+        let rooted = json!({
+            "Mail": [{ "name": "from", "type": "Person" }, { "name": "v", "type": "uint8" }],
+            "Person": v,
+        });
+        let literal = json!({ "true": v });
+        let crowd = json!({ "true": v, "false": v, "null": v, "Mail": v });
+        let others = [
+            json!("mail"),
+            json!("Mail "),
+            json!("Nobody"),
+            json!(""),
+            json!(DOMAIN_TYPE),
+            json!(true),
+            json!(false),
+            Value::Null,
+            json!(0),
+            json!(1),
+            json!([]),
+            json!(["Mail"]),
+            json!({}),
+            json!({ "Mail": [] }),
+        ];
+        let (mut matched, mut refused) = (0, 0);
+        for types in [&rooted, &literal, &crowd] {
+            for chain_id in [None, Some(1), Some(2)] {
+                let viewed = |primary_type: Option<&Value>| {
+                    let request = ViewRequest {
+                        primary_type,
+                        chain_id: chain_id.map(U256::from_u64),
+                        max_len: usize::MAX,
+                    };
+                    typed_data_view(&domain, types, &message, &request)
+                };
+                for name in types.as_object().unwrap().keys() {
+                    let named = json!(name);
+                    let hashed = viewed(Some(&named)).unwrap_or_else(|e| panic!("{name}: {e}"));
+                    let view: Value = serde_json::from_str(&hashed.view).unwrap();
+                    assert_eq!(view["named_type"], "match", "{name}");
+                    assert_eq!(view["primary_type"], named, "{name}");
+                    assert_eq!(
+                        Some(hashed.hash),
+                        typed_data_hash_named(&domain, types, &message, Some(&named)).ok(),
+                        "{name}"
+                    );
+                    matched += 1;
+                }
+                for other in &others {
+                    assert!(viewed(Some(other)).is_err(), "{other} was signed");
+                    assert!(
+                        typed_data_hash_named(&domain, types, &message, Some(other)).is_err(),
+                        "{other} was hashed"
+                    );
+                    refused += 1;
+                }
+                if types == &crowd {
+                    assert!(viewed(None).is_err());
+                } else {
+                    let hashed = viewed(None).unwrap();
+                    let view: Value = serde_json::from_str(&hashed.view).unwrap();
+                    assert_eq!(view["named_type"], "unknown");
+                    assert_eq!(
+                        hashed.hash,
+                        typed_data_hash(&domain, types, &message).unwrap()
+                    );
+                }
+            }
+        }
+        assert_eq!((matched, refused), (21, 126));
     }
 
     /// Asserts that hashing `inputs` takes about as long as hashing

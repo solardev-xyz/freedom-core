@@ -862,9 +862,6 @@ impl Sign {
             fc_json::parse(&viewed.view).map_err(|_| Unshowable::Text(self.method.unshowable()))?;
         let mut warnings = Vec::new();
         let report = |name: &str| shown_view.get(name).and_then(JsValue::as_str);
-        if report("named_type") == Some("mismatch") {
-            warnings.push("named-type");
-        }
         if report("chain") == Some("mismatch") {
             warnings.push("chain-mismatch");
         }
