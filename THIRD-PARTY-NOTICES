@@ -53,10 +53,10 @@ Crates:
 - der 0.8.2: Apache-2.0 OR MIT
 - digest 0.10.7: MIT OR Apache-2.0
 - digest 0.11.3: MIT OR Apache-2.0
-- ecdsa 0.17.0: Apache-2.0 OR MIT
+- ecdsa 0.17.1: Apache-2.0 OR MIT
 - ed25519 3.0.0: Apache-2.0 OR MIT
 - ed25519-dalek 3.0.0: BSD-3-Clause
-- elliptic-curve 0.14.1: Apache-2.0 OR MIT
+- elliptic-curve 0.14.3: Apache-2.0 OR MIT
 - endi 1.1.1: MIT
 - ens-normalize 0.1.1: MIT
 - enumflags2 0.7.12: MIT OR Apache-2.0
@@ -1116,7 +1116,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-Used by: aead 0.6.1 (LICENSE-APACHE), aes 0.9.3 (LICENSE-APACHE), aes-gcm 0.11.1 (LICENSE-APACHE), base16ct 1.0.0 (LICENSE-APACHE), base64ct 1.8.3 (LICENSE-APACHE), blake2 0.11.0 (LICENSE-APACHE), block-buffer 0.12.1 (LICENSE-APACHE), block-padding 0.4.2 (LICENSE-APACHE), cbc 0.2.1 (LICENSE-APACHE), cipher 0.5.2 (LICENSE-APACHE), const-oid 0.10.2 (LICENSE-APACHE), const-oid 0.9.6 (LICENSE-APACHE), cpubits 0.1.1 (LICENSE-APACHE), cpufeatures 0.3.1 (LICENSE-APACHE), crypto-bigint 0.7.10 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), ctr 0.10.1 (LICENSE-APACHE), der 0.7.10 (LICENSE-APACHE), der 0.8.2 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), elliptic-curve 0.14.1 (LICENSE-APACHE), ghash 0.6.0 (LICENSE-APACHE), hkdf 0.13.0 (LICENSE-APACHE), hmac 0.13.0 (LICENSE-APACHE), hybrid-array 0.4.15 (LICENSE-APACHE), inout 0.2.2 (LICENSE-APACHE), k256 0.14.0 (LICENSE-APACHE), keccak 0.2.2 (LICENSE-APACHE), pbkdf2 0.13.0 (LICENSE-APACHE), pkcs1 0.7.5 (LICENSE-APACHE), pkcs8 0.10.2 (LICENSE-APACHE), polyval 0.7.3 (LICENSE-APACHE), primefield 0.14.0 (LICENSE-APACHE), primeorder 0.14.0 (LICENSE-APACHE), salsa20 0.11.0 (LICENSE-APACHE), scrypt 0.12.0 (LICENSE-APACHE), sec1 0.8.1 (LICENSE-APACHE), sha2 0.11.0 (LICENSE-APACHE), sha3 0.12.0 (LICENSE-APACHE), signature 2.2.0 (LICENSE-APACHE), signature 3.0.0 (LICENSE-APACHE), spki 0.7.3 (LICENSE-APACHE), sponge-cursor 0.1.0 (LICENSE-APACHE), universal-hash 0.6.1 (LICENSE-APACHE), wnaf 0.14.1 (LICENSE-APACHE)
+Used by: aead 0.6.1 (LICENSE-APACHE), aes 0.9.3 (LICENSE-APACHE), aes-gcm 0.11.1 (LICENSE-APACHE), base16ct 1.0.0 (LICENSE-APACHE), base64ct 1.8.3 (LICENSE-APACHE), blake2 0.11.0 (LICENSE-APACHE), block-buffer 0.12.1 (LICENSE-APACHE), block-padding 0.4.2 (LICENSE-APACHE), cbc 0.2.1 (LICENSE-APACHE), cipher 0.5.2 (LICENSE-APACHE), const-oid 0.10.2 (LICENSE-APACHE), const-oid 0.9.6 (LICENSE-APACHE), cpubits 0.1.1 (LICENSE-APACHE), cpufeatures 0.3.1 (LICENSE-APACHE), crypto-bigint 0.7.10 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), ctr 0.10.1 (LICENSE-APACHE), der 0.7.10 (LICENSE-APACHE), der 0.8.2 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), elliptic-curve 0.14.3 (LICENSE-APACHE), ghash 0.6.0 (LICENSE-APACHE), hkdf 0.13.0 (LICENSE-APACHE), hmac 0.13.0 (LICENSE-APACHE), hybrid-array 0.4.15 (LICENSE-APACHE), inout 0.2.2 (LICENSE-APACHE), k256 0.14.0 (LICENSE-APACHE), keccak 0.2.2 (LICENSE-APACHE), pbkdf2 0.13.0 (LICENSE-APACHE), pkcs1 0.7.5 (LICENSE-APACHE), pkcs8 0.10.2 (LICENSE-APACHE), polyval 0.7.3 (LICENSE-APACHE), primefield 0.14.0 (LICENSE-APACHE), primeorder 0.14.0 (LICENSE-APACHE), salsa20 0.11.0 (LICENSE-APACHE), scrypt 0.12.0 (LICENSE-APACHE), sec1 0.8.1 (LICENSE-APACHE), sha2 0.11.0 (LICENSE-APACHE), sha3 0.12.0 (LICENSE-APACHE), signature 2.2.0 (LICENSE-APACHE), signature 3.0.0 (LICENSE-APACHE), spki 0.7.3 (LICENSE-APACHE), sponge-cursor 0.1.0 (LICENSE-APACHE), universal-hash 0.6.1 (LICENSE-APACHE), wnaf 0.14.1 (LICENSE-APACHE)
 ------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -3154,7 +3154,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: ecdsa 0.17.0 (LICENSE-APACHE), ed25519 3.0.0 (LICENSE-APACHE), rfc6979 0.6.0 (LICENSE-APACHE)
+Used by: ecdsa 0.17.1 (LICENSE-APACHE), ed25519 3.0.0 (LICENSE-APACHE), rfc6979 0.6.0 (LICENSE-APACHE)
 ------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -3359,7 +3359,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 
 ========================================================================
-Used by: ecdsa 0.17.0 (LICENSE-MIT), ed25519 3.0.0 (LICENSE-MIT), rfc6979 0.6.0 (LICENSE-MIT), signature 3.0.0 (LICENSE-MIT)
+Used by: ecdsa 0.17.1 (LICENSE-MIT), ed25519 3.0.0 (LICENSE-MIT), rfc6979 0.6.0 (LICENSE-MIT), signature 3.0.0 (LICENSE-MIT)
 ------------------------------------------------------------------------
 Copyright (c) 2018-2026 RustCrypto Developers
 
@@ -3420,7 +3420,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ========================================================================
-Used by: elliptic-curve 0.14.1 (LICENSE-MIT)
+Used by: elliptic-curve 0.14.3 (LICENSE-MIT)
 ------------------------------------------------------------------------
 Copyright (c) 2020-2026 RustCrypto Developers
 
