@@ -703,3 +703,75 @@ fn an_address_on_another_chain_names_the_record_it_used() {
     );
     assert_eq!(result["trust"]["method"], "myotis");
 }
+
+/// On a chain other than 1, `naming.resolve_reverse` reads the chain's own
+/// reverse, the default reverse and the Ethereum reverse in turn, then
+/// checks the claimed name with the address lookup for that chain, each a
+/// verified operation; the result names the reverse it used (design 0004,
+/// Reverse on any EVM chain). Main passes `record` through.
+#[test]
+fn a_primary_name_on_another_chain_names_the_reverse_it_used() {
+    let (_root, data, locks) = dirs();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let mut myotis = snapshot();
+    myotis["policy"]["order"] = json!(["myotis"]);
+    myotis["myotis_enabled"] = json!(true);
+    let configured = core.call(2, "naming.configure", myotis);
+    assert!(configured["result"].is_object(), "{configured}");
+    let ready = json!({ "ready": true, "enabled": true });
+    let lifecycle = core.call(3, "naming.availability", ready);
+    assert_eq!(lifecycle["result"], json!({ "lifecycle": 1 }));
+    let account = "0xabababababababababababababababababababab";
+    core.send(&request(
+        10,
+        "naming.resolve_reverse",
+        json!({ "address": account, "chain_id": 100, "private": false }),
+    ));
+    let none = json!({ "verified": false, "block_number": null, "status": "noRecord" });
+    let named = json!({
+        "verified": false, "block_number": null, "status": "ok", "name": "vitalik.eth",
+    });
+    let ethereum = json!({
+        "verified": false, "block_number": null, "status": "ok", "address_hex": account,
+    });
+    let mut asked = Vec::new();
+    for record in [
+        none.clone(),
+        none.clone(),
+        named,
+        none.clone(),
+        none,
+        ethereum,
+    ] {
+        let op = core.recv();
+        assert_eq!(op["method"], "shell.verified", "{op}");
+        let params = &op["params"];
+        asked.push((params["method"].clone(), params["coin_type"].clone()));
+        if params["method"] == "reverse" {
+            assert_eq!(params["address"], account, "{op}");
+        } else {
+            assert_eq!(params["name"], "vitalik.eth", "{op}");
+        }
+        answer(&mut core, &op, record);
+    }
+    let (chain, default) = (json!(2_147_483_748_u64), json!(2_147_483_648_u64));
+    let (reverse, addr) = (json!("reverse"), json!("addr"));
+    assert_eq!(
+        asked,
+        vec![
+            (reverse.clone(), chain.clone()),
+            (reverse.clone(), default.clone()),
+            (reverse, json!(60)),
+            (addr.clone(), chain),
+            (addr.clone(), default),
+            (addr, json!(60)),
+        ]
+    );
+    let reply = core.response(10);
+    let result = &reply["result"]["result"];
+    assert_eq!(result["success"], true, "{reply}");
+    assert_eq!(result["name"], "vitalik.eth", "{reply}");
+    assert_eq!(result["record"], "ethereum", "{reply}");
+    assert_eq!(result["trust"]["method"], "myotis");
+}
