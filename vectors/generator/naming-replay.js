@@ -253,6 +253,10 @@ const PARSE_RFC3339 = `function __parseRfc3339(text) {
 // from. `source` edits a module (each `find` must occur exactly once;
 // `append` adds helpers at the module's end, where function declarations
 // still hoist); `harness` patches main's side, played by this harness.
+// `reverse-normalized`'s check, which `evm-reverse` makes on a claim too:
+// one helper, which a scenario with both patches loads once.
+const IS_NORMALIZED_NAME = "function __isNormalizedName(name) {\n  if (typeof name !== 'string' || Buffer.byteLength(name) > 1024) return false;\n  try {\n    return ens_normalize(name) === name;\n  } catch {\n    return false;\n  }\n}";
+
 const PATCHES = {
   'name-length': () => ({
     text: 'An ENS, WNS or GNS name over 1,024 bytes (UTF-8), trimmed or normalized, is refused with "name exceeds 1024 bytes" before any I/O, on the ASCII path too.',
@@ -298,7 +302,7 @@ const PATCHES = {
           ["  if (ensRec.status === 'ok' && ensRec.name) {\n    return {",
             "  if (ensRec.status === 'ok' && ensRec.name) {\n    if (!__isNormalizedName(ensRec.name)) {\n      return { ...unverifiedReverseResult(normalizedAddress, NAME_SYSTEMS.ens, ensRec.name, `Reverse record for ${normalizedAddress} claims a name that isn't normalized`, ensTrust), unverifiedCause: 'unnormalized' };\n    }\n    return {"],
         ],
-        append: ["function __isNormalizedName(name) {\n  if (typeof name !== 'string' || Buffer.byteLength(name) > 1024) return false;\n  try {\n    return ens_normalize(name) === name;\n  } catch {\n    return false;\n  }\n}"],
+        append: [IS_NORMALIZED_NAME],
       },
     },
   }),
@@ -343,6 +347,68 @@ const PATCHES = {
             "    if (isResolverNotFoundError(err)) return { ...metadata, status: method === 'addr' ? 'noResolver' : 'noRecord' };"],
         ],
         append: [],
+      },
+    },
+  }),
+  // Needs `evm-fallback` (PATCH_REQUIRES): the forward check is its
+  // address lookup.
+  'evm-reverse': () => ({
+    text: 'An ENS primary name on an EVM chain other than 1 comes from the first of these reverses that names someone: the chain\'s own (ENSIP-19, `0x80000000 + chain`), the default reverse (`0x80000000`) and the Ethereum reverse (coin type 60, without the WNS and GNS fallback chain 1 has), each read as the chain\'s reverse is today, through the same method order. A name the chain\'s reverse verified is shown, as the Universal Resolver checked its chain record; any other claimed name (verified with another coin type, or claimed with `ReverseAddressMismatch`) is shown only if the address lookup for the chain (`evm-fallback`: the chain\'s record, the default one, the Ethereum address) gives this address, else it is UNVERIFIED; an unnormalized claim is UNVERIFIED with `unverifiedCause: "unnormalized"`, and a WNS or GNS claim UNVERIFIED, without a forward read. A read that names someone decides: a claim that fails, a conflict or an error stops the lookup; only no name (NO_REVERSE) moves on. A success names the reverse it used (`record`: `chain`, `default` or `ethereum`); a success, NO_REVERSE and UNVERIFIED carry the trust of the last read they rest on unless an earlier one has a lower level, then the first read with the lowest level, the forward check counting as one read with its answer\'s trust; a conflict or an error carries its own read\'s. Chain 1 is unchanged.',
+    source: {
+      'ens-resolver.js': {
+        edits: [
+          // One reverse (`__coinType`), uncached: the chain's read as today.
+          ['async function doResolveEnsReverse(normalizedAddress, chainId = 1) {\n  const coinType = ensCoinType(chainId);\n  const cacheReverseResult = (name, result) => cacheAndLog(\n',
+            'async function doResolveEnsReverse(normalizedAddress, chainId = 1, __coinType = null) {\n  if (chainId !== 1 && __coinType === null) {\n    return __evmReverse(normalizedAddress, chainId, (name, result) => cacheAndLog(ensReverseCache, chainCacheKey(name, chainId), result, result.name));\n  }\n  const coinType = __coinType ?? ensCoinType(chainId);\n  const cacheReverseResult = (name, result) => __coinType !== null ? result : cacheAndLog(\n'],
+          // Off chain 1 the Ethereum reverse asks ENS alone, through Myotis
+          // too, as the quorum's already does.
+          ['result = await tryMyotisReverse(normalizedAddress, coinType);', 'result = await tryMyotisReverse(normalizedAddress, coinType, chainId !== 1);'],
+          ['async function tryMyotisReverse(normalizedAddress, coinType = ETH_COIN_TYPE) {', 'async function tryMyotisReverse(normalizedAddress, coinType = ETH_COIN_TYPE, __ensOnly = false) {'],
+          ['const result = await readMyotisReverse(normalizedAddress, coinType);', 'const result = await readMyotisReverse(normalizedAddress, coinType, __ensOnly);'],
+          ['async function readMyotisReverse(normalizedAddress, coinType = ETH_COIN_TYPE) {', 'async function readMyotisReverse(normalizedAddress, coinType = ETH_COIN_TYPE, __ensOnly = false) {'],
+          ['  if (coinType !== ETH_COIN_TYPE) return { ...noReverseResult(normalizedAddress), trust: ensTrust };',
+            '  if (coinType !== ETH_COIN_TYPE || __ensOnly) return { ...noReverseResult(normalizedAddress), trust: ensTrust };'],
+        ],
+        append: [
+          IS_NORMALIZED_NAME,
+          [
+            'async function __evmReverse(normalizedAddress, chainId, cacheReverseResult) {',
+            "  const reads = [['chain', ensCoinType(chainId)], ['default', 0x80000000n], ['ethereum', ETH_COIN_TYPE]];",
+            '  const trusts = [];',
+            '  const unverified = (claim, detail) => unverifiedReverseResult(normalizedAddress, NAME_SYSTEMS.ens, claim, detail, __weakestTrust(trusts));',
+            "  const named = (name, record) => ({ success: true, address: normalizedAddress, name, system: 'ens', record, trust: __weakestTrust(trusts) });",
+            '  for (const [record, coinType] of reads) {',
+            '    const result = await doResolveEnsReverse(normalizedAddress, chainId, coinType);',
+            '    trusts.push(result.trust);',
+            "    if (result.reason === 'NO_REVERSE') continue;",
+            '    let claim;',
+            '    if (result.success) {',
+            "      if (record === 'chain') return cacheReverseResult(normalizedAddress, named(result.name, record));",
+            '      claim = result.name;',
+            "    } else if (result.reason === 'UNVERIFIED' && result.claimedName && result.unverifiedCause === undefined) {",
+            '      claim = result.claimedName;',
+            "    } else if (result.reason === 'UNVERIFIED') {",
+            '      return cacheReverseResult(normalizedAddress, { ...result, trust: __weakestTrust(trusts) });',
+            '    } else {',
+            '      return cacheReverseResult(normalizedAddress, result);',
+            '    }',
+            '    if (!__isNormalizedName(claim)) {',
+            "      return cacheReverseResult(normalizedAddress, { ...unverified(claim, 'Reverse record for ' + normalizedAddress + \" claims a name that isn't normalized\"), unverifiedCause: 'unnormalized' });",
+            '    }',
+            '    const nameSystem = nameSystemForName(claim);',
+            '    if (!nameSystem.contractAddress) {',
+            '      const forward = await __evmAddress(claim, chainId, nameSystem, ethers.namehash(claim), (_name, answer) => answer);',
+            '      trusts.push(forward.trust);',
+            '      if (forward.success && forward.address.toLowerCase() === normalizedAddress) {',
+            '        return cacheReverseResult(normalizedAddress, named(claim, record));',
+            '      }',
+            '    }',
+            '    return cacheReverseResult(normalizedAddress, unverified(claim));',
+            '  }',
+            '  return cacheReverseResult(normalizedAddress, { ...noReverseResult(normalizedAddress), trust: __weakestTrust(trusts) });',
+            '}',
+          ].join('\n'),
+        ],
       },
     },
   }),
@@ -659,11 +725,18 @@ const REFERENCE_PATCHES = {
 };
 Object.assign(PATCHES, REFERENCE_PATCHES);
 
+// A patch whose code calls another's: a scenario names both.
+const PATCH_REQUIRES = { 'evm-reverse': ['evm-fallback'] };
+
 /** A scenario's patches, resolved against its bounds. */
 function patchesOf(scenario) {
   const bounds = { ...BOUNDS, ...(scenario.world?.bounds ?? {}) };
-  return (scenario.patches ?? []).map((id) => {
+  const ids = scenario.patches ?? [];
+  return ids.map((id) => {
     if (!PATCHES[id]) throw new Error(`scenario ${scenario.id}: unknown patch ${id}`);
+    for (const needed of PATCH_REQUIRES[id] ?? []) {
+      if (!ids.includes(needed)) throw new Error(`scenario ${scenario.id}: patch ${id} needs ${needed}`);
+    }
     return { id, ...PATCHES[id](bounds) };
   });
 }
@@ -864,12 +937,16 @@ async function runScenario(checkout, ethers, FakeTimers, scenario) {
     }
     return data.startsWith('0x5d78a217') ? 'reverse' : 'callback';
   };
-  // A UR resolve of addr(bytes32,uint256), by its coin type
-  // ('resolve:addr-multicoin:2147483748', say): a world can script the
-  // chain's record and the default one apart. Only for picking an answer;
-  // the recorded kind stays `callKind`'s.
+  // A UR resolve of addr(bytes32,uint256), or a UR reverse, by its coin
+  // type ('resolve:addr-multicoin:2147483748', 'reverse:60', say): a world
+  // can script the chain's record, or reverse, and the default one apart.
+  // Only for picking an answer; the recorded kind stays `callKind`'s.
   const coinKind = (to, data) => {
     const kind = callKind(to, data);
+    if (kind === 'reverse') {
+      const [, coin] = ethers.AbiCoder.defaultAbiCoder().decode(['bytes', 'uint256'], '0x' + data.slice(10));
+      return `${kind}:${coin}`;
+    }
     if (kind !== 'resolve:addr-multicoin') return null;
     const [, inner] = ethers.AbiCoder.defaultAbiCoder().decode(['bytes', 'bytes'], '0x' + data.slice(10));
     return `${kind}:${BigInt('0x' + inner.slice(74))}`;
@@ -1662,6 +1739,7 @@ function scenarioDefinitions(ethers) {
     ...noColibriNamesScenarios(ethers, base, one, order, GOOD, EVIL),
     ...deviationScenarios(ethers, base, GOOD, lookupVia, contentAnswer),
     ...evmFallbackScenarios(ethers, base, one, order),
+    ...evmReverseScenarios(ethers, base, one, order),
     ...tezosScenarios(),
   ];
 }
@@ -2239,6 +2317,179 @@ const EVM_FALLBACK_UNCHANGED = [
 // Generation runs each with the patch too, and fails if anything differs.
 const CROSS_WAVE_AGREEMENT_UNCHANGED = ['quorum-second-wave-overrules-lone-answer', 'quorum-second-wave-overrules-lone-answer-minority'];
 
+/**
+ * Deviation `evm-reverse` (design 0004, Reverse on any EVM chain): an
+ * address's primary name on Gnosis (chain 100) comes from the chain's own
+ * reverse (coin type 2147483748), else the default reverse (2147483648),
+ * else the Ethereum reverse (60), and a claim is shown only if the address
+ * lookup on Gnosis gives this address. Gnosis has no reverse resolver of its
+ * own, so most worlds give the chain's reverse ResolverNotFound, as there.
+ * `EVM_REVERSE_STOPS` are reference scenarios the patch leaves as they are:
+ * the lookup stops at the chain's reverse.
+ */
+function evmReverseScenarios(ethers, base, one, order) {
+  const coder = ethers.AbiCoder.defaultAbiCoder();
+  const GNOSIS = 100;
+  const CHAIN_COIN = 0x80000000 + GNOSIS;
+  const DEFAULT_COIN = 0x80000000;
+  // The three reverses, and the claimed name's three address records.
+  const R_CHAIN = `reverse:${CHAIN_COIN}`;
+  const R_DEFAULT = `reverse:${DEFAULT_COIN}`;
+  const R_ETHEREUM = 'reverse:60';
+  const F_CHAIN = `resolve:addr-multicoin:${CHAIN_COIN}`;
+  const F_DEFAULT = `resolve:addr-multicoin:${DEFAULT_COIN}`;
+  const F_ETHEREUM = 'resolve:addr';
+  // The address looked up, and another one.
+  const ACCOUNT = '0x' + 'ab'.repeat(20);
+  const OTHER = '0x' + 'cd'.repeat(20);
+  const urReverse = (name) => ({ data: coder.encode(['string', 'address', 'address'], [name, '0x' + '22'.repeat(20), '0x' + '33'.repeat(20)]) });
+  const urAddress = (address) => ({ data: coder.encode(['bytes', 'address'], [coder.encode(['address'], [address]), '0x' + '22'.repeat(20)]) });
+  const urMulticoin = (bytes) => ({ data: coder.encode(['bytes', 'address'], [coder.encode(['bytes'], [bytes]), '0x' + '22'.repeat(20)]) });
+  const revert = (data) => ({ rpc_error: { code: 3, message: 'execution reverted', data } });
+  // ReverseAddressMismatch(claimed name, the address its record holds).
+  const mismatchData = (name, address = '0x') => ethers.id('ReverseAddressMismatch(string,bytes)').slice(0, 10) + coder.encode(['string', 'bytes'], [name, address]).slice(2);
+  const mismatch = (name, address) => revert(mismatchData(name, address));
+  const NOT_FOUND = ethers.id('ResolverNotFound(bytes)').slice(0, 10) + coder.encode(['bytes'], ['0x00']).slice(2);
+  // The Universal Resolver's revert for a resolver without
+  // addr(bytes32,uint256): ResolverError(0x).
+  const LACKS_MULTICOIN = ethers.id('ResolverError(bytes)').slice(0, 10) + coder.encode(['bytes'], ['0x']).slice(2);
+  // ResolverError(Error("boom")): the resolver's own error.
+  const BOOM = ethers.id('ResolverError(bytes)').slice(0, 10) + coder.encode(['bytes'], [ethers.id('Error(string)').slice(0, 10) + coder.encode(['string'], ['boom']).slice(2)]).slice(2);
+  const EMPTY = urMulticoin('0x');
+  const reverse = (chainId = GNOSIS) => ({ fn: 'resolveEnsReverse', args: chainId === 1 ? [ACCOUNT] : [ACCOUNT, chainId] });
+  const deviation = (id, world, { steps = [{ call: reverse() }], patches = [] } = {}) => ({
+    id: `deviation-evm-reverse-${id}`, deviation: 'evm-reverse', patches: [...patches, 'evm-fallback', 'evm-reverse'], world, steps,
+  });
+  const MYOTIS = (calls) => ({ enabled: true, ready: true, block: 23_456_789, calls });
+  // Each endpoint gives its own answer: a conflict.
+  const split = (kind, answer) => Object.fromEntries(ENDPOINTS.map((url, i) => [new URL(url).host, { calls: { [kind]: answer(i) } }]));
+  // Gnosis has no chain reverse resolver; the default reverse is empty.
+  const NO_CHAIN = { [R_CHAIN]: revert(NOT_FOUND) };
+  const MAINNET_ONLY = { ...NO_CHAIN, [R_DEFAULT]: urReverse(''), [R_ETHEREUM]: urReverse('vitalik.eth') };
+  // The claimed name sets only its Ethereum address, to ACCOUNT.
+  const FORWARD_ETHEREUM = { [F_CHAIN]: EMPTY, [F_DEFAULT]: EMPTY, [F_ETHEREUM]: urAddress(ACCOUNT) };
+  return [
+    // The user's case: a primary name set on mainnet alone, whose name sets
+    // only its Ethereum address. Three reverses, then the name's three
+    // address records.
+    deviation('ethereum', base({ calls: { ...MAINNET_ONLY, ...FORWARD_ETHEREUM } })),
+    // The chain's own reverse, which the Universal Resolver verified with
+    // the chain's coin type: shown at once, one read.
+    deviation('chain', base({ calls: { [R_CHAIN]: urReverse('vitalik.eth'), [R_DEFAULT]: urReverse('other.eth'), [R_ETHEREUM]: urReverse('other.eth') } })),
+    // The default reverse, whose name's default record is this address and
+    // whose chain record is empty.
+    deviation('default', base({ calls: { ...NO_CHAIN, [R_DEFAULT]: urReverse('vitalik.eth'), [R_ETHEREUM]: urReverse('other.eth'), [F_CHAIN]: EMPTY, [F_DEFAULT]: urMulticoin(ACCOUNT), [F_ETHEREUM]: urAddress(OTHER) } })),
+    // No name anywhere: NO_REVERSE after three reverses, and the Ethereum
+    // reverse asks no WNS or GNS contract.
+    deviation('none', base({ calls: { [R_CHAIN]: urReverse(''), [R_DEFAULT]: urReverse(''), [R_ETHEREUM]: urReverse('') } })),
+    // Mainnet's name sets another address for Gnosis, where a send to it
+    // goes: it isn't this address's name there.
+    deviation('ethereum-other-chain-address', base({ calls: { ...MAINNET_ONLY, ...FORWARD_ETHEREUM, [F_CHAIN]: urMulticoin(OTHER) } })),
+    // The chain's reverse claims a name whose chain record is empty, so the
+    // Universal Resolver reports a mismatch; its Ethereum address is this
+    // one, which the address lookup on Gnosis gives: shown.
+    deviation('chain-mismatch-resolves-back', base({ calls: { [R_CHAIN]: mismatch('vitalik.eth'), ...FORWARD_ETHEREUM } })),
+    // The chain's reverse claims a name whose chain record is another
+    // address: UNVERIFIED, and the default and Ethereum reverses, which
+    // name someone else, aren't read.
+    deviation('chain-claim-stops', base({ calls: { [R_CHAIN]: mismatch('vitalik.eth', OTHER), [R_DEFAULT]: urReverse('other.eth'), [R_ETHEREUM]: urReverse('other.eth'), ...FORWARD_ETHEREUM, [F_CHAIN]: urMulticoin(OTHER) } })),
+    // The default reverse claims a name that resolves elsewhere on Gnosis:
+    // UNVERIFIED, and mainnet's name isn't read.
+    deviation('default-claim-stops', base({ calls: { ...NO_CHAIN, [R_DEFAULT]: mismatch('vitalik.eth'), [R_ETHEREUM]: urReverse('other.eth'), ...FORWARD_ETHEREUM, [F_ETHEREUM]: urAddress(OTHER) } })),
+    // A claimed name with no resolver: the address lookup's NO_ADDRESS, so
+    // UNVERIFIED.
+    deviation('forward-no-resolver', base({ calls: { ...MAINNET_ONLY, [F_CHAIN]: revert(NOT_FOUND), [F_DEFAULT]: revert(NOT_FOUND), [F_ETHEREUM]: revert(NOT_FOUND) } })),
+    // The endpoints disagree on the claimed name's chain record: the
+    // address lookup's conflict, so UNVERIFIED.
+    deviation('forward-conflict', base({ calls: { ...MAINNET_ONLY, ...FORWARD_ETHEREUM }, hosts: split(F_CHAIN, (i) => urMulticoin('0x' + String(i + 1).repeat(40))) })),
+    // The forward check is the address lookup: an old resolver's reverts on
+    // the chain's and the default record are no record, and its Ethereum
+    // address resolves back.
+    deviation('forward-old-resolver', base({ calls: { ...MAINNET_ONLY, [F_CHAIN]: revert(LACKS_MULTICOIN), [F_DEFAULT]: revert(LACKS_MULTICOIN), [F_ETHEREUM]: urAddress(ACCOUNT) } })),
+    // The default reverse names someone whose resolver has no multicoin
+    // records: the Universal Resolver's check reverts, with no name to
+    // check. RESOLUTION_ERROR, and mainnet's name isn't read.
+    deviation('default-old-resolver', base({ calls: { ...NO_CHAIN, [R_DEFAULT]: revert(LACKS_MULTICOIN), [R_ETHEREUM]: urReverse('vitalik.eth'), ...FORWARD_ETHEREUM } })),
+    // The endpoints disagree on the default reverse: that conflict, with its
+    // own trust; mainnet's name isn't read.
+    deviation('default-conflict', base({ calls: { ...NO_CHAIN, [R_ETHEREUM]: urReverse('vitalik.eth'), ...FORWARD_ETHEREUM }, hosts: split(R_DEFAULT, (i) => urReverse(`name${i}.eth`)) })),
+    // A WNS name resolves on mainnet only: UNVERIFIED with no forward read.
+    deviation('namenft-claim', base({ calls: { ...NO_CHAIN, [R_DEFAULT]: mismatch('alice.wei') } })),
+    // An unnormalized name: UNVERIFIED with its cause and no forward read,
+    // whether the default reverse verified it, the chain's did (at once),
+    // or a mismatch claims it; the lookup stops there.
+    deviation('unnormalized-default', base({ calls: { ...NO_CHAIN, [R_DEFAULT]: urReverse('vitaIik.eth'), [R_ETHEREUM]: urReverse('vitalik.eth'), ...FORWARD_ETHEREUM } }), { patches: ['reverse-normalized'] }),
+    deviation('unnormalized-chain', base({ calls: { [R_CHAIN]: urReverse('vitaIik.eth'), [R_DEFAULT]: urReverse('vitalik.eth'), ...FORWARD_ETHEREUM } }), { patches: ['reverse-normalized'] }),
+    deviation('unnormalized-mismatch', base({ calls: { [R_CHAIN]: mismatch('vitaIik.eth'), [R_DEFAULT]: urReverse('vitalik.eth'), ...FORWARD_ETHEREUM } }), { patches: ['reverse-normalized'] }),
+    // Through Myotis: three reverse record operations, then the name's
+    // three address record operations, each verified.
+    deviation('myotis', base({ network: order(['myotis']), myotis: MYOTIS({ ...MAINNET_ONLY, [R_CHAIN]: { revert: NOT_FOUND }, ...FORWARD_ETHEREUM }) })),
+    // Through Myotis with no name anywhere: three reverse operations, and no
+    // NameNFT call after the Ethereum one.
+    deviation('myotis-none', base({ network: order(['myotis']), myotis: MYOTIS({ [R_CHAIN]: { revert: NOT_FOUND }, [R_DEFAULT]: urReverse(''), [R_ETHEREUM]: urReverse('') }) })),
+    // Through Myotis, a mismatch on the chain's reverse: the proven revert's
+    // claim, then the address lookup.
+    deviation('myotis-mismatch-resolves-back', base({ network: order(['myotis']), myotis: MYOTIS({ [R_CHAIN]: { revert: mismatchData('vitalik.eth') }, ...FORWARD_ETHEREUM }) })),
+    // Myotis can't read the chain's reverse, so Direct finds it empty,
+    // unverified; Myotis reads the rest. The name is only as sure as that
+    // read: it carries Direct's trust.
+    deviation('weakest-trust', base({
+      network: order(['myotis', 'direct']),
+      sources: [{ id: 'pub', coverage: { 1: 'https://a.rpc.example' } }],
+      sourceList: [{ id: 'pub', builtin: true }],
+      calls: { [R_CHAIN]: urReverse('') },
+      myotis: MYOTIS({ ...MAINNET_ONLY, [R_CHAIN]: { unavailable: true }, ...FORWARD_ETHEREUM }),
+    })),
+    // The same for NO_REVERSE, for an UNVERIFIED claim that fails the
+    // forward check, and for an unnormalized claim.
+    deviation('weakest-trust-none', base({
+      network: order(['myotis', 'direct']),
+      sources: [{ id: 'pub', coverage: { 1: 'https://a.rpc.example' } }],
+      sourceList: [{ id: 'pub', builtin: true }],
+      calls: { [R_CHAIN]: urReverse('') },
+      myotis: MYOTIS({ [R_CHAIN]: { unavailable: true }, [R_DEFAULT]: urReverse(''), [R_ETHEREUM]: urReverse('') }),
+    })),
+    deviation('weakest-trust-unverified', base({
+      network: order(['myotis', 'direct']),
+      sources: [{ id: 'pub', coverage: { 1: 'https://a.rpc.example' } }],
+      sourceList: [{ id: 'pub', builtin: true }],
+      calls: { [R_CHAIN]: urReverse('') },
+      myotis: MYOTIS({ [R_CHAIN]: { unavailable: true }, [R_DEFAULT]: { revert: mismatchData('vitalik.eth') }, ...FORWARD_ETHEREUM, [F_ETHEREUM]: urAddress(OTHER) }),
+    })),
+    deviation('weakest-trust-unnormalized', base({
+      network: order(['myotis', 'direct']),
+      sources: [{ id: 'pub', coverage: { 1: 'https://a.rpc.example' } }],
+      sourceList: [{ id: 'pub', builtin: true }],
+      calls: { [R_CHAIN]: urReverse('') },
+      myotis: MYOTIS({ [R_CHAIN]: { unavailable: true }, [R_DEFAULT]: urReverse('vitaIik.eth') }),
+    }), { patches: ['reverse-normalized'] }),
+    // Each chain has its own cache entry: mainnet reads again, and Gnosis
+    // is answered from its own.
+    deviation('cache', base({ calls: { ...MAINNET_ONLY, ...FORWARD_ETHEREUM } }), {
+      steps: [{ call: reverse() }, { after: 1000, call: reverse(1) }, { after: 1000, call: reverse() }],
+    }),
+    // Reference scenarios: the lookup stops at the chain's reverse, as the
+    // reference does. A conflict; the resolver's own error; the revert of a
+    // name whose resolver has no multicoin records; a mismatch without a
+    // claimed name.
+    one('reverse-multicoin-conflict', base({ calls: MAINNET_ONLY, hosts: split(R_CHAIN, (i) => urReverse(`name${i}.eth`)) }), reverse()),
+    one('reverse-multicoin-error', base({ calls: { ...MAINNET_ONLY, [R_CHAIN]: revert(BOOM) } }), reverse()),
+    one('reverse-multicoin-old-resolver', base({ calls: { ...MAINNET_ONLY, [R_CHAIN]: revert(LACKS_MULTICOIN) } }), reverse()),
+    one('reverse-multicoin-mismatch-no-claim', base({ calls: { ...MAINNET_ONLY, [R_CHAIN]: mismatch('') } }), reverse()),
+  ];
+}
+
+// The Gnosis scenarios the evm-reverse patch must leave unchanged. With every
+// reverse lookup on chain 1 (found by their steps), generation runs each
+// with the patch too, and fails if anything differs.
+const EVM_REVERSE_STOPS = ['reverse-multicoin-conflict', 'reverse-multicoin-error', 'reverse-multicoin-old-resolver', 'reverse-multicoin-mismatch-no-claim'];
+
+/** Whether a scenario looks up a reverse on chain 1. */
+function reversesOnChainOne(scenario) {
+  return scenario.steps.some((step) => (step.calls ?? (step.call ? [step.call] : []))
+    .some((call) => call.fn === 'resolveEnsReverse' && (call.args[1] ?? 1) === 1));
+}
+
 /** A scenario recorded with main's #1076 (reference patch `no-colibri-names`). */
 function noColibriNames(scenario) {
   return { ...scenario, patches: [...(scenario.patches ?? []), 'no-colibri-names'] };
@@ -2623,6 +2874,13 @@ async function buildNamingReplay(checkout, ethers, meta) {
     const scenario = definitions.find((d) => d.id === id);
     if (!scenario?.patches?.includes('no-colibri-names')) throw new Error(`scenario ${id}: missing, or without no-colibri-names`);
   }
+  // Chain 1's reverses, and the Gnosis stops, unpatched by evm-reverse.
+  const reverseUnchanged = new Set(definitions.filter((d) => EVM_REVERSE_STOPS.includes(d.id)
+    || (reversesOnChainOne(d) && !d.patches?.includes('evm-reverse'))).map((d) => d.id));
+  for (const id of EVM_REVERSE_STOPS) {
+    if (definitions.find((d) => d.id === id)?.patches?.length !== undefined) throw new Error(`scenario ${id}: evm-reverse must leave it unpatched`);
+  }
+  if (reverseUnchanged.size < 20) throw new Error(`only ${reverseUnchanged.size} scenarios pin chain 1's reverse`);
   const out = [];
   for (const scenario of definitions) {
     const run = await runScenario(checkout, ethers, FakeTimers, scenario);
@@ -2643,6 +2901,11 @@ async function buildNamingReplay(checkout, ethers, meta) {
       const patched = await runScenario(checkout, ethers, FakeTimers, { ...scenario, patches: ['evm-fallback'] });
       if (!same(patched.steps, run.steps) || !same(patched.io, run.io)) throw new Error(`scenario ${scenario.id}: the evm-fallback patch changes it`);
     }
+    if (reverseUnchanged.has(scenario.id)) {
+      const extra = ['evm-fallback', 'evm-reverse'].filter((patch) => !scenario.patches?.includes(patch));
+      const patched = await runScenario(checkout, ethers, FakeTimers, { ...scenario, patches: [...(scenario.patches ?? []), ...extra] });
+      if (!same(patched.steps, run.steps) || !same(patched.io, run.io)) throw new Error(`scenario ${scenario.id}: the evm-reverse patch changes it`);
+    }
     if (CROSS_WAVE_AGREEMENT_UNCHANGED.includes(scenario.id)) {
       if (scenario.patches?.length) throw new Error(`scenario ${scenario.id}: cross-wave-agreement must leave it unpatched`);
       const patched = await runScenario(checkout, ethers, FakeTimers, { ...scenario, patches: ['cross-wave-agreement'] });
@@ -2650,7 +2913,7 @@ async function buildNamingReplay(checkout, ethers, meta) {
     }
     out.push(run);
   }
-  for (const id of [...EVM_FALLBACK_UNCHANGED, ...CROSS_WAVE_AGREEMENT_UNCHANGED]) {
+  for (const id of [...EVM_FALLBACK_UNCHANGED, ...CROSS_WAVE_AGREEMENT_UNCHANGED, ...EVM_REVERSE_STOPS]) {
     if (!definitions.some((d) => d.id === id)) throw new Error(`scenario ${id}: missing`);
   }
   return { meta, scenarios: out };

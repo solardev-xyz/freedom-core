@@ -256,6 +256,7 @@ pub(crate) async fn myotis_reverse(
     ctx: &Ctx,
     address: &str,
     coin_type: u64,
+    name_nft: bool,
 ) -> Result<Option<JsValue>, Thrown> {
     if !ctx.state.borrow().config.myotis_enabled {
         return Ok(None);
@@ -264,7 +265,7 @@ pub(crate) async fn myotis_reverse(
     if !ready {
         return Ok(None);
     }
-    let result = read_myotis_reverse(ctx, address, coin_type).await?;
+    let result = read_myotis_reverse(ctx, address, coin_type, name_nft).await?;
     if myotis_epoch(ctx) != (true, epoch) {
         return Err(Thrown::lifecycle(
             "Myotis availability changed during verified reverse read",
@@ -273,11 +274,14 @@ pub(crate) async fn myotis_reverse(
     Ok(Some(result))
 }
 
-/// `readMyotisReverse`.
+/// `readMyotisReverse`. `name_nft`: after an empty ENS reverse for coin
+/// type 60, try WNS and GNS (chain 1 only: off chain 1 the Ethereum reverse
+/// asks ENS alone, design 0004, Reverse on any EVM chain).
 pub(crate) async fn read_myotis_reverse(
     ctx: &Ctx,
     address: &str,
     coin_type: u64,
+    name_nft: bool,
 ) -> Result<JsValue, Thrown> {
     let op = VerifiedOp::MyotisRecord {
         method: "reverse",
@@ -319,7 +323,7 @@ pub(crate) async fn read_myotis_reverse(
     if status != Some("noRecord") {
         return Err(Thrown::new("unexpected reverse record shape"));
     }
-    if coin_type != 60 {
+    if coin_type != 60 || !name_nft {
         return Ok(no_reverse(address, Some(ens_trust)));
     }
     let Some(bytes) = rpc::hex_string(address).and_then(|b| <[u8; 20]>::try_from(b).ok()) else {
