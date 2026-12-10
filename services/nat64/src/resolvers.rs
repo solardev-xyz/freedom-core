@@ -24,6 +24,21 @@
 //! Every resolver is asked on port 53. A link-local IPv6 resolver needs its
 //! interface: a zone that names one the OS can't find, or none, leaves it
 //! [`Learned::Unaskable`], which discovery counts as a resolver that failed.
+//!
+//! **Each resolver comes with the adapters that list it** ([`Listed`]), its
+//! access networks, where the OS says (#615): a timeout doesn't count while
+//! another resolver of each of them answers (see the crate's comment).
+//! - **Windows:** the adapter (`GetAdaptersAddresses`' adapter name, a
+//!   GUID), for its DNS servers and its `DhcpNameServer` alike.
+//! - **macOS:** the network service whose DNS state lists it (its dynamic
+//!   store key). A server `/etc/resolv.conf` lists and no service does has
+//!   none.
+//! - **Linux:** none. Neither file says which link a server is for, and
+//!   `/etc/resolv.conf` can hold a VPN's servers beside the access
+//!   network's, so each resolver is a group of its own: its timeout counts,
+//!   as before. One group for the whole file would let a VPN's answering
+//!   resolver excuse the access network's silent DNS64, the one whose
+//!   prefix matters (RFC 8880 §7.1).
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
@@ -45,18 +60,67 @@ pub enum Learned {
     Unreadable,
 }
 
-/// The resolvers the OS lists now, each once, in the order found, read as
-/// `client` (the name macOS's dynamic store session carries).
-pub fn learned(client: &'static str) -> Vec<Learned> {
+/// An adapter (Windows) or network service (macOS) that lists resolvers:
+/// an access network, by an identity the OS gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Adapter(pub String);
+
+/// A resolver the OS lists, with the adapters that list it (#615).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub resolver: Learned,
+    /// Each adapter that lists it, once, in the order found. None where
+    /// the OS doesn't say (Linux's files, and on macOS a server only
+    /// `/etc/resolv.conf` lists): the resolver is then a group of its own,
+    /// and its timeout always counts.
+    pub adapters: Vec<Adapter>,
+}
+
+impl Listed {
+    /// `resolver`, as `adapter` lists it.
+    pub fn on(adapter: Adapter, resolver: Learned) -> Listed {
+        Listed {
+            resolver,
+            adapters: vec![adapter],
+        }
+    }
+}
+
+impl From<Learned> for Listed {
+    /// A resolver no adapter is known to list.
+    fn from(resolver: Learned) -> Listed {
+        Listed {
+            resolver,
+            adapters: Vec::new(),
+        }
+    }
+}
+
+/// The resolvers the OS lists now, each once, in the order found, with
+/// the adapters that list them, read as `client` (the name macOS's dynamic
+/// store session carries).
+pub fn learned(client: &'static str) -> Vec<Listed> {
     dedup(os::learned(client))
 }
 
-/// Each resolver once, in the order first found.
-pub fn dedup(learned: impl IntoIterator<Item = Learned>) -> Vec<Learned> {
-    let mut seen = Vec::new();
-    for resolver in learned {
-        if !seen.contains(&resolver) {
-            seen.push(resolver);
+/// Each resolver once, in the order first found, with every adapter that
+/// lists it, each once, in the order found. A listing without an adapter
+/// adds none: on macOS, `/etc/resolv.conf` repeats a service's servers.
+pub fn dedup(listed: impl IntoIterator<Item = Listed>) -> Vec<Listed> {
+    let mut seen: Vec<Listed> = Vec::new();
+    for item in listed {
+        match seen
+            .iter_mut()
+            .find(|known| known.resolver == item.resolver)
+        {
+            Some(known) => {
+                for adapter in item.adapters {
+                    if !known.adapters.contains(&adapter) {
+                        known.adapters.push(adapter);
+                    }
+                }
+            }
+            None => seen.push(item),
         }
     }
     seen
@@ -298,10 +362,15 @@ pub fn interface_index(name: &str) -> Option<u32> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 mod os {
-    use super::{LINUX_FILES, Learned, from_files};
+    use super::{LINUX_FILES, Listed, from_files};
 
-    pub fn learned(_client: &'static str) -> Vec<Learned> {
+    /// The files' resolvers, none with an adapter: neither file says which
+    /// link a server is for.
+    pub fn learned(_client: &'static str) -> Vec<Listed> {
         from_files(&LINUX_FILES, index)
+            .into_iter()
+            .map(Listed::from)
+            .collect()
     }
 
     /// An interface's index, by its name ([`super::interface_index`]).
@@ -319,7 +388,7 @@ mod os {
 
 #[cfg(target_os = "macos")]
 mod os {
-    use super::{Learned, MACOS_FILES, from_files, learn, server_addresses};
+    use super::{Adapter, Listed, MACOS_FILES, from_files, learn, server_addresses};
     use system_configuration::core_foundation::propertylist::{
         create_data, kCFPropertyListXMLFormat_v1_0,
     };
@@ -328,7 +397,9 @@ mod os {
     /// The network services' DNS state.
     const PATTERN: &str = "State:/Network/Service/[^/]+/DNS";
 
-    pub fn learned(client: &'static str) -> Vec<Learned> {
+    /// The network services' resolvers, each with its service, then
+    /// `/etc/resolv.conf`'s, with none.
+    pub fn learned(client: &'static str) -> Vec<Listed> {
         let interfaces = if_addrs::get_if_addrs().unwrap_or_default();
         let index = |name: &str| {
             interfaces
@@ -337,16 +408,18 @@ mod os {
                 .and_then(|interface| interface.index)
         };
         let mut found = dynamic_store(client, index);
-        found.extend(from_files(&MACOS_FILES, index));
+        found.extend(
+            from_files(&MACOS_FILES, index)
+                .into_iter()
+                .map(Listed::from),
+        );
         found
     }
 
-    /// The network services' resolvers, from the dynamic store.
-    pub fn dynamic_store(
-        client: &'static str,
-        index: impl Fn(&str) -> Option<u32>,
-    ) -> Vec<Learned> {
-        let mut found: Vec<Learned> = Vec::new();
+    /// The network services' resolvers, from the dynamic store, each with
+    /// the service whose DNS state lists it (its key).
+    pub fn dynamic_store(client: &'static str, index: impl Fn(&str) -> Option<u32>) -> Vec<Listed> {
+        let mut found: Vec<Listed> = Vec::new();
         if let Some(store) = SCDynamicStoreBuilder::new(client).build()
             && let Some(keys) = store.get_keys(PATTERN)
         {
@@ -361,11 +434,10 @@ mod os {
                     continue;
                 };
                 let text = String::from_utf8_lossy(xml.bytes()).into_owned();
-                found.extend(
-                    server_addresses(&text)
-                        .into_iter()
-                        .map(|(ip, zone)| learn(ip, zone.as_deref(), &index)),
-                );
+                let service = Adapter(key.to_string());
+                found.extend(server_addresses(&text).into_iter().map(|(ip, zone)| {
+                    Listed::on(service.clone(), learn(ip, zone.as_deref(), &index))
+                }));
             }
         }
         found
@@ -374,11 +446,14 @@ mod os {
 
 #[cfg(windows)]
 mod os {
-    use super::{Learned, WINDOWS_PLACEHOLDERS, route_source, routed_through, windows_adapter};
+    use super::{
+        Adapter, Listed, WINDOWS_PLACEHOLDERS, route_source, routed_through, windows_adapter,
+    };
     use ipconfig::OperStatus;
     use std::net::Ipv6Addr;
 
-    pub fn learned(_client: &'static str) -> Vec<Learned> {
+    /// Each adapter's resolvers, with the adapter (its name, a GUID).
+    pub fn learned(_client: &'static str) -> Vec<Listed> {
         let Ok(adapters) = ipconfig::get_adapters() else {
             return Vec::new();
         };
@@ -406,12 +481,17 @@ mod os {
                 .open(&path)
                 .and_then(|key| key.get_string("DhcpNameServer"))
                 .ok();
-            found.extend(windows_adapter(
-                adapter.dns_servers(),
-                dhcp.as_deref(),
-                adapter.ipv6_if_index(),
-                routed_here,
-            ));
+            let listing = Adapter(adapter.adapter_name().to_string());
+            found.extend(
+                windows_adapter(
+                    adapter.dns_servers(),
+                    dhcp.as_deref(),
+                    adapter.ipv6_if_index(),
+                    routed_here,
+                )
+                .into_iter()
+                .map(|resolver| Listed::on(listing.clone(), resolver)),
+            );
         }
         found
     }
@@ -536,9 +616,43 @@ nameserver 9.9.9.9;comment
     fn a_resolver_is_listed_once() {
         let a = Learned::Ask("127.0.0.53:53".parse().unwrap());
         let b = Learned::Ask("192.168.1.1:53".parse().unwrap());
+        let unlisted = |resolver: &Learned| Listed::from(resolver.clone());
         assert_eq!(
-            dedup([a.clone(), b.clone(), a.clone(), b.clone()]),
-            vec![a, b]
+            dedup([unlisted(&a), unlisted(&b), unlisted(&a), unlisted(&b)]),
+            vec![unlisted(&a), unlisted(&b)]
+        );
+    }
+
+    /// Listed once, a resolver keeps every adapter that lists it, each
+    /// once, in order; a listing without one, such as macOS's
+    /// `/etc/resolv.conf` repeating a service's servers, adds none.
+    #[test]
+    fn a_resolver_listed_twice_keeps_every_adapter_that_lists_it() {
+        let a = Learned::Ask("192.168.1.1:53".parse().unwrap());
+        let b = Learned::Ask("[2001:db8::53]:53".parse().unwrap());
+        let wifi = || Adapter("wifi".into());
+        let vpn = || Adapter("vpn".into());
+        assert_eq!(
+            dedup([
+                Listed::on(wifi(), a.clone()),
+                Listed::from(a.clone()),
+                Listed::from(b.clone()),
+                Listed::on(vpn(), a.clone()),
+                Listed::on(wifi(), a.clone()),
+                Listed::from(b.clone()),
+            ]),
+            vec![
+                Listed {
+                    resolver: a.clone(),
+                    adapters: vec![wifi(), vpn()],
+                },
+                Listed::from(b.clone()),
+            ]
+        );
+        // A resolver first listed without one takes the adapter after.
+        assert_eq!(
+            dedup([Listed::from(b.clone()), Listed::on(vpn(), b.clone())]),
+            vec![Listed::on(vpn(), b)]
         );
     }
 
@@ -757,7 +871,17 @@ nameserver 9.9.9.9;comment
             routes(via_access, &access_own),
         );
         assert!(loopback.is_empty());
-        let expected = vec![Learned::Ask("[fec0:0:0:ffff::1]:53".parse().unwrap())];
+        let listed = |resolvers: &[Learned], adapter: &str| -> Vec<Listed> {
+            resolvers
+                .iter()
+                .map(|resolver| Listed::on(Adapter(adapter.into()), resolver.clone()))
+                .collect()
+        };
+        let (loopback, access) = (listed(&loopback, "loopback"), listed(&access, "access"));
+        let expected = vec![Listed::on(
+            Adapter("access".into()),
+            Learned::Ask("[fec0:0:0:ffff::1]:53".parse().unwrap()),
+        )];
         assert_eq!(dedup(loopback.iter().chain(&access).cloned()), expected);
         assert_eq!(dedup(access.iter().chain(&loopback).cloned()), expected);
     }
@@ -819,17 +943,36 @@ nameserver 9.9.9.9;comment
     /// The OS's list reads without failing; what it holds depends on the
     /// host. Where a host is known to have resolvers (CI's runners set
     /// `FC_NAT64_TEST_OS_RESOLVERS`), the list has one, and on macOS the
-    /// dynamic store alone does.
+    /// dynamic store alone does. Each resolver has the adapters the OS
+    /// says list it: on Windows always one at least, from the dynamic
+    /// store on macOS one, and on Linux none.
     #[test]
     fn the_os_list_reads() {
         let found = learned("fc-nat64-test");
-        for resolver in &found {
-            match resolver {
+        for listed in &found {
+            match &listed.resolver {
                 Learned::Ask(addr) => assert_eq!(addr.port(), PORT),
                 Learned::Unaskable(text) => assert!(!text.is_empty()),
                 // Unconfined, the OS's files are readable.
                 Learned::Unreadable => panic!("an OS resolver file can't be read"),
             }
+            if cfg!(windows) {
+                assert!(!listed.adapters.is_empty(), "{listed:?}");
+            }
+            if cfg!(not(any(windows, target_os = "macos"))) {
+                assert!(listed.adapters.is_empty(), "{listed:?}");
+            }
+            for adapter in &listed.adapters {
+                assert!(!adapter.0.is_empty(), "{listed:?}");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for listed in os::dynamic_store("fc-nat64-test", |_| None) {
+            assert_eq!(listed.adapters.len(), 1, "{listed:?}");
+            assert!(
+                listed.adapters[0].0.starts_with("State:/Network/Service/"),
+                "{listed:?}"
+            );
         }
         if std::env::var_os("FC_NAT64_TEST_OS_RESOLVERS").is_some() {
             assert!(!found.is_empty(), "the OS lists no resolver");

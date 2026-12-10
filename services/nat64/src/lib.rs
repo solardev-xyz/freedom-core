@@ -11,9 +11,10 @@
 //! arithmetic (`Nat64State`, `Nat64Prefix`); discovery is the services',
 //! here:
 //!
-//! - **Which resolvers:** the ones each interface learned, per OS
-//!   ([`resolvers`]). The service's other resolvers (hickory's, the DoH
-//!   endpoint) needn't see the access network's DNS64.
+//! - **Which resolvers:** the ones each interface learned, per OS, with the
+//!   adapters that list them where the OS says ([`resolvers`]). The
+//!   service's other resolvers (hickory's, the DoH endpoint) needn't see
+//!   the access network's DNS64.
 //! - **The query:** AAAA for `ipv4only.arpa` to each, over plain DNS, and
 //!   nothing else ([`query`]). Its answers are parsed, never dialed.
 //! - **The state** ([`Nat64State`]), published to the host ([`Host`]),
@@ -21,9 +22,10 @@
 //!   instance's gate):
 //!   - **pending** until the first round settles: every IPv6 target but an
 //!     IPv4-mapped one waits for it;
-//!   - **known** once every resolver answered: the union of the prefixes
-//!     learned (none, when no resolver advertises one, or the OS lists
-//!     none);
+//!   - **known** once every resolver answered, or timed out while another
+//!     resolver of each adapter that lists it answered: the union of the
+//!     prefixes learned (none, when no resolver advertises one, or the OS
+//!     lists none);
 //!   - **unknown** while any resolver failed, or can't be asked;
 //!   - **incomplete** past [`Nat64State::MAX_PREFIXES`] distinct prefixes,
 //!     until the process restarts.
@@ -39,13 +41,32 @@
 //!   asked at once, so a round ends within one query's sends (two of 2 s):
 //!   one listed past them isn't asked, and counts as a failure
 //!   (`over_limit`), so the state can't be known.
+//! - **A timeout beside an answer on its adapter doesn't count** (#615): an
+//!   adapter's resolvers serve one access network, whose DNS64 is the one
+//!   that matters (RFC 8880 §7.1), so once one of them answers, another's
+//!   timeout doesn't make the state unknown. An address an adapter keeps
+//!   after the network renumbered its IPv6 prefix (an RDNSS entry, kept
+//!   for its lifetime) stays silent beside the new one. Only a timeout is
+//!   excused: a refusal, a malformed answer or any other failure counts,
+//!   and so does a timeout while any adapter that lists the resolver had
+//!   no answer (all of its resolvers silent), or where the OS doesn't say
+//!   which adapter lists it: the resolver is then a group of its own.
 //! - **A failure ends a known state at once:** the first one a round
 //!   establishes publishes **pending**, before the others' answers, and the
 //!   round's end publishes unknown, with every prefix it learned. Pending
 //!   keeps every IPv6 target but an IPv4-mapped one waiting, the fixed forms
 //!   included: an unknown published early would judge them by the prefixes
 //!   learned so far, while an answer still out could teach one that covers
-//!   a fixed form.
+//!   a fixed form. A timeout is established once each adapter that lists
+//!   its resolver has an answer, or has finished without one.
+//! - **A resolver silent again doesn't publish pending by itself** (#615):
+//!   a timeout that counted in the last round published, from the same
+//!   resolver, publishes nothing early, so a persistently silent server
+//!   doesn't hold IPv6 dials every round. That round ended unknown, so no
+//!   known state is left for it to end: the state stays as it was until
+//!   the round's end, which publishes as always. Any other failure in the
+//!   round, a timeout from a resolver that answered or was excused last
+//!   round included, publishes pending as before.
 //! - **The result belongs to the process,** not to an instance. It runs
 //!   only while a `direct` instance holds a [`Lease`]: a `socks5` instance
 //!   learns nothing (the exit makes every connection), and a process with
@@ -66,11 +87,11 @@ use freedom_ipfs_addr::{Nat64Prefix, Nat64State};
 use serde_json::json;
 
 use self::query::Failure;
-use self::resolvers::Learned;
+use self::resolvers::{Adapter, Learned, Listed};
 
-/// Where the resolvers come from: the OS ([`resolvers::learned`]), or a
-/// test's.
-pub type Source = Arc<dyn Fn() -> Vec<Learned> + Send + Sync>;
+/// Where the resolvers come from, with the adapters that list them: the OS
+/// ([`resolvers::learned`]), or a test's.
+pub type Source = Arc<dyn Fn() -> Vec<Listed> + Send + Sync>;
 
 /// Where a state goes when it's published: called once per change, in
 /// order, under discovery's lock, so it must not call back into discovery.
@@ -287,10 +308,13 @@ pub type Failed = (String, &'static str);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Round {
     pub state: Nat64State,
-    /// The resolvers that failed, or couldn't be asked, and why.
+    /// The resolvers whose failure counted, or that couldn't be asked, and
+    /// why. A timeout excused by an answer on its adapter isn't one.
     pub failures: Vec<Failed>,
     /// The smallest TTL the answers gave.
     pub ttl: Option<Duration>,
+    /// The resolvers whose timeout counted: the next round's `silent`.
+    pub silent: Vec<SocketAddr>,
 }
 
 impl Shared {
@@ -381,6 +405,8 @@ impl Shared {
     /// then a wait for the next refresh, a resume or a pause.
     fn run(self: Arc<Self>) {
         let mut kept: Vec<Nat64Prefix> = Vec::new();
+        // The resolvers whose timeout counted in the last round published.
+        let mut silent: Vec<SocketAddr> = Vec::new();
         let mut backoff = None;
         loop {
             let generation = {
@@ -408,15 +434,24 @@ impl Shared {
                 }
             };
             let started = Instant::now();
-            let round = round(&(self.source)(), &mut kept, &self.timing, &gate, &failed);
+            let round = round(
+                &(self.source)(),
+                &mut kept,
+                &silent,
+                &self.timing,
+                &gate,
+                &failed,
+            );
             let mut control = self.lock();
             if control.leases == 0 || control.generation != generation {
                 // Abandoned: paused, or resumed meanwhile. Nothing is
-                // published, the backoff stays as it was, and the loop
-                // waits for a lease, or starts the resumed round at once.
+                // published, the backoff and the silent resolvers stay as
+                // they were, and the loop waits for a lease, or starts the
+                // resumed round at once.
                 continue;
             }
             self.publish(round.state.clone(), &round.failures);
+            silent.clone_from(&round.silent);
             // From the round's start: the answers' TTLs began then, at the
             // latest, and the ceiling bounds start to start.
             let delay = next_delay(&round, &mut backoff, &self.timing);
@@ -441,62 +476,72 @@ impl Shared {
     }
 }
 
-/// One round: the first [`MAX_RESOLVERS`] resolvers `learned` lists, asked
+/// One round: the first [`MAX_RESOLVERS`] resolvers `listed` names, asked
 /// at once, each from a thread of its own, their answers added to `kept`,
 /// the prefixes learned so far. A resolver listed past them isn't asked, and
 /// counts as a failure (`over_limit`), as one that can't be asked does.
 ///
+/// - **A timeout counts unless each adapter that lists its resolver has
+///   one that answered** ([`Outcomes`]); a resolver no adapter lists is a
+///   group of its own. Every other failure counts.
 /// - **Each send goes through `gate`:** once it says no, the round sends
 ///   nothing more, and its caller doesn't publish it.
 /// - **The first failure is reported at once** (`failed`, with the failures
 ///   so far), not when the round ends, so a known state never outlasts an
-///   established failure.
+///   established failure. A timeout from one of `silent`, the resolvers
+///   whose timeout counted in the last round, isn't reported by itself: it
+///   only joins the failures a later one reports.
 pub fn round(
-    learned: &[Learned],
+    listed: &[Listed],
     kept: &mut Vec<Nat64Prefix>,
+    silent: &[SocketAddr],
     timing: &Timing,
     gate: &dyn query::Gate,
     failed: &dyn Fn(&[Failed]),
 ) -> Round {
     let mut failures: Vec<Failed> = Vec::new();
-    let mut asked: Vec<SocketAddr> = Vec::new();
-    for (index, resolver) in learned.iter().enumerate() {
+    let mut asked: Vec<(SocketAddr, &[Adapter])> = Vec::new();
+    for (index, item) in listed.iter().enumerate() {
+        let resolver = &item.resolver;
         match resolver {
             _ if index >= MAX_RESOLVERS => failures.push((describe(resolver), "over_limit")),
-            Learned::Ask(addr) => asked.push(*addr),
+            Learned::Ask(addr) => asked.push((*addr, &item.adapters)),
             Learned::Unaskable(text) => failures.push((text.clone(), "unaskable")),
             Learned::Unreadable => failures.push((describe(resolver), "unreadable")),
         }
     }
     let mut reported = false;
-    let mut report = |failures: &[Failed]| {
-        if !reported && !failures.is_empty() {
+    // `fresh`: the failures hold one that isn't a silent resolver's timeout.
+    let mut report = |failures: &[Failed], fresh: bool| {
+        if !reported && fresh {
             reported = true;
             failed(failures);
         }
     };
-    report(&failures);
+    report(&failures, !failures.is_empty());
+    let mut outcomes = Outcomes::new(&asked);
     let mut ttl: Option<Duration> = None;
     std::thread::scope(|scope| {
         let (sent, answers) = std::sync::mpsc::channel();
         let asking: Vec<_> = asked
             .iter()
-            .map(|addr| {
+            .enumerate()
+            .map(|(index, (addr, _))| {
                 let (addr, sent) = (*addr, sent.clone());
                 scope.spawn(move || {
                     let answer =
                         query::ask(addr, query_id(), timing.attempt, timing.attempts, gate);
-                    let _ = sent.send((addr, answer));
+                    let _ = sent.send((index, answer));
                 })
             })
             .collect();
         drop(sent);
         // As each answers: until every thread has ended.
-        let mut heard = 0;
-        for (addr, answer) in answers {
-            heard += 1;
+        for (index, answer) in answers {
+            let mut fresh = false;
             match answer {
                 Ok(answer) => {
+                    outcomes.hear(index, Heard::Answered);
                     for prefix in answer.prefixes {
                         // Kept up to one past the bound: enough to stay
                         // incomplete.
@@ -508,21 +553,29 @@ pub fn round(
                         ttl = Some(ttl.map_or(answer_ttl, |ttl| ttl.min(answer_ttl)));
                     }
                 }
+                Err(Failure::Timeout) => outcomes.hear(index, Heard::TimedOut),
                 Err(failure) => {
-                    failures.push((addr.to_string(), failure.as_str()));
-                    report(&failures);
+                    outcomes.hear(index, Heard::Failed);
+                    failures.push((asked[index].0.to_string(), failure.as_str()));
+                    fresh = true;
                 }
             }
+            // Timeouts that now count: an adapter that lists theirs has
+            // finished without an answer.
+            fresh |= outcomes.settle(false, silent, &mut failures);
+            report(&failures, fresh);
         }
         // A thread that ended without an answer failed: it can only have
         // panicked, which its join contains.
         for asking in asking {
             let _ = asking.join();
         }
-        if heard < asked.len() {
+        if outcomes.unheard() > 0 {
             failures.push(("a resolver's query".to_string(), Failure::Socket.as_str()));
         }
     });
+    // Every resolver has finished: each timeout counts or is excused.
+    outcomes.settle(true, silent, &mut failures);
     let state = if failures.is_empty() {
         Nat64State::known(kept.iter().copied())
     } else {
@@ -532,6 +585,112 @@ pub fn round(
         state,
         failures,
         ttl,
+        silent: outcomes.silent(),
+    }
+}
+
+/// What one resolver a round asked gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    /// An answer, with or without a prefix.
+    Answered,
+    /// No reply within its sends.
+    TimedOut,
+    /// Any other failure: it counts whatever its adapters' resolvers gave.
+    Failed,
+}
+
+/// What the resolvers a round asked have given so far, and which of their
+/// timeouts count (#615). A resolver's timeout:
+/// - **is excused** once each adapter that lists it has a resolver that
+///   answered: an adapter's resolvers serve one access network;
+/// - **counts** once an adapter that lists it has finished without an
+///   answer (every resolver it lists silent or failed), or at once when no
+///   adapter is known to list it;
+/// - **isn't settled** before either.
+///
+/// An adapter's resolvers that weren't asked (past the bound, unaskable)
+/// neither answer nor wait.
+struct Outcomes<'a> {
+    asked: &'a [(SocketAddr, &'a [Adapter])],
+    heard: Vec<Option<Heard>>,
+    /// Each timeout already added to the failures.
+    counted: Vec<bool>,
+}
+
+impl<'a> Outcomes<'a> {
+    fn new(asked: &'a [(SocketAddr, &'a [Adapter])]) -> Self {
+        Outcomes {
+            asked,
+            heard: vec![None; asked.len()],
+            counted: vec![false; asked.len()],
+        }
+    }
+
+    fn hear(&mut self, index: usize, heard: Heard) {
+        if let Some(slot) = self.heard.get_mut(index) {
+            *slot = Some(heard);
+        }
+    }
+
+    /// The resolvers asked that haven't been heard from.
+    fn unheard(&self) -> usize {
+        self.heard.iter().filter(|heard| heard.is_none()).count()
+    }
+
+    /// Whether resolver `index`'s timeout counts: `None` while that isn't
+    /// settled. With `ended`, every resolver has finished, so every
+    /// adapter has.
+    fn counts(&self, index: usize, ended: bool) -> Option<bool> {
+        let adapters = self.asked.get(index)?.1;
+        if adapters.is_empty() {
+            return Some(true);
+        }
+        let mut unsettled = false;
+        for adapter in adapters {
+            let mut members = self
+                .asked
+                .iter()
+                .zip(&self.heard)
+                .filter(|((_, listing), _)| listing.contains(adapter))
+                .map(|(_, heard)| *heard);
+            if members.clone().any(|heard| heard == Some(Heard::Answered)) {
+                continue;
+            }
+            if ended || members.all(|heard| heard.is_some()) {
+                return Some(true);
+            }
+            unsettled = true;
+        }
+        if unsettled { None } else { Some(false) }
+    }
+
+    /// Adds each timeout that now counts to `failures`, once, in the order
+    /// asked: whether one of them is fresh, from a resolver not in `silent`.
+    fn settle(&mut self, ended: bool, silent: &[SocketAddr], failures: &mut Vec<Failed>) -> bool {
+        let mut fresh = false;
+        for index in 0..self.asked.len() {
+            if self.heard[index] != Some(Heard::TimedOut) || self.counted[index] {
+                continue;
+            }
+            if self.counts(index, ended) == Some(true) {
+                self.counted[index] = true;
+                let addr = self.asked[index].0;
+                failures.push((addr.to_string(), Failure::Timeout.as_str()));
+                fresh |= !silent.contains(&addr);
+            }
+        }
+        fresh
+    }
+
+    /// The resolvers whose timeout counted.
+    fn silent(&self) -> Vec<SocketAddr> {
+        self.asked
+            .iter()
+            .zip(&self.counted)
+            .filter(|(_, counted)| **counted)
+            .map(|((addr, _), _)| *addr)
+            .collect()
     }
 }
 
@@ -679,8 +838,9 @@ mod tests {
         })
     }
 
-    fn ask(addr: SocketAddr) -> Learned {
-        Learned::Ask(addr)
+    /// A resolver no adapter is known to list: a group of its own.
+    fn ask(addr: SocketAddr) -> Listed {
+        Learned::Ask(addr).into()
     }
 
     #[test]
@@ -693,6 +853,7 @@ mod tests {
         let union = round(
             &[ask(one), ask(other)],
             &mut kept,
+            &[],
             &FAST,
             &query::Open,
             &|_| {},
@@ -724,6 +885,7 @@ mod tests {
         let both = round(
             &[ask(long), ask(short)],
             &mut kept,
+            &[],
             &FAST,
             &query::Open,
             &|_| {},
@@ -739,6 +901,7 @@ mod tests {
         let failed = round(
             &[ask(answers), ask(failing)],
             &mut kept,
+            &[],
             &FAST,
             &query::Open,
             &|_| {},
@@ -751,8 +914,12 @@ mod tests {
         // So does one that can't be asked.
         let mut kept = Vec::new();
         let unaskable = round(
-            &[ask(answers), Learned::Unaskable("fe80::1%wlan9".into())],
+            &[
+                ask(answers),
+                Learned::Unaskable("fe80::1%wlan9".into()).into(),
+            ],
             &mut kept,
+            &[],
             &FAST,
             &query::Open,
             &|_| {},
@@ -769,8 +936,9 @@ mod tests {
         // unknown, never none (design 0010: a file replaced while confined).
         let mut kept = Vec::new();
         let unreadable = round(
-            &[ask(answers), Learned::Unreadable],
+            &[ask(answers), Learned::Unreadable.into()],
             &mut kept,
+            &[],
             &FAST,
             &query::Open,
             &|_| {},
@@ -784,8 +952,9 @@ mod tests {
             vec![("a resolver file".to_string(), "unreadable")]
         );
         let alone = round(
-            &[Learned::Unreadable],
+            &[Learned::Unreadable.into()],
             &mut Vec::new(),
+            &[],
             &FAST,
             &query::Open,
             &|_| {},
@@ -796,7 +965,7 @@ mod tests {
     #[test]
     fn no_resolver_listed_is_known_and_empty() {
         let mut kept = Vec::new();
-        let none = round(&[], &mut kept, &FAST, &query::Open, &|_| {});
+        let none = round(&[], &mut kept, &[], &FAST, &query::Open, &|_| {});
         assert_eq!(none.state, Nat64State::NONE);
         assert_eq!(none.ttl, None);
     }
@@ -806,17 +975,17 @@ mod tests {
         let answers = Arc::new(Mutex::new(Some(vec!["2a00:1:2:3::"])));
         let (addr, _) = dns64(answers.clone());
         let mut kept = Vec::new();
-        round(&[ask(addr)], &mut kept, &FAST, &query::Open, &|_| {});
+        round(&[ask(addr)], &mut kept, &[], &FAST, &query::Open, &|_| {});
         // A refresh that drops the prefix doesn't forget it.
         *answers.lock().unwrap() = Some(vec![]);
         assert_eq!(
-            round(&[ask(addr)], &mut kept, &FAST, &query::Open, &|_| {}).state,
+            round(&[ask(addr)], &mut kept, &[], &FAST, &query::Open, &|_| {}).state,
             Nat64State::Known(vec![prefix("2a00:1:2:3::", 96)])
         );
         // A failed refresh keeps it too.
         *answers.lock().unwrap() = None;
         assert_eq!(
-            round(&[ask(addr)], &mut kept, &FAST, &query::Open, &|_| {}).state,
+            round(&[ask(addr)], &mut kept, &[], &FAST, &query::Open, &|_| {}).state,
             Nat64State::Unknown(vec![prefix("2a00:1:2:3::", 96)])
         );
         // Seventeen distinct prefixes: incomplete, for good.
@@ -840,14 +1009,14 @@ mod tests {
             "2a00:1:11::",
         ];
         *answers.lock().unwrap() = Some(seventeen);
-        let state = round(&[ask(addr)], &mut kept, &FAST, &query::Open, &|_| {}).state;
+        let state = round(&[ask(addr)], &mut kept, &[], &FAST, &query::Open, &|_| {}).state;
         assert!(
             matches!(state, Nat64State::Incomplete(ref kept) if kept.len() == 16),
             "{state:?}"
         );
         *answers.lock().unwrap() = Some(vec![]);
         assert!(matches!(
-            round(&[ask(addr)], &mut kept, &FAST, &query::Open, &|_| {}).state,
+            round(&[ask(addr)], &mut kept, &[], &FAST, &query::Open, &|_| {}).state,
             Nat64State::Incomplete(_)
         ));
         assert_eq!(kept.len(), Nat64State::MAX_PREFIXES + 1);
@@ -859,11 +1028,13 @@ mod tests {
             state: Nat64State::NONE,
             failures: vec![],
             ttl: ttl.map(Duration::from_secs),
+            silent: vec![],
         };
         let failed = Round {
             state: Nat64State::unknown([]),
             failures: vec![("192.0.2.1:53".into(), "timeout")],
             ttl: None,
+            silent: vec!["192.0.2.1:53".parse().unwrap()],
         };
         let mut backoff = None;
         let timing = Timing::DESIGN;
@@ -927,7 +1098,7 @@ mod tests {
         let discovery = Discovery::new(
             Arc::new(move || {
                 counted.fetch_add(1, Ordering::SeqCst);
-                vec![Learned::Ask(*listed.lock().unwrap())]
+                vec![ask(*listed.lock().unwrap())]
             }),
             FAST,
             host,
@@ -987,8 +1158,8 @@ mod tests {
     /// first 16, in order.
     #[test]
     fn bounded_stats_copy_only_the_first_failures() {
-        let listed: Vec<Learned> = (0..10_000)
-            .map(|n| Learned::Unaskable(format!("fe80::{n:x}")))
+        let listed: Vec<Listed> = (0..10_000)
+            .map(|n| Learned::Unaskable(format!("fe80::{n:x}")).into())
             .collect();
         // One round, then none for a minute: no later round's pending
         // state comes between the reads.
@@ -1023,8 +1194,8 @@ mod tests {
     /// line held, `stats_bounded` answers the new state at once.
     #[test]
     fn a_bounded_read_doesnt_wait_for_the_log_line() {
-        let listed: Vec<Learned> = (0..10_000)
-            .map(|n| Learned::Unaskable(format!("fe80::{n:x}")))
+        let listed: Vec<Listed> = (0..10_000)
+            .map(|n| Learned::Unaskable(format!("fe80::{n:x}")).into())
             .collect();
         let once = Timing {
             floor: Duration::from_secs(60),
@@ -1072,7 +1243,7 @@ mod tests {
     fn stats_give_the_state_its_prefixes_and_why_resolvers_failed() {
         let answers = Arc::new(Mutex::new(Some(vec!["2001:db8:64::"])));
         let (addr, _) = dns64(answers.clone());
-        let listed = Arc::new(Mutex::new(vec![Learned::Ask(addr)]));
+        let listed = Arc::new(Mutex::new(vec![ask(addr)]));
         let source = listed.clone();
         let discovery = Discovery::new(
             Arc::new(move || source.lock().unwrap().clone()),
@@ -1105,7 +1276,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(failed(&discovery), json!(["rcode"]));
-        *listed.lock().unwrap() = vec![Learned::Unaskable("fe80::1".into())];
+        *listed.lock().unwrap() = vec![Learned::Unaskable("fe80::1".into()).into()];
         // The round's first failure publishes pending, with that failure, and
         // its end publishes unknown with the round's prefixes: wait for the
         // end, not only for the failure (a race the macOS runner found).
@@ -1119,7 +1290,7 @@ mod tests {
         // resumed round asks a resolver that never answers, so it is still
         // pending when read.
         let (silent, _) = resolver(|_| vec![]);
-        *listed.lock().unwrap() = vec![Learned::Ask(silent)];
+        *listed.lock().unwrap() = vec![ask(silent)];
         drop(lease);
         let _lease = discovery.lease();
         assert_eq!(
@@ -1136,6 +1307,7 @@ mod tests {
         round(
             &[ask(one), ask(two), ask(one)],
             &mut kept,
+            &[],
             &FAST,
             &query::Open,
             &|_| {},
@@ -1177,7 +1349,7 @@ mod tests {
         // A full round of resolvers that never answer, each sent to twice.
         let silent: Vec<(SocketAddr, Receiver<Vec<u8>>)> =
             (0..MAX_RESOLVERS).map(|_| silent()).collect();
-        let learned: Vec<Learned> = silent.iter().map(|(addr, _)| ask(*addr)).collect();
+        let learned: Vec<Listed> = silent.iter().map(|(addr, _)| ask(*addr)).collect();
         let discovery = Discovery::new(
             Arc::new(move || learned.clone()),
             slow(Duration::from_millis(300), 2),
@@ -1249,7 +1421,7 @@ mod tests {
         let first: Vec<(SocketAddr, Receiver<Vec<u8>>)> =
             (0..MAX_RESOLVERS).map(|_| silent()).collect();
         let (ninth, ninth_queries) = silent();
-        let mut learned: Vec<Learned> = first.iter().map(|(addr, _)| ask(*addr)).collect();
+        let mut learned: Vec<Listed> = first.iter().map(|(addr, _)| ask(*addr)).collect();
         learned.push(ask(ninth));
         let discovery = Discovery::new(
             Arc::new(move || learned.clone()),
@@ -1331,9 +1503,9 @@ mod tests {
         let resolvers: Vec<(SocketAddr, Receiver<Vec<u8>>)> = (0..=MAX_RESOLVERS)
             .map(|_| dns64(answering.clone()))
             .collect();
-        let learned: Vec<Learned> = resolvers.iter().map(|(addr, _)| ask(*addr)).collect();
+        let learned: Vec<Listed> = resolvers.iter().map(|(addr, _)| ask(*addr)).collect();
         let mut kept = Vec::new();
-        let round = round(&learned, &mut kept, &FAST, &query::Open, &|_| {});
+        let round = round(&learned, &mut kept, &[], &FAST, &query::Open, &|_| {});
         assert_eq!(
             round.state,
             Nat64State::Unknown(vec![prefix("2001:db8:64::", 96)])
@@ -1407,14 +1579,14 @@ mod tests {
     /// round's start. The known state can last as little as 30 ms, which a
     /// stalled runner's poll misses (#298): the tests read it from
     /// [`transitions`]' log.
-    fn known_then(then: Vec<Learned>, attempt: Duration, backoff: Duration) -> Discovery {
+    fn known_then(then: Vec<Listed>, attempt: Duration, backoff: Duration) -> Discovery {
         let (good, _) = dns64(Arc::new(Mutex::new(Some(vec![]))));
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = calls.clone();
         Discovery::new(
             Arc::new(move || {
                 if counted.fetch_add(1, Ordering::SeqCst) == 0 {
-                    vec![Learned::Ask(good)]
+                    vec![ask(good)]
                 } else {
                     then.clone()
                 }
@@ -1535,7 +1707,7 @@ mod tests {
     fn a_resolver_past_the_bound_ends_a_known_state_when_the_round_begins() {
         let first: Vec<(SocketAddr, Receiver<Vec<u8>>)> =
             (0..MAX_RESOLVERS).map(|_| silent()).collect();
-        let mut then: Vec<Learned> = first.iter().map(|(addr, _)| ask(*addr)).collect();
+        let mut then: Vec<Listed> = first.iter().map(|(addr, _)| ask(*addr)).collect();
         then.push(ask(silent().0));
         let discovery = known_then(then, Duration::from_secs(2), Duration::from_secs(4));
         let published = transitions(&discovery);
@@ -1592,6 +1764,354 @@ mod tests {
             reader.join().unwrap()
         });
         assert!(reads > 0);
+    }
+
+    /// `addr`, as the adapter `adapter` lists it.
+    fn on(adapter: &str, addr: SocketAddr) -> Listed {
+        Listed::on(Adapter(adapter.into()), Learned::Ask(addr))
+    }
+
+    /// `addr`, as each of `adapters` lists it.
+    fn on_each(adapters: &[&str], addr: SocketAddr) -> Listed {
+        Listed {
+            resolver: Learned::Ask(addr),
+            adapters: adapters
+                .iter()
+                .map(|name| Adapter((*name).into()))
+                .collect(),
+        }
+    }
+
+    /// A round over `listed`, after one whose silent resolvers were
+    /// `silent`, and every report of its failures as they came.
+    fn round_after(listed: &[Listed], silent: &[SocketAddr]) -> (Round, Vec<Vec<Failed>>) {
+        let reports = Mutex::new(Vec::new());
+        let round = round(
+            listed,
+            &mut Vec::new(),
+            silent,
+            &FAST,
+            &query::Open,
+            &|failures| reports.lock().unwrap().push(failures.to_vec()),
+        );
+        (round, reports.into_inner().unwrap())
+    }
+
+    /// #615's adapter: the router's address on the old prefix, kept after
+    /// a renumbering, times out beside the router's other addresses, which
+    /// answer. Another adapter's resolver answers too. Wherever the silent
+    /// one is listed, the state is known, and nothing is reported.
+    #[test]
+    fn a_timeout_beside_an_answer_on_its_adapter_doesnt_count() {
+        let (new, _) = dns64(Arc::new(Mutex::new(Some(vec!["2a00:1:2:3::"]))));
+        let (router, _) = dns64(Arc::new(Mutex::new(Some(vec![]))));
+        let (other, _) = dns64(Arc::new(Mutex::new(Some(vec![]))));
+        let (stale, stale_queries) = silent();
+        let known = Nat64State::Known(vec![prefix("2a00:1:2:3::", 96)]);
+        for listed in [
+            vec![on("wifi", stale), on("wifi", new), on("wifi", router)],
+            vec![on("wifi", new), on("vpn", other), on("wifi", stale)],
+            vec![on("wifi", stale), on("wifi", new)],
+        ] {
+            let (round, reports) = round_after(&listed, &[]);
+            assert_eq!(round.state, known, "{listed:?}");
+            assert_eq!(round.failures, vec![], "{listed:?}");
+            assert_eq!(round.silent, vec![], "{listed:?}");
+            assert_eq!(reports, Vec::<Vec<Failed>>::new(), "{listed:?}");
+            // Asked, and silent.
+            assert!(stale_queries.try_recv().is_ok());
+        }
+        // Listed by two adapters, each with an answer: excused by both.
+        let (round, _) = round_after(
+            &[
+                on_each(&["wifi", "ethernet"], stale),
+                on("wifi", new),
+                on("ethernet", router),
+            ],
+            &[],
+        );
+        assert_eq!(round.state, known);
+    }
+
+    /// An adapter whose resolvers all time out leaves the state unknown,
+    /// beside another adapter's answer, and so does a silent resolver no
+    /// adapter is known to list (Linux's), or one listed by an adapter with
+    /// no answer as well as by one with an answer.
+    #[test]
+    fn an_adapter_whose_resolvers_all_time_out_is_unknown() {
+        let (answering, _) = dns64(Arc::new(Mutex::new(Some(vec!["2a00:1:2:3::"]))));
+        let (one, _) = silent();
+        let (two, _) = silent();
+        let unknown = Nat64State::Unknown(vec![prefix("2a00:1:2:3::", 96)]);
+        let timeouts = |silent: &[SocketAddr]| -> Vec<Failed> {
+            silent
+                .iter()
+                .map(|addr| (addr.to_string(), "timeout"))
+                .collect()
+        };
+        let (round, reports) = round_after(
+            &[on("vpn", one), on("wifi", answering), on("vpn", two)],
+            &[],
+        );
+        assert_eq!(round.state, unknown);
+        assert_eq!(round.failures, timeouts(&[one, two]));
+        assert_eq!(round.silent, vec![one, two]);
+        // Reported once, when the adapter's first timeout was established.
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert!(!reports[0].is_empty());
+
+        // No adapter known: a group of its own.
+        let (round, reports) = round_after(&[on("wifi", answering), ask(one)], &[]);
+        assert_eq!(round.state, unknown);
+        assert_eq!(round.failures, timeouts(&[one]));
+        assert_eq!(round.silent, vec![one]);
+        assert_eq!(reports, vec![timeouts(&[one])]);
+
+        // Listed by the answering adapter and by one with no answer.
+        let (round, _) = round_after(
+            &[on("wifi", answering), on_each(&["wifi", "vpn"], one)],
+            &[],
+        );
+        assert_eq!(round.state, unknown);
+        assert_eq!(round.failures, timeouts(&[one]));
+    }
+
+    /// Only a timeout is excused: a refusal, a malformed answer, a resolver
+    /// that can't be asked, beside an answer on their adapter, still leave
+    /// the state unknown, and are reported at once.
+    #[test]
+    fn a_refusal_beside_an_answer_on_its_adapter_still_counts() {
+        let (answering, _) = dns64(Arc::new(Mutex::new(Some(vec![]))));
+        let (servfail, _) = dns64(Arc::new(Mutex::new(None)));
+        let (refused, _) =
+            resolver(|query| vec![reply_to(query, ResponseCode::Refused, &[], None, |_| {})]);
+        // A reply to another question.
+        let (malformed, _) = resolver(|query| {
+            vec![reply_to(
+                query,
+                ResponseCode::NoError,
+                &[],
+                None,
+                |message| {
+                    message.queries.clear();
+                },
+            )]
+        });
+        for (failing, why) in [
+            (servfail, "rcode"),
+            (refused, "rcode"),
+            (malformed, "malformed"),
+        ] {
+            let (round, reports) = round_after(&[on("wifi", answering), on("wifi", failing)], &[]);
+            let failed = vec![(failing.to_string(), why)];
+            assert_eq!(round.state, Nat64State::unknown([]), "{why}");
+            assert_eq!(round.failures, failed, "{why}");
+            assert_eq!(round.silent, vec![], "{why}");
+            assert_eq!(reports, vec![failed.clone()], "{why}");
+            // Silent last round makes no difference to another failure.
+            let (_, reports) =
+                round_after(&[on("wifi", answering), on("wifi", failing)], &[failing]);
+            assert_eq!(reports, vec![failed], "{why}");
+        }
+        let unaskable = Listed::on(Adapter("wifi".into()), Learned::Unaskable("fe80::1".into()));
+        let (round, _) = round_after(&[on("wifi", answering), unaskable], &[]);
+        assert_eq!(round.failures, vec![("fe80::1".to_string(), "unaskable")]);
+    }
+
+    /// A timeout is settled only once its adapter's other resolvers are:
+    /// an answer that comes after it excuses it, and a failure, or a
+    /// resolver never heard from, makes it count.
+    #[test]
+    fn a_timeout_waits_for_its_adapters_other_resolvers() {
+        let (one, two): (SocketAddr, SocketAddr) = (
+            "192.0.2.1:53".parse().unwrap(),
+            "192.0.2.2:53".parse().unwrap(),
+        );
+        let wifi = [Adapter("wifi".into())];
+        let asked = [(one, &wifi[..]), (two, &wifi[..])];
+        let timed_out = || {
+            let mut outcomes = Outcomes::new(&asked);
+            outcomes.hear(0, Heard::TimedOut);
+            outcomes
+        };
+        let mut failures = Vec::new();
+
+        let mut answered = timed_out();
+        assert_eq!(answered.counts(0, false), None);
+        assert!(!answered.settle(false, &[], &mut failures));
+        assert_eq!(failures, vec![]);
+        answered.hear(1, Heard::Answered);
+        assert_eq!(answered.counts(0, false), Some(false));
+        assert!(!answered.settle(true, &[], &mut failures));
+        assert_eq!(failures, vec![]);
+        assert_eq!(answered.silent(), vec![]);
+
+        let mut failed = timed_out();
+        failed.hear(1, Heard::Failed);
+        assert_eq!(failed.counts(0, false), Some(true));
+        assert!(failed.settle(false, &[], &mut failures));
+        // Once.
+        assert!(!failed.settle(true, &[], &mut failures));
+        assert_eq!(failures, vec![(one.to_string(), "timeout")]);
+        assert_eq!(failed.silent(), vec![one]);
+
+        // Never heard from (its thread panicked): counts at the end.
+        let mut unheard = timed_out();
+        assert_eq!(unheard.counts(0, true), Some(true));
+        failures.clear();
+        // Silent last round: it counts, and isn't fresh.
+        assert!(!unheard.settle(true, &[one], &mut failures));
+        assert_eq!(failures, vec![(one.to_string(), "timeout")]);
+    }
+
+    /// How a [`scripted`] resolver answers a query.
+    const ANSWER: usize = 0;
+    const SILENT: usize = 1;
+    const SERVFAIL: usize = 2;
+
+    /// A resolver that answers its queries in turn as `script` says, and
+    /// every one past it as its last entry: [`ANSWER`] with no prefix,
+    /// [`SILENT`] not at all, [`SERVFAIL`] with a refusal. Discovery
+    /// sends it one query a round ([`FAST`]), so the script is per round.
+    fn scripted(script: Vec<usize>) -> (SocketAddr, Receiver<Vec<u8>>) {
+        let count = AtomicUsize::new(0);
+        resolver(move |query| {
+            let turn = count.fetch_add(1, Ordering::SeqCst);
+            match script.get(turn).or(script.last()) {
+                Some(&ANSWER) => vec![reply_to(query, ResponseCode::NoError, &[], None, |_| {})],
+                Some(&SERVFAIL) => {
+                    vec![reply_to(query, ResponseCode::ServFail, &[], None, |_| {})]
+                }
+                _ => vec![],
+            }
+        })
+    }
+
+    /// Waits for `rounds` more queries to the resolver `queries` reports:
+    /// one a round, so every round before the last of them has published.
+    fn rounds(queries: &Receiver<Vec<u8>>, rounds: usize) {
+        for _ in 0..rounds {
+            queries.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    /// A silent resolver on an adapter of its own: the first round's
+    /// timeout ends the state unknown, and the rounds after publish no
+    /// pending for it. A refusal from it does, and so does its timeout in
+    /// the round after that.
+    #[test]
+    fn a_resolver_silent_again_publishes_no_pending() {
+        let script = vec![SILENT, SILENT, SILENT, SILENT, SERVFAIL, SILENT];
+        let (quiet, queries) = scripted(script);
+        let (answering, _) = dns64(Arc::new(Mutex::new(Some(vec![]))));
+        let (host, published) = recording();
+        let discovery = Discovery::new(
+            Arc::new(move || vec![on("wifi", answering), on("vpn", quiet)]),
+            FAST,
+            host,
+        );
+        let _lease = discovery.lease();
+        let unknown = Nat64State::unknown([]);
+        let pending = Nat64State::Pending;
+        // Four rounds silent.
+        rounds(&queries, 5);
+        assert_eq!(*published.lock().unwrap(), vec![unknown.clone()]);
+        assert_eq!(discovery.stats()["failures"], json!(["timeout"]));
+        // The fifth refuses: pending at once.
+        rounds(&queries, 1);
+        assert_eq!(
+            *published.lock().unwrap(),
+            vec![unknown.clone(), pending.clone(), unknown.clone()]
+        );
+        // The sixth is silent after a round it refused in: pending once
+        // more, then no more.
+        rounds(&queries, 4);
+        assert_eq!(
+            *published.lock().unwrap(),
+            vec![
+                unknown.clone(),
+                pending.clone(),
+                unknown.clone(),
+                pending,
+                unknown
+            ]
+        );
+    }
+
+    /// A resolver that answered, then goes silent: its first timeout ends
+    /// the known state at once, pending, and the rounds after publish no
+    /// pending for it. Beside another resolver silent from the start, the
+    /// same: its first timeout is pending over the unknown state.
+    #[test]
+    fn a_resolver_that_answered_then_goes_silent_still_publishes_pending() {
+        for stale_beside in [false, true] {
+            let (quiet, queries) = scripted(vec![ANSWER, ANSWER, ANSWER, SILENT]);
+            let (stale, _) = silent();
+            let (host, published) = recording();
+            let discovery = Discovery::new(
+                Arc::new(move || {
+                    let mut listed = vec![on("wifi", quiet)];
+                    if stale_beside {
+                        listed.push(on("vpn", stale));
+                    }
+                    listed
+                }),
+                FAST,
+                host,
+            );
+            let _lease = discovery.lease();
+            let before = if stale_beside {
+                Nat64State::unknown([])
+            } else {
+                Nat64State::NONE
+            };
+            // Three rounds answered.
+            rounds(&queries, 4);
+            assert_eq!(*published.lock().unwrap(), vec![before.clone()]);
+            // Then silent, for four.
+            rounds(&queries, 4);
+            assert_eq!(
+                *published.lock().unwrap(),
+                vec![before, Nat64State::Pending, Nat64State::unknown([])],
+                "stale beside: {stale_beside}"
+            );
+        }
+    }
+
+    /// A timeout excused last round, by an answer on its adapter, wasn't
+    /// counted: once the adapter lists it alone, its timeout ends the known
+    /// state at once, pending, as any first failure does.
+    #[test]
+    fn a_timeout_excused_last_round_still_ends_a_known_state_at_once() {
+        let (quiet, queries) = silent();
+        let (answering, _) = dns64(Arc::new(Mutex::new(Some(vec![]))));
+        let alone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let listed = alone.clone();
+        let (host, published) = recording();
+        let discovery = Discovery::new(
+            Arc::new(move || {
+                if listed.load(Ordering::SeqCst) {
+                    vec![on("wifi", quiet)]
+                } else {
+                    vec![on("wifi", answering), on("wifi", quiet)]
+                }
+            }),
+            FAST,
+            host,
+        );
+        let _lease = discovery.lease();
+        rounds(&queries, 3);
+        assert_eq!(*published.lock().unwrap(), vec![Nat64State::NONE]);
+        alone.store(true, Ordering::SeqCst);
+        rounds(&queries, 5);
+        assert_eq!(
+            *published.lock().unwrap(),
+            vec![
+                Nat64State::NONE,
+                Nat64State::Pending,
+                Nat64State::unknown([])
+            ]
+        );
     }
 
     #[test]
