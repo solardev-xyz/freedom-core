@@ -57,12 +57,13 @@
 //!   keeps every IPv6 target but an IPv4-mapped one waiting, the fixed forms
 //!   included: an unknown published early would judge them by the prefixes
 //!   learned so far, while an answer still out could teach one that covers
-//!   a fixed form. A timeout is established once each adapter that lists
-//!   its resolver has an answer, or has finished without one.
+//!   a fixed form. A timeout is established as a failure once an adapter
+//!   that lists its resolver has finished without an answer (at once, for
+//!   a resolver no adapter lists).
 //! - **A resolver silent again doesn't publish pending by itself** (#615):
-//!   a timeout that counted in the last round published, from the same
-//!   resolver, publishes nothing early, so a persistently silent server
-//!   doesn't hold IPv6 dials every round. That round ended unknown, so no
+//!   when a resolver's timeout counted in the last round published, its
+//!   timeout this round publishes nothing early, so a persistently silent
+//!   server doesn't hold IPv6 dials every round. That round ended unknown, so no
 //!   known state is left for it to end: the state stays as it was until
 //!   the round's end, which publishes as always. Any other failure in the
 //!   round, a timeout from a resolver that answered or was excused last
