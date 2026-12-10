@@ -4,7 +4,13 @@
 
 /// The libradicle version the pinned commit carries.
 pub const LIBRADICLE_VERSION: &str = "0.8.0";
-/// The pinned commit: `integration/rust-core` after #51 (heartwood at
+/// The pinned commit: `integration/rust-core` after #53 (`dial_seed` takes a
+/// dropped event subscription as no answer, libradicle #52: heartwood's
+/// emitter drops a full subscriber during a fresh node's first gossip burst,
+/// and the dial answers from the session's state within its deadline, so
+/// `connect_seed_book` no longer counts a seed that connects as failed; never
+/// a false success), #54 (serde 1.0.230 and serde_json 1.0.157, libradicle's
+/// own lockfile only), #51 (heartwood at
 /// 4d348eb2, heartwood #36: a received node announcement's proof of work
 /// isn't computed, and a stop preempts the reactor, so a stop in a fresh
 /// node's first gossip window is clean, freedom-core #612; and a test that
@@ -46,7 +52,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "1037d090c08902a9ae5ee3688223e4fe7f910192";
+pub const LIBRADICLE_COMMIT: &str = "f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77";
 
 #[cfg(test)]
 mod tests {
