@@ -180,7 +180,9 @@ pub(super) fn vector_signatures(case: &Value) -> Vec<(String, String)> {
 /// owners sign in the record's order until the threshold, each signature
 /// the reference's, and answers the session's state with the reference's
 /// SafeMessage hash; `safe.message_complete` then gives the reference's
-/// joined signature and drops the session.
+/// joined signature and drops the session. The four of an empty message,
+/// which the reference signs, are refused with nothing read (design 0012,
+/// deviation `message-refused`).
 #[test]
 fn start_and_complete_give_the_reference_s_signatures() {
     let cases: Vec<Value> = vectors()["messages"]
@@ -191,11 +193,22 @@ fn start_and_complete_give_the_reference_s_signatures() {
         .cloned()
         .collect();
     assert_eq!(cases.len(), 18);
+    let mut empty = 0;
     for case in cases {
         let id = case["id"].as_str().unwrap();
         let index = index_of_safe(case["safe"]["name"].as_str().unwrap());
         let mut h = world(index, 3);
         let answer = h.message_started(index, &case["request"]);
+        if id.contains("-empty-") {
+            assert_eq!(answer["error"]["code"], "invalid_argument", "{id}");
+            assert_eq!(
+                answer["error"]["message"],
+                "Empty messages cannot be signed"
+            );
+            assert!(h.asked.is_empty(), "{id}");
+            empty += 1;
+            continue;
+        }
         assert_eq!(h.asked, SIGNING_READS, "{id}: {answer}");
         let session = session_of(&answer);
         let state = &result(&answer)["state"];
@@ -246,6 +259,7 @@ fn start_and_complete_give_the_reference_s_signatures() {
             "No signature request is open for this account"
         );
     }
+    assert_eq!(empty, 4);
 }
 
 /// A Safe with a Ledger and a phone among its owners (`S4`, D, A and E, 2 of
