@@ -1000,6 +1000,7 @@ version = "0.43.0"
 dependencies = [
  "fc-evm",
  "fc-json",
+ "fc-keys",
  "thiserror",
 ]
 

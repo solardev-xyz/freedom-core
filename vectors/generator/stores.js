@@ -57,6 +57,25 @@ const INTERNALS = ['getVaultMeta', 'getWalletList', 'nextHardwareWalletIndex', '
   'removeWalletRecord', 'addDeviceWallet'];
 const MAX_FILE_BYTES = 1024 * 1024;
 
+/** The reference with main's later rule for a new account's index, its own
+ * code (freedom-browser #1121): never a hardware one. */
+function patched(source) {
+  const before = `  let newIndex = maxIndex + 1;
+  while (taken.has(newIndex)) {
+    newIndex += 1;
+  }
+`;
+  assert.equal(source.split(before).length, 2, 'STOP: createDerivedWallet changed');
+  return source.replace(before, `  let newIndex = isHardwareWalletIndex(maxIndex + 1) ? 0 : maxIndex + 1;
+  while (taken.has(newIndex)) {
+    newIndex += 1;
+    if (isHardwareWalletIndex(newIndex)) {
+      throw new Error('No free account index is left for a new wallet');
+    }
+  }
+`);
+}
+
 // Wall-clock milliseconds (2025-11-01T12:26:40Z), as `Date.now()` gives them.
 const T = 1_762_000_000_000;
 const PATH0 = "44'/60'/0'/0/0";
@@ -170,7 +189,7 @@ function loadIdentityManager(checkout, ethers, fs, world, a) {
     './wallet/safe/pending-store': { clearPending: (index) => record('safe.clearPending', [index], {}) },
     './wallet/dapp-permissions': { revokePermissionsForWalletIndex: async (index) => record('dapp.revoke', [index], {}) },
   };
-  return loadWithInternals(checkout, MODULE, INTERNALS, stubs);
+  return loadWithInternals(checkout, MODULE, INTERNALS, stubs, '', patched);
 }
 
 /** `fn` at `at` (fake `Date`), with the module's logging silenced. */
@@ -354,8 +373,7 @@ function runsOf(a) {
       steps: [STEP('createDerivedWallet', ['After'], T), STEP('getDerivedWallets', [], T + 1)],
     },
     {
-      // The taken-index skip: the next mnemonic index lands on a hardware
-      // account's.
+      // Past the last index below the hardware range, the first free one.
       id: 'mnemonic-add-taken-skip',
       start: listed([main, { index: 999999, name: 'Far', address: a.derived(999999) }, ledger(1000000, a.ledger1), phone(1000001, a.phone1, { addressCheck: 'matched' })]),
       steps: [STEP('createDerivedWallet', ['Skipped'], T), STEP('$nextHardwareWalletIndex', [], T + 1)],
@@ -835,7 +853,7 @@ async function malformedOf(checkout, ethers, FakeTimers, a, c) {
   };
 }
 
-const VAULT_META_FORMAT = 'identity/vault-meta.json, from the stores reference\'s identity-manager.js. `runs`: from a `start` text (or none), each step one of its functions (`op`, its `args`; `$nextHardwareWalletIndex` is `nextHardwareWalletIndex(meta, getWalletList(meta))` over the file) at `at` (the wall clock in milliseconds; `createdAt` is `new Date().toISOString()` at it), after `world` changed the scripted world (`unlocked`: the vault\'s lock; `ledger`: the address the device answers at each path; `phone`: the phone\'s proof, `throw` for no answer; `references`: the Swarm feed references of each wallet index), with its `result` (or `error`: `message` and `code`), the `calls` it made (`vault.*` the identity core\'s, `ledger.*`, `phone.*`, `feeds.*`, `safe.*` and `dapp.*` main\'s modules\', each with its `answer` or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none). `core`: what the core is asked for the step once main has done its part (`op`, `args`: `new_vault` [userKnowsPassword, at, addresses], `migrate_addresses` [addresses], `add_mnemonic` [unlocked, name] with the address from the step\'s `vault.addresses` call, `list` with the addresses from its `vault.addresses` call, `remove` [index, the feed references\' origins], and the others the function\'s own arguments), or null where main refuses before asking it (the device or the phone doesn\'t answer for the address). A step where the core answers otherwise, by design 0013\'s Deviations table, names the row (`deviation`), and its `core` adds the core\'s `result`, `wrote` and `text`, which the run goes on from: `phone-add-unchecked`, an addRemoteWallet that adds the record, which the core writes with no `addressCheck` (the reference\'s `addDeviceWallet` with no extra fields, over the file before the step), so it reads `unchecked`. `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the reference loads from it (`loaded`: `getVaultMeta()` as its `JSON.stringify` text in `json`, or a filled file\'s keys and `pad` length), a locked `getDerivedWallets()` (`listed`: its `result` or `error`, and whether it wrote), `getActiveWalletIndex()` (`active`), and the core\'s reading (`core`: `unreadable`, renamed aside and reported, with its `reason`, or `parsed`; the design\'s, `source: design`, with the 1 MiB bound).';
+const VAULT_META_FORMAT = 'identity/vault-meta.json, from the stores reference\'s identity-manager.js, with the rule freedom-browser\'s main has since #1121 for a new account\'s index. `runs`: from a `start` text (or none), each step one of its functions (`op`, its `args`; `$nextHardwareWalletIndex` is `nextHardwareWalletIndex(meta, getWalletList(meta))` over the file) at `at` (the wall clock in milliseconds; `createdAt` is `new Date().toISOString()` at it), after `world` changed the scripted world (`unlocked`: the vault\'s lock; `ledger`: the address the device answers at each path; `phone`: the phone\'s proof, `throw` for no answer; `references`: the Swarm feed references of each wallet index), with its `result` (or `error`: `message` and `code`), the `calls` it made (`vault.*` the identity core\'s, `ledger.*`, `phone.*`, `feeds.*`, `safe.*` and `dapp.*` main\'s modules\', each with its `answer` or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none). `core`: what the core is asked for the step once main has done its part (`op`, `args`: `new_vault` [userKnowsPassword, at, addresses], `migrate_addresses` [addresses], `add_mnemonic` [unlocked, name] with the address from the step\'s `vault.addresses` call, `list` with the addresses from its `vault.addresses` call, `remove` [index, the feed references\' origins], and the others the function\'s own arguments), or null where main refuses before asking it (the device or the phone doesn\'t answer for the address). A step where the core answers otherwise, by design 0013\'s Deviations table, names the row (`deviation`), and its `core` adds the core\'s `result`, `wrote` and `text`, which the run goes on from: `phone-add-unchecked`, an addRemoteWallet that adds the record, which the core writes with no `addressCheck` (the reference\'s `addDeviceWallet` with no extra fields, over the file before the step), so it reads `unchecked`. `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence, or a `fill`: `open`, `char` repeated, `close`, `bytes` long), what the reference loads from it (`loaded`: `getVaultMeta()` as its `JSON.stringify` text in `json`, or a filled file\'s keys and `pad` length), a locked `getDerivedWallets()` (`listed`: its `result` or `error`, and whether it wrote), `getActiveWalletIndex()` (`active`), and the core\'s reading (`core`: `unreadable`, renamed aside and reported, with its `reason`, or `parsed`; the design\'s, `source: design`, with the 1 MiB bound).';
 
 async function buildStores(checkout, mainCheckout, meta) {
   const mainRequire = createRequire(path.join(mainCheckout, 'package.json'));

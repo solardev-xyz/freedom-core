@@ -244,4 +244,6 @@ async function build(reference) {
   }
 }
 
-main('wallet-paths.json', build);
+module.exports = { PASSWORD, attempt, identityManager, quiet };
+
+if (require.main === module) main('wallet-paths.json', build);

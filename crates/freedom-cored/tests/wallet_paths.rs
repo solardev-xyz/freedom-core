@@ -137,11 +137,8 @@ fn export(core: &mut Core, id: &mut u64, account: u64) -> Value {
     )
 }
 
-fn vectors() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/wallet-paths.json"
-    );
+fn vectors(name: &str) -> Value {
+    let path = format!("{}/../../vectors/{name}.json", env!("CARGO_MANIFEST_DIR"));
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -155,7 +152,7 @@ fn is_signing_refusal(message: &str) -> bool {
 fn every_preview_of_the_vectors() {
     let root = tempfile::tempdir().unwrap();
     let (mut core, mut id) = start(root.path());
-    let file = vectors();
+    let file = vectors("wallet-paths");
     let previews = file["previews"].as_array().unwrap();
     assert!(previews.len() >= 11);
     for preview in previews {
@@ -183,9 +180,20 @@ fn every_preview_of_the_vectors() {
 
 #[test]
 fn every_run_of_the_vectors() {
-    let file = vectors();
+    replay(&vectors("wallet-paths"), 6, 80);
+}
+
+/// Account list files imported (freedom-browser #1037), and the accounts
+/// made after. `fc-wallet-state`'s tests read the vectors' `lists`.
+#[test]
+fn every_imported_list_of_the_vectors() {
+    replay(&vectors("account-list"), 12, 50);
+}
+
+/// Every run of a file, through the binary.
+fn replay(file: &Value, count: usize, least: usize) {
     let runs = file["runs"].as_array().unwrap();
-    assert_eq!(runs.len(), 6);
+    assert_eq!(runs.len(), count);
     let mut replayed = 0;
     for run in runs {
         let name = run["id"].as_str().unwrap();
@@ -198,7 +206,7 @@ fn every_run_of_the_vectors() {
             "vault.import",
             json!({
                 "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON),
-                "passphrase_b64": b64(run["passphrase"].as_str().unwrap()), "user_knows_password": true,
+                "passphrase_b64": b64(run["passphrase"].as_str().unwrap_or("")), "user_knows_password": true,
             }),
         );
         result(&imported);
@@ -227,6 +235,15 @@ fn every_run_of_the_vectors() {
                 "addWalletAtPath" => {
                     let reply = ask("accounts.add_at_path", json!({ "name": x, "path": y }));
                     let answer = reply["result"]["wallet"].clone();
+                    (reply, answer)
+                }
+                "preview" | "import" => {
+                    let method = match step["op"] == "import" {
+                        true => "accounts.import",
+                        false => "accounts.preview_import",
+                    };
+                    let reply = ask(method, json!({ "accounts": x }));
+                    let answer = reply["result"]["rows"].clone();
                     (reply, answer)
                 }
                 "createDerivedWallet" => {
@@ -299,7 +316,7 @@ fn every_run_of_the_vectors() {
             replayed += 1;
         }
     }
-    assert!(replayed >= 80, "{replayed}");
+    assert!(replayed >= least, "{replayed}");
 }
 
 /// `keys.preview_import`: with no vault, nothing written, the address for

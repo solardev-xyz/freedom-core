@@ -1,6 +1,7 @@
 //! The wallet's stores in the core (design 0013, set A): PRF-5a,
 //! `identity/vault-meta.json`, the wallet list and the vault's public
-//! metadata ([`vault_meta`]); PRF-5e, the intent journal ([`intents`]);
+//! metadata ([`vault_meta`]), and what an account list file adds to it
+//! ([`account_list`]); PRF-5e, the intent journal ([`intents`]);
 //! PRF-5f, `safe-pending.json`, the pending Safe transactions
 //! ([`safe_pending`], from `wallet/safe/pending-store.js`).
 //!
@@ -19,6 +20,7 @@
 //! durable write, the set-aside of an unreadable file and the one-writer
 //! handover are `freedom-cored`'s.
 
+pub mod account_list;
 mod address;
 pub mod intents;
 mod js;

@@ -1,0 +1,2831 @@
+{
+  "meta": {
+    "freedomBrowserCommit": "893566f6cdee14fcec8c959ac768ccb50d8176d3",
+    "packages": {
+      "ethers": "6.17.0",
+      "@scure/bip39": "2.4.0",
+      "@scure/base": "1.2.6",
+      "micro-key-producer": "0.10.2",
+      "@metamask/browser-passworder": "6.0.0"
+    },
+    "nodeVersion": "v24.15.0",
+    "generator": "vectors/generator/account-list.js"
+  },
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "lists": [
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"Main Wallet\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/0\"},{\"type\":\"ledger\",\"name\":\"Ledger 1\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\"path\":\"44'/60'/0'/0/0\",\"more\":[1]},{\"type\":\"remote\",\"name\":\"Phone 1\",\"address\":\"0xBcd4042DE499D14e55001CcbB24a551F3b954096\"},{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"Main Wallet\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/0\"},{\"type\":\"ledger\",\"name\":\"Ledger 1\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"},{\"type\":\"remote\",\"name\":\"Phone 1\",\"address\":\"0xBcd4042DE499D14e55001CcbB24a551F3b954096\"},{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"42\"}]"
+    },
+    {
+      "accounts": "[]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "{}",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "null",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "\"x\"",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[null]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[[]]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[\"x\"]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[1]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"},null]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":null,\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"\",\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"MNEMONIC\",\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"watch\",\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":1,\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":[\"ledger\"],\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\" Trading \",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"Trading\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"﻿x \",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"ééééééééééééééééééééééééééééééé😀z\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"ééééééééééééééééééééééééééééééé😀\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"\\ud800\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"\\ud800\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"\\udc00x\\ud800\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"\\udc00x\\ud800\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"a\\u0000b\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"a\\u0000b\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"  \",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":null,\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":7,\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":[\"x\"],\"address\":\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858effd232b4033e47d90003d41ec34ecaeda94\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"9858effd232b4033e47d90003d41ec34ecaeda94\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0X9858EFFD232B4033E47D90003D41EC34ECAEDA94\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EFFD232B4033E47D90003D41EC34ECAEDA94\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858efFD232B4033E47d90003D41EC34EcaEda94\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\" 0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda9\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda940\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"XE7338O073KYGTWWZN0F2WZ0R8PX5ZPPZS\"}]",
+      "result": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"0x00c5496aEe77C1bA1f0854206A26DdA82a81D6D8\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"xe7338O073KYGTWWZN0F2WZ0R8PX5ZPPZS\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":\"vitalik.eth\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":null}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":1}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"ledger\",\"name\":\"x\",\"address\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"]}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/0\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/0\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"44'/060'/0'/0/01\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/1\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\" m/44'/60'/0'/2\\n\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/2\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/1\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/1\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/73406'/0'/0/0\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/73406'/0'/0/0\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/0\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/0\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"0\"}]",
+      "result": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/0\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"x\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/x\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/2147483648\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"\\ud800\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":null}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":0}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":[\"m/0\"]}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858effd232b4033e47d90003d41ec34ecaeda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "result": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"42\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"],\"threshold\":2,\"saltNonce\":\"42\"}]",
+      "result": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"],\"threshold\":2,\"saltNonce\":\"42\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":2,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"],\"threshold\":3,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":\"1\",\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":null,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":true,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x9858effd232b4033e47d90003d41ec34ecaeda94\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"],\"threshold\":2,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"x\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",null],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[0,1],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":{\"0\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"1\":\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\"length\":2},\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\",\"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\"],\"threshold\":2,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"0\"}]",
+      "result": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"0\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"00042\"}]",
+      "result": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"00042\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"999999999999999999999999999999999999999999999999999999999999999999999999999999\"}]",
+      "result": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"999999999999999999999999999999999999999999999999999999999999999999999999999999\"}]"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"9999999999999999999999999999999999999999999999999999999999999999999999999999999\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\" 1\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"1 \"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"1\\n\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"-1\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"1e3\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"0x1\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"１\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":42}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":null}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"Joint\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"mnemonic\",\"name\":\"x\",\"address\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"path\":\"m/44'/60'/0'/0/0\"},{\"type\":\"ledger\",\"name\":\"y\",\"address\":\"0x9858effd232b4033e47d90003d41ec34ecaeda94\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"x\",\"address\":\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"],\"threshold\":1,\"saltNonce\":\"42\"},{\"type\":\"safe\",\"name\":\"y\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"x\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x8559A4270Db933caC30830f2be9D099fD477A51D\"],\"threshold\":1,\"saltNonce\":\"42\"}]",
+      "error": "This file isn't an account list from Freedom",
+      "code": "INVALID_ACCOUNT_LIST"
+    },
+    {
+      "accounts": "[{\"type\":\"safe\",\"name\":\"x\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"],\"threshold\":1,\"saltNonce\":\"42\"},{\"type\":\"mnemonic\",\"name\":\"y\",\"address\":\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\",\"path\":\"m/44'/60'/2'/0/0\"}]",
+      "result": "[{\"type\":\"safe\",\"name\":\"x\",\"address\":\"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\"owners\":[\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"],\"threshold\":1,\"saltNonce\":\"42\"},{\"type\":\"mnemonic\",\"name\":\"y\",\"address\":\"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\",\"path\":\"m/44'/60'/2'/0/0\"}]"
+    }
+  ],
+  "runs": [
+    {
+      "id": "reinstalled",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Main Wallet",
+                "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "path": "m/44'/60'/0'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": " Savings ",
+                "address": "0x78839f6054d7ed13918bae0473ba31b1ca9d7265",
+                "path": "m/44'/60'/1'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Cold storage",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "From MetaMask",
+                "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+                "path": " 44'/060'/0'/0/2"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Old account",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "m/44'/60'/7'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Nano X",
+                "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A"
+              },
+              {
+                "type": "remote",
+                "name": "Pixel",
+                "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "same",
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "rename",
+              "name": "Savings",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "from": "Wallet 2"
+            },
+            {
+              "kind": "rename",
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Ledger 1"
+            },
+            {
+              "kind": "add",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "add",
+              "name": "From MetaMask",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "skip",
+              "name": "Old account",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "not-from-seed"
+            },
+            {
+              "kind": "skip",
+              "name": "Nano X",
+              "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A",
+              "type": "ledger",
+              "reason": "ledger"
+            },
+            {
+              "kind": "skip",
+              "name": "Pixel",
+              "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+              "type": "remote",
+              "reason": "remote"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Main Wallet",
+                "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "path": "m/44'/60'/0'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": " Savings ",
+                "address": "0x78839f6054d7ed13918bae0473ba31b1ca9d7265",
+                "path": "m/44'/60'/1'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Cold storage",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "From MetaMask",
+                "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+                "path": " 44'/060'/0'/0/2"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Old account",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "m/44'/60'/7'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Nano X",
+                "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A"
+              },
+              {
+                "type": "remote",
+                "name": "Pixel",
+                "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "same",
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "rename",
+              "name": "Savings",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "from": "Wallet 2"
+            },
+            {
+              "kind": "rename",
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Ledger 1"
+            },
+            {
+              "kind": "add",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "add",
+              "name": "From MetaMask",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "skip",
+              "name": "Old account",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "not-from-seed"
+            },
+            {
+              "kind": "skip",
+              "name": "Nano X",
+              "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A",
+              "type": "ledger",
+              "reason": "ledger"
+            },
+            {
+              "kind": "skip",
+              "name": "Pixel",
+              "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+              "type": "remote",
+              "reason": "remote"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Savings\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Cold storage\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Trading\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"From MetaMask\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000002\n}"
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Main Wallet",
+                "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "path": "m/44'/60'/0'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": " Savings ",
+                "address": "0x78839f6054d7ed13918bae0473ba31b1ca9d7265",
+                "path": "m/44'/60'/1'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Cold storage",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "From MetaMask",
+                "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+                "path": " 44'/060'/0'/0/2"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Old account",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "m/44'/60'/7'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Nano X",
+                "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A"
+              },
+              {
+                "type": "remote",
+                "name": "Pixel",
+                "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "same",
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "same",
+              "name": "Savings",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "same",
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger"
+            },
+            {
+              "kind": "same",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "same",
+              "name": "From MetaMask",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "skip",
+              "name": "Old account",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "not-from-seed"
+            },
+            {
+              "kind": "skip",
+              "name": "Nano X",
+              "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A",
+              "type": "ledger",
+              "reason": "ledger"
+            },
+            {
+              "kind": "skip",
+              "name": "Pixel",
+              "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+              "type": "remote",
+              "reason": "remote"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Main Wallet",
+                "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "path": "m/44'/60'/0'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": " Savings ",
+                "address": "0x78839f6054d7ed13918bae0473ba31b1ca9d7265",
+                "path": "m/44'/60'/1'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Cold storage",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "From MetaMask",
+                "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+                "path": " 44'/060'/0'/0/2"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Old account",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "m/44'/60'/7'/0/0"
+              },
+              {
+                "type": "ledger",
+                "name": "Nano X",
+                "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A"
+              },
+              {
+                "type": "remote",
+                "name": "Pixel",
+                "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "same",
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "same",
+              "name": "Savings",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "same",
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger"
+            },
+            {
+              "kind": "same",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "same",
+              "name": "From MetaMask",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "skip",
+              "name": "Old account",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "not-from-seed"
+            },
+            {
+              "kind": "skip",
+              "name": "Nano X",
+              "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A",
+              "type": "ledger",
+              "reason": "ledger"
+            },
+            {
+              "kind": "skip",
+              "name": "Pixel",
+              "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+              "type": "remote",
+              "reason": "remote"
+            }
+          ]
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1,
+              "name": "Savings",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "path": "44'/60'/0'/0/0",
+              "addressCheck": "unchecked"
+            },
+            {
+              "index": 4,
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000001,
+              "name": "From MetaMask",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/2"
+            }
+          ]
+        },
+        {
+          "op": "createDerivedWallet",
+          "args": [
+            "Next"
+          ],
+          "result": {
+            "index": 5,
+            "name": "Next",
+            "address": "0xE465D679e57f918e9c5357122a51687984e8B550"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Savings\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Cold storage\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Trading\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"From MetaMask\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 5,\n      \"name\": \"Next\",\n      \"address\": \"0xE465D679e57f918e9c5357122a51687984e8B550\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000002\n}"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "",
+            "m/44'/60'/0'/0/3"
+          ],
+          "result": {
+            "index": 1000002,
+            "name": "Wallet 7",
+            "address": "0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E",
+            "type": "mnemonic",
+            "path": "m/44'/60'/0'/0/3"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Savings\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Cold storage\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Trading\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"From MetaMask\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 5,\n      \"name\": \"Next\",\n      \"address\": \"0xE465D679e57f918e9c5357122a51687984e8B550\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 7\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000003\n}"
+        }
+      ]
+    },
+    {
+      "id": "renamed",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "ledger",
+                "name": "Wallet 2",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Ledger 1",
+                "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+                "path": "m/44'/60'/1'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Wallet 2",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Ledger 1"
+            },
+            {
+              "kind": "rename",
+              "name": "Ledger 1",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "from": "Wallet 2"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "ledger",
+                "name": "Wallet 2",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Ledger 1",
+                "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+                "path": "m/44'/60'/1'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Wallet 2",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Ledger 1"
+            },
+            {
+              "kind": "rename",
+              "name": "Ledger 1",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "from": "Wallet 2"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "remote",
+                "name": "Not a phone",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Not a phone",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Wallet 2"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Not a phone\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Not a Ledger",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+                "path": "m/0"
+              },
+              {
+                "type": "safe",
+                "name": "Not a Safe",
+                "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+                "owners": [
+                  "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                  "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Not a Ledger",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Not a phone"
+            },
+            {
+              "kind": "rename",
+              "name": "Not a Safe",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "from": "Ledger 1"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Not a Safe\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Not a Ledger\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        }
+      ]
+    },
+    {
+      "id": "locked",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "lockVault",
+          "args": [],
+          "result": null
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "ledger",
+                "name": "Cold storage",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Old account",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "m/44'/60'/7'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              },
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Ledger 1"
+            },
+            {
+              "kind": "skip",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic",
+              "reason": "locked"
+            },
+            {
+              "kind": "skip",
+              "name": "Old account",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "locked"
+            },
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            },
+            {
+              "kind": "skip",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners-locked",
+              "missingOwners": [
+                {
+                  "name": "Trading",
+                  "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "ledger",
+                "name": "Cold storage",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Old account",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "m/44'/60'/7'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              },
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "from": "Ledger 1"
+            },
+            {
+              "kind": "skip",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic",
+              "reason": "locked"
+            },
+            {
+              "kind": "skip",
+              "name": "Old account",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "locked"
+            },
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            },
+            {
+              "kind": "skip",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners-locked",
+              "missingOwners": [
+                {
+                  "name": "Trading",
+                  "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                }
+              ]
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Cold storage\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1,
+              "name": "Wallet 2",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Cold storage",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "path": "44'/60'/0'/0/0",
+              "addressCheck": "unchecked"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "index-taken",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Old Ledger\",\n      \"address\": \"0xBcd4042DE499D14e55001CcbB24a551F3b954096\",\n      \"type\": \"ledger\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Fourth",
+                "address": "0x8559A4270Db933caC30830f2be9D099fD477A51D",
+                "path": "m/44'/60'/3'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Far",
+                "address": "0xfB1A931c71993a334b4e5d71e5377E73EA980533",
+                "path": "m/44'/60'/1000005'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Hardened",
+                "address": "0x27c51047f4e3DEa0d0664BF9ebA90F64e6D024D9",
+                "path": "m/44'/60'/8'/0/0'"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Fourth",
+              "address": "0x8559A4270Db933caC30830f2be9D099fD477A51D",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "add",
+              "name": "Far",
+              "address": "0xfB1A931c71993a334b4e5d71e5377E73EA980533",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "add",
+              "name": "Hardened",
+              "address": "0x27c51047f4e3DEa0d0664BF9ebA90F64e6D024D9",
+              "type": "mnemonic"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Fourth",
+                "address": "0x8559A4270Db933caC30830f2be9D099fD477A51D",
+                "path": "m/44'/60'/3'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Far",
+                "address": "0xfB1A931c71993a334b4e5d71e5377E73EA980533",
+                "path": "m/44'/60'/1000005'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Hardened",
+                "address": "0x27c51047f4e3DEa0d0664BF9ebA90F64e6D024D9",
+                "path": "m/44'/60'/8'/0/0'"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Fourth",
+              "address": "0x8559A4270Db933caC30830f2be9D099fD477A51D",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "add",
+              "name": "Far",
+              "address": "0xfB1A931c71993a334b4e5d71e5377E73EA980533",
+              "type": "mnemonic"
+            },
+            {
+              "kind": "add",
+              "name": "Hardened",
+              "address": "0x27c51047f4e3DEa0d0664BF9ebA90F64e6D024D9",
+              "type": "mnemonic"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Old Ledger\",\n      \"address\": \"0xBcd4042DE499D14e55001CcbB24a551F3b954096\",\n      \"type\": \"ledger\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Fourth\",\n      \"address\": \"0x8559A4270Db933caC30830f2be9D099fD477A51D\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/3'/0/0\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Far\",\n      \"address\": \"0xfB1A931c71993a334b4e5d71e5377E73EA980533\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/1000005'/0/0\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Hardened\",\n      \"address\": \"0x27c51047f4e3DEa0d0664BF9ebA90F64e6D024D9\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/8'/0/0'\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000004\n}"
+        }
+      ]
+    },
+    {
+      "id": "reserved",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Publisher",
+                "address": "0xEd563A8F0Db340c1f3Cc1254Ae6b09F16965e50d",
+                "path": "m/44'/73404'/0'"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Site",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "44'/73407'/1'"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            },
+            {
+              "kind": "skip",
+              "name": "Publisher",
+              "address": "0xEd563A8F0Db340c1f3Cc1254Ae6b09F16965e50d",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            },
+            {
+              "kind": "skip",
+              "name": "Site",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Publisher",
+                "address": "0xEd563A8F0Db340c1f3Cc1254Ae6b09F16965e50d",
+                "path": "m/44'/73404'/0'"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Site",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "path": "44'/73407'/1'"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            },
+            {
+              "kind": "skip",
+              "name": "Publisher",
+              "address": "0xEd563A8F0Db340c1f3Cc1254Ae6b09F16965e50d",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            },
+            {
+              "kind": "skip",
+              "name": "Site",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "top",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Top",
+                "address": "0x7a79fcD03a97720f94063959455De2D0c2c09db8",
+                "path": "m/44'/60'/999999'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Top",
+              "address": "0x7a79fcD03a97720f94063959455De2D0c2c09db8",
+              "type": "mnemonic"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 999999,\n      \"name\": \"Top\",\n      \"address\": \"0x7a79fcD03a97720f94063959455De2D0c2c09db8\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "createDerivedWallet",
+          "args": [
+            "Next"
+          ],
+          "result": {
+            "index": 2,
+            "name": "Next",
+            "address": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 999999,\n      \"name\": \"Top\",\n      \"address\": \"0x7a79fcD03a97720f94063959455De2D0c2c09db8\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "createDerivedWallet",
+          "args": [
+            ""
+          ],
+          "result": {
+            "index": 3,
+            "name": "Wallet 4",
+            "address": "0x8559A4270Db933caC30830f2be9D099fD477A51D"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 999999,\n      \"name\": \"Top\",\n      \"address\": \"0x7a79fcD03a97720f94063959455De2D0c2c09db8\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0x8559A4270Db933caC30830f2be9D099fD477A51D\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Fifth",
+                "address": "0xE465D679e57f918e9c5357122a51687984e8B550",
+                "path": "m/44'/60'/5'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Fifth",
+              "address": "0xE465D679e57f918e9c5357122a51687984e8B550",
+              "type": "mnemonic"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 999999,\n      \"name\": \"Top\",\n      \"address\": \"0x7a79fcD03a97720f94063959455De2D0c2c09db8\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0x8559A4270Db933caC30830f2be9D099fD477A51D\"\n    },\n    {\n      \"index\": 5,\n      \"name\": \"Fifth\",\n      \"address\": \"0xE465D679e57f918e9c5357122a51687984e8B550\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "createDerivedWallet",
+          "args": [
+            "Past"
+          ],
+          "result": {
+            "index": 4,
+            "name": "Past",
+            "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 999999,\n      \"name\": \"Top\",\n      \"address\": \"0x7a79fcD03a97720f94063959455De2D0c2c09db8\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0x8559A4270Db933caC30830f2be9D099fD477A51D\"\n    },\n    {\n      \"index\": 5,\n      \"name\": \"Fifth\",\n      \"address\": \"0xE465D679e57f918e9c5357122a51687984e8B550\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Past\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            2
+          ],
+          "result": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231"
+        },
+        {
+          "op": "deleteDerivedWallet",
+          "args": [
+            999999
+          ],
+          "result": null,
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0x8559A4270Db933caC30830f2be9D099fD477A51D\"\n    },\n    {\n      \"index\": 5,\n      \"name\": \"Fifth\",\n      \"address\": \"0xE465D679e57f918e9c5357122a51687984e8B550\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Past\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "createDerivedWallet",
+          "args": [
+            "Last"
+          ],
+          "result": {
+            "index": 6,
+            "name": "Last",
+            "address": "0x4a809C7D06985824f2Cc05741A8D4f8427f3ba26"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0x8559A4270Db933caC30830f2be9D099fD477A51D\"\n    },\n    {\n      \"index\": 5,\n      \"name\": \"Fifth\",\n      \"address\": \"0xE465D679e57f918e9c5357122a51687984e8B550\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Past\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    },\n    {\n      \"index\": 6,\n      \"name\": \"Last\",\n      \"address\": \"0x4a809C7D06985824f2Cc05741A8D4f8427f3ba26\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        }
+      ]
+    },
+    {
+      "id": "no-list",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  }\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Main Wallet",
+                "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "path": "m/44'/60'/0'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "same",
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Main Wallet",
+                "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "path": "m/44'/60'/0'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "same",
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "mnemonic",
+                "name": "Mine",
+                "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "path": "m/44'/60'/0'/0/0"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Second",
+                "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+                "path": "m/44'/60'/1'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Mine",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic",
+              "from": "Main Wallet"
+            },
+            {
+              "kind": "add",
+              "name": "Second",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Mine\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Second\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000000\n}"
+        }
+      ]
+    },
+    {
+      "id": "no-file",
+      "start": null,
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "ledger",
+                "name": "x",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              }
+            ]
+          ],
+          "error": "No vault found"
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "ledger",
+                "name": "x",
+                "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+              }
+            ]
+          ],
+          "error": "No vault found"
+        }
+      ]
+    },
+    {
+      "id": "safes",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "ownerNames": [
+                "Main Wallet",
+                "Trading"
+              ]
+            },
+            {
+              "kind": "add",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "ownerNames": [
+                "Main Wallet",
+                "Trading"
+              ]
+            },
+            {
+              "kind": "add",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Trading\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Family Safe\",\n      \"address\": \"0x18cafAB00d5f6f566ff3B998eE50BD677f216419\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        4\n      ],\n      \"threshold\": 1,\n      \"saltNonce\": \"42\",\n      \"deployed\": {}\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000002\n}"
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Two of three",
+                "address": "0x415e83bE3a35021b9a8F15380D9EfBd8f7E22A0b",
+                "owners": [
+                  "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+                  "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+                ],
+                "threshold": 2,
+                "saltNonce": "00042"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Two of three",
+              "address": "0x415e83bE3a35021b9a8F15380D9EfBd8f7E22A0b",
+              "type": "safe",
+              "threshold": 2,
+              "ownerCount": 3,
+              "ownerNames": [
+                "Ledger 1",
+                "Wallet 2",
+                "Main Wallet"
+              ]
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Trading\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Family Safe\",\n      \"address\": \"0x18cafAB00d5f6f566ff3B998eE50BD677f216419\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        4\n      ],\n      \"threshold\": 1,\n      \"saltNonce\": \"42\",\n      \"deployed\": {}\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Two of three\",\n      \"address\": \"0x415e83bE3a35021b9a8F15380D9EfBd8f7E22A0b\",\n      \"type\": \"safe\",\n      \"owners\": [\n        1000000,\n        1,\n        0\n      ],\n      \"threshold\": 2,\n      \"saltNonce\": \"00042\",\n      \"deployed\": {}\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000003\n}"
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Mismatch",
+                "address": "0x50144b94D747e8820119b6B78f17C37132B3D5C4",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265"
+                ],
+                "threshold": 1,
+                "saltNonce": "43"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Mismatch",
+              "address": "0x50144b94D747e8820119b6B78f17C37132B3D5C4",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "safe-mismatch"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Mismatch",
+                "address": "0xfCbE26fce1Dd0bEbc32FAb5e50128b5DDFD91feE",
+                "owners": [
+                  "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x209693Bc6afc0C5328bA36FaF03C514EF312287C"
+                ],
+                "threshold": 2,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Mismatch",
+              "address": "0xfCbE26fce1Dd0bEbc32FAb5e50128b5DDFD91feE",
+              "type": "safe",
+              "threshold": 2,
+              "ownerCount": 3,
+              "reason": "safe-mismatch"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Unchecked",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265"
+                ],
+                "threshold": 1,
+                "saltNonce": "999999999999999999999999999999999999999999999999999999999999999999999999999999"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Unchecked",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "safe-unchecked"
+            }
+          ]
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Zero",
+                "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x0000000000000000000000000000000000000000"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Zero",
+              "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": null,
+                  "address": "0x0000000000000000000000000000000000000000"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1,
+              "name": "Wallet 2",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Ledger 1",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "path": "44'/60'/0'/0/0",
+              "addressCheck": "unchecked"
+            },
+            {
+              "index": 4,
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000001,
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "owners": [
+                0,
+                4
+              ],
+              "threshold": 1,
+              "saltNonce": "42",
+              "deployed": {}
+            },
+            {
+              "index": 1000002,
+              "name": "Two of three",
+              "address": "0x415e83bE3a35021b9a8F15380D9EfBd8f7E22A0b",
+              "type": "safe",
+              "owners": [
+                1000000,
+                1,
+                0
+              ],
+              "threshold": 2,
+              "saltNonce": "00042",
+              "deployed": {}
+            }
+          ]
+        },
+        {
+          "op": "deleteDerivedWallet",
+          "args": [
+            4
+          ],
+          "error": "This account is an owner of \"Family Safe\" — delete that Safe account first"
+        },
+        {
+          "op": "lockVault",
+          "args": [],
+          "result": null
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "While locked",
+                "address": "0x218D2D87F7388f6b08c4f7DF06e4127B76fB2032",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265"
+                ],
+                "threshold": 1,
+                "saltNonce": "7"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "While locked",
+              "address": "0x218D2D87F7388f6b08c4f7DF06e4127B76fB2032",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "ownerNames": [
+                "Main Wallet",
+                "Wallet 2"
+              ]
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Trading\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Family Safe\",\n      \"address\": \"0x18cafAB00d5f6f566ff3B998eE50BD677f216419\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        4\n      ],\n      \"threshold\": 1,\n      \"saltNonce\": \"42\",\n      \"deployed\": {}\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Two of three\",\n      \"address\": \"0x415e83bE3a35021b9a8F15380D9EfBd8f7E22A0b\",\n      \"type\": \"safe\",\n      \"owners\": [\n        1000000,\n        1,\n        0\n      ],\n      \"threshold\": 2,\n      \"saltNonce\": \"00042\",\n      \"deployed\": {}\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"While locked\",\n      \"address\": \"0x218D2D87F7388f6b08c4f7DF06e4127B76fB2032\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        1\n      ],\n      \"threshold\": 1,\n      \"saltNonce\": \"7\",\n      \"deployed\": {}\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000004\n}"
+        }
+      ]
+    },
+    {
+      "id": "safe-owners",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Team Safe",
+                "address": "0xfCbE26fce1Dd0bEbc32FAb5e50128b5DDFD91feE",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+                  "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f"
+                ],
+                "threshold": 2,
+                "saltNonce": "42"
+              },
+              {
+                "type": "remote",
+                "name": "Pixel",
+                "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Team Safe",
+              "address": "0xfCbE26fce1Dd0bEbc32FAb5e50128b5DDFD91feE",
+              "type": "safe",
+              "threshold": 2,
+              "ownerCount": 3,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": "Pixel",
+                  "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+                },
+                {
+                  "name": null,
+                  "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f"
+                }
+              ]
+            },
+            {
+              "kind": "skip",
+              "name": "Pixel",
+              "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+              "type": "remote",
+              "reason": "remote"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Team Safe",
+                "address": "0xfCbE26fce1Dd0bEbc32FAb5e50128b5DDFD91feE",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+                  "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f"
+                ],
+                "threshold": 2,
+                "saltNonce": "42"
+              },
+              {
+                "type": "remote",
+                "name": "Pixel",
+                "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Team Safe",
+              "address": "0xfCbE26fce1Dd0bEbc32FAb5e50128b5DDFD91feE",
+              "type": "safe",
+              "threshold": 2,
+              "ownerCount": 3,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": "Pixel",
+                  "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096"
+                },
+                {
+                  "name": null,
+                  "address": "0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f"
+                }
+              ]
+            },
+            {
+              "kind": "skip",
+              "name": "Pixel",
+              "address": "0xBcd4042DE499D14e55001CcbB24a551F3b954096",
+              "type": "remote",
+              "reason": "remote"
+            }
+          ]
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Node Safe",
+                "address": "0x1b397079B9e3320f46DDad4a0124903bB8e897ED",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Node Safe",
+              "address": "0x1b397079B9e3320f46DDad4a0124903bB8e897ED",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": "Node",
+                  "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                }
+              ]
+            },
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Node Safe",
+                "address": "0x1b397079B9e3320f46DDad4a0124903bB8e897ED",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Node Safe",
+              "address": "0x1b397079B9e3320f46DDad4a0124903bB8e897ED",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": "Node",
+                  "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                }
+              ]
+            },
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            }
+          ]
+        },
+        {
+          "op": "lockVault",
+          "args": [],
+          "result": null
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners-locked",
+              "missingOwners": [
+                {
+                  "name": "Trading",
+                  "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                }
+              ]
+            },
+            {
+              "kind": "skip",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic",
+              "reason": "locked"
+            }
+          ]
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Node Safe",
+                "address": "0x1b397079B9e3320f46DDad4a0124903bB8e897ED",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Node Safe",
+              "address": "0x1b397079B9e3320f46DDad4a0124903bB8e897ED",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": "Node",
+                  "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                }
+              ]
+            },
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            }
+          ]
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Mixed Safe",
+                "address": "0xc2e6477EDA5F73917f742B40D6F7011d52A624d0",
+                "owners": [
+                  "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                  "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Node",
+                "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                "path": "m/44'/60'/0'/0/1"
+              },
+              {
+                "type": "mnemonic",
+                "name": "Trading",
+                "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+                "path": "m/44'/60'/4'/0/0"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Mixed Safe",
+              "address": "0xc2e6477EDA5F73917f742B40D6F7011d52A624d0",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": "Trading",
+                  "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                },
+                {
+                  "name": "Node",
+                  "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0"
+                }
+              ]
+            },
+            {
+              "kind": "skip",
+              "name": "Node",
+              "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+              "type": "mnemonic",
+              "reason": "reserved-path"
+            },
+            {
+              "kind": "skip",
+              "name": "Trading",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic",
+              "reason": "locked"
+            }
+          ]
+        },
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owners",
+              "missingOwners": [
+                {
+                  "name": null,
+                  "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "safe-listed",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Joint\",\n      \"address\": \"0x18cafAB00d5f6f566ff3B998eE50BD677f216419\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        1,\n        1000000\n      ],\n      \"threshold\": 2,\n      \"saltNonce\": \"7\",\n      \"deployed\": {\n        \"100\": {\n          \"verified\": true\n        }\n      }\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 2,
+              "ownerCount": 3,
+              "from": "Joint"
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "rename",
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "threshold": 2,
+              "ownerCount": 3,
+              "from": "Joint"
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Family Safe\",\n      \"address\": \"0x18cafAB00d5f6f566ff3B998eE50BD677f216419\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        1,\n        1000000\n      ],\n      \"threshold\": 2,\n      \"saltNonce\": \"7\",\n      \"deployed\": {\n        \"100\": {\n          \"verified\": true\n        }\n      }\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000002\n}"
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Nested",
+                "address": "0xeD2a50F6bB31047A63b83586eDd801EE42852b63",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x18cafAB00d5f6f566ff3B998eE50BD677f216419"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "skip",
+              "name": "Nested",
+              "address": "0xeD2a50F6bB31047A63b83586eDd801EE42852b63",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "reason": "owner-is-safe"
+            }
+          ]
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1,
+              "name": "Wallet 2",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Ledger 1",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "path": "44'/60'/0'/0/0",
+              "addressCheck": "unchecked"
+            },
+            {
+              "index": 1000001,
+              "name": "Family Safe",
+              "address": "0x18cafAB00d5f6f566ff3B998eE50BD677f216419",
+              "type": "safe",
+              "owners": [
+                0,
+                1,
+                1000000
+              ],
+              "threshold": 2,
+              "saltNonce": "7",
+              "deployed": {
+                "100": true
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "safe-unstored-owner",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Legacy\"\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000001\n}",
+      "steps": [
+        {
+          "op": "preview",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x7D45b3AFD1149A1B598b8BbC5F56A623100AAe94",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x8559A4270Db933caC30830f2be9D099fD477A51D"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Family Safe",
+              "address": "0x7D45b3AFD1149A1B598b8BbC5F56A623100AAe94",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "ownerNames": [
+                "Main Wallet",
+                "Legacy"
+              ]
+            }
+          ]
+        },
+        {
+          "op": "import",
+          "args": [
+            [
+              {
+                "type": "safe",
+                "name": "Family Safe",
+                "address": "0x7D45b3AFD1149A1B598b8BbC5F56A623100AAe94",
+                "owners": [
+                  "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                  "0x8559A4270Db933caC30830f2be9D099fD477A51D"
+                ],
+                "threshold": 1,
+                "saltNonce": "42"
+              }
+            ]
+          ],
+          "result": [
+            {
+              "kind": "add",
+              "name": "Family Safe",
+              "address": "0x7D45b3AFD1149A1B598b8BbC5F56A623100AAe94",
+              "type": "safe",
+              "threshold": 1,
+              "ownerCount": 2,
+              "ownerNames": [
+                "Main Wallet",
+                "Legacy"
+              ]
+            }
+          ],
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger 1\",\n      \"address\": \"0x209693Bc6afc0C5328bA36FaF03C514EF312287C\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/0\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Legacy\",\n      \"address\": \"0x8559A4270Db933caC30830f2be9D099fD477A51D\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Family Safe\",\n      \"address\": \"0x7D45b3AFD1149A1B598b8BbC5F56A623100AAe94\",\n      \"type\": \"safe\",\n      \"owners\": [\n        0,\n        3\n      ],\n      \"threshold\": 1,\n      \"saltNonce\": \"42\",\n      \"deployed\": {}\n    }\n  ],\n  \"activeWalletIndex\": 1,\n  \"nextHardwareWalletIndex\": 1000002\n}"
+        },
+        {
+          "op": "lockVault",
+          "args": [],
+          "result": null
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1,
+              "name": "Wallet 2",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Ledger 1",
+              "address": "0x209693Bc6afc0C5328bA36FaF03C514EF312287C",
+              "type": "ledger",
+              "path": "44'/60'/0'/0/0",
+              "addressCheck": "unchecked"
+            },
+            {
+              "index": 3,
+              "name": "Legacy",
+              "address": "0x8559A4270Db933caC30830f2be9D099fD477A51D",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000001,
+              "name": "Family Safe",
+              "address": "0x7D45b3AFD1149A1B598b8BbC5F56A623100AAe94",
+              "type": "safe",
+              "owners": [
+                0,
+                3
+              ],
+              "threshold": 1,
+              "saltNonce": "42",
+              "deployed": {}
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

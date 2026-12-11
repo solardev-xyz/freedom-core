@@ -20,3 +20,7 @@ fc-json = { path = "../fc-json" }
 # checksum of a mixed-case address.
 fc-evm = { path = "../fc-evm" }
 thiserror = "2"
+
+[dev-dependencies]
+# An account list's paths, as the daemon reads them.
+fc-keys = { path = "../fc-keys" }

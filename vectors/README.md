@@ -96,13 +96,15 @@ The core reads both as migration input (PRF-7h's `nodes.adopt_bee_password`), an
 its seals bind to those keystores: a damaged keystore fails as the fixture's. The commands
 below regenerate and check it; it adds no checkout or install.
 
-`wallet-seed.json` (BIP-39 passphrases, freedom-browser #1107) and `wallet-paths.json`
-(wallet accounts at a path the user chose, #1095) have their own reference, freedom-browser's
+`wallet-seed.json` (BIP-39 passphrases, freedom-browser #1107), `wallet-paths.json`
+(wallet accounts at a path the user chose, #1095) and `account-list.json` (the account list
+file, #1037) have their own reference, freedom-browser's
 `main` at commit `893566f6cdee14fcec8c959ac768ccb50d8176d3`
 (`WALLET_REFERENCE_COMMIT` in `generator/wallet-reference.js`): the others predate
-both. Their generators run by themselves, not under `generate.js`, and load that
-checkout's `src/main/identity/derivation.js` and `vault.js`, and `wallet-paths.js` its
-`identity-manager.js` over them, unpatched. The packages are the
+them. Their generators run by themselves, not under `generate.js`, and load that
+checkout's `src/main/identity/derivation.js` and `vault.js`, `wallet-paths.js` and
+`account-list.js` its `identity-manager.js` over them, and `account-list.js` its
+`wallet/account-list.js` and Safe predictor, unpatched. The packages are the
 main reference's, at the same versions and integrity in both lockfiles, so CI links
 `wallet-reference/node_modules` to that install. Like the Radicle reference, it moves on its
 own. `wallet-seed.json`'s vaults are random, and stay as they were first made. Two of its cases
@@ -305,6 +307,7 @@ reference's install as well, and `phoneOwners.meta` names its commit and package
 | `fixtures/colibri/` | `colibri.json`'s worlds, captured once from the live servers by `generator/colibri-capture.js` on 2026-11-22: `sessions.json` (each session's chain, capture time, the parameters it found, such as the block and transaction it read, every case's clock, and each exchange: URL, verb, headers, body, any redirect, and the answer's status, content type, length and SHA-256) and `bodies/` (each answer's bytes, named by their SHA-256: 84 files, 5.0 MB in all; the largest is mainnet's 1.8 MB transaction index). `bodies/` also holds copies of freedom-browser's checkpoint captures' proofs (`checkpoint_proofs`, 0.5 MB of the 5.0), which the generator checks against the reference's own files, so a replay outside the browser has them. `check` fails on a body whose digest differs and on an exchange no case reads. |
 | `wallet-seed.json` | Seventeen passphrases over `abandon-12`, and three over two more mnemonics: the seed and the user, Bee, publisher, Radicle and IPFS keys. The passphrases the reference refuses. Vaults with and without one, each with what `unlockVault` and `verifyPassword` answer as written, with another password and with another version; and vaults around given plaintexts. |
 | `wallet-paths.json` | Paths as typed, with and without a passphrase: the key there, or why no account may use it. `previewImport`'s answers. Six runs of the account operations, each step with its result or error and the text of `vault-meta.json` after it, among them a file edited by hand to name Freedom's own keys. |
+| `account-list.json` | What the reference takes from an account list file's `accounts`, or refuses: names, addresses, paths, Safes, and lists that aren't whole. Twelve runs of imports over a real vault, each step with its rows or error and the text of `vault-meta.json` after it: after a reinstall, locked, with the index taken, at a reserved path, at the last index below the hardware range, and Safes whose owners are listed, missing, locked out, unstored or Safes. |
 | `fixtures/vaults.json` | Exact vault file contents from real `importVault`, including timestamps and the embedded encrypted JSON string. Five password/mnemonic cases, parsed payloads, successful unlocks, exact failing files/passwords/outcomes, plus one explicitly synthetic positive legacy vault. |
 | `fixtures/bee-keystores.json` | Two actual `createBeeKeystore` outputs, passwords, expected keys/addresses, parsed JSON, KDF parameters and the Unicode password normalization check. |
 | `fixtures/radicle-openssh.json` | Twelve actual `createRadicleIdentity` results (six mnemonics, two comments), extracted check integers and padding; checked by parsing and replaying the same check integer through the reference JS. |
@@ -360,6 +363,7 @@ reference's install as well, and `phoneOwners.meta` names its commit and package
 | `generator/wallet-reference.js` | The wallet vectors' reference: its commit, its loader, and the `generate` and `check` commands. |
 | `generator/wallet-seed.js` | `wallet-seed.json`: seeds and keys with a passphrase, and the vaults that hold one. |
 | `generator/wallet-paths.js` | `wallet-paths.json`: the paths, the import previews, and the runs over a real vault and `vault-meta.json`. |
+| `generator/account-list.js` | `account-list.json`: the lists, and the runs over a real vault and `vault-meta.json`. |
 | `generator/check.test.js` | Integration tests that damage copies of the oracle outputs and require `check` to fail. |
 | `generator/interop.test.js` | Design 0013's interop harness: the profiles reference's `createProfile` and `renameProfile` against `freedom-cored`'s catalog subcommands on one app root, and the catalog's write lock held both ways; the JSON Lines journal read both ways (`test-journal`); and `payment-history.sqlite` read both ways, the stores reference's `payment-history.js` against `test-payments`, which runs the `payments.*` methods and the `x402-receipts.json` import. Needs `FREEDOM_CORED`, a `testhooks` build. |
 | `generator/interop-actor.js` | The harness's reference processes: a writer loop, and a holder of the write lock. |
@@ -427,6 +431,7 @@ node vectors/generator/generate.js check --freedom-browser /root/herdr/freedom-b
   --safe-phone-browser /root/herdr/freedom-browser-wt/safe-phone-reference
 node vectors/generator/wallet-seed.js check --freedom-browser /root/herdr/freedom-browser-wt/wallet-reference
 node vectors/generator/wallet-paths.js check --freedom-browser /root/herdr/freedom-browser-wt/wallet-reference
+node vectors/generator/account-list.js check --freedom-browser /root/herdr/freedom-browser-wt/wallet-reference
 node --test vectors/generator/check.test.js
 node --test vectors/generator/colibri-contract.test.js
 cargo build -p freedom-cored --features testhooks
