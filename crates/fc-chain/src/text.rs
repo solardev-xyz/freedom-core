@@ -87,6 +87,8 @@ pub enum SourceFailure<'a> {
     },
     /// `<source>: temporarily bypassed for this app workload`.
     Bypassed { source: &'a str },
+    /// `<source>: not asked, a quorum verifies this log span`.
+    QuorumServes { source: &'a str },
 }
 
 /// A read's error when every source failed and none gave a node error:
@@ -112,6 +114,9 @@ pub fn request_failure_text(
             }
             SourceFailure::Bypassed { source } => JsString::from(
                 format!("{source}: temporarily bypassed for this app workload").as_str(),
+            ),
+            SourceFailure::QuorumServes { source } => JsString::from(
+                format!("{source}: not asked, a quorum verifies this log span").as_str(),
             ),
         })
         .collect();

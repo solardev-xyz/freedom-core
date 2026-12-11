@@ -102,7 +102,6 @@ fn chain(read: &[&str], rpc: &[(&str, bool)], k: &str, m: &str) -> ChainConfig {
             .collect(),
         prover: None,
         myotis: false,
-        blockscout: None,
     }
 }
 

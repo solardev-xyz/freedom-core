@@ -181,74 +181,47 @@ const SCENARIO_IDS: &[&str] = &[
     "ant-scan-truncation-check-timeout-reply-leaves-no-cooldown",
     "ant-scan-truncation-check-hang-leaves-no-cooldown",
     "ant-scan-truncation-sparse-recent-accepted",
-    "ant-index-first-wallet-scan",
-    "ant-index-blockscout-down-window-by-window",
-    "ant-index-pairs-leading-part",
-    "ant-index-only-compared-fields",
-    "ant-index-blockscout-down-falls-back",
-    "ant-index-blockscout-429-falls-back",
-    "ant-index-blockscout-missing-old-log-falls-back",
-    "ant-index-429-named-reset",
-    "ant-index-blockscout-hung",
-    "ant-index-slow-multipage-budget",
-    "ant-index-late-blockscout-tail-budget",
-    "ant-index-tail-rounds-share-budget",
-    "ant-index-blockscout-slower-than-budget",
-    "ant-index-caller-abort-cools-blockscout",
-    "ant-index-hung-pair-rpc",
-    "ant-index-lagging-blockscout-agrees",
-    "ant-index-truncated-rpc-never-accepted",
-    "ant-index-malformed-pair-entry-no-block-hash",
-    "ant-index-malformed-pair-entry-short-block-hash",
-    "ant-index-malformed-pair-entry-two-word-value",
-    "ant-index-malformed-pair-entry-recipient-not-address",
-    "ant-index-malformed-pair-entry-sender-not-address",
-    "ant-index-malformed-pair-entry-removed",
-    "ant-index-tail-quorum-malformed",
-    "ant-index-capped-blockscout-page-disagrees",
-    "ant-index-no-full-history-pair",
-    "ant-index-pair-rpc-fails-blockscout-not-cooled",
-    "ant-index-two-full-history-quorum",
-    "ant-index-routine-tail-quorum",
-    "ant-index-page-without-include-never-blockscout",
-    "ant-index-other-filters-never-blockscout",
-    "ant-index-order-without-quorum",
     "bridge-router-range-limit-forwarded",
     "bridge-router-slow-members-agree",
     "bridge-router-single-answer-no-settle",
+    "bridge-router-single-answer-direct",
     "bridge-router-fourth-joins",
     "bridge-router-endpoint-error-two-agree",
-    "blockscout-recipient-scan",
-    "blockscout-sender-and-recipient-scan",
-    "blockscout-pages-until-from-block",
-    "blockscout-empty-page-not-last",
-    "blockscout-over-40-pages",
-    "blockscout-transfer-after-to-block",
-    "blockscout-transfer-other-sender",
-    "blockscout-transfer-other-token",
-    "blockscout-transfer-malformed",
-    "blockscout-transfers-out-of-order",
-    "blockscout-same-transfer-twice",
-    "blockscout-page-repeats-last-transfer",
-    "blockscout-429-cooldown-bounds",
-    "blockscout-http-500",
-    "blockscout-not-json",
-    "blockscout-refusal",
-    "blockscout-items-not-a-list",
-    "blockscout-no-next-page-params",
-    "blockscout-throttle-in-body",
-    "blockscout-redirect-off-https",
-    "blockscout-redirect-without-location",
-    "blockscout-transport-failure",
-    "blockscout-redirect-followed",
-    "blockscout-redirect-loop",
-    "blockscout-redirect-local-host-loopback",
-    "blockscout-redirect-local-host-mapped-private",
-    "blockscout-redirect-local-host-localhost-name",
-    "blockscout-redirect-dns-local",
-    "blockscout-redirect-dns-fails",
-    "blockscout-redirect-same-origin",
-    "blockscout-dns-hang",
+    // Main's #1148, on the pinned router and bridge with the `direct-scans`
+    // patch.
+    "ant-direct-answered-not-asked-again",
+    "ant-direct-measured-caps-windows",
+    "ant-direct-every-quorum-first-default-order",
+    "ant-direct-every-quorum-first-quorum-only",
+    "ant-direct-later-agrees-with-earlier-default-order",
+    "ant-direct-later-agrees-with-earlier-quorum-only",
+    "ant-direct-evidence-across-rounds",
+    "ant-direct-agreement-keeps-first-answer",
+    "ant-direct-round-after-hung-members",
+    "ant-direct-round-on-what-is-left",
+    "ant-direct-budgets-used-up",
+    "ant-direct-all-hung",
+    "ant-direct-first-scan",
+    "ant-direct-caps-known",
+    "ant-direct-hand-off-evidence",
+    "ant-direct-quorum-span-verified",
+    "ant-direct-disagreement-unsettled-default-order",
+    "ant-direct-disagreement-unsettled-quorum-only",
+    "ant-direct-served-span-two-down",
+    "ant-direct-served-span-two-hang",
+    "ant-direct-unserved-span-two-down",
+    "ant-direct-lowered-cap",
+    "ant-direct-full-history-down",
+    "ant-direct-all-down",
+    "ant-direct-cut-answer-caught",
+    "ant-direct-learns-cap",
+    "ant-direct-learns-answer",
+    "ant-direct-hung-endpoint",
+    "ant-direct-only-hung-left",
+    "ant-direct-unranged",
+    "ant-direct-order-without-quorum",
+    "ant-direct-order-direct-first",
+    "ant-direct-throttle-ends-scan",
     "boundary-html-8mib-through-quorum",
     "boundary-direct-lower-index-answered-later",
     "boundary-quorum-agrees-without-result",
@@ -400,21 +373,13 @@ const SCENARIO_IDS: &[&str] = &[
 ];
 
 const CALLS: &[&str] = &["request", "getFeeQuote", "broadcastRawTransaction"];
-const KINDS: &[&str] = &[
-    "rpc",
-    "verified-op",
-    "myotis-status",
-    "blockscout-read",
-    "blockscout-page",
-    "blockscout",
-    "dns",
-    "event",
-];
+const KINDS: &[&str] = &["rpc", "verified-op", "myotis-status", "event"];
 const OUTCOMES: &[&str] = &["answered", "failed", "aborted", "refused", "open", "fired"];
 const DEVIATIONS: &[&str] = &["json-depth", "endpoint-dedup", "singleton-quorum"];
 /// The reference patches a scenario may name (design 0005, Main's #752,
-/// Main's #749 and Main's #1046).
+/// Main's #749, Main's #1046 and Main's #1148).
 const PATCHES: &[&str] = &[
+    "direct-scans",
     "tx-lookups",
     "fee-headroom",
     "colibri-unproven",
@@ -616,7 +581,13 @@ fn scenarios_follow_the_schema() {
                 for (index, results) in unpatched.iter().enumerate() {
                     let at = format!("{id} unpatched step {index}");
                     let calls = array(&steps[index]["calls"], &at);
-                    assert_eq!(array(results, &at).len(), calls.len(), "{at}");
+                    let results = array(results, &at);
+                    // A scan loop asks on by what it was answered.
+                    if steps[index].get("driver").is_some() {
+                        assert!(!results.is_empty(), "{at}");
+                    } else {
+                        assert_eq!(results.len(), calls.len(), "{at}");
+                    }
                 }
             }
             (None, None) => {}
@@ -663,9 +634,6 @@ fn scenarios_follow_the_schema() {
                     if let Some(expected) = call.get("expect_settle_ms") {
                         assert_eq!(took, time(expected, &at), "{at}: settle time");
                     }
-                    if let Some(bound) = call.get("expect_settle_max_ms") {
-                        assert!(took <= time(bound, &at), "{at}: settle bound");
-                    }
                 }
                 previous = previous.max(started);
             }
@@ -696,15 +664,6 @@ fn scenarios_follow_the_schema() {
                     "{at}: ended before it started"
                 );
             }
-            if let Some(within) = entry.get("within") {
-                let owner = usize::try_from(time(within, &at)).unwrap();
-                let expected = if kind == "blockscout-page" {
-                    "blockscout-read"
-                } else {
-                    "blockscout-page"
-                };
-                assert_eq!(kinds.get(&owner), Some(&expected), "{at}: within");
-            }
             if let Some(thrown) = entry.get("answer").and_then(|answer| answer.get("thrown")) {
                 check_error(thrown, &at);
             }
@@ -721,9 +680,6 @@ fn scenarios_follow_the_schema() {
                     let host = text(&entry["host"], &at);
                     assert!(host == "myotis" || host == "colibri", "{at}: host");
                     text(&entry["params_json"], &at);
-                }
-                "blockscout" | "blockscout-page" | "dns" => {
-                    assert!(entry.get("within").is_some(), "{at}: within nothing");
                 }
                 _ => {}
             }

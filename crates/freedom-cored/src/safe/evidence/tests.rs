@@ -125,7 +125,6 @@ fn gnosis(read_order: &[&str], rpc: &[&str], (k, m): (u64, u64), prover: bool) -
         "rpc": rpc.iter().map(|e| json!({ "endpoint": e, "user_configured": false })).collect::<Vec<_>>(),
         "prover": prover.then(|| json!({ "endpoint": "p", "zk": false })),
         "myotis": false,
-        "blockscout": null,
     })
 }
 

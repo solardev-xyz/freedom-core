@@ -154,7 +154,6 @@ fn chain_snapshot() -> Value {
         "rpc": [{ "endpoint": "https://rpc.example", "user_configured": false }],
         "prover": null,
         "myotis": false,
-        "blockscout": null,
     })
 }
 

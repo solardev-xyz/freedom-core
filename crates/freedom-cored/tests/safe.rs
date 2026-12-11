@@ -311,7 +311,7 @@ fn a_receipt_two_endpoints_agree_on_marks_the_safe_and_status_reads_its_setup() 
             { "endpoint": "https://a.example", "user_configured": false },
             { "endpoint": "https://b.example", "user_configured": false },
         ],
-        "prover": null, "myotis": false, "blockscout": null,
+        "prover": null, "myotis": false,
     });
     let configured = call(
         &mut core,
@@ -494,7 +494,7 @@ fn gnosis_of_two() -> Value {
             { "endpoint": "https://a.example", "user_configured": false },
             { "endpoint": "https://b.example", "user_configured": false },
         ],
-        "prover": null, "myotis": false, "blockscout": null,
+        "prover": null, "myotis": false,
     })
 }
 

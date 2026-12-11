@@ -53,7 +53,6 @@ fn an_oversized_hash_is_refused_without_copies() {
         }],
         prover: None,
         myotis: false,
-        blockscout: None,
     };
     let bounds = Bounds {
         request_bytes: 32 * MIB,

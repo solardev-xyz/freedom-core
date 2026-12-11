@@ -419,7 +419,7 @@ fn serve_fee_reference(core: &mut Core, id: &mut u64) {
             { "endpoint": "a", "user_configured": false },
             { "endpoint": "b", "user_configured": false },
         ],
-        "prover": { "endpoint": "p1", "zk": true }, "myotis": true, "blockscout": null,
+        "prover": { "endpoint": "p1", "zk": true }, "myotis": true,
     });
     let configured = call_as(
         core,
