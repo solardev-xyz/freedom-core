@@ -158,13 +158,14 @@ pub fn api_params(parent: u64, call: &NodeCall) -> Vec<u8> {
     serde_json::to_vec(&serde_json::Value::Object(params)).unwrap_or_default()
 }
 
-/// `shell.swarm_subscribe { for, kind, key }` (D16): `key` the 32 bytes the
-/// subscription listens on, in lowercase hex.
+/// `shell.swarm_subscribe { for, kind, key, history }` (D16): `key` the 32
+/// bytes the subscription listens on, in lowercase hex.
 pub fn subscribe_params(parent: u64, subscription: &Subscription) -> Vec<u8> {
     format!(
-        r#"{{"for":{parent},"kind":"{}","key":"{}"}}"#,
+        r#"{{"for":{parent},"kind":"{}","key":"{}","history":{}}}"#,
         subscription.kind.as_str(),
-        hex(&subscription.key)
+        hex(&subscription.key),
+        subscription.history
     )
     .into_bytes()
 }
@@ -222,11 +223,32 @@ pub fn ready_reply(text: &str) -> Option<Result<(), JsString>> {
         reason: Option<String>,
     }
     let ready: Ready = object(text)?;
-    match (ready.ok, ready.reason) {
+    readiness(ready.ok, ready.reason)
+}
+
+fn readiness(ok: bool, reason: Option<String>) -> Option<Result<(), JsString>> {
+    match (ok, reason) {
         (true, None) => Some(Ok(())),
         (false, Some(reason)) if !reason.is_empty() => Some(Err(JsString::from(reason))),
         _ => None,
     }
+}
+
+/// `shell.swarm_ready`'s answer to `capabilities`: the same, and
+/// `pss_history`, always.
+pub fn capabilities_reply(text: &str) -> Option<Event> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Capabilities {
+        ok: bool,
+        reason: Option<String>,
+        pss_history: bool,
+    }
+    let answer: Capabilities = object(text)?;
+    Some(Event::Capabilities {
+        ready: readiness(answer.ok, answer.reason)?,
+        pss_history: answer.pss_history,
+    })
 }
 
 /// A status, a reason phrase and the reply headers main forwards.
@@ -696,10 +718,14 @@ mod tests {
         let subscription = Subscription {
             kind: SubscriptionKind::Pss,
             key: [0xcd; 32],
+            history: true,
         };
         assert_eq!(
             String::from_utf8(subscribe_params(4, &subscription)).unwrap(),
-            format!(r#"{{"for":4,"kind":"pss","key":"{}"}}"#, "cd".repeat(32))
+            format!(
+                r#"{{"for":4,"kind":"pss","key":"{}","history":true}}"#,
+                "cd".repeat(32)
+            )
         );
         assert_eq!(
             String::from_utf8(unsubscribe_params(&JsString::from("s\"1"))).unwrap(),
@@ -725,6 +751,33 @@ mod tests {
         ] {
             assert_eq!(ready_reply(bad), None, "{bad}");
         }
+        assert_eq!(
+            capabilities_reply(r#"{"ok":true,"pss_history":true}"#),
+            Some(Event::Capabilities {
+                ready: Ok(()),
+                pss_history: true
+            })
+        );
+        assert_eq!(
+            capabilities_reply(r#"{"ok":false,"reason":"node-stopped","pss_history":false}"#),
+            Some(Event::Capabilities {
+                ready: Err(JsString::from("node-stopped")),
+                pss_history: false
+            })
+        );
+        for bad in [
+            r#"{"ok":true}"#,
+            r#"{"ok":true,"pss_history":null}"#,
+            r#"{"ok":true,"pss_history":"true"}"#,
+            r#"{"ok":false,"pss_history":true}"#,
+            r#"{"ok":true,"reason":"x","pss_history":true}"#,
+            r#"{"ok":true,"pss_history":true,"more":1}"#,
+            r#"[true,null,true]"#,
+        ] {
+            assert_eq!(capabilities_reply(bad), None, "{bad}");
+        }
+        // No other check's answer has it.
+        assert_eq!(ready_reply(r#"{"ok":true,"pss_history":true}"#), None);
         let whole = r#"{"status":200,"status_text":"OK","headers":[["content-type","x"]],"body_base64":"AQI="}"#;
         assert_eq!(
             api_reply(whole, false),

@@ -302,6 +302,9 @@ pub struct Script {
     pub node: Node,
     pub readiness: Result<(), JsString>,
     pub subscribe_check: Option<Result<(), JsString>>,
+    /// Whether the node has Ant's PSS mailbox, as main answers
+    /// `getCapabilities` and as a subscription opens (`logic::mailbox`).
+    pub mailbox: (bool, bool),
     /// The key the step's request came under, for a node rule's world
     /// change.
     pub key: JsString,
@@ -896,23 +899,26 @@ impl Main {
                     "publish" => ReadyCheck::Publish,
                     "reachable" => ReadyCheck::Reachable,
                     "subscribe" => ReadyCheck::Subscribe,
+                    "capabilities" => ReadyCheck::Capabilities,
                     other => panic!("check {other}"),
                 };
                 played.ready.push((check, played.calls.len()));
                 let answer = match check {
-                    ReadyCheck::Publish => script.readiness.clone(),
+                    ReadyCheck::Publish | ReadyCheck::Capabilities => script.readiness.clone(),
                     ReadyCheck::Reachable => script.node.reachable(),
                     ReadyCheck::Subscribe => match &script.subscribe_check {
                         Some(Err(reason)) => Err(reason.clone()),
                         _ => script.node.reachable(),
                     },
                 };
-                match answer {
-                    Ok(()) => self.answer(id, json!({ "ok": true })),
-                    Err(reason) => {
-                        self.answer(id, json!({ "ok": false, "reason": reason.as_str() }));
-                    }
+                let mut answer = match answer {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(reason) => json!({ "ok": false, "reason": reason.as_str() }),
+                };
+                if check == ReadyCheck::Capabilities {
+                    answer["pss_history"] = json!(script.mailbox.0);
                 }
+                self.answer(id, answer);
             }
             "shell.swarm_api" => {
                 assert_eq!(params["for"], request);
@@ -1014,9 +1020,22 @@ impl Main {
                     other => panic!("{other}"),
                 };
                 let key = logic::unhex(params["key"].as_str().unwrap());
+                let history = params["history"].as_bool().unwrap();
+                if history && !script.mailbox.1 {
+                    let refused = logic::no_mailbox();
+                    self.answer(
+                        id,
+                        json!({ "failed": {
+                            "reason": refused.reason.unwrap().as_str(),
+                            "message": refused.message.as_str(),
+                        } }),
+                    );
+                    return;
+                }
                 played.opened.push(Subscription {
                     kind,
                     key: key.try_into().unwrap(),
+                    history,
                 });
                 self.answer(id, json!({ "id": SUBSCRIPTION_ID }));
             }

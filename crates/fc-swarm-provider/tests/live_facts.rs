@@ -1402,6 +1402,7 @@ fn a_subscription_opens_then_asks_the_name() {
         Need::Subscribe(Subscription {
             kind: SubscriptionKind::Pss,
             key: pss_key(),
+            history: false,
         })
     );
     assert_eq!(open.charge, 0);

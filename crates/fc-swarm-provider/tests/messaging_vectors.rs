@@ -57,12 +57,18 @@ const FOUR: [&str; 4] = [
 
 /// Cases of the four methods this test doesn't play, each with why. The
 /// test fails on any case of the four it neither plays nor names here.
-const LEFT_OUT: &[(&str, &str)] = &[(
-    "subscribe-no-page",
-    "`executeSwarmMethod` called with no page (`page: false`) refuses a subscription with no \
-     document target; the core's `swarm.request` is always a page's (0011), and main binds \
-     the socket it opens to the requesting document",
-)];
+const LEFT_OUT: &[(&str, &str)] = &[
+    (
+        "subscribe-no-page",
+        "`executeSwarmMethod` called with no page (`page: false`) refuses a subscription with no \
+         document target; the core's `swarm.request` is always a page's (0011), and main binds \
+         the socket it opens to the requesting document",
+    ),
+    (
+        "subscribe-pss-history-other-node",
+        "a node main knows to be another's: main refuses its `history` itself, before any prompt",
+    ),
+];
 
 /// `swarm_unsubscribe` never reaches the core (design 0015, "Methods main
 /// calls"): its steps are main's, and a case of it alone isn't one of the
@@ -98,6 +104,8 @@ struct Thread {
     readiness: Result<(), JsString>,
     /// Main's answer to the subscribe check before its probe (question 4).
     subscribe_check: Option<Result<(), JsString>>,
+    /// Main's node has Ant's PSS mailbox when a subscription opens.
+    mailbox: bool,
     lane: Lane<(usize, AskId)>,
     /// The step's number, so a waiter's token is the case's own.
     step: usize,
@@ -133,6 +141,7 @@ impl Thread {
             node: Node::of(case, &keys),
             readiness: publish_readiness(case),
             subscribe_check,
+            mailbox: mailbox(case).1,
             lane: Lane::new(),
             step: 0,
             ready: Vec::new(),
@@ -155,6 +164,7 @@ impl Thread {
                 Some(Err(reason)) => Err(reason.clone()),
                 _ => self.node.reachable(),
             },
+            ReadyCheck::Capabilities => panic!("no messaging method's check"),
         }
     }
 
@@ -263,8 +273,12 @@ impl Thread {
                 }
                 Need::Subscribe(subscription) => {
                     assert_eq!(ask.charge, 0);
-                    self.opened.push(subscription);
-                    vec![Event::Opened(Ok(self.subscription_id.clone()))]
+                    vec![Event::Opened(if subscription.history && !self.mailbox {
+                        Err(no_mailbox())
+                    } else {
+                        self.opened.push(subscription);
+                        Ok(self.subscription_id.clone())
+                    })]
                 }
                 Need::Unsubscribe { id, .. } => {
                     assert_eq!(ask.charge, 0);
@@ -507,9 +521,10 @@ fn check_subscription(id: &str, case: V<'_, '_>, step: V<'_, '_>, got: &Subscrip
         },
     );
     let url = format!(
-        "ws://{host}/{}/subscribe/{}",
+        "ws://{host}/{}/subscribe/{}{}",
         got.kind.as_str(),
-        hex(&got.key)
+        hex(&got.key),
+        if got.history { "?history=true" } else { "" }
     );
     let sockets: Vec<String> = get(case, "websockets").children().map(string).collect();
     assert_eq!(sockets, [url], "{id}: the socket main opens");
@@ -730,11 +745,11 @@ fn messaging_methods() {
     assert!(mined > 0);
     assert_eq!(
         (played, main_answered, unsubscribe_steps),
-        (108, 8, 2),
+        (121, 8, 2),
         "steps played, main's own, unsubscribes"
     );
     // Every honest scenario of the four rows.
-    assert_eq!(scenarios_used.len(), 56);
+    assert_eq!(scenarios_used.len(), 64);
 }
 
 // ---------------------------------------------------------------------------
@@ -763,6 +778,7 @@ fn site_thread(stamps: &str) -> Thread {
         },
         readiness: Ok(()),
         subscribe_check: None,
+        mailbox: true,
         lane: Lane::new(),
         step: 0,
         ready: Vec::new(),

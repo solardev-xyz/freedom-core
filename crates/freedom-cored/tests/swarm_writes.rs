@@ -445,6 +445,7 @@ fn set_up(
         },
         readiness: logic::publish_readiness(case),
         subscribe_check: None,
+        mailbox: (true, true),
         key: logic::js(get(case, "origin")),
         naming: None,
         parts: BTreeMap::new(),

@@ -227,6 +227,7 @@ function inputOf(spec, env) {
   input.vault = spec.vault ?? 'unlocked';
   if (spec.at_execute) input.at_execute = spec.at_execute;
   input.readiness = spec.readiness ?? { ok: true };
+  if (spec.ant) input.ant = spec.ant;
   input.custody = spec.custody === true;
   if (spec.prompts) input.prompts = spec.prompts;
   if (spec.keyless) input.keyless = true;
@@ -380,7 +381,9 @@ const SWARM_FORMATS = {
     + 'swarm-feeds.json\'s text before or null; vault, the identity core\'s, which an approved vault.unlock prompt opens; at_execute, the world\'s '
     + 'changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; '
     + 'name: moved; messaging, connection or feed_access: revoked, the user\'s Settings meanwhile); readiness, getPublishReadiness()\'s answer or '
-    + '"throws"; custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
+    + '"throws"; ant, whose node it is where it isn\'t Freedom\'s own antd, the one node known to have Ant\'s PSS mailbox: other, another\'s '
+    + '(no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is '
+    + 'another\'s); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
     + 'choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt\'s active identity, or its new one '
     + 'where the prompt doesn\'t offer the active one; "always allow" off); keyless, a document with no key; identity_wallet: false, the '
     + 'Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document\'s '

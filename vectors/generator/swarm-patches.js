@@ -4,8 +4,9 @@
 // freedom-browser's main changed in the swarm reference's modules after the
 // pinned commit, applied to their source in memory as swarm-world.js loads
 // them, so the vectors record main's behaviour without moving the pin. Each
-// patch is main's own diff, a file of swarm-patches/ that says which; the
-// order here is main's. Every case runs over all of them, and
+// patch is main's own diff, a file of swarm-patches/ that says which, and
+// what in it is written by hand, where integration's code is its own. The
+// order here is the one they apply in. Every case runs over all of them, and
 // vectors/swarm.json's and swarm-grammar.json's `meta.patches` names them.
 
 const assert = require('node:assert/strict');
@@ -13,7 +14,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const PATCHES = ['1056-empty-feed-write.diff', '1170-latest-feed-entry.diff'];
+const PATCHES = ['1056-empty-feed-write.diff', '1170-latest-feed-entry.diff', '1162-pss-history.diff'];
 
 const read = (name) => fs.readFileSync(path.join(__dirname, 'swarm-patches', name), 'utf8');
 

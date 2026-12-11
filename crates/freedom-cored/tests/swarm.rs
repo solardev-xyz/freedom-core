@@ -64,6 +64,10 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
     ),
     (
+        "subscribe-pss-history-other-node",
+        "a node main knows to be another's: main refuses its `history` itself, before any prompt",
+    ),
+    (
         "send-pss-targets-megabyte",
         "a 1 MiB targets string: a request is one frame (0005), and 0011's walk bounds a \
          page request's size before main sends it",
@@ -223,6 +227,7 @@ fn every_served_case_plays() {
             node: logic::Node::of(case, &keys),
             readiness: logic::publish_readiness(case),
             subscribe_check,
+            mailbox: logic::mailbox(case),
             key: origin.clone(),
             naming: None,
             parts: std::collections::BTreeMap::new(),
@@ -320,6 +325,10 @@ fn every_served_case_plays() {
                 let result = logic::get(*step, "result");
                 assert!(logic::get(result, "kind").is_str(ran.opened[0].kind.as_str()));
                 assert!(logic::get(result, "key").is_str(&logic::hex(&ran.opened[0].key)));
+                let mailbox = logic::get(case, "websockets")
+                    .children()
+                    .any(|url| logic::string(url).ends_with("?history=true"));
+                assert_eq!(ran.opened[0].history, mailbox, "{sid}: its mailbox");
             } else {
                 assert_eq!(ran.closed.len(), ran.opened.len(), "{sid}: closed");
             }
@@ -380,10 +389,10 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (694, 16, 7, 0),
+        (709, 16, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 176);
+    assert_eq!(scenarios_used.len(), 184);
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.
@@ -653,6 +662,7 @@ fn a_failed_name_ends_the_binding_for_swarm_and_ethereum() {
         node: logic::Node::new(),
         readiness: Ok(()),
         subscribe_check: None,
+        mailbox: (true, true),
         key: fc_json::JsString::from(swarm_world::NAME),
         naming: Some(Naming::new()),
         parts: std::collections::BTreeMap::new(),

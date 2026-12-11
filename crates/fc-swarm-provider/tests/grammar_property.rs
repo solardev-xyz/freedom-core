@@ -1888,7 +1888,14 @@ impl Main<'_> {
                 } else {
                     Err(JsString::from(self.rng.pick(&REASONS)))
                 };
-                self.give(request, checker, id, Event::Ready(answer));
+                let answer = match check {
+                    ReadyCheck::Capabilities => Event::Capabilities {
+                        ready: answer,
+                        pss_history: self.rng.chance(50),
+                    },
+                    _ => Event::Ready(answer),
+                };
+                self.give(request, checker, id, answer);
             }
             Need::Node(call) => {
                 if let Err(why) = checker.admit(&call) {

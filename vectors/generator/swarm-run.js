@@ -406,6 +406,7 @@ async function withReference(env, spec, fn) {
     guard: null,
     manifest: spec.manifest,
     readiness: spec.readiness ?? { ok: true },
+    ant: spec.ant ?? 'own',
     unlocked: spec.vault !== 'locked',
     grants: structuredClone(spec.grants ?? env.connected(spec.origin ?? env.ORIGIN)),
     keys: env.keys,
