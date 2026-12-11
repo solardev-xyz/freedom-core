@@ -17,6 +17,7 @@ use sha2::{Digest as _, Sha256};
 use crate::canonical;
 use crate::error::Error;
 use crate::kind::{Kind, PageRule, Scope};
+use crate::sign_in::is_sign_in;
 
 /// The largest chain id a token binds: the reference's `chain()` refuses
 /// anything that isn't a positive safe integer, so the core does too.
@@ -245,6 +246,14 @@ pub fn bind(request: &Request<'_>, limits: &Limits) -> Result<Binding, Error> {
         Kind::SignMessage => {
             let fields = object(payload, "payload", &["message"], &[])?;
             let message = bytes(&fields["message"], "message")?;
+            json!({ "message_sha256": sha256_hex(&message), "message_length": message.len() })
+        }
+        Kind::SignIn => {
+            let fields = object(payload, "payload", &["message"], &[])?;
+            let message = bytes(&fields["message"], "message")?;
+            if !is_sign_in(&message) {
+                return Err(invalid("message: not a sign-in message (ERC-4361)"));
+            }
             json!({ "message_sha256": sha256_hex(&message), "message_length": message.len() })
         }
         Kind::SignTypedData => {
