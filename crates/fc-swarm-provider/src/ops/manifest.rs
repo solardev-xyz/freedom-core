@@ -18,7 +18,10 @@
 //! - **`check`** runs the legacy and backoff checks, then asks main for the
 //!   manifest at the committed URL's `bzz:` address (D6's
 //!   `shell.swarm_manifest`, [`super::Need::Manifest`]), and decides from
-//!   the bytes main fetched. Its consent is main's own (`owner: 'page'`):
+//!   the bytes main fetched. A site has two files for it (main's #1160):
+//!   `swarm-manifest.json` is asked first, and `freedom-manifest.json`
+//!   after it, one ask at a time, only where the first is missing or
+//!   invalid. Its consent is main's own (`owner: 'page'`):
 //!   single-use, never shared, at most 64 waiting. The window checks the
 //!   reference makes first (`manifestFetchContext`, `stillAsking`) are
 //!   main's, before it calls.
@@ -149,7 +152,7 @@ enum Phase {
     Start,
     /// Its checks passed: it runs once no hold defers its transaction.
     Ready,
-    /// A check waits for main's fetch.
+    /// A check waits for main's fetch of one of the manifest's files.
     Fetching {
         ask: super::AskId,
         fetch: ManifestFetch,
@@ -221,7 +224,7 @@ impl Run {
 
     pub(crate) fn answer(
         &mut self,
-        _cx: &mut Cx<'_>,
+        cx: &mut Cx<'_>,
         ask: super::AskId,
         event: Event,
         stores: &mut Stores<'_>,
@@ -236,6 +239,19 @@ impl Run {
             // An answer of another kind: the swarm thread's mistake.
             return done(Err(Thrown::error("Internal error")));
         };
+        // The lookup goes on to the next file (#1160): asked as the first
+        // was. Nothing is decided yet, so no hold defers it, and no token's
+        // randomness is drawn.
+        if let Some(next) = fetch.next(fetched_of(&fetched)) {
+            let ask = cx.ask(Need::Manifest {
+                url: next.url.clone(),
+            });
+            self.phase = Phase::Fetching {
+                ask: ask.id,
+                fetch: next,
+            };
+            return Step::Asks(vec![ask]);
+        }
         self.phase = Phase::Fetched {
             fetch: fetch.clone(),
             fetched,
@@ -299,14 +315,19 @@ impl Run {
             return done(Err(Thrown::error("Internal error")));
         };
         let (store, mut world) = split(stores);
-        let answer = store.check_fetched(
+        match store.check_fetched(
             fetch.clone(),
             fetched_of(fetched),
             &mut world,
             now_ms,
             || random,
-        );
-        done(answer.map_err(thrown))
+        ) {
+            Ok(CheckStep::Done(value)) => done(Ok(value)),
+            // Never: `answer` asked for the next file where the lookup
+            // went on, and this answer is the one that ends it.
+            Ok(CheckStep::Fetch(_)) => done(Err(Thrown::error("Internal error"))),
+            Err(error) => done(Err(thrown(error))),
+        }
     }
 }
 

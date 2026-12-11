@@ -757,7 +757,10 @@ fn play_manifests(case: &JsValue) {
                     None => 200,
                     Some(other) => panic!("{id}: status {}", short(other)),
                 };
-                let answer = match store
+                // The case's text answers every fetch the check makes, and
+                // `fetched` lists them in order (#1160's two files).
+                let mut fetched = Vec::new();
+                let mut next = store
                     .check(
                         &site,
                         &committed_url,
@@ -767,28 +770,31 @@ fn play_manifests(case: &JsValue) {
                         T0,
                     )
                     .map_err(manifest_thrown)
-                    .unwrap()
-                {
-                    CheckStep::Done(value) => value,
-                    CheckStep::Fetch(fetch) => {
-                        assert_eq!(
-                            fetch.url,
-                            format!("{}/freedom-manifest.json", site.as_str()),
-                            "{id}"
-                        );
-                        let fetched = Fetched::Answered {
-                            status,
-                            body: manifest.as_bytes(),
-                        };
-                        store
-                            .check_fetched(fetch, fetched, &mut world, T0, || {
-                                counter += 1;
-                                [counter; 24]
-                            })
-                            .map_err(manifest_thrown)
-                            .unwrap()
+                    .unwrap();
+                let answer = loop {
+                    match next {
+                        CheckStep::Done(value) => break value,
+                        CheckStep::Fetch(fetch) => {
+                            fetched.push(JsValue::string(fetch.url.as_str()));
+                            let answered = Fetched::Answered {
+                                status,
+                                body: manifest.as_bytes(),
+                            };
+                            next = store
+                                .check_fetched(fetch, answered, &mut world, T0, || {
+                                    counter += 1;
+                                    [counter; 24]
+                                })
+                                .map_err(manifest_thrown)
+                                .unwrap();
+                        }
                     }
                 };
+                assert_eq!(
+                    JsValue::Array(fetched).stringify(),
+                    field(step, "fetched").stringify(),
+                    "{id} step {n}: the files fetched"
+                );
                 // The generator writes the token as a placeholder.
                 Ok(match answer.get("token").and_then(JsValue::as_str) {
                     Some(t) => {

@@ -559,7 +559,7 @@ fn access_and_reads() {
     }
     // Every step of these cases, but main's own answers; every honest
     // scenario of their reads.
-    assert_eq!((played, main_answered), (590, 34));
+    assert_eq!((played, main_answered), (592, 34));
     assert_eq!(scenarios_used.len(), 132);
     assert!(total_calls > 100, "{total_calls}");
 }
