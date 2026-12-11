@@ -142,7 +142,8 @@ freedom-browser's `integration/rust-core` at commit `dea09d2f58c18c5ffe5baef464f
 sent as the compressed key). What freedom-browser's main changed in those modules after that
 commit, and the core took, is applied to their source in memory (`generator/swarm-patches/`,
 main's own diffs; both files' `meta.patches` names each by its SHA-256): #1056's empty feed
-write, #1181's page-signed SOC (`publishSingleOwnerChunk`), #1153's encryption key, #1170's
+write, #1181's page-signed SOC (`publishSingleOwnerChunk`), #1187's ACT shares (`openAct`;
+its `act-*.js` modules loaded from the patch), #1153's encryption key, #1170's
 latest feed entry, #1162's PSS `history` and unsubscribe, and #1164's site keys, in main's
 merge order (a module main added, `shared-secrets-request.js`, loaded from its patch). Its
 generator (`generator/swarm.js`) loads that checkout's `src/main/swarm/`,
