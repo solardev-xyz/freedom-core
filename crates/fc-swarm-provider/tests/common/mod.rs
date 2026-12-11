@@ -818,6 +818,9 @@ impl Node {
                             .insert(string(uid), tag.stringify(KeyOrder::Property).into_bytes());
                     }
                 }
+                // What the node sends on main's subscription sockets, which
+                // the core never sees (D16).
+                "socket_messages" => {}
                 other => panic!("node spec {other:?}"),
             }
         }

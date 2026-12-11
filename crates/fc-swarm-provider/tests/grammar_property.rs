@@ -1291,6 +1291,8 @@ impl PropNode {
                     }
                 }
                 "addresses" => node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes()),
+                // Main's subscription sockets', which the core never sees.
+                "socket_messages" => {}
                 other => panic!("node spec {other:?}"),
             }
         }

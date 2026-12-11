@@ -305,6 +305,9 @@ pub struct Script {
     /// Whether the node has Ant's PSS mailbox, as main answers
     /// `getCapabilities` and as a subscription opens (`logic::mailbox`).
     pub mailbox: (bool, bool),
+    /// The id main gives the subscription it opens (`SUBSCRIPTION_ID`, or
+    /// the reference's for the step).
+    pub subscription_id: String,
     /// The key the step's request came under, for a node rule's world
     /// change.
     pub key: JsString,
@@ -1037,7 +1040,7 @@ impl Main {
                     key: key.try_into().unwrap(),
                     history,
                 });
-                self.answer(id, json!({ "id": SUBSCRIPTION_ID }));
+                self.answer(id, json!({ "id": script.subscription_id }));
             }
             "shell.swarm_unsubscribe" => {
                 played

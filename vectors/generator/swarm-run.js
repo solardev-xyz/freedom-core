@@ -77,6 +77,9 @@ async function nodeWorld(env, spec = {}, keyOf) {
     feeds: [],
     feedIndex: {},
     rules: (spec.rules || []).map((rule) => ({ ...rule, reply: replyOf(rule.reply) })),
+    // What the node sends on a subscription's socket as it opens (Ant's PSS
+    // mailbox backlog): `{ url_includes, utf8, repeat }`.
+    socketMessages: spec.socket_messages || [],
   };
   const treeOf = async (bytes) => {
     const key = sha256(bytes);
@@ -297,7 +300,10 @@ function pageContext(world, events, { method, params, key, id }) {
       if (typeof fn === 'function') state.after = fn;
     },
     liveDocuments: () => [requester],
+    // A message to the document; the world's `document_gone_after`
+    // deliveries in, the document is gone and it fails.
     sendEvent: async (target, event, data) => {
+      if (event === 'message' && world.deliveries !== undefined && world.deliveries-- <= 0) return { ok: false };
       events.push(event === 'message' ? { delivered: data } : { page_event: { event, data } });
       return { ok: true };
     },
@@ -407,6 +413,7 @@ async function withReference(env, spec, fn) {
     manifest: spec.manifest,
     readiness: spec.readiness ?? { ok: true },
     ant: spec.ant ?? 'own',
+    ...(spec.document_gone_after !== undefined ? { deliveries: spec.document_gone_after } : {}),
     unlocked: spec.vault !== 'locked',
     grants: structuredClone(spec.grants ?? env.connected(spec.origin ?? env.ORIGIN)),
     keys: env.keys,
@@ -542,6 +549,7 @@ async function runMethodCase(env, spec) {
     }
     record.steps = out;
     record.websockets = node.websockets.length ? node.websockets : undefined;
+    if (node.websocketsClosed.length) record.websockets_closed = node.websocketsClosed;
     const feedsPath = path.join(dir, 'swarm-feeds.json');
     record.after = {
       feeds: fs.existsSync(feedsPath) ? fs.readFileSync(feedsPath, 'utf8') : null,
