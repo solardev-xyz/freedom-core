@@ -354,6 +354,8 @@ pub struct TestWorld {
     pub tags: TagOwners,
     /// The sites with the messaging grant (a grant's `messaging`).
     pub messaging: BTreeSet<JsString>,
+    /// Each site's ACT grants (a grant's `act`): (key, compressed key).
+    pub act: BTreeSet<(JsString, String)>,
 }
 
 impl TestWorld {
@@ -372,6 +374,7 @@ impl TestWorld {
             name_holds: true,
             tags: TagOwners::new(),
             messaging: BTreeSet::new(),
+            act: BTreeSet::new(),
         }
     }
 
@@ -401,9 +404,22 @@ impl TestWorld {
             .filter(|(_, g)| g.get("messaging").is_some_and(|m| m.kind() == Kind::True))
             .map(|(k, _)| js(k))
             .collect();
+        let act = get(case, "grants")
+            .members()
+            .flat_map(|(k, g)| {
+                g.get("act")
+                    .map(|a| {
+                        a.members()
+                            .map(|(p, _)| (js(k), string(p)))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
         TestWorld {
             rules,
             messaging,
+            act,
             custody: case.get("custody").is_some_and(|c| c.kind() == Kind::True),
             grants: get(case, "grants").members().map(|(k, _)| js(k)).collect(),
             feeds: match &feeds {
@@ -435,6 +451,9 @@ impl Reads for TestWorld {
 impl World for TestWorld {
     fn now(&self) -> u64 {
         self.now
+    }
+    fn act_grant(&self, key: &JsString, publisher: &[u8; 33]) -> bool {
+        self.grants.contains(key) && self.act.contains(&(key.clone(), hex(publisher)))
     }
     fn budgets(&mut self) -> &mut ReadBudgets {
         &mut self.budgets
@@ -518,6 +537,7 @@ pub fn reason_phrase(status: u16) -> &'static str {
         402 => "Payment Required",
         404 => "Not Found",
         500 => "Internal Server Error",
+        302 => "Found",
         307 => "Temporary Redirect",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -656,6 +676,79 @@ pub struct Node {
     pub uploaded: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
     /// GET /addresses' JSON, when the case gives it.
     pub addresses: Option<Vec<u8>>,
+    /// The ACT shares the node opens (#1187), as swarm-node.js's `act`.
+    pub act: Vec<ActShareSpec>,
+}
+
+/// One ACT share the node opens: its coordinates, its bytes and type.
+pub struct ActShareSpec {
+    pub reference: String,
+    pub publisher: String,
+    pub history: String,
+    pub timestamp: Option<String>,
+    /// For a file in a manifest: its path, decoded.
+    pub path: Option<String>,
+    pub body: Vec<u8>,
+    pub content_type: String,
+}
+
+impl Node {
+    /// An ACT share's GET (`swarm-act-*` headers), as Ant answers it: the
+    /// share whose reference, publisher, history, path and timestamp (when
+    /// it names one) match, else 404 `act or history entry not found`.
+    pub fn act_reply(&self, call: &NodeCall) -> ReplySpec {
+        let header = |name: &str| {
+            call.headers
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let (reference, path) = match call.path.strip_prefix("/bytes/") {
+            Some(reference) => (reference.to_owned(), None),
+            None => {
+                let rest = call.path.strip_prefix("/bzz/").unwrap();
+                let (reference, path) = rest.split_once('/').unwrap();
+                let decoded = path
+                    .split('/')
+                    .map(percent_decode)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                (reference.to_owned(), Some(decoded))
+            }
+        };
+        let share = self.act.iter().find(|s| {
+            s.reference == reference
+                && Some(s.publisher.as_str()) == header("swarm-act-publisher")
+                && Some(s.history.as_str()) == header("swarm-act-history-address")
+                && s.path == path
+                && s.timestamp
+                    .as_deref()
+                    .is_none_or(|t| Some(t) == header("swarm-act-timestamp"))
+        });
+        match share {
+            Some(share) => ReplySpec::ok(share.body.clone(), &share.content_type),
+            None => ReplySpec {
+                body: br#"{"code":404,"message":"act or history entry not found"}"#.to_vec(),
+                ..ReplySpec::not_found()
+            },
+        }
+    }
+}
+
+fn percent_decode(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            out.push(u8::from_str_radix(&segment[at + 1..at + 3], 16).unwrap());
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
 }
 
 pub struct Keys {
@@ -799,6 +892,7 @@ impl Node {
             bzz_tag: std::cell::Cell::new(101),
             uploaded: std::cell::RefCell::new(BTreeMap::new()),
             addresses: None,
+            act: Vec::new(),
         }
     }
 
@@ -902,6 +996,23 @@ impl Node {
                 // What the node sends on main's subscription sockets, which
                 // the core never sees (D16).
                 "socket_messages" => {}
+                "act" => {
+                    for share in v.children() {
+                        node.act.push(ActShareSpec {
+                            reference: string(get(share, "reference")),
+                            publisher: string(get(share, "publisher")),
+                            history: string(get(share, "history")),
+                            timestamp: share
+                                .get("timestamp")
+                                .map(|t| (number(t) as u64).to_string()),
+                            path: share.get("path").map(string),
+                            body: string(get(share, "body")).into_bytes(),
+                            content_type: share
+                                .get("contentType")
+                                .map_or_else(|| "application/octet-stream".to_owned(), string),
+                        });
+                    }
+                }
                 other => panic!("node spec {other:?}"),
             }
         }
@@ -1046,6 +1157,11 @@ pub fn main_answer(node: &Node, call: &NodeCall) -> (bool, Vec<Event>) {
     if node.stopped {
         // Main has no node to dial (`node_stopped`): `{ failed: "stopped" }`.
         return (false, vec![Event::Failed(Failed::Stopped)]);
+    }
+    if matches!(call.form, Form::ActBytes | Form::ActBzz)
+        && node.rule(call.method(), &call.path).is_none()
+    {
+        return forward(&node.act_reply(call), call);
     }
     forward(&node.reply(call.method(), &call.path), call)
 }

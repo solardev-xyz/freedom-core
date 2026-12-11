@@ -27,6 +27,7 @@ pub mod feed_index;
 pub mod feed_read;
 pub mod feed_write;
 pub mod messaging;
+pub mod open_act;
 pub mod publish;
 pub mod read_data;
 pub(crate) mod shell_feed;

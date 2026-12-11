@@ -145,6 +145,9 @@ impl World for WriteWorld {
     fn now(&self) -> u64 {
         self.now
     }
+    fn act_grant(&self, _: &JsString, _: &[u8; 33]) -> bool {
+        false
+    }
     fn budgets(&mut self) -> &mut ReadBudgets {
         &mut self.budgets
     }

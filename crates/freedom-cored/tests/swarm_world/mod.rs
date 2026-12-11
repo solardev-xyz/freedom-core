@@ -122,7 +122,7 @@ pub fn named_page(navigation: u64) -> Value {
 /// The id main gives every subscription it opens: the reference's.
 pub const SUBSCRIPTION_ID: &str = "59820d1a24fddf7bceaad40b518018f0";
 
-const FORMS: [Form; 14] = [
+const FORMS: [Form; 16] = [
     Form::Chunk,
     Form::Bytes,
     Form::FeedHead,
@@ -137,6 +137,8 @@ const FORMS: [Form; 14] = [
     Form::SocUp,
     Form::FeedManifest,
     Form::PssSend,
+    Form::ActBytes,
+    Form::ActBzz,
 ];
 
 /// A stream's window (design 0007): 128 KiB.
