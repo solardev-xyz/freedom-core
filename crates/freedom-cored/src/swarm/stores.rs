@@ -172,7 +172,7 @@ impl Files {
                 }
                 Read::Missing => {}
                 // `fs.copyFileSync` of a file the core can't read throws.
-                Read::Unreadable => {
+                Read::Unreadable | Read::Failed(_) => {
                     return Err(failed(std::io::Error::other("unreadable")));
                 }
             }
@@ -219,7 +219,7 @@ impl Files {
         ) {
             Read::Missing => None,
             Read::Bytes(bytes) => Some(bytes),
-            Read::Unreadable => Some(Vec::new()),
+            Read::Unreadable | Read::Failed(_) => Some(Vec::new()),
         }
     }
 
@@ -230,7 +230,7 @@ impl Files {
             manifests::MAX_FILE_BYTES + 1,
         ) {
             Read::Bytes(bytes) => Some(bytes),
-            Read::Missing | Read::Unreadable => None,
+            Read::Missing | Read::Unreadable | Read::Failed(_) => None,
         }
     }
 
@@ -344,7 +344,7 @@ fn open_history(path: &Path, import: &Import, now_ms: u64) -> Result<Connection,
         match read_file(&file, PUBLISH_HISTORY.max_bytes) {
             Read::Bytes(bytes) => Some(Some(bytes)),
             Read::Missing => None,
-            Read::Unreadable => {
+            Read::Unreadable | Read::Failed(_) => {
                 not_imported_of(&PUBLISH_HISTORY, "unreadable");
                 None
             }
@@ -461,7 +461,7 @@ pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
         // Not a regular file the user owns, or past the bound by more than
         // a byte: it can't be copied, so it is renamed aside under the name
         // a file that doesn't parse is kept under.
-        Read::Unreadable => {
+        Read::Unreadable | Read::Failed(_) => {
             let name = backup_name("corrupt", taken(root));
             let aside = root.join(&name);
             let moved = std::fs::rename(&path, &aside)
@@ -514,11 +514,11 @@ pub fn load_manifests(root: &Path) -> ManifestStore {
         Read::Missing => None,
         Read::Bytes(bytes) => Some(bytes),
         // As one that doesn't parse: its backup is read.
-        Read::Unreadable => Some(Vec::new()),
+        Read::Unreadable | Read::Failed(_) => Some(Vec::new()),
     };
     let backup = || match read_file(&root.join(manifests::BACKUP_NAME), bound) {
         Read::Bytes(bytes) => Some(bytes),
-        Read::Missing | Read::Unreadable => None,
+        Read::Missing | Read::Unreadable | Read::Failed(_) => None,
     };
     if store.load(file.as_deref(), backup).is_err() {
         crate::log::error(

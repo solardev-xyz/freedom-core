@@ -74,9 +74,12 @@ pub enum Failure {
     /// The file would be one the core can't read back (past the bound):
     /// the store is unchanged.
     Bound(Unreadable),
-    /// The write failed before its rename, or an unreadable file couldn't
-    /// be set aside: the file is as it was.
+    /// The write failed before its rename: the file is as it was.
     Storage,
+    /// The OS failed the file's read, or a damaged file couldn't be set
+    /// aside: the file is as it was, and may hold collected signatures. No
+    /// request answers from it or writes it until it can be read.
+    Unread,
 }
 
 impl Failure {
@@ -94,6 +97,12 @@ impl Failure {
             Failure::Storage => ErrorBody::new(
                 ErrorCode::Storage,
                 "The pending Safe transactions could not be written",
+            )
+            .with_data(serde_json::json!({ "store": STORE })),
+            Failure::Unread => ErrorBody::new(
+                ErrorCode::Storage,
+                "The unfinished Safe transactions could not be read. Nothing was changed; \
+                 they will appear again once the file can be read.",
             )
             .with_data(serde_json::json!({ "store": STORE })),
         }
@@ -115,14 +124,6 @@ pub struct Cleared {
 struct Place {
     root: PathBuf,
     moved: bool,
-}
-
-/// The store as a request finds it.
-enum Found {
-    Store(Store),
-    /// Unreadable, and its set-aside failed: reads answer empty, and
-    /// nothing writes the file.
-    Stuck,
 }
 
 /// `safe-pending.json`. Each operation holds the lock from its read to
@@ -163,11 +164,13 @@ impl SafePending {
         let result = match method {
             "safe_pending.get" => {
                 let index = index_param(&params)?;
-                let entry = self.read(|store| store.get(index).map(JsValue::stringify));
+                let entry = self
+                    .read(|store| store.get(index).map(JsValue::stringify))
+                    .map_err(Failure::error)?;
                 format!(r#"{{"entry":{}}}"#, entry.as_deref().unwrap_or("null"))
             }
             "safe_pending.list" => {
-                let indices = self.read(|store| store.list());
+                let indices = self.read(|store| store.list()).map_err(Failure::error)?;
                 serde_json::json!({ "indices": indices }).to_string()
             }
             "safe_pending.set" => {
@@ -200,7 +203,7 @@ impl SafePending {
     /// Every entry, in `listPendingIndexes()`'s order, as `getPending`
     /// gives each (a falsy one left out), from the file as it stands: the
     /// Safe methods' `safe.pending` (design 0016, SAFE-2).
-    pub fn entries(&self) -> Vec<(u64, JsValue)> {
+    pub fn entries(&self) -> Result<Vec<(u64, JsValue)>, Failure> {
         self.read(|store| {
             store
                 .list()
@@ -211,18 +214,19 @@ impl SafePending {
     }
 
     /// `getPending(index)`, from the file as it stands.
-    pub fn entry(&self, index: u64) -> Option<JsValue> {
+    pub fn entry(&self, index: u64) -> Result<Option<JsValue>, Failure> {
         self.read(|store| store.get(index).cloned())
     }
 
     /// A read: the store as the file gives it, empty where there is none
-    /// or it is unreadable.
-    fn read<T>(&self, answer: impl FnOnce(&Store) -> T) -> T {
+    /// or it is damaged ([`found`]).
+    fn read<T>(&self, answer: impl FnOnce(&Store) -> T) -> Result<T, Failure> {
         let place = self.lock();
-        match place.as_ref().map(found) {
-            Some(Found::Store(store)) => answer(&store),
-            Some(Found::Stuck) | None => answer(&Store::empty()),
-        }
+        let store = match place.as_ref() {
+            Some(place) => found(place)?,
+            None => Store::empty(),
+        };
+        Ok(answer(&store))
     }
 
     /// Main's `setPending(index, entry)`, `safe_pending.set`'s: whether
@@ -303,9 +307,7 @@ impl SafePending {
         let Some(place) = place.as_ref().filter(|place| place.moved) else {
             return Err(Failure::NotMoved);
         };
-        let Found::Store(mut store) = found(place) else {
-            return Err(Failure::Storage);
-        };
+        let mut store = found(place)?;
         if !change(&mut store).map_err(Failure::Bound)? {
             return Ok((false, true));
         }
@@ -323,19 +325,28 @@ impl SafePending {
     }
 }
 
-/// The file as a request finds it: set aside when unreadable, once moved.
-fn found(place: &Place) -> Found {
+/// The file as a request finds it: a damaged one set aside once moved, and
+/// the store empty. [`Failure::Unread`] where the OS failed the read, or
+/// the set-aside: the next request tries again.
+fn found(place: &Place) -> Result<Store, Failure> {
     let reason = match read_file(&place.root.join(FILE_NAME), MAX_FILE_BYTES) {
-        Read::Missing => return Found::Store(Store::empty()),
+        Read::Missing => return Ok(Store::empty()),
         Read::Bytes(bytes) => match Store::load(&bytes) {
-            Ok(store) => return Found::Store(store),
+            Ok(store) => return Ok(store),
             Err(why) => why.reason(),
         },
         Read::Unreadable => "file",
+        Read::Failed(kind) => {
+            crate::log::warn(
+                "the pending Safe transactions' read failed: the file left as it is",
+                serde_json::json!({ "kind": kind.to_string() }),
+            );
+            return Err(Failure::Unread);
+        }
     };
     if !place.moved {
         // Main's file: only its writer sets it aside.
-        return Found::Store(Store::empty());
+        return Ok(Store::empty());
     }
     let renamed = set_aside(&place.root, FILE_NAME);
     crate::log::warn(
@@ -343,8 +354,8 @@ fn found(place: &Place) -> Found {
         serde_json::json!({ "reason": reason, "renamed": renamed.is_ok() }),
     );
     match renamed {
-        Ok(_) => Found::Store(Store::empty()),
-        Err(_) => Found::Stuck,
+        Ok(_) => Ok(Store::empty()),
+        Err(_) => Err(Failure::Unread),
     }
 }
 
