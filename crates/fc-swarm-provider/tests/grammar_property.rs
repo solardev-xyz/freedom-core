@@ -69,8 +69,9 @@ use fc_swarm::verify;
 use fc_swarm_provider::machine::node::{BodyOut, WINDOW};
 use fc_swarm_provider::machine::shell::{Shell, ShellCall, ShellMethod, ShellOutcome};
 use fc_swarm_provider::machine::{
-    Abort, Approval, Ask, AskId, Body, Call, Effect, ErrorCode, Event, Failed, Form, Head, MineJob,
-    Mined, Need, NodeCall, Outcome, ReadyCheck, Reply, Request, Rule, SignKey, Signed, StoreWrite,
+    Abort, Approval, Ask, AskId, Body, Call, Effect, Encryption, ErrorCode, Event, Failed, Form,
+    Head, MineJob, Mined, Need, NodeCall, Outcome, ReadyCheck, Reply, Request, Rule, SignKey,
+    Signed, StoreWrite,
 };
 use fc_swarm_provider::methods::feed_index::{round_trip, wrapping_index};
 use fc_swarm_provider::stores::feeds::{FeedChange, Source};
@@ -1984,7 +1985,16 @@ impl Main<'_> {
                 };
                 self.give(request, checker, id, Event::Owner(answer));
             }
-            Need::Encryption { .. } => panic!("no case asks for an encryption key"),
+            // A key or its secrets: the vault's work, which makes no call.
+            Need::Encryption { keys } => {
+                let answer = match (self.rng.below(10), keys) {
+                    (0, _) => Ok(None),
+                    (1, _) => Err(JsString::from("The identity core failed")),
+                    (_, None) => Ok(Some(Encryption::Public([0x02; 33]))),
+                    (_, Some(keys)) => Ok(Some(Encryption::Secrets(vec![[0x11; 32]; keys.len()]))),
+                };
+                self.give(request, checker, id, Event::Encryption(answer));
+            }
             Need::Sign(soc) => {
                 let answer = match (self.rng.below(10), self.signing_key(soc.key)) {
                     (0, _) | (_, None) => Err(JsString::from("Vault is locked")),

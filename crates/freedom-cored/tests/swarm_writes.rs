@@ -52,12 +52,14 @@ const PUBLISH: [&str; 4] = [
     "swarm_getUploadStatus",
 ];
 
-const FEEDS: [&str; 5] = [
+const FEEDS: [&str; 7] = [
     "swarm_createFeed",
     "swarm_updateFeed",
     "swarm_writeFeedEntry",
     "swarm_writeSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
 ];
 
 /// Cases of the feed and SOC writes not played, each with why (none of the
@@ -79,6 +81,8 @@ fn row_of(method: &str) -> &'static str {
         "swarm_writeFeedEntry" => "writeFeedEntry",
         "swarm_writeSingleOwnerChunk" => "writeSingleOwnerChunk",
         "swarm_getSigningIdentity" => "getSigningIdentity",
+        "swarm_getEncryptionKey" => "getEncryptionKey",
+        "swarm_deriveSharedSecrets" => "deriveSharedSecrets",
         other => panic!("{other}"),
     }
 }
@@ -695,9 +699,9 @@ fn every_feed_and_soc_case_plays_through_the_pipe() {
     assert_eq!(
         counts,
         Counts {
-            cases: 194,
-            played: 185,
-            main_answered: 11,
+            cases: 229,
+            played: 204,
+            main_answered: 27,
             scenarios: 102,
         }
     );

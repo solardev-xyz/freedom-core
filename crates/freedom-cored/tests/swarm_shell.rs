@@ -205,7 +205,7 @@ fn got(message: &Value) -> Got {
     Got::Thrown(read(&result["error_typed"]))
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Expected {
     Value(JsValue),
     Error(JsValue),
@@ -315,27 +315,15 @@ fn every_stores_case_through_the_pipe() {
         *played.entry(kind.to_owned()).or_default() += 1;
     }
     let counts: Vec<(&str, usize)> = played.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    assert_eq!(counts, [("feeds", 27), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 17)]);
 }
 
-/// The index-allocation case's core side: the new identity at index 1.
+/// The index-allocation case's core side: index 1.
 const ALLOCATION_CORE: &str = "allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)";
-
-fn reindexed(entry: &JsValue) -> JsValue {
-    let text = entry
-        .stringify()
-        .replace("app-scoped:0", "app-scoped:1")
-        .replace("\"publisherKeyIndex\":0", "\"publisherKeyIndex\":1")
-        .replace("App-scoped identity 1", "App-scoped identity 2");
-    fc_json::parse(&text).unwrap()
-}
 
 fn core_allocation_file(file: &str) -> String {
     let mut root = fc_json::parse(file).unwrap();
     root.set("nextPublisherKeyIndex", JsValue::Number(2.0));
-    let origins = root.get_mut("origins").unwrap();
-    let app = origins.get("https://app.example").unwrap().clone();
-    origins.set("https://app.example", reindexed(&app));
     root.stringify_pretty()
 }
 
@@ -404,9 +392,8 @@ fn play_feeds(main: &mut Main, case: &JsValue) {
         };
         if allocation {
             assert_eq!(str_of(field(case, "core")), ALLOCATION_CORE, "{id}");
-            if let Expected::Value(value) = &want {
-                want = Expected::Value(reindexed(value));
-            }
+            assert_eq!(want, Expected::Value(JsValue::Number(0.0)), "{id}");
+            want = Expected::Value(JsValue::Number(1.0));
         }
         let call = |main: &mut Main, op: &str, members: &[(&str, JsValue)], caller: &str| {
             let mut own = OwnMain::new(|call, _| panic!("a store op called the node: {call:?}"));

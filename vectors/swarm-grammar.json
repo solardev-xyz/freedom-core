@@ -5,7 +5,9 @@
     "generator": "vectors/generator/generate.js",
     "patches": {
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
-      "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3"
+      "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
+      "1153-site-encryption-key.diff": "23ef9caee79b7bd735d7a2bfd2bca94a5c52a979f3333642c6cbbf3eb12a1af8",
+      "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89"
     },
     "packages": {
       "@ethersphere/bee-js": "13.2.0",
@@ -853,6 +855,14 @@
       "calls": []
     },
     "getSigningIdentity": {
+      "ready": null,
+      "calls": []
+    },
+    "getEncryptionKey": {
+      "ready": null,
+      "calls": []
+    },
+    "deriveSharedSecrets": {
       "ready": null,
       "calls": []
     },
@@ -12659,11 +12669,11 @@
         {
           "form": "soc_up",
           "method": "POST",
-          "path": "/soc/a274614c1d3425568fd100b30322287c86085220/4242424242424242424242424242424242424242424242424242424242424242",
+          "path": "/soc/82530f1f2acc21f69bbc18638d080d261550919a/4242424242424242424242424242424242424242424242424242424242424242",
           "query": [
             [
               "sig",
-              "5fa3e7d1f3337b04bae5f71fe219360ff73dcb19b4ce7733de72ff7ff755d2aa2afcd7de6820a1f0dc48d6e1beb171895491b00d160800ef5e33d9f1401fb6db1c"
+              "0bb081a910af04a3e916e39f96b742f57f4ca2b65ce933541f7f9b87422d51456d0c90b6a6a99121304965b229b315a66100322ec540e600ce63e54d5cad4a6d1c"
             ]
           ],
           "headers": [
@@ -12750,11 +12760,11 @@
         {
           "form": "soc_up",
           "method": "POST",
-          "path": "/soc/a274614c1d3425568fd100b30322287c86085220/4242424242424242424242424242424242424242424242424242424242424242",
+          "path": "/soc/82530f1f2acc21f69bbc18638d080d261550919a/4242424242424242424242424242424242424242424242424242424242424242",
           "query": [
             [
               "sig",
-              "5fa3e7d1f3337b04bae5f71fe219360ff73dcb19b4ce7733de72ff7ff755d2aa2afcd7de6820a1f0dc48d6e1beb171895491b00d160800ef5e33d9f1401fb6db1c"
+              "0bb081a910af04a3e916e39f96b742f57f4ca2b65ce933541f7f9b87422d51456d0c90b6a6a99121304965b229b315a66100322ec540e600ce63e54d5cad4a6d1c"
             ]
           ],
           "headers": [
@@ -13023,11 +13033,11 @@
         {
           "form": "soc_up",
           "method": "POST",
-          "path": "/soc/a274614c1d3425568fd100b30322287c86085220/4242424242424242424242424242424242424242424242424242424242424242",
+          "path": "/soc/82530f1f2acc21f69bbc18638d080d261550919a/4242424242424242424242424242424242424242424242424242424242424242",
           "query": [
             [
               "sig",
-              "5fa3e7d1f3337b04bae5f71fe219360ff73dcb19b4ce7733de72ff7ff755d2aa2afcd7de6820a1f0dc48d6e1beb171895491b00d160800ef5e33d9f1401fb6db1c"
+              "0bb081a910af04a3e916e39f96b742f57f4ca2b65ce933541f7f9b87422d51456d0c90b6a6a99121304965b229b315a66100322ec540e600ce63e54d5cad4a6d1c"
             ]
           ],
           "headers": [
@@ -15719,7 +15729,7 @@
         {
           "form": "feed_manifest",
           "method": "POST",
-          "path": "/feeds/a274614c1d3425568fd100b30322287c86085220/2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
+          "path": "/feeds/82530f1f2acc21f69bbc18638d080d261550919a/2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
           "headers": [
             [
               "accept",
@@ -16029,7 +16039,7 @@
         {
           "form": "feed_manifest",
           "method": "POST",
-          "path": "/feeds/a274614c1d3425568fd100b30322287c86085220/2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
+          "path": "/feeds/82530f1f2acc21f69bbc18638d080d261550919a/2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
           "headers": [
             [
               "accept",

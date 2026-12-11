@@ -111,7 +111,7 @@ fn typed(value: &JsValue) -> JsValue {
 }
 
 /// The answer a step expects: `result`, `result_typed`, or `error`.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Expected {
     Value(JsValue),
     Error(JsValue),
@@ -208,7 +208,7 @@ fn every_stores_case() {
         .iter()
         .map(|(k, ids)| (k.as_str(), ids.len()))
         .collect();
-    assert_eq!(counts, [("feeds", 27), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 17)]);
     let keys = feeds_keys();
     let mut played = 0;
     for case in &cases {
@@ -221,7 +221,7 @@ fn every_stores_case() {
         }
         played += 1;
     }
-    assert_eq!(played, 54);
+    assert_eq!(played, 55);
     // The deviations the stores mark, and only those.
     let marked: Vec<(String, String)> = cases
         .iter()
@@ -231,7 +231,7 @@ fn every_stores_case() {
         })
         .collect();
     let want: [(&str, &str); 12] = [
-        ("index-allocation", "feeds-create-app-scoped-counter-behind"),
+        ("index-allocation", "feeds-allocate-counter-behind"),
         ("store-refusal", "feeds-refused-label-keeps-index"),
         ("store-shapes", "feeds-load-feed-maps-kept"),
         ("own-keys", "feeds-own-key-read"),
@@ -538,31 +538,22 @@ fn play_feeds(case: &JsValue, keys: &VaultKeys) {
 }
 
 /// The core's side of `index-allocation`, as the case's `core` states it:
-/// the new identity at index 1, where the reference took the counter's 0,
-/// which another site holds.
+/// index 1, where the reference took the counter's 0, which another site
+/// holds.
 const ALLOCATION_CORE: &str = "allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)";
 
 fn core_allocation(id: &str, case: &JsValue, want: Expected) -> Expected {
     assert_eq!(str_of(field(case, "core")), ALLOCATION_CORE, "{id}");
-    let Expected::Value(value) = want else {
-        panic!("{id}: the reference's answer is an entry");
-    };
-    Expected::Value(reindexed(&value))
+    assert_eq!(
+        want,
+        Expected::Value(JsValue::Number(0.0)),
+        "{id}: the reference's index"
+    );
+    Expected::Value(JsValue::Number(1.0))
 }
 
-/// An entry with its app-scoped identity 0 moved to index 1.
-fn reindexed(entry: &JsValue) -> JsValue {
-    let text = entry
-        .stringify()
-        .replace("app-scoped:0", "app-scoped:1")
-        .replace("\"publisherKeyIndex\":0", "\"publisherKeyIndex\":1")
-        .replace("App-scoped identity 1", "App-scoped identity 2");
-    fc_json::parse(&text).unwrap()
-}
-
-/// The file after the core's allocation: the new site's entry reindexed
-/// and the counter past index 1; the other site's, which holds 0, as it
-/// was.
+/// The file after the core's allocation: the counter past index 1; the
+/// other site's entry, which holds 0, as it was.
 fn core_allocation_file(file: &str) -> String {
     let mut root = fc_json::parse(file).unwrap();
     assert_eq!(
@@ -570,9 +561,6 @@ fn core_allocation_file(file: &str) -> String {
         Some(&JsValue::Number(1.0))
     );
     root.set("nextPublisherKeyIndex", JsValue::Number(2.0));
-    let origins = root.get_mut("origins").unwrap();
-    let app = origins.get("https://app.example").unwrap().clone();
-    origins.set("https://app.example", reindexed(&app));
     root.stringify_pretty()
 }
 

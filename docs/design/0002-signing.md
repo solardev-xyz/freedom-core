@@ -61,6 +61,7 @@ The signing methods take `key`:
 | `{ "kind": "bee_wallet" }` | Bee wallet | `m/44'/60'/0'/0/1`, distinct from every account | `swarm.sign_soc` only; from SWM-9 no method: the SOCs the core's Swarm machine signs ([amendment](#amendment-swarmsign_soc-removed-swm-9)) |
 | `{ "kind": "publisher", "origin_index": n }` | Swarm publisher key for an origin | `m/44'/73406'/n'/0/0` | `swarm.sign_soc` only; from SWM-9 no method, as the Bee wallet |
 
+- **A site's own keys** (0015, main's #1164 and #1153) are derived inside the core for 0015's machine only, and no method takes them: a site's publisher key `n` at `m/44'/73406'/a'/b'/c'/n'` signs that site's SOCs, and its encryption key at `m/44'/73407'/a'/b'/c'` signs nothing, only agreeing secrets; `a`, `b`, `c` come from SHA-256 of the key's domain and the site's key, each word's top bit cleared.
 - **Index range:** the same as `compat.private_key` and `compat.publisher_key` (`0..=2147483647`).
 - **Wrong method:** a key kind used outside its row returns `invalid_argument`.
 - **Main keeps its guards.** Main still refuses hardware-range indices and non-mnemonic wallet records before it asks the core, as `vault-access.js` does today.

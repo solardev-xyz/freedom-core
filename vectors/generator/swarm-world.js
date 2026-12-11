@@ -58,7 +58,11 @@ function testKeys(keysJson) {
   const vector = keysJson.vectors.find((v) => v.id === 'abandon-12');
   assert.ok(vector, 'keys.json lacks abandon-12');
   const publishers = new Map(vector.publisherKeys.map((k) => [k.originIndex, k]));
-  return { bee: vector.beeWallet, publishers };
+  // A site's own keys (#1155, #991), by site and number: the sites keys.json
+  // derives them for.
+  const sitePublishers = new Map(vector.sitePublisherKeys.map((k) => [`${k.site}\n${k.index}`, k]));
+  const siteEncryption = new Map(vector.siteEncryptionKeys.map((k) => [k.site, k]));
+  return { bee: vector.beeWallet, publishers, sitePublishers, siteEncryption };
 }
 
 /** The reference's patched modules, by their path in the checkout: read once. */
@@ -99,6 +103,7 @@ function loadReference(checkout, world) {
     let privateKey;
     if (key.kind === 'bee_wallet') privateKey = keys.bee.privateKey;
     else if (key.kind === 'publisher') privateKey = keys.publishers.get(key.origin_index)?.privateKey;
+    else if (key.kind === 'site_publisher') privateKey = keys.sitePublishers.get(`${key.site}\n${key.index}`)?.privateKey;
     if (!privateKey) return Promise.reject(fatal(`no test key for ${JSON.stringify(key)}`));
     const cac = core.makeContentAddressedChunk(payload, span === undefined || span === null ? undefined : BigInt(span));
     const soc = cac.toSingleOwnerChunk(new core.Identifier(identifier), privateKey.replace(/^0x/, ''));
@@ -160,6 +165,24 @@ function loadReference(checkout, world) {
     // The user's accounts (`accounts.list`): none, or the world's.
     accounts: { list: async () => structuredClone(world.accounts ?? []) },
     sign: { soc: signSoc },
+    // A site's own keys, as the core's vault derives them from the test
+    // mnemonic (keys.json): a publisher key's address, and the encryption
+    // key main's handlers agree secrets with; the core's refusal while
+    // locked.
+    siteKeys: {
+      publisherAddress: async (site, index) => {
+        if (!world.unlocked) throw lockedError();
+        const key = keys.sitePublishers.get(`${site}\n${index}`);
+        if (!key) throw fatal(`keys.json has no publisher key ${index} for ${site}`);
+        return key.address;
+      },
+      encryptionKey: async (site) => {
+        if (!world.unlocked) throw lockedError();
+        const key = keys.siteEncryption.get(site);
+        if (!key) throw fatal(`keys.json has no encryption key for ${site}`);
+        return { privateKey: key.privateKey, publicKey: key.publicKey, path: key.path };
+      },
+    },
     touch: inert,
   };
   // identity-manager.js's own lower modules, for its requires only (as
@@ -227,6 +250,21 @@ function loadReference(checkout, world) {
       // Consent tokens: deterministic, from the world's own counter.
       if (request === 'crypto' && world.tokenCrypto && parent.filename.endsWith(`${path.sep}permission-manifests.js`)) return world.tokenCrypto;
       if (request.startsWith('.')) {
+        // A module main added (swarm-patches.js), which the pin doesn't
+        // have: compiled from the patch, once.
+        const added = path.resolve(path.dirname(parent.filename), request.endsWith('.js') ? request : `${request}.js`);
+        const addedRel = path.relative(checkout, added).split(path.sep).join('/');
+        if (!fs.existsSync(added) && sources.has(addedRel)) {
+          if (!Module._cache[added]) {
+            const module = new Module(added, parent);
+            module.filename = added;
+            module.paths = Module._nodeModulePaths(path.dirname(added));
+            Module._cache[added] = module;
+            module._compile(sources.get(addedRel), added);
+            module.loaded = true;
+          }
+          return Module._cache[added].exports;
+        }
         const resolved = Module._resolveFilename(request, parent, isMain);
         const rel = path.relative(checkout, resolved).split(path.sep).join('/');
         if (Object.hasOwn(stubs, rel)) return stubs[rel];
