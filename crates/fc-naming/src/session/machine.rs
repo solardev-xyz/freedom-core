@@ -1449,6 +1449,7 @@ mod tests {
             direct: None,
             order: vec!["quorum".into()],
             prefer_verified: false,
+            providers: Default::default(),
             quorum: crate::jsjson::parse(r#"{"k":3,"m":2,"anchor":"latest"}"#).unwrap(),
             myotis_enabled: false,
             prover: None,

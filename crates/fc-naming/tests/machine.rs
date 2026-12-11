@@ -18,6 +18,7 @@ fn machine_config() -> Config {
         direct: None,
         order: vec!["quorum".into()],
         prefer_verified: false,
+        providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
         prover: None,
@@ -148,4 +149,58 @@ fn a_request_serves_the_callers_waiting_on_its_session() {
     assert_eq!(machine.callers_of(b), vec![other]);
     // A request the machine never made serves nobody.
     assert!(machine.callers_of(a.max(b) + 100).is_empty());
+}
+
+/// The RPC endpoints asked so far.
+fn rpc_endpoints(machine: &mut Machine) -> Vec<String> {
+    machine.poll();
+    machine
+        .take_effects()
+        .into_iter()
+        .filter_map(|emitted| match emitted.effect {
+            Effect::Request {
+                request: Request::Rpc { endpoint, .. },
+                ..
+            } => Some(endpoint),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Main's providers (freedom-browser #1097): the ENS quorum counts each
+/// provider once, at its first available endpoint, so its anchor asks no
+/// provider twice; with fewer than three providers it is no quorum, and the
+/// single-source path, which claims no agreement, takes one endpoint.
+#[test]
+fn the_ens_quorum_counts_providers_not_endpoints() {
+    let config = |rpc: &[(&str, u32)]| {
+        let mut config = machine_config();
+        config.rpc = rpc.iter().map(|(e, _)| (*e).to_owned()).collect();
+        config.providers = rpc.iter().map(|(e, p)| ((*e).to_owned(), *p)).collect();
+        config
+    };
+    let providers = |asked: &[String], rpc: &[(&str, u32)]| {
+        let mut seen: Vec<u32> = asked
+            .iter()
+            .map(|e| rpc.iter().find(|(x, _)| x == e).unwrap().1)
+            .collect();
+        seen.sort_unstable();
+        seen
+    };
+    let three = [("a1", 0), ("a2", 0), ("a3", 0), ("b", 1), ("c", 2)];
+    let mut machine = Machine::new(0, config(&three), Box::new(Mulberry32::new(7)));
+    machine.resolve_content("vitalik.eth");
+    let asked = rpc_endpoints(&mut machine);
+    // The anchor's heads: one endpoint of each provider.
+    assert_eq!(providers(&asked, &three), [0, 1, 2], "{asked:?}");
+
+    let two = [("a1", 0), ("a2", 0), ("a3", 0), ("b", 1)];
+    let mut machine = Machine::new(0, config(&two), Box::new(Mulberry32::new(7)));
+    machine.resolve_content("vitalik.eth");
+    let asked = rpc_endpoints(&mut machine);
+    assert_eq!(
+        asked.len(),
+        1,
+        "one endpoint's single-source read: {asked:?}"
+    );
 }

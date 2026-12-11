@@ -391,16 +391,20 @@ pub(crate) async fn via_quorum(
             "No available RPC providers for ENS consensus resolution",
         ));
     };
-    if available.len() < MIN_QUORUM_PROVIDERS || k < 3.0 || m < 2.0 {
+    // The quorum counts providers (#1097); the single-source path, which
+    // claims no agreement, takes any available endpoint.
+    if ctx.distinct_providers(available.clone()).len() < MIN_QUORUM_PROVIDERS || k < 3.0 || m < 2.0
+    {
         return single_source(ctx, &first, lookup).await;
     }
     let Some(block) = pinned_block(ctx).await? else {
         let fresh = ctx.available();
         return single_source(ctx, fresh.first().unwrap_or(&first), lookup).await;
     };
-    let wave_available = ctx.available();
+    let wave_available = ctx.quorum_available();
     if wave_available.len() < MIN_QUORUM_PROVIDERS {
-        return single_source(ctx, wave_available.first().unwrap_or(&first), lookup).await;
+        let any = ctx.available();
+        return single_source(ctx, any.first().unwrap_or(&first), lookup).await;
     }
     #[allow(clippy::cast_precision_loss)]
     let effective_k = js::min(k, wave_available.len() as f64);
@@ -425,10 +429,17 @@ pub(crate) async fn via_quorum(
             Verdict::AllErrored | Verdict::UnverifiedData(..) | Verdict::UnverifiedNotFound(..)
         );
         if upgradable {
+            // Providers, not endpoints, the first wave didn't ask: an alias
+            // of a first-wave member would agree with it.
+            let asked: Vec<Option<u32>> =
+                first_selection.iter().map(|e| ctx.provider_of(e)).collect();
             let remaining: Vec<Endpoint> = ctx
-                .available()
+                .quorum_available()
                 .into_iter()
-                .filter(|e| !first_selection.contains(e))
+                .filter(|e| {
+                    !first_selection.contains(e)
+                        && ctx.provider_of(e).is_none_or(|p| !asked.contains(&Some(p)))
+                })
                 .collect();
             // Any endpoint left gets a second wave, after an unverified
             // first wave too: unless it verifies on its own, its answers

@@ -271,7 +271,7 @@ Each operation's params also carry its chain's `generation` and **`serves`** (fr
     "read_order": ["myotis", "colibri", "quorum", "direct"],
     "broadcast_order": ["myotis", "direct"],
     "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },   // raw, as the registry merges it
-    "rpc": [ { "endpoint": "e3", "user_configured": true }, … ],   // registry order, ≤ 64
+    "rpc": [ { "endpoint": "e3", "user_configured": true, "provider": 0 }, … ],   // registry order, ≤ 64
     "prover": { "endpoint": "p1", "zk": true },                  // or null
     "myotis": true } ] }                                         // Myotis serves this chain
 ```
@@ -284,6 +284,7 @@ Each operation's params also carry its chain's `generation` and **`serves`** (fr
 
   It also adds bounds (deviation `quorum-clamps`): `k ≤ 9`, `timeout ≤ 60 s`, and at most 64 endpoints, as 0004.
 - **Orders are cleaned at configuration** (deviation `order-validation`): duplicates are dropped and unknown sources removed. Today a duplicate runs twice and an unknown name fails at run time.
+- **A quorum counts providers** (freedom-browser #1094, #1097): main names the provider each endpoint reaches (`provider`, a number of main's choosing; absent, a provider of its own), as its `endpoint-identity.js` tells them apart: one host, any loopback address, or one keyed provider's hosts. The quorum takes each provider once, at its first endpoint in registry order, for its members, its rounds and the spans it is known to serve, so one provider listed twice (two paths, two keys, `localhost` and `127.0.0.1`) never agrees with itself. Direct, its fee quote and a broadcast keep every endpoint, so they fail over to a second endpoint at a provider whose first is down. The quorum's refusal keeps the reference's text (`RPC quorum needs m endpoints`); main's #1097 names the listed and distinct counts there, which the pinned router predates.
 - **Endpoints are distinct** (deviation `endpoint-dedup`): an endpoint reference listed again is the same endpoint. It keeps its first place, and is user-configured if any of its entries is. The bound of 64 is on the entries main sends for a chain, checked at `chain.configure` before repeats are merged (a 65th entry is `invalid_argument`, even when it repeats an earlier one); so a chain has at most 64 distinct endpoints.
   - **Today** each entry is a quorum member of its own. One endpoint listed twice agrees with itself and reaches m = 2 alone, and its answer is labelled `verified` (`boundary-quorum-duplicate-endpoint`: endpoints a, a, b). Under [Evidence for labels](#evidence-for-labels), such an answer could settle an intent on one node's word.
   - **Main gives one reference per (chain, URL)**, so the core merges exact repeats. It can't see that two URLs reach one node: `https://x.example` and `https://x.example/`, or two API keys at one provider. Main therefore lists each host at most once in a chain's `rpc`, keeping the first in registry order, before it assigns references. A user source that repeats a builtin's URL, which `getEndpoints` keeps today, then adds nothing.

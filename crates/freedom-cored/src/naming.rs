@@ -179,6 +179,7 @@ fn empty_config() -> Config {
         direct: None,
         order: Vec::new(),
         prefer_verified: false,
+        providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
         prover: None,
@@ -1317,6 +1318,10 @@ struct Snapshot {
 #[derive(Deserialize)]
 struct EndpointParam {
     endpoint: String,
+    /// The provider main finds it reaches (freedom-browser #1097), a number
+    /// of main's choosing; absent: one of its own.
+    #[serde(default)]
+    provider: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -1365,6 +1370,11 @@ impl Snapshot {
         };
         Some(Config {
             rpc: self.rpc.iter().map(|e| e.endpoint.clone()).collect(),
+            providers: self
+                .rpc
+                .iter()
+                .filter_map(|e| e.provider.map(|p| (e.endpoint.clone(), p)))
+                .collect(),
             direct: self.direct.as_ref().map(|d| Direct {
                 endpoint: d.endpoint.clone(),
                 user_configured: d.user_configured,

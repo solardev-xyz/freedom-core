@@ -32,6 +32,7 @@ fn machine() -> Machine {
         direct: None,
         order: vec!["myotis".into()],
         prefer_verified: false,
+        providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: true,
         prover: None,

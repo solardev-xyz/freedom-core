@@ -127,6 +127,7 @@ fn chain(id: u64, read: &[&str], rpc: &[&str], quorum: (&str, &str, &str)) -> Ch
             .map(|e| RpcEndpoint {
                 endpoint: (*e).to_owned(),
                 user_configured: false,
+                provider: None,
             })
             .collect(),
         prover: None,
@@ -507,6 +508,7 @@ fn a_configuration_change_ends_the_chains_requests() {
         rpc: vec![RpcEndpoint {
             endpoint: "e".into(),
             user_configured: true,
+            provider: None,
         }],
         ..a.clone()
     };
@@ -537,6 +539,7 @@ fn a_configuration_change_ends_the_chains_requests() {
             rpc: vec![RpcEndpoint {
                 endpoint: "e".into(),
                 user_configured: true,
+                provider: None,
             }],
             ..a
         },
@@ -563,6 +566,7 @@ fn a_broadcast_ended_by_a_change_is_uncertain_once_sent() {
         rpc: vec![RpcEndpoint {
             endpoint: "b".into(),
             user_configured: false,
+            provider: None,
         }],
         ..config
     }]);
@@ -3613,4 +3617,82 @@ fn each_verified_operation_names_the_request_that_made_it() {
         .collect();
     assert_eq!(owners, vec![(Some(waiter), "myotis")]);
     assert!(machine.take_replies().iter().any(|r| r.id == first));
+}
+
+// ---------------------------------------------------------------------------
+// quorum providers (freedom-browser #1097)
+
+/// Endpoints with the providers main names for them.
+fn grouped(read_order: &[&str], rpc: &[(&str, Option<u32>)]) -> ChainConfig {
+    let mut config = chain(1, read_order, &[], ("3", "2", "5000"));
+    config.rpc = rpc
+        .iter()
+        .map(|(endpoint, provider)| RpcEndpoint {
+            endpoint: (*endpoint).to_owned(),
+            user_configured: false,
+            provider: *provider,
+        })
+        .collect();
+    config
+}
+
+#[test]
+fn the_quorum_asks_each_provider_once() {
+    // a1 and a2 are one provider: its first endpoint is the member, and b
+    // the second; a2 is never asked.
+    let mut world = World::new(
+        Bounds::default(),
+        &[grouped(
+            &["quorum"],
+            &[("a1", Some(0)), ("a2", Some(0)), ("b", Some(1))],
+        )],
+    );
+    let id = world.submit(read(1, "eth_blockNumber", "[]"), None);
+    let asked: Vec<String> = world.rpcs().into_iter().map(|(_, _, e, _)| e).collect();
+    assert_eq!(asked, ["a1", "b"]);
+    for (io, ..) in world.rpcs() {
+        world.answer(io, ok(r#""0x10""#));
+    }
+    assert_eq!(result(world.reply(id)), Some(r#""0x10""#));
+}
+
+#[test]
+fn two_endpoints_of_one_provider_make_no_quorum_but_direct_fails_over_between_them() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[grouped(
+            &["quorum", "direct"],
+            &[("a1", Some(0)), ("a2", Some(0))],
+        )],
+    );
+    let id = world.submit(read(1, "eth_blockNumber", "[]"), None);
+    // The quorum is short of providers, so Direct asks a1, then its alias.
+    let (io, _, endpoint, _) = world.rpcs()[0].clone();
+    assert_eq!(endpoint, "a1");
+    world.answer(io, Answer::Failed(Transport::Network));
+    let (io, _, endpoint, _) = world.rpcs()[1].clone();
+    assert_eq!(endpoint, "a2");
+    world.answer(io, ok(r#""0x11""#));
+    assert_eq!(result(world.reply(id)), Some(r#""0x11""#));
+    assert_eq!(world.rpcs().len(), 2);
+
+    // A quorum alone fails as today, its text the core's.
+    let mut alone = World::new(
+        Bounds::default(),
+        &[grouped(&["quorum"], &[("a1", Some(0)), ("a2", Some(0))])],
+    );
+    let id = alone.submit(read(1, "eth_blockNumber", "[]"), None);
+    assert!(alone.rpcs().is_empty());
+    match &alone.reply(id).result {
+        Err(ChainError::Thrown(thrown)) => {
+            assert!(
+                thrown
+                    .message
+                    .to_string_lossy()
+                    .contains("RPC quorum needs 2 endpoints"),
+                "{thrown:?}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
 }

@@ -2090,6 +2090,10 @@ struct QuorumParam<'a> {
 struct RpcParam {
     endpoint: String,
     user_configured: bool,
+    /// The provider main finds it reaches (freedom-browser #1097), a
+    /// number of main's choosing; absent: one of its own.
+    #[serde(default)]
+    provider: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -2137,6 +2141,7 @@ fn configure_params(params: &str) -> Option<Vec<ChainConfig>> {
                     RpcEndpoint {
                         endpoint: e.endpoint,
                         user_configured: e.user_configured,
+                        provider: e.provider,
                     }
                 })
                 .collect(),

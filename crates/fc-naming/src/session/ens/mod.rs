@@ -104,6 +104,12 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub rpc: Vec<Endpoint>,
+    /// The provider each RPC endpoint reaches, as main tells them apart
+    /// (`endpoint-identity.js`; freedom-browser #1094, #1097): a quorum
+    /// counts each provider once, at its first available endpoint, and the
+    /// single-source path still fails over from one to the next. An
+    /// endpoint missing here is a provider of its own.
+    pub providers: std::collections::BTreeMap<Endpoint, u32>,
     pub direct: Option<Direct>,
     pub order: Vec<String>,
     pub prefer_verified: bool,
@@ -380,6 +386,35 @@ impl Ctx {
         let effective = state.config.rpc.clone();
         let mut random = self.random.borrow_mut();
         state.pool.available(&effective, random.as_mut(), now)
+    }
+
+    /// The available endpoints as quorum members (main's
+    /// `getQuorumProviders`, #1097): each provider once, at its first
+    /// available endpoint. Every count and selection the anchor and the
+    /// waves make goes through this.
+    fn quorum_available(&self) -> Vec<Endpoint> {
+        self.distinct_providers(self.available())
+    }
+
+    /// `endpoints` with each provider once, at its first place.
+    fn distinct_providers(&self, endpoints: Vec<Endpoint>) -> Vec<Endpoint> {
+        let mut seen = Vec::new();
+        endpoints
+            .into_iter()
+            .filter(|endpoint| match self.provider_of(endpoint) {
+                None => true,
+                Some(provider) if seen.contains(&provider) => false,
+                Some(provider) => {
+                    seen.push(provider);
+                    true
+                }
+            })
+            .collect()
+    }
+
+    /// The provider main names for `endpoint`, if any.
+    fn provider_of(&self, endpoint: &str) -> Option<u32> {
+        self.state.borrow().config.providers.get(endpoint).copied()
     }
 
     fn mark_failure(&self, endpoint: &str) {
