@@ -298,6 +298,7 @@ fn check_form(call: &NodeCall, form: &FormSpec, row: &str) -> Result<(), String>
             || !matches!(
                 row,
                 "readFeedEntry_index"
+                    | "readFeedEntry_latest"
                     | "updateFeed"
                     | "writeFeedEntry"
                     | "swarm.feed:update"
@@ -332,8 +333,10 @@ enum Lookup {
     Head,
     /// The probe asked `asked`.
     Zero,
+    /// `hi`, `step` past `lo`.
     Grow {
         lo: u64,
+        step: u64,
         hi: u64,
     },
     Bisect {
@@ -341,8 +344,11 @@ enum Lookup {
         hi: u64,
         mid: u64,
     },
-    /// The index to write at.
+    /// The index after the feed's last: where a write goes. A latest
+    /// read's entry is the one before it.
     Done(u64),
+    /// The latest entry asked, at its index.
+    Read,
     /// No more calls of the lookup.
     Ended,
 }
@@ -354,6 +360,15 @@ impl Lookup {
             Lookup::Grow { hi, .. } => Some(hi),
             Lookup::Bisect { mid, .. } => Some(mid),
             _ => None,
+        }
+    }
+
+    fn grow(lo: u64, step: u64) -> Lookup {
+        let hi = lo + step;
+        if hi > 1 << 40 {
+            Lookup::Ended
+        } else {
+            Lookup::Grow { lo, step, hi }
         }
     }
 
@@ -372,10 +387,9 @@ impl Lookup {
     fn found(self, found: bool) -> Lookup {
         match (self, found) {
             (Lookup::Zero, false) => Lookup::Done(0),
-            (Lookup::Zero, true) => Lookup::Grow { lo: 0, hi: 1 },
-            (Lookup::Grow { hi, .. }, true) if hi * 2 > 1 << 40 => Lookup::Ended,
-            (Lookup::Grow { hi, .. }, true) => Lookup::Grow { lo: hi, hi: hi * 2 },
-            (Lookup::Grow { lo, hi }, false) => Lookup::bisect(lo, hi),
+            (Lookup::Zero, true) => Lookup::grow(0, 1),
+            (Lookup::Grow { hi, step, .. }, true) => Lookup::grow(hi, step * 2),
+            (Lookup::Grow { lo, hi, .. }, false) => Lookup::bisect(lo, hi),
             (Lookup::Bisect { mid, hi, .. }, true) => Lookup::bisect(mid, hi),
             (Lookup::Bisect { lo, mid, .. }, false) => Lookup::bisect(lo, mid),
             _ => Lookup::Ended,
@@ -469,6 +483,14 @@ impl<'a> Checker<'a> {
             "{}/{name}",
             self.key.as_str()
         )))
+    }
+
+    /// A read's topic: `params.topic`, else the site's own by `params.name`.
+    fn read_topic(&self) -> Result<[u8; 32], String> {
+        match param_str(self.params, "topic") {
+            Some(t) => unhex(&lower(&t)).try_into().map_err(|_| "topic".to_owned()),
+            None => self.feed_topic("name").ok_or("no topic".to_owned()),
+        }
     }
 
     /// One `<o>` throughout a feed row, fixed by the first call naming it.
@@ -597,16 +619,16 @@ impl<'a> Checker<'a> {
                 if feed.index != index {
                     return Err(format!("feed index {} for {index}", feed.index));
                 }
-                let topic = match param_str(self.params, "topic") {
-                    Some(t) => unhex(&lower(&t)).try_into().map_err(|_| "topic")?,
-                    None => self.feed_topic("name").ok_or("no topic")?,
-                };
+                let topic = self.read_topic()?;
                 let address = verify::feed_update_address(&feed.owner, &topic, index);
                 if segments[2] != hex(&address) {
                     return Err("the SOC's address".to_owned());
                 }
             }
-            ("readFeedEntry_index", Form::Bytes) => {
+            ("readFeedEntry_index" | "readFeedEntry_latest", Form::Bytes) => {
+                if self.row == "readFeedEntry_latest" && self.lookup != Some(Lookup::Read) {
+                    return Err("bytes before the entry".to_owned());
+                }
                 let Some(Answered::Reply(soc)) = self.previous(Form::Chunk) else {
                     return Err("bytes without the SOC".to_owned());
                 };
@@ -630,18 +652,33 @@ impl<'a> Checker<'a> {
                     ));
                 }
             }
-            ("readFeedEntry_latest", Form::FeedLatest) => {
+            // findLatestFeedIndex: feed_head once, the head probe after its
+            // 404 or 500, then the entry at the index found.
+            ("readFeedEntry_latest", form @ (Form::FeedHead | Form::Chunk)) => {
+                let owner = match call.feed {
+                    Some(feed) => hex(&feed.owner),
+                    None => segments[2].clone(),
+                };
                 if let Some(o) = param_str(self.params, "owner").filter(|o| !o.is_empty())
-                    && lower(strip_0x(&o)) != segments[2]
+                    && lower(strip_0x(&o)) != owner
                 {
                     return Err("<o> isn't params.owner".to_owned());
                 }
-                let topic = match param_str(self.params, "topic") {
-                    Some(t) => lower(&t),
-                    None => hex(&self.feed_topic("name").ok_or("no topic")?),
-                };
-                if segments[3] != topic {
-                    return Err("<t>".to_owned());
+                let topic = self.read_topic()?;
+                if form == Form::FeedHead {
+                    return self.feed_write(call, form, &segments, topic, None);
+                }
+                match self.lookup {
+                    Some(Lookup::Done(next)) if next > 0 => {
+                        self.fix_owner(&owner)?;
+                        let feed = call.feed.ok_or("a feed chunk without its feed")?;
+                        let address = verify::feed_update_address(&feed.owner, &topic, next - 1);
+                        if feed.index != next - 1 || segments[2] != hex(&address) {
+                            return Err(format!("the entry at {}, not {}", feed.index, next - 1));
+                        }
+                        self.lookup = Some(Lookup::Read);
+                    }
+                    _ => self.feed_write(call, form, &segments, topic, None)?,
                 }
             }
             ("getUploadStatus", Form::Tag) => {
@@ -1079,6 +1116,13 @@ impl<'a> Checker<'a> {
                     let next = header("swarm-feed-index-next")
                         .and_then(|i| fc_swarm_provider::chunks::bytes_from_hex::<8>(&i).ok());
                     match (index, next) {
+                        // The entry's own index, at most 2^53 − 1.
+                        (Some(index), Some(_)) if self.row == "readFeedEntry_latest" => {
+                            match u64::from_be_bytes(index) {
+                                index if index < 1 << 53 => Lookup::Done(index + 1),
+                                _ => Lookup::Ended,
+                            }
+                        }
                         (Some(_), Some(next)) => Lookup::Done(round_trip(u64::from_be_bytes(next))),
                         _ => Lookup::Ended,
                     }
@@ -1300,7 +1344,7 @@ impl PropNode {
                 .map_or_else(ReplySpec::not_found, |b| {
                     ReplySpec::ok(b.clone(), "application/octet-stream")
                 }),
-            Form::FeedHead | Form::FeedLatest => {
+            Form::FeedHead => {
                 let mut it = path["/feeds/".len()..].split('/');
                 let key = (it.next().unwrap().to_owned(), it.next().unwrap().to_owned());
                 self.feeds
@@ -2084,7 +2128,7 @@ fn row_of(method: &str, calls: &[(NodeCall, Option<Answered>)]) -> Option<&'stat
         "swarm_readSingleOwnerChunk" => "readSingleOwnerChunk",
         "swarm_readData" => "readData",
         "swarm_readFeedEntry" => {
-            if calls.iter().any(|(c, _)| c.form == Form::FeedLatest) {
+            if calls.iter().any(|(c, _)| c.form == Form::FeedHead) {
                 "readFeedEntry_latest"
             } else {
                 "readFeedEntry_index"

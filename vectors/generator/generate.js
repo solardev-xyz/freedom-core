@@ -86,7 +86,8 @@ const COLIBRI_REFERENCE_COMMIT = '7cf6a0c299b50b64944d5d246a911bdb25dc5c82';
 // The window.swarm vectors' reference (design 0015, SWM-1): freedom-browser's
 // integration/rust-core, with #1057 (the metered feed reads, feedEntryExists,
 // publishFiles through publishCollection) and #1062 (the PSS recipient as the
-// compressed key). Its generator (swarm.js) loads src/main/swarm/ whole over
+// compressed key). Its generator (swarm.js) loads src/main/swarm/ whole, with
+// what freedom-browser's main changed there since (swarm-patches.js), over
 // the checkout's installed @ethersphere/bee-js 13.2.0 and core-sdk 0.2.2,
 // refusing any other version, with every package file the run loads checked by
 // digest. Like the Radicle reference, it moves on its own.

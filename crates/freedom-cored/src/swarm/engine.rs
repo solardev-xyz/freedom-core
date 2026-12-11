@@ -44,7 +44,7 @@
 //!   own bound: unanswered [`CLOSE_BOUND_MS`] after it was asked, it ends
 //!   the connection ([`Fault`]).
 //! - **Streams** (design 0015, "Streams"; the [`streams`] module): a
-//!   streamed node reply (`bytes`, `feed_latest`) and a part
+//!   streamed node reply (`bytes`) and a part
 //!   (`shell.swarm_part`) each take one of the [`SWARM_STREAMS`] incoming
 //!   streams' slots (D4: 4 MiB of 128 KiB windows) before they go, and hold
 //!   it until main's terminal for the stream; a node reply's also holds its

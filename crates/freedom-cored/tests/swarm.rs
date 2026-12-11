@@ -90,11 +90,10 @@ fn row_of(method: &str, params: fc_json::index::Value<'_, '_>) -> &'static str {
     }
 }
 
-/// The reads' deviations whose answer is the reference's: the verified
-/// walk and the pieces give it (as fc-swarm-provider's `methods_vectors`
-/// reads them).
+/// The reads' deviation whose answer is the reference's: the verified walk
+/// gives it (as fc-swarm-provider's `methods_vectors` reads it).
 fn read_answer(deviation: &str, core: fc_json::index::Value<'_, '_>) -> Option<Want> {
-    if !matches!(deviation, "read-data-verified" | "read-pieces") {
+    if deviation != "read-data-verified" {
         return None;
     }
     let text = logic::string(core);
@@ -104,7 +103,6 @@ fn read_answer(deviation: &str, core: fc_json::index::Value<'_, '_>) -> Option<W
         "chunk_not_found when a leaf is missing",
         "the walk reads a ranged /bytes; its 500 is -32603",
         "the walk refuses the short stream",
-        "reserved per data frame from main",
     ];
     assert!(
         same.iter().any(|s| text.starts_with(s)),
@@ -382,10 +380,10 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (676, 16, 7, 0),
+        (694, 16, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 158);
+    assert_eq!(scenarios_used.len(), 176);
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.

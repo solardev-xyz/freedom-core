@@ -42,7 +42,7 @@
 use fc_swarm::PreparedChunk;
 use fc_swarm::verify::{feed_update_id, soc_address};
 
-use super::feed_index::{Next, NextIndex};
+use super::feed_index::{Head, Next, NextIndex};
 use super::writes::{
     BeeRead, bee_upload_read, feed_manifest, owner, signature, soc_up, soc_uploaded,
 };
@@ -324,15 +324,15 @@ impl ShellFeed {
 
 /// `readFeedState`'s answer: `{ exists: true, index }`, the index as
 /// `feedIndexToNumber` makes it (a double), or `{ exists: false }`.
-fn feed_state(head: Option<u64>) -> Value {
+fn feed_state(head: Option<Head>) -> Value {
     match head {
         #[expect(
             clippy::cast_precision_loss,
             reason = "Number(feedIndex.toBigInt()), as the reference reads it"
         )]
-        Some(index) => Value::object([
+        Some(head) => Value::object([
             ("exists", Value::Bool(true)),
-            ("index", Value::Number(index as f64)),
+            ("index", Value::Number(head.index as f64)),
         ]),
         None => Value::object([("exists", Value::Bool(false))]),
     }

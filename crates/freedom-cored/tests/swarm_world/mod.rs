@@ -122,11 +122,10 @@ pub fn named_page(navigation: u64) -> Value {
 /// The id main gives every subscription it opens: the reference's.
 pub const SUBSCRIPTION_ID: &str = "59820d1a24fddf7bceaad40b518018f0";
 
-const FORMS: [Form; 15] = [
+const FORMS: [Form; 14] = [
     Form::Chunk,
     Form::Bytes,
     Form::FeedHead,
-    Form::FeedLatest,
     Form::Tag,
     Form::Addresses,
     Form::Stamps,

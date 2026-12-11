@@ -1487,10 +1487,10 @@ fn feed_and_soc_writes() {
     }
     assert_eq!(
         (played, main_answered),
-        (183, 11),
+        (185, 11),
         "steps played and main's own"
     );
-    assert_eq!(scenarios_used.len(), 100);
+    assert_eq!(scenarios_used.len(), 102);
 }
 
 // ---------------------------------------------------------------------------
