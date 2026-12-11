@@ -34,9 +34,56 @@
 // Every key is a permission key already (0011's `key`, which main
 // normalizes): the generator asserts normalizeOrigin leaves each unchanged,
 // so the core, which takes the key as main attests it, keys alike.
+//
+// What freedom-browser's main changed in the Swarm store after this
+// reference, and the core took, is applied to its source in memory
+// (approval-patches/, main's own diffs, read as swarm-patches.js reads the
+// window.swarm vectors' patches; approvals.json's `meta.patches` names each
+// by its SHA-256): #1187's ACT grant per publisher. A module main added
+// (act-publisher.js, act-request.js) is compiled where it would live in the
+// checkout, its packages (ethers) the main reference's install, which
+// `meta.packages` names.
 
 const assert = require('node:assert/strict');
+const Module = require('node:module');
+const path = require('node:path');
 const { loadWithInternals } = require('./naming');
+const { patchedSources, patchesMeta } = require('./swarm-patches');
+
+// The Swarm store's patches, in main's merge order, and their folder.
+const PATCHES = ['1187-act-grants.diff'];
+const PATCH_DIR = 'approval-patches';
+// Each checkout's patched modules, and the main reference whose install
+// their packages come from (buildStores).
+const patched = new Map();
+const mains = new Map();
+
+function patchedOf(checkout) {
+  if (!patched.has(checkout)) patched.set(checkout, patchedSources(checkout, PATCHES, PATCH_DIR));
+  return patched.get(checkout);
+}
+
+/** A module a patch added (`rel`), fresh, its relative requires the other
+ * added modules and its packages the main reference's install. */
+function loadAdded(checkout, rel, loaded = new Map()) {
+  if (loaded.has(rel)) return loaded.get(rel).exports;
+  const sources = patchedOf(checkout);
+  const filename = path.join(checkout, rel);
+  const mod = new Module(filename, null);
+  mod.filename = filename;
+  const main = mains.get(checkout);
+  assert.ok(main, `${rel}: no main reference for its packages`);
+  const packages = Module.createRequire(path.join(main, 'package.json'));
+  mod.require = (request) => {
+    if (!request.startsWith('.')) return packages(request);
+    const target = `${path.join(path.dirname(rel), request)}.js`;
+    assert.ok(sources.has(target), `${rel}: requires ${request}, which no patch adds`);
+    return loadAdded(checkout, target, loaded);
+  };
+  loaded.set(rel, mod);
+  mod._compile(sources.get(rel), filename);
+  return mod.exports;
+}
 
 const BACKSLASH = String.fromCharCode(92);
 const USER_DATA = '/user-data';
@@ -99,7 +146,14 @@ function loadStore(checkout, store, fs) {
   };
   if (store === 'dapp') stubs['./auto-approve-pause'] = { transactionAutoApprovePaused: async () => false };
   if (store === 'radicle') stubs['../private/private-sender'] = { isPrivateSender: () => false };
-  return loadWithInternals(checkout, MODULES[store], [], stubs);
+  if (store !== 'swarm') return loadWithInternals(checkout, MODULES[store], [], stubs);
+  // The Swarm store as main has it now (PATCHES), with the modules it added.
+  const source = patchedOf(checkout).get(MODULES.swarm);
+  assert.ok(source, 'no patch changes the Swarm store');
+  const loaded = new Map();
+  stubs['./act-publisher'] = loadAdded(checkout, 'src/main/swarm/act-publisher.js', loaded);
+  stubs['./act-request'] = loadAdded(checkout, 'src/main/swarm/act-request.js', loaded);
+  return loadWithInternals(checkout, MODULES.swarm, [], stubs, '', () => source);
 }
 
 /** `fn` with `Date.now` fixed at `at`, and the stores' logging silenced. */
@@ -387,6 +441,106 @@ const swarmRuns = [
     ],
   },
 ];
+
+// ACT publishers (#1187): the keys of 1, 2 and 3 as secp256k1 private keys,
+// compressed (`_C`) and whole (`_U`), and -1's, whose y is odd.
+const G_X = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+const G_Y = '483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+const PUB1_C = `02${G_X}`;
+const PUB1_U = `04${G_X}${G_Y}`;
+const PUB2_C = '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5';
+const PUB2_U = `04c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5${
+  '1ae168fea63dc339a3c58419466ceaeef7f632653266d0e1236431a950cfe52a'}`;
+const PUB3_C = '02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9';
+const PUB_ODD = `03${G_X}`;
+
+swarmRuns.push(
+  {
+    // A grant per publisher: any spelling act-publisher.js accepts names
+    // one key, held compressed and in lowercase; a disconnect drops them.
+    id: 'act',
+    start: null,
+    steps: [
+      STEP('grantActPublisher', [SITE, PUB1_C], T),
+      STEP('grantPermission', [SITE], T + 1),
+      STEP('grantActPublisher', [SITE, `0x${PUB1_C.toUpperCase()}`], T + 2),
+      STEP('grantActPublisher', [SITE, PUB2_U], T + 3),
+      // The same key again, whole: its grant written again, in place.
+      STEP('grantActPublisher', [SITE, PUB1_U], T + 4),
+      STEP('grantActPublisher', [SITE, PUB_ODD], T + 5),
+      // Not a key: `0X`, a hybrid key, x past the field, a point off the
+      // curve, 32 bytes, a number.
+      STEP('grantActPublisher', [SITE, `0X${PUB1_C}`], T + 6),
+      STEP('grantActPublisher', [SITE, `06${G_X}${G_Y}`], T + 6),
+      STEP('grantActPublisher', [SITE, `02${'ff'.repeat(32)}`], T + 6),
+      STEP('grantActPublisher', [SITE, `04${G_X}${G_Y.slice(0, -1)}9`], T + 6),
+      STEP('grantActPublisher', [SITE, G_X], T + 6),
+      STEP('grantActPublisher', [SITE, 12345], T + 6),
+      // Another site, not connected.
+      STEP('grantActPublisher', [OTHER, PUB1_C], T + 6),
+      STEP('hasActGrant', [SITE, PUB1_U], T + 7),
+      STEP('hasActGrant', [SITE, `0x${PUB2_C}`], T + 7),
+      STEP('hasActGrant', [SITE, PUB3_C], T + 7),
+      STEP('hasActGrant', [SITE, 'not a key'], T + 7),
+      STEP('hasActGrant', [OTHER, PUB1_C], T + 7),
+      STEP('getActGrants', [SITE], T + 7, { core: 'main' }),
+      STEP('getActGrants', [OTHER], T + 7, { core: 'main' }),
+      // The site's other grants leave them be.
+      STEP('setAutoApprove', [SITE, 'publish', true], T + 8),
+      STEP('grantMessaging', [SITE], T + 9),
+      STEP('updateLastUsed', [SITE], T + 10),
+      STEP('revokeMessaging', [SITE], T + 11),
+      STEP('getAllPermissions', [], T + 12),
+      STEP('revokeActPublisher', [SITE, `0x${PUB1_C}`], T + 13),
+      STEP('revokeActPublisher', [SITE, PUB1_U], T + 14),
+      STEP('revokeActPublisher', [SITE, 'not a key'], T + 14),
+      STEP('revokeActPublisher', [OTHER, PUB2_C], T + 14),
+      STEP('revokeActPublisher', [SITE, PUB2_C], T + 15),
+      // The last one gone: `act` goes too.
+      STEP('revokeActPublisher', [SITE, PUB_ODD], T + 16),
+      STEP('grantActPublisher', [SITE, PUB3_C], T + 17),
+      STEP('reload', [], T + 18),
+      STEP('hasActGrant', [SITE, PUB3_C], T + 18),
+      STEP('revokePermission', [SITE], T + 19),
+      STEP('grantPermission', [SITE], T + 20),
+      STEP('hasActGrant', [SITE, PUB3_C], T + 21),
+    ],
+  },
+  {
+    // `act` as no writer leaves it: a number or null is replaced by a
+    // grant; an array keeps nothing JSON can write (the run reads it back
+    // from the file before asking it); a key not in the canonical form
+    // counts for no publisher.
+    id: 'act-foreign',
+    start: () => [
+      '{',
+      `  "${SITE}": {"origin": "${SITE}", "lastUsed": ${T - 9}, "act": 5},`,
+      `  "${NAME}": {"origin": "${NAME}", "lastUsed": ${T - 8}, "act": {"${PUB2_C.toUpperCase()}": {"grantedAt": 7}, `
+        + `"${PUB1_C}": {"grantedAt": "12", "x": 1}, "zz": 3}},`,
+      `  "${OTHER}": {"origin": "${OTHER}", "lastUsed": ${T - 7}, "act": []},`,
+      `  "${DWEB}": {"origin": "${DWEB}", "lastUsed": ${T - 6}, "act": null}`,
+      '}',
+    ].join('\n'),
+    steps: [
+      STEP('hasActGrant', [SITE, PUB1_C], T),
+      STEP('grantActPublisher', [SITE, PUB1_C], T + 1),
+      STEP('hasActGrant', [NAME, PUB2_C], T + 2),
+      STEP('hasActGrant', [NAME, PUB1_C], T + 2),
+      STEP('getActGrants', [NAME], T + 2, { core: 'main' }),
+      STEP('revokeActPublisher', [NAME, PUB2_C], T + 3),
+      STEP('revokeActPublisher', [NAME, PUB1_C], T + 4),
+      STEP('grantActPublisher', [NAME, PUB2_C], T + 5),
+      STEP('getActGrants', [NAME], T + 5, { core: 'main' }),
+      STEP('grantActPublisher', [OTHER, PUB1_C], T + 6),
+      STEP('reload', [], T + 7),
+      STEP('hasActGrant', [OTHER, PUB1_C], T + 7),
+      STEP('revokeActPublisher', [OTHER, PUB1_C], T + 7),
+      STEP('getActGrants', [OTHER], T + 7, { core: 'main' }),
+      STEP('revokeActPublisher', [DWEB, PUB1_C], T + 8),
+      STEP('grantActPublisher', [DWEB, PUB1_C], T + 9),
+    ],
+  },
+);
 
 const radicleRuns = [
   {
@@ -766,7 +920,8 @@ function buildSorts(checkout) {
   return cases;
 }
 
-function buildStores(checkout) {
+function buildStores(checkout, mainCheckout) {
+  mains.set(checkout, mainCheckout);
   const origins = require(`${checkout}/src/shared/origin-utils.js`);
   const out = {};
   for (const store of Object.keys(FILES)) {
@@ -941,6 +1096,9 @@ function buildRollback(checkout) {
 
 const ROLLBACK_FORMAT = `Q9's legacy transition, for the site \`key\`: \`texts.before\`, the entry with today's signing flag and transaction rules as an older build wrote it, and the same file after an "Always allow" for the signing flag (\`signing\`), for the call ${JSON.stringify(REPLACED)} from a confirmed send of its \`value\` (\`transaction\`), for both (\`both\`, signing first), and after both and then both rules turned off (\`off\`), each written as design 0012 writes it, with \`grantedAt\` ${GRANTED}. \`reference\`: what the reference's dapp-permissions.js answers for each text, at ${OFF_AT}: \`getSigningAutoApprove\` (\`signing\`), and \`isTransactionAutoApproved\` with a value of 0 for the replaced call (\`replaced\`) and for ${JSON.stringify(KEPT)}, a rule no change replaces (\`kept\`).`;
 
-const STORES_FORMAT = 'Each grant store\'s file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference\'s store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none); a `reload` drops the store\'s cache, as a new process would. `core: load` where the core makes no such change itself (an older build\'s rule): the core reads the text the reference wrote and writes it back byte for byte. x402\'s steps carry the core\'s own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference\'s with every asset argument in lowercase and a `clockBack` step\'s change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference\'s, and every step after a divergence; `$charge` as an argument is the run\'s last charge. `core: legacy`: the reference\'s lookup of today\'s rule, which the new build answers none of (`rule-legacy`). `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference\'s store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core\'s reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference\'s `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8\'s sort).';
+const STORES_FORMAT = 'Each grant store\'s file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference\'s store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none); a `reload` drops the store\'s cache, as a new process would. `core: load` where the core makes no such change itself (an older build\'s rule): the core reads the text the reference wrote and writes it back byte for byte. x402\'s steps carry the core\'s own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference\'s with every asset argument in lowercase and a `clockBack` step\'s change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference\'s, and every step after a divergence; `$charge` as an argument is the run\'s last charge. `core: legacy`: the reference\'s lookup of today\'s rule, which the new build answers none of (`rule-legacy`). `core: main`: a read main makes itself from the key\'s entry the core gives it (#1187\'s `getActGrants`), with nothing written. The Swarm store is main\'s as `meta.patches` has it (#1187\'s ACT grants, `act: { [compressed publisher key]: { grantedAt } }`). `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference\'s store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core\'s reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference\'s `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8\'s sort).';
 
-module.exports = { buildStores, STORES_FORMAT, buildRollback, ROLLBACK_FORMAT, GRANTED, RULE_TTL_MS, T, SITE, OTHER, NAME, DWEB, USDC, ROUTER, APPROVE, TRANSFER, USER_DATA, FILES, memoryFs, loadStore, at, attempt, plain, allowSigning, allowTransaction };
+/** The Swarm store's patches, by name, with each file's SHA-256: `meta.patches`. */
+const storePatchesMeta = () => patchesMeta(PATCHES, PATCH_DIR);
+
+module.exports = { buildStores, storePatchesMeta, STORES_FORMAT, buildRollback, ROLLBACK_FORMAT, GRANTED, RULE_TTL_MS, T, SITE, OTHER, NAME, DWEB, USDC, ROUTER, APPROVE, TRANSFER, USER_DATA, FILES, memoryFs, loadStore, at, attempt, plain, allowSigning, allowTransaction };

@@ -7,6 +7,9 @@
       "@x402/core": "2.28.0",
       "@x402/evm": "2.28.0",
       "ethers": "6.17.0"
+    },
+    "patches": {
+      "1187-act-grants.diff": "3e3c7b4ce457b74da362669ae8b23df56c7adf61948c00ea1ffcd45a568160c0"
     }
   },
   "formats": {
@@ -15,7 +18,7 @@
     "rules": "The R-6 limiter (`limiter`): its `limits`, and `runs` of `admit` and `forget` for a `key` under the limiter's own clock (`at`, the vault's, in milliseconds), each with its `result`; Q9's rate reuses it, one bucket per key and request class. The fee check (`fees`): `evidence`, a `chain.fee_reference` `reply` read at `requestedAt` (`readEvidence`, its BigInts as decimal strings) and its `reference` (`referenceFee` at `wallNow` and `monotonicNow`, or null); `judged`, a transaction's fee fields (`tx`) judged against a `reference` (or none) by `judgeFees`, with its `verdict`. The standing rules' decisions (`decisions`): Design 0012's standing rules, from the reference's page-signing.js and page-sends.js driven with injected dependencies: `accounts`, the wallet list (`type` as the reference names it, `kind` as the core does); `runs`, each for the site `key`, from `start` (the dApp file's text as the reference wrote it, `js`, and the same grants with each rule in Q9's limited form, `core`; null: no file). Each step is an op on both files (`allow-signing`, `allow-transaction` with its `args`, `revoke`, `connect`, at `at`, the wall clock, with the core's text after it, `coreText`; `restart`: a new process, every bucket full) or a `request`: the page's `method` and `params`, at `at` (the wall clock) and `vaultAt` (the vault's clock), on chain `chainId`, with `custody` (`unknown`: unreadable), the D12 `pause` and the quote (`gasPrices`) for a send, and `moveTo`, an account the grant moves to while the vault's unlock is open. `js`: what the reference did (`rule`, answered with no `eth.sign` or `eth.send` prompt; `prompt`; `error`, with the page's error) and the prompts it opened. `core`: the request as the core takes it (`agent`, `account` and its `accountKind`, `moveTo` applied to the core's file before it decides, and `request`: a message's `bytes`; typed data in the core's form with `primaryType` and `chainId` as the view is asked for, and the `view` fields the core's view must hold; or the `tx` main signs, `paused`, null when unreadable, and the fee check's `evidence`, a `chain.fee_reference` `reply` asked for at `requestedAt` on the vault's clock, or null for none), and `expect`, `covered` or the reason design 0012's API names, with `deviation` where Q9 or the request's inputs change the reference's answer.",
     "bindings": "One request each: `kind`, `account`, `payload` and `page` (`{ handle, key }`, for main's page issuer) as the reference takes them; `js`, `bindingFor`'s facts or its error message; `core`, the request in fc-approval's form (`account`, `payload` or `payload_text`, the payload's JSON text the core parses itself, and `page`: `{ origin, frame, navigation, handle }`), or null where the reference's input has none; `expect`, whether the core issues a token for it (`issued`) or refuses it (`refused`), from 0012 (`deviation: token-strict` where the reference binds what the core refuses); `sameHash`, set where the case was built to share the EIP-712 hash of the case it is paired with.",
     "pairs": "Two requests the reference binds: `js`, whether a token minted for either spends for the other (`alike`) or is refused (`apart`), asked of the reference both ways; `changed`, the facts (and `kind`, `page`, `page.handle`, `page.key`) in which the reference's bindings differ; `core`, the core's answer, from 0012's Deviations table where `deviation` is set.",
-    "stores": "Each grant store's file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference's store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file's text after it (`text`, null while there is none); a `reload` drops the store's cache, as a new process would. `core: load` where the core makes no such change itself (an older build's rule): the core reads the text the reference wrote and writes it back byte for byte. x402's steps carry the core's own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference's with every asset argument in lowercase and a `clockBack` step's change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference's, and every step after a divergence; `$charge` as an argument is the run's last charge. `core: legacy`: the reference's lookup of today's rule, which the new build answers none of (`rule-legacy`). `malformed`: a file's `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference's store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core's reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference's `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8's sort).",
+    "stores": "Each grant store's file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference's store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file's text after it (`text`, null while there is none); a `reload` drops the store's cache, as a new process would. `core: load` where the core makes no such change itself (an older build's rule): the core reads the text the reference wrote and writes it back byte for byte. x402's steps carry the core's own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference's with every asset argument in lowercase and a `clockBack` step's change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference's, and every step after a divergence; `$charge` as an argument is the run's last charge. `core: legacy`: the reference's lookup of today's rule, which the new build answers none of (`rule-legacy`). `core: main`: a read main makes itself from the key's entry the core gives it (#1187's `getActGrants`), with nothing written. The Swarm store is main's as `meta.patches` has it (#1187's ACT grants, `act: { [compressed publisher key]: { grantedAt } }`). `malformed`: a file's `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference's store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core's reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference's `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8's sort).",
     "rollback": "Q9's legacy transition, for the site `key`: `texts.before`, the entry with today's signing flag and transaction rules as an older build wrote it, and the same file after an \"Always allow\" for the signing flag (`signing`), for the call {\"to\":\"0xabababababababababababababababababababab\",\"selector\":\"0x095ea7b3\",\"chainId\":1,\"value\":\"500\"} from a confirmed send of its `value` (`transaction`), for both (`both`, signing first), and after both and then both rules turned off (`off`), each written as design 0012 writes it, with `grantedAt` 1762000100000. `reference`: what the reference's dapp-permissions.js answers for each text, at 1762000200000: `getSigningAutoApprove` (`signing`), and `isTransactionAutoApproved` with a value of 0 for the replaced call (`replaced`) and for {\"to\":\"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913\",\"selector\":\"0xa9059cbb\",\"chainId\":8453}, a rule no change replaces (`kept`).",
     "x402": "Design 0012's x402 (X402-1), from the approvals reference's src/main/x402/ over the main reference's @x402/core and @x402/evm (`meta.packages`). `defaultAssets`: the SDK's DEFAULT_ASSETS, which its client's default spend controls allow (`chainId`, `asset`, `decimals`), each confirmed by the scheme's `findDefaultAsset`. `keys`: `originKeyForUrl(url)` (`js`, null where the reference has none) and the core's (`core`, null where it refuses: x402 pays only an http or https resource). `tuples`: `tupleFromAccept(accept)`. `covering`: from a cap file (`start`) at `at` (wall-clock ms), `findCoveringPermission(origin, accepts)`'s entry index (`js`, null for none, or `error`), whether `charge` then took its amount (`charged`), and the core's entry (`core`), with `deviation` where 0012 says it differs. `payloads`: `signAndQueueRetry` for `requirements.accepts[accept_index]` at `now` (wall-clock seconds) with `nonce` (the 32 bytes `getRandomValues` gave) and `signer`: `js.payload`, the JSON text sign-flow.js base64-encodes into the header, or `js.error`; `core`, `payload` (the same text) or `refused`; `inferred` where the core refuses what the reference signs. `devices`: the payloads of `payloads` that the core signs, for a device account (core #392) whose address is `address`: `typedData`, the JSON text of what @x402/evm hands the signer's `signTypedData` (`{ domain, types, primaryType, message }`, its BigInts as decimal strings); `hash`, its EIP-712 hash (ethers' `TypedDataEncoder.hash`); `signature`, the text the device returns (`variant`: `ethers`, as ethers' `Wallet.signTypedData` returns it; `upper`, its hex digits in upper case; `v-parity`, its last byte 0 or 1; `v-eip155`, its last byte 37 or 38; `high-s`, `s` replaced by the order minus `s` and the parity flipped; `other-key`, another account's signature); `js.payload`, the header's JSON with that text in it, as sign-flow.js base64-encodes it; `recovers`, what ethers' `recoverAddress(hash, signature)` gives (main's device check today), or null where it throws; `core`, `payload` (the same text) or `{ refused }` with `wrong_account` or `bad_response`, the reason the core gives; `inferred` where the core refuses a signature ethers recovers to the account.",
     "runs": "Steps in order under `_setNow`, on a fresh store: `issue` (a case's request, minted as `token`), `consume` (a case's request, presented with `token`, or with `literal` text; `route: wallet` presents it without its page), `discard` and `count` (the outstanding tokens); `at` is the reference's clock, and `vaultAt` the vault's where they differ (`token-clock`); each step's `outcome` (`ok`, with what the token bound; `error`, the reference's message; or `count`), and `core` where the core's differs."
@@ -31344,6 +31347,668 @@
               "result": true,
               "wrote": true,
               "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1761999999991,\n    \"lastUsed\": 1761999999991,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"extra\": 1,\n      \"signing\": true\n    }\n  }\n}"
+            }
+          ]
+        },
+        {
+          "id": "act",
+          "start": null,
+          "steps": [
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000000,
+              "result": false,
+              "wrote": false,
+              "text": null
+            },
+            {
+              "op": "grantPermission",
+              "args": [
+                "https://app.example"
+              ],
+              "at": 1762000000001,
+              "result": {
+                "origin": "https://app.example",
+                "connectedAt": 1762000000001,
+                "lastUsed": 1762000000001,
+                "autoApprove": {
+                  "publish": false,
+                  "feeds": false,
+                  "signing": false,
+                  "messaging": false
+                }
+              },
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0x0279BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798"
+              ],
+              "at": 1762000000002,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000002\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "04c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee51ae168fea63dc339a3c58419466ceaeef7f632653266d0e1236431a950cfe52a"
+              ],
+              "at": 1762000000003,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000002\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+              ],
+              "at": 1762000000004,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000005,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0X0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000006,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0679be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+              ],
+              "at": 1762000000006,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+              ],
+              "at": 1762000000006,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b9"
+              ],
+              "at": 1762000000006,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000006,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                12345
+              ],
+              "at": 1762000000006,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://other.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000006,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://app.example",
+                "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+              ],
+              "at": 1762000000007,
+              "result": true,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://app.example",
+                "0x02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+              ],
+              "at": 1762000000007,
+              "result": true,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://app.example",
+                "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+              ],
+              "at": 1762000000007,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://app.example",
+                "not a key"
+              ],
+              "at": 1762000000007,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://other.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000007,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "getActGrants",
+              "args": [
+                "https://app.example"
+              ],
+              "at": 1762000000007,
+              "result": [
+                {
+                  "publicKey": "0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x80C0dbf239224071c59dD8970ab9d542E3414aB2",
+                  "grantedAt": 1762000000005
+                },
+                {
+                  "publicKey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "grantedAt": 1762000000004
+                },
+                {
+                  "publicKey": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                  "address": "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
+                  "grantedAt": 1762000000003
+                }
+              ],
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}",
+              "core": "main"
+            },
+            {
+              "op": "getActGrants",
+              "args": [
+                "https://other.example"
+              ],
+              "at": 1762000000007,
+              "result": [],
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}",
+              "core": "main"
+            },
+            {
+              "op": "setAutoApprove",
+              "args": [
+                "https://app.example",
+                "publish",
+                true
+              ],
+              "at": 1762000000008,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "grantMessaging",
+              "args": [
+                "https://app.example"
+              ],
+              "at": 1762000000009,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000001,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    },\n    \"messaging\": {\n      \"grantedAt\": 1762000000009\n    }\n  }\n}"
+            },
+            {
+              "op": "updateLastUsed",
+              "args": [
+                "https://app.example"
+              ],
+              "at": 1762000000010,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    },\n    \"messaging\": {\n      \"grantedAt\": 1762000000009\n    }\n  }\n}"
+            },
+            {
+              "op": "revokeMessaging",
+              "args": [
+                "https://app.example"
+              ],
+              "at": 1762000000011,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "getAllPermissions",
+              "args": [],
+              "at": 1762000000012,
+              "result": [
+                {
+                  "origin": "https://app.example",
+                  "connectedAt": 1762000000001,
+                  "lastUsed": 1762000000010,
+                  "autoApprove": {
+                    "publish": true,
+                    "feeds": false,
+                    "signing": false,
+                    "messaging": false
+                  },
+                  "act": {
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+                      "grantedAt": 1762000000004
+                    },
+                    "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5": {
+                      "grantedAt": 1762000000003
+                    },
+                    "0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+                      "grantedAt": 1762000000005
+                    }
+                  }
+                }
+              ],
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000004\n      },\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "https://app.example",
+                "0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000013,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "https://app.example",
+                "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+              ],
+              "at": 1762000000014,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "https://app.example",
+                "not a key"
+              ],
+              "at": 1762000000014,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "https://other.example",
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+              ],
+              "at": 1762000000014,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000003\n      },\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "https://app.example",
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+              ],
+              "at": 1762000000015,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "https://app.example",
+                "0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000016,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    }\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+              ],
+              "at": 1762000000017,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\": {\n        \"grantedAt\": 1762000000017\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "reload",
+              "args": [],
+              "at": 1762000000018,
+              "result": null,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\": {\n        \"grantedAt\": 1762000000017\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://app.example",
+                "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+              ],
+              "at": 1762000000018,
+              "result": true,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000001,\n    \"lastUsed\": 1762000000010,\n    \"autoApprove\": {\n      \"publish\": true,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    },\n    \"act\": {\n      \"02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\": {\n        \"grantedAt\": 1762000000017\n      }\n    }\n  }\n}"
+            },
+            {
+              "op": "revokePermission",
+              "args": [
+                "https://app.example"
+              ],
+              "at": 1762000000019,
+              "result": true,
+              "wrote": true,
+              "text": "{}"
+            },
+            {
+              "op": "grantPermission",
+              "args": [
+                "https://app.example"
+              ],
+              "at": 1762000000020,
+              "result": {
+                "origin": "https://app.example",
+                "connectedAt": 1762000000020,
+                "lastUsed": 1762000000020,
+                "autoApprove": {
+                  "publish": false,
+                  "feeds": false,
+                  "signing": false,
+                  "messaging": false
+                }
+              },
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000020,\n    \"lastUsed\": 1762000000020,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    }\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://app.example",
+                "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+              ],
+              "at": 1762000000021,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"connectedAt\": 1762000000020,\n    \"lastUsed\": 1762000000020,\n    \"autoApprove\": {\n      \"publish\": false,\n      \"feeds\": false,\n      \"signing\": false,\n      \"messaging\": false\n    }\n  }\n}"
+            }
+          ]
+        },
+        {
+          "id": "act-foreign",
+          "start": "{\n  \"https://app.example\": {\"origin\": \"https://app.example\", \"lastUsed\": 1761999999991, \"act\": 5},\n  \"myapp.eth\": {\"origin\": \"myapp.eth\", \"lastUsed\": 1761999999992, \"act\": {\"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\"grantedAt\": 7}, \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\"grantedAt\": \"12\", \"x\": 1}, \"zz\": 3}},\n  \"https://other.example\": {\"origin\": \"https://other.example\", \"lastUsed\": 1761999999993, \"act\": []},\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\"origin\": \"bzz://abababababababababababababababababababababababababababababababab\", \"lastUsed\": 1761999999994, \"act\": null}\n}",
+          "steps": [
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://app.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000000,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\"origin\": \"https://app.example\", \"lastUsed\": 1761999999991, \"act\": 5},\n  \"myapp.eth\": {\"origin\": \"myapp.eth\", \"lastUsed\": 1761999999992, \"act\": {\"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\"grantedAt\": 7}, \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\"grantedAt\": \"12\", \"x\": 1}, \"zz\": 3}},\n  \"https://other.example\": {\"origin\": \"https://other.example\", \"lastUsed\": 1761999999993, \"act\": []},\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\"origin\": \"bzz://abababababababababababababababababababababababababababababababab\", \"lastUsed\": 1761999999994, \"act\": null}\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://app.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000001,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": \"12\",\n        \"x\": 1\n      },\n      \"zz\": 3\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "myapp.eth",
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+              ],
+              "at": 1762000000002,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": \"12\",\n        \"x\": 1\n      },\n      \"zz\": 3\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "myapp.eth",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000002,
+              "result": true,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": \"12\",\n        \"x\": 1\n      },\n      \"zz\": 3\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "getActGrants",
+              "args": [
+                "myapp.eth"
+              ],
+              "at": 1762000000002,
+              "result": [
+                {
+                  "publicKey": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "grantedAt": 12
+                },
+                {
+                  "publicKey": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                  "address": "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
+                  "grantedAt": 7
+                }
+              ],
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": \"12\",\n        \"x\": 1\n      },\n      \"zz\": 3\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}",
+              "core": "main"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "myapp.eth",
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+              ],
+              "at": 1762000000003,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": \"12\",\n        \"x\": 1\n      },\n      \"zz\": 3\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "myapp.eth",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000004,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "myapp.eth",
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+              ],
+              "at": 1762000000005,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "getActGrants",
+              "args": [
+                "myapp.eth"
+              ],
+              "at": 1762000000005,
+              "result": [
+                {
+                  "publicKey": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                  "address": "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
+                  "grantedAt": 1762000000005
+                },
+                {
+                  "publicKey": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                  "address": "0x2B5AD5c4795c026514f8317c7a215E218DcCD6cF",
+                  "grantedAt": 7
+                }
+              ],
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}",
+              "core": "main"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "https://other.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000006,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "reload",
+              "args": [],
+              "at": 1762000000007,
+              "result": null,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "hasActGrant",
+              "args": [
+                "https://other.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000007,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "https://other.example",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000007,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "getActGrants",
+              "args": [
+                "https://other.example"
+              ],
+              "at": 1762000000007,
+              "result": [],
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}",
+              "core": "main"
+            },
+            {
+              "op": "revokeActPublisher",
+              "args": [
+                "bzz://abababababababababababababababababababababababababababababababab",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000008,
+              "result": false,
+              "wrote": false,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": null\n  }\n}"
+            },
+            {
+              "op": "grantActPublisher",
+              "args": [
+                "bzz://abababababababababababababababababababababababababababababababab",
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+              ],
+              "at": 1762000000009,
+              "result": true,
+              "wrote": true,
+              "text": "{\n  \"https://app.example\": {\n    \"origin\": \"https://app.example\",\n    \"lastUsed\": 1761999999991,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000001\n      }\n    }\n  },\n  \"myapp.eth\": {\n    \"origin\": \"myapp.eth\",\n    \"lastUsed\": 1761999999992,\n    \"act\": {\n      \"02C6047F9441ED7D6D3045406E95C07CD85C778E4B8CEF3CA7ABAC09B95C709EE5\": {\n        \"grantedAt\": 7\n      },\n      \"zz\": 3,\n      \"02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5\": {\n        \"grantedAt\": 1762000000005\n      }\n    }\n  },\n  \"https://other.example\": {\n    \"origin\": \"https://other.example\",\n    \"lastUsed\": 1761999999993,\n    \"act\": []\n  },\n  \"bzz://abababababababababababababababababababababababababababababababab\": {\n    \"origin\": \"bzz://abababababababababababababababababababababababababababababababab\",\n    \"lastUsed\": 1761999999994,\n    \"act\": {\n      \"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798\": {\n        \"grantedAt\": 1762000000009\n      }\n    }\n  }\n}"
             }
           ]
         }
