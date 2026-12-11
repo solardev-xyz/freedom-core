@@ -7,6 +7,7 @@
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
       "1187-open-act.diff": "0234f4062c466a15ef900ceaf648bedf0be3685847c6ef3d088df8c57020e0c8",
+      "1160-swarm-manifest-name.diff": "7881e7cadd55c559e62cb1b4bbbabc741ed1483cb85ff4e62fbf9c6f7327c7f9",
       "1153-site-encryption-key.diff": "13c59822cbdff256e60389da054944ec0a9e92539d7d0ead71b8d94314962441",
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
       "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",

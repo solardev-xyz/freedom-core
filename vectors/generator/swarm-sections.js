@@ -812,7 +812,13 @@ async function manifestRuns(env) {
   const url = `${site}/index.html`;
   const manifest = (capabilities, extra = {}) => JSON.stringify({ schema: 'freedom-manifest/1', name: 'Freedom Notes', description: 'Notes on Swarm',
     capabilities: { swarm: Object.fromEntries(capabilities.map((c) => [c, { why: `To ${c} your notes` }])) }, ...extra });
-  const fetchWith = (text, status = 200) => async () => new Response(text, { status });
+  // The site answers `text` at every path, so each fetch a check makes
+  // (swarm-manifest.json, then freedom-manifest.json while the lookup goes
+  // on: #1160) gets it, and the step lists them.
+  const fetchWith = (text, status, fetched) => async (request) => {
+    fetched.push(request.url);
+    return new Response(text, { status: status ?? 200 });
+  };
   const RUNS = [
     { id: 'manifest-legacy-not-eager', steps: [['check', { eager: false }, manifest(['publish'])]] },
     { id: 'manifest-allow-publish', steps: [['check', { eager: true }, manifest(['publish'])], ['decide', 'allow']] },
@@ -865,7 +871,9 @@ async function manifestRuns(env) {
             const [options, text, status] = args;
             step.manifest = text;
             if (status) step.status = status;
-            value = await ref.manifests.checkManifest({ origin: site, committedUrl: url, ...options }, { fetchManifest: fetchWith(text, status) });
+            const fetched = [];
+            step.fetched = fetched;
+            value = await ref.manifests.checkManifest({ origin: site, committedUrl: url, ...options }, { fetchManifest: fetchWith(text, status, fetched) });
             if (value.token) {
               token = value.token;
               value = { ...value, token: '(the consent token)' };

@@ -255,11 +255,13 @@ function loadReference(checkout, world) {
     'src/main/logger.js': SILENT,
     'src/main/private/private-windows.js': { isPrivateWebContents: () => false, getPartitionForWebContents: () => null },
     // The bzz: handler, as the manifest check fetches a document's
-    // freedom-manifest.json on its guest's session: the world's manifest, or
-    // the node's 404.
+    // swarm-manifest.json and freedom-manifest.json (#1160) on its guest's
+    // session: the world's file of that name (`swarmManifest`, `manifest`),
+    // or the node's 404.
     'src/main/swarm/bzz-protocol.js': {
       handleBzzRequest: async (request) => {
-        if (!/^bzz:\/\/[^/]+\/freedom-manifest\.json$/.test(request.url)) throw new Error(`no bzz: ${request.url} in the harness`);
+        const named = /^bzz:\/\/[^/]+\/(swarm|freedom)-manifest\.json$/.exec(request.url);
+        if (!named) throw new Error(`no bzz: ${request.url} in the harness`);
         events.push({ manifest_fetch: request.url });
         // A world's scripted fetch: a status and body, or a throw.
         if (world.manifestFetch) {
@@ -267,8 +269,9 @@ function loadReference(checkout, world) {
           if (fetched.throws) throw new Error(fetched.throws);
           return new Response(fetched.body, { status: fetched.status });
         }
-        if (world.manifest === undefined) return new Response('Not Found', { status: 404 });
-        return new Response(JSON.stringify(world.manifest), { status: 200, headers: { 'content-type': 'application/json' } });
+        const file = named[1] === 'swarm' ? world.swarmManifest : world.manifest;
+        if (file === undefined) return new Response('Not Found', { status: 404 });
+        return new Response(JSON.stringify(file), { status: 200, headers: { 'content-type': 'application/json' } });
       },
     },
   };

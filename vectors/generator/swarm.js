@@ -238,6 +238,7 @@ function inputOf(spec, env) {
   if (spec.identity_wallet === false) input.identity_wallet = false;
   if (spec.grants_unavailable) input.grants_unavailable = true;
   if (spec.manifest !== undefined) input.manifest = spec.manifest;
+  if (spec.swarm_manifest !== undefined) input.swarm_manifest = spec.swarm_manifest;
   if (spec.nodeStopped) input.node_stopped = true;
   input.node = spec.node ?? {};
   input.clock = spec.clock ?? env.T0;
@@ -392,9 +393,9 @@ const SWARM_FORMATS = {
     + 'takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
     + 'choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt\'s active identity, or its new one '
     + 'where the prompt doesn\'t offer the active one; "always allow" off); keyless, a document with no key; identity_wallet: false, the '
-    + 'Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document\'s '
-    + 'freedom-manifest.json, which main\'s manifest check fetches through the bzz: handler (an https: or ens: document\'s check answers legacy, '
-    + 'with no fetch); session, a subscribe-proxy case\'s; node, the '
+    + 'Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest and swarm_manifest, a bzz: document\'s '
+    + 'freedom-manifest.json and swarm-manifest.json (the node\'s 404 for one not given), which main\'s manifest check fetches through the bzz: '
+    + 'handler, swarm-manifest.json first (#1160; an https: or ens: document\'s check answers legacy, with no fetch); session, a subscribe-proxy case\'s; node, the '
     + 'fake node\'s declarative state; clock) and its steps. A step goes through main\'s page dispatcher (src/main/page/page-swarm.js, '
     + 'createSwarmDispatchers, loaded whole) with page-requests.js\'s context scripted: the requester attested (one guest, window, frame and '
     + 'navigation, so a case\'s steps are one document\'s), its PageContext, the prompts, the name holding unless the world moves it. Only the '
@@ -447,7 +448,9 @@ const SWARM_FORMATS = {
     + 'feed, and at 503, which reaches its own text); past 8 KiB, `core` is the same reader over the first 8,192 bytes '
     + '(error-body-bound). mapping: the method cases that show nodeWriteError\'s and mapChunkReadError\'s mappings.',
   stores: 'feeds: feed-store.js\'s operations from a file\'s text, each result or error, and the files after (backups included); manifests: '
-    + 'permission-manifests.js\'s check, decide, useIndividual, disconnect and get over scripted manifests, the grants and files after; history: '
+    + 'permission-manifests.js\'s check, decide, useIndividual, disconnect and get over scripted manifests (a check\'s `manifest` text and '
+    + '`status`, 200 where absent, answer every fetch it makes, and `fetched` lists those, in order: swarm-manifest.json, then '
+    + 'freedom-manifest.json while the lookup goes on, #1160), the grants and files after; history: '
     + 'publish-history.js\'s operations (after a first session\'s, `seeded`, with a BLOB cell written into one of its rows where `blob` says), the '
     + 'schema, pragmas and rows (a BLOB cell as { blob: hex }). Local time is UTC (generate.js sets TZ). A case marked deviation records the '
     + 'reference\'s outcome, and `core` the core\'s: index-allocation\'s as text, history-bound\'s row count, and for the others what the case '
@@ -473,8 +476,9 @@ const SWARM_FORMATS = {
     + 'read it { message, code?, status?, capacity? }, a store op\'s { name, message, code? }; swarm.publish answers normalizeUploadResult\'s '
     + '{ reference, tag_uid, batch, bytes }, swarm.stamps mapPostageBatch\'s fields then the raw batch\'s exists and propagating (booleans) and '
     + 'batchTTL (a finite number); requests, every node request (as in `methods`, with its row\'s verdict) and reply { status, status_text, '
-    + 'headers, body { bytes, base64 } up to 8 KiB else { bytes, sha256 } }; fetch { url, answer }, D6\'s shell.swarm_manifest for a check and main\'s '
-    + 'answer ({ status, body_base64 } with at most 8 KiB + 1 bytes, or { failed: true }); files { feeds, manifests } as the step answered. A '
+    + 'headers, body { bytes, base64 } up to 8 KiB else { bytes, sha256 } }; fetches [{ url, answer }], D6\'s shell.swarm_manifest asks for a '
+    + 'check in order (swarm-manifest.json, then freedom-manifest.json while the lookup goes on: #1160), each with main\'s answer ({ status, '
+    + 'body_base64 } with at most 8 KiB + 1 bytes, or { failed: true }); files { feeds, manifests } as the step answered. A '
     + 'manifest check\'s token is crypto.randomBytes(24) in base64url, the nth SHA-256(`swarm vectors token <n>`)\'s first 24 bytes. concurrent: '
     + 'the steps run at once, as it says. after: the files, the grants and, for swarm.publish and swarm.history, the history (getEntries(), or '
     + 'the rows). A case marked deviation records the reference\'s outcome; `core` holds the core\'s: answers (each step\'s answer, in order), '

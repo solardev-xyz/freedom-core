@@ -147,6 +147,11 @@ function methodCases(env) {
   ma('individual', { prompts: [{ kind: 'swarm.manifest', approve: true, choices: { outcome: 'individual' } }] });
   ma('denied', { prompts: [{ kind: 'swarm.manifest', approve: false }] });
   ma('absent', { manifest: undefined });
+  // The name the Swarm provider SWIP uses (#1160): read first, and where
+  // the site has both files, the only one read.
+  const swarmManifest = { ...manifest, schema: 'swarm-manifest/1' };
+  ma('swarm-name', { manifest: undefined, swarm_manifest: swarmManifest });
+  ma('swarm-name-first', { swarm_manifest: { ...swarmManifest, capabilities: { swarm: { publish: manifest.capabilities.swarm.publish } } } });
   add({ id: 'request-access-keyless', method: 'swarm_requestAccess', params: () => undefined, keyless: true });
   add({ id: 'request-access-identity-wallet-off', method: 'swarm_requestAccess', params: () => undefined, identity_wallet: false });
   add({ id: 'capabilities-keyless', method: 'swarm_getCapabilities', params: () => undefined, keyless: true });

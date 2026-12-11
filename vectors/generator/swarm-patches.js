@@ -21,6 +21,7 @@ const PATCHES = [
   '1056-empty-feed-write.diff',
   '1181-signed-soc.diff',
   '1187-open-act.diff',
+  '1160-swarm-manifest-name.diff',
   '1153-site-encryption-key.diff',
   '1170-latest-feed-entry.diff',
   '1162-pss-history.diff',
