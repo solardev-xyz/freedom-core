@@ -43,7 +43,7 @@
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { buildStores, STORES_FORMAT, buildRollback, ROLLBACK_FORMAT } = require('./approval-stores');
+const { buildStores, storePatchesMeta, STORES_FORMAT, buildRollback, ROLLBACK_FORMAT } = require('./approval-stores');
 const { createRequire } = require('node:module');
 
 const BACKSLASH = String.fromCharCode(92);
@@ -881,7 +881,9 @@ async function buildApprovals(checkout, meta, mainCheckout) {
   }));
   assert.equal(kinds.filter((k) => k.design).length, 11);
   return {
-    meta,
+    // The Swarm store's later rules from main (approval-stores.js), each
+    // file by its SHA-256.
+    meta: { ...meta, patches: storePatchesMeta() },
     formats: {
       constants: 'The reference\'s `CONFIRMATION_TTL_MS` and `MAX_OUTSTANDING`.',
       kinds: 'The reference\'s `KINDS`: whether each is a page kind (`always`, `with-site` for a Safe send that names a site, `never`), and whether design 0012 takes it (`design`; the cap edit, #1023, is not one of its eleven).',
@@ -901,7 +903,7 @@ async function buildApprovals(checkout, meta, mainCheckout) {
     pairs: builtPairs,
     runs,
     // Design 0012's grant files (APR-2), from the reference's four stores.
-    stores: buildStores(checkout),
+    stores: buildStores(checkout, mainCheckout),
     // Q9's legacy transition: the design's texts, read by the reference.
     rollback: buildRollback(checkout),
     // x402's payments (X402-1): the reference's x402 code over the pinned SDK.

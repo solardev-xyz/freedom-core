@@ -246,6 +246,27 @@ impl Store for SwarmStore {
                 applied(out.value, out.effect)
             }
             "hasMessagingGrant" => Answer::Value(boolean(self.has_messaging(key))),
+            // #1187's ACT grants: a publisher that isn't a string is no
+            // key (the core's op takes only a string).
+            "grantActPublisher" => match args.index(1).as_str() {
+                Some(publisher) => {
+                    let out = self.grant_act(key, publisher, now);
+                    applied(out.value, out.effect)
+                }
+                None => applied(false, Effect::Unchanged),
+            },
+            "revokeActPublisher" => match args.index(1).as_str() {
+                Some(publisher) => {
+                    let out = self.revoke_act(key, publisher);
+                    applied(out.value, out.effect)
+                }
+                None => applied(false, Effect::Unchanged),
+            },
+            "hasActGrant" => Answer::Value(boolean(
+                args.index(1)
+                    .as_str()
+                    .is_some_and(|publisher| self.has_act(key, publisher)),
+            )),
             other => panic!("swarm: no core operation for {other}"),
         }
     }
@@ -356,6 +377,11 @@ fn replay<S: Store>(run: &JsValue) {
                 continue;
             }
             Some("legacy") => {
+                assert!(!wrote, "{label}");
+                continue;
+            }
+            // A read main makes from the entry the core gives it.
+            Some("main") => {
                 assert!(!wrote, "{label}");
                 continue;
             }

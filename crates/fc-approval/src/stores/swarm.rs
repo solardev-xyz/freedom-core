@@ -1,12 +1,15 @@
 //! `swarm-permissions.json` (the reference's `swarm/swarm-permissions.js`).
 //!
 //! Per key: `{ origin, connectedAt, lastUsed, autoApprove: { publish, feeds,
-//! signing, messaging }, messaging?: { grantedAt } }`, times in wall-clock
-//! milliseconds. Q9's limits don't cover it: its flags keep today's rules.
+//! signing, messaging }, messaging?: { grantedAt }, act?: { [publisher]:
+//! { grantedAt } } }`, times in wall-clock milliseconds. Q9's limits don't
+//! cover it: its flags keep today's rules. `act` is freedom-browser main's
+//! #1187: the publishers whose ACT shares the site may open without a
+//! prompt, each by its compressed key in lowercase ([`act_publisher`]).
 
 use super::{
     Applied, Effect, JsValue, Refused, ToPrimitiveError, Unreadable, assign, number, object,
-    parse_sites, records_by_last_used, remove, set_auto_approve, text_of, truthy,
+    parse_sites, props, records_by_last_used, remove, set_auto_approve, text_of, truthy,
 };
 
 /// A Swarm rule ("Always allow" for one kind of request).
@@ -41,6 +44,42 @@ impl SwarmFlag {
     pub fn from_name(name: &str) -> Option<SwarmFlag> {
         SwarmFlag::ALL.into_iter().find(|flag| flag.name() == name)
     }
+}
+
+/// An ACT publisher's key as main's `normalizeActPublisher` (#1187,
+/// `act-publisher.js`) gives it: a secp256k1 public key, compressed
+/// (`02`/`03`, 33 bytes) or whole (`04`, 65 bytes), in hex of either case
+/// with or without a lowercase `0x`, and a point on the curve, as its
+/// compressed key's 66 lowercase hex characters. `None` for anything else,
+/// a hybrid key (`06`/`07`) among them.
+pub fn act_publisher(text: &str) -> Option<String> {
+    use k256::elliptic_curve::sec1::ToSec1Point;
+    let hex = text.strip_prefix("0x").unwrap_or(text);
+    let prefix = hex.get(..2)?;
+    match (prefix, hex.len()) {
+        ("02" | "03", 66) | ("04", 130) => {}
+        _ => return None,
+    }
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|at| {
+            let pair = hex.get(at..at + 2)?;
+            // `[0-9a-fA-F]` only: no sign, no space.
+            if !pair.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u8::from_str_radix(pair, 16).ok()
+        })
+        .collect::<Option<_>>()?;
+    let key = k256::PublicKey::from_sec1_bytes(&bytes).ok()?;
+    let point = key.as_affine().to_sec1_point(true);
+    Some(
+        point
+            .as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 /// The reference's `DEFAULT_AUTO_APPROVE`.
@@ -163,6 +202,70 @@ impl SwarmStore {
         grant.set("grantedAt", number(now_ms));
         assign(entry, "messaging", grant);
         Applied::new(true, Effect::Widening)
+    }
+
+    /// Whether the key may open `publisher`'s ACT shares without a prompt
+    /// (#1187's `hasActGrant`): its `act` an object holding the key's
+    /// compressed form. False for anything [`act_publisher`] refuses.
+    pub fn has_act(&self, key: &str, publisher: &str) -> bool {
+        let Some(publisher) = act_publisher(publisher) else {
+            return false;
+        };
+        matches!(
+            self.entries.get(key).and_then(|entry| entry.get("act")),
+            Some(grants @ JsValue::Object(_)) if grants.get(&publisher).is_some()
+        )
+    }
+
+    /// An ACT grant for one publisher (#1187's `grantActPublisher`), for a
+    /// connected site: `act[publisher] = { grantedAt }`, its `act` made an
+    /// object first unless it is one (or an array, which keeps nothing
+    /// JSON writes, as the reference's does). Whether it was written: not
+    /// for a key [`act_publisher`] refuses, nor without a connection.
+    pub fn grant_act(&mut self, key: &str, publisher: &str, now_ms: u64) -> Applied<bool> {
+        let Some(publisher) = act_publisher(publisher) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        // `if (!act || typeof act !== 'object') act = {}`.
+        let keeps = matches!(
+            entry.get("act"),
+            Some(JsValue::Object(_) | JsValue::Array(_))
+        );
+        if !keeps {
+            assign(entry, "act", object());
+        }
+        if let Some(grants) = entry.get_mut("act") {
+            let mut grant = object();
+            grant.set("grantedAt", number(now_ms));
+            // An array's named property is no JSON: a no-op here.
+            grants.set(publisher, grant);
+        }
+        Applied::new(true, Effect::Widening)
+    }
+
+    /// An ACT grant revoked (#1187's `revokeActPublisher`): the
+    /// publisher's entry out of `act`, and `act` out once it holds no key.
+    /// Whether the key held it.
+    pub fn revoke_act(&mut self, key: &str, publisher: &str) -> Applied<bool> {
+        let Some(publisher) = act_publisher(publisher) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        let Some(grants @ JsValue::Object(_)) = entry.get_mut("act") else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        if remove(grants, &publisher).is_none() {
+            return Applied::new(false, Effect::Unchanged);
+        }
+        if props(grants).is_empty() {
+            remove(entry, "act");
+        }
+        Applied::new(true, Effect::Narrowing)
     }
 
     /// The messaging grant revoked (`revokeMessaging`), and its rule turned

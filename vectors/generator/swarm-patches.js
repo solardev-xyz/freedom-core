@@ -26,7 +26,9 @@ const PATCHES = [
   '1164-site-publisher-keys.diff',
 ];
 
-const read = (name) => fs.readFileSync(path.join(__dirname, 'swarm-patches', name), 'utf8');
+const DIR = 'swarm-patches';
+
+const read = (name, dir = DIR) => fs.readFileSync(path.join(__dirname, dir, name), 'utf8');
 
 /** A unified diff's hunks: `[{ file, created, from, to }]`, each side's whole lines. */
 function hunksOf(text, name) {
@@ -77,12 +79,13 @@ function hunksOf(text, name) {
 /**
  * The patched modules of `checkout`, by path in it: each one's source with
  * every patch's hunks applied in order. A hunk's old lines must occur
- * exactly once, or generation fails.
+ * exactly once, or generation fails. `names` and `dir` are another
+ * reference's patches (approval-stores.js's), in their own folder.
  */
-function patchedSources(checkout) {
+function patchedSources(checkout, names = PATCHES, dir = DIR) {
   const out = new Map();
-  for (const name of PATCHES) {
-    for (const { file, created, from, to } of hunksOf(read(name), name)) {
+  for (const name of names) {
+    for (const { file, created, from, to } of hunksOf(read(name, dir), name)) {
       // A new module starts empty, and the pin must not have it.
       assert.ok(!created || !fs.existsSync(path.join(checkout, file)), `${name}: ${file} exists at the pin`);
       const source = out.get(file) ?? (created ? '\n' : `\n${fs.readFileSync(path.join(checkout, file), 'utf8')}`);
@@ -95,8 +98,8 @@ function patchedSources(checkout) {
 }
 
 /** The patches that ran, by name, with each file's SHA-256: `meta.patches`. */
-function patchesMeta() {
-  return Object.fromEntries(PATCHES.map((name) => [name, crypto.createHash('sha256').update(read(name)).digest('hex')]));
+function patchesMeta(names = PATCHES, dir = DIR) {
+  return Object.fromEntries(names.map((name) => [name, crypto.createHash('sha256').update(read(name, dir)).digest('hex')]));
 }
 
 module.exports = { patchedSources, patchesMeta };
