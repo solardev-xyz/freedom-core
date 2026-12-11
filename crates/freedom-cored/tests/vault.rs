@@ -511,14 +511,11 @@ const PASSPHRASE_WALLET: &str = "0x9d26A9f30d258ce9B9084aDa8030522D8C830342";
 const PASSPHRASE_BEE: &str = "0x40427DB5948869C3C6D6c7643Fc2d1dC80ED21C0";
 /// `ABANDON` with no passphrase: account 0.
 const PLAIN_WALLET: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
-/// `{ mnemonic: ABANDON, passphrase: PASSPHRASE }` under "testpass1", from
-/// `@metamask/browser-passworder` 6.0.0's `encrypt`, in the envelope
-/// freedom-browser's `vault.js` writes for it.
-const JS_PASSPHRASE_VAULT: &str = r#"{
-  "version": 2,
-  "encrypted": "{\"data\":\"XTHj0vBW1uu0aTkZbs27e0ayyGsEOJmSFo7mtSyJLOUG111BsfPI/Qm5WgPv8m/rCQU2bi1LXuSAVSXaR4fIeDmJSmKWOnF19QejrsFS5jGd64bmiTlGe0MoqD7mvnXpKeBY/Xtmi/deo4twsoKrfxJTVYNEI3pM3pZ/C/msM/mfx2vUwwELKhTNU2itGxtQMlgmSA==\",\"iv\":\"RTi+0XhqFOhfvOBdOVIr2Q==\",\"keyMetadata\":{\"algorithm\":\"PBKDF2\",\"params\":{\"iterations\":900000}},\"salt\":\"8vrL2UuqHD6Oboe39IaGp9De62j+QeZ2Bp5qHBzDMuA=\"}",
-  "createdAt": "2026-12-11T10:00:00.000Z"
-}"#;
+/// `vectors/wallet-seed.json`, from the JS.
+fn wallet_seed() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(vectors().join("wallet-seed.json")).unwrap())
+        .unwrap()
+}
 
 /// `vault.import`'s params, under "testpass1".
 fn import_with(passphrase: &str) -> Value {
@@ -612,39 +609,58 @@ fn a_passphrase_that_cannot_be_used_is_refused_before_anything_is_written() {
     let mut core = spawn("serve", &data, &locks, &[]);
     core.hello();
     let with = |passphrase: &[u8]| json!({ "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON), "passphrase_b64": STANDARD.encode(passphrase) });
-    for (id, passphrase, message) in [
-        (
-            2,
-            &b"\xff"[..],
-            "Passphrase contains a character that cannot be used",
-        ),
-        // A lone surrogate, encoded as if UTF-8 could.
-        (
-            3,
-            b"\xed\xa0\x80",
-            "Passphrase contains a character that cannot be used",
-        ),
-        (4, &[b'x'; (64 << 10) + 1], "Passphrase is too long"),
-    ] {
+    let refuse = |core: &mut Core, id, passphrase: &[u8], message| {
         let refused = core.call(id, "vault.import", with(passphrase));
         assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
         assert_eq!(refused["error"]["message"], message);
+    };
+    // What isn't text, refused in the JS's words: its lone surrogates,
+    // encoded as if UTF-8 could.
+    let file = wallet_seed();
+    let mut id = 100;
+    for case in file["refused"].as_array().unwrap() {
+        let bytes: Vec<u8> = case["utf16"]
+            .as_str()
+            .unwrap()
+            .as_bytes()
+            .chunks(4)
+            .flat_map(|unit| {
+                let unit = u16::from_str_radix(std::str::from_utf8(unit).unwrap(), 16).unwrap();
+                match u8::try_from(unit) {
+                    Ok(ascii) => vec![ascii],
+                    Err(_) => vec![
+                        0xe0 | (unit >> 12) as u8,
+                        0x80 | (unit >> 6 & 0x3f) as u8,
+                        0x80 | (unit & 0x3f) as u8,
+                    ],
+                }
+            })
+            .collect();
+        id += 1;
+        refuse(&mut core, id, &bytes, case["error"].as_str().unwrap());
     }
+    assert_eq!(id, 103);
+    refuse(
+        &mut core,
+        104,
+        &[b'x'; (64 << 10) + 1],
+        "Passphrase is too long",
+    );
     // The words are checked first, as in JS.
     let mut both = with(b"\xff");
     both["mnemonic_b64"] = json!(b64("not a phrase"));
-    let refused = core.call(5, "vault.import", both);
+    let refused = core.call(105, "vault.import", both);
     assert_eq!(refused["error"]["code"], "invalid_mnemonic", "{refused}");
     assert_eq!(
-        core.call(6, "vault.status", json!({}))["result"]["exists"],
+        core.call(106, "vault.status", json!({}))["result"]["exists"],
         false
     );
     // The longest, of what JSON escapes longest: the vault still opens.
-    let longest = core.call(7, "vault.import", with(&[1; 64 << 10]));
+    let longest = core.call(107, "vault.import", with(&[1; 64 << 10]));
     assert!(longest["result"].is_object(), "{longest}");
-    core.call(8, "vault.lock", json!({}));
+    core.call(108, "vault.lock", json!({}));
     let unlocked = core.call(
-        9,
+        109,
         "vault.unlock",
         json!({ "password_b64": b64("testpass1") }),
     );
@@ -656,7 +672,9 @@ fn opens_a_passphrase_vault_written_by_the_js() {
     let (_root, data, locks) = dirs();
     std::fs::create_dir_all(&data).unwrap();
     let vault = data.join("identity-vault.json");
-    std::fs::write(&vault, JS_PASSPHRASE_VAULT).unwrap();
+    let file = wallet_seed();
+    let contents = file["vaults"][1]["fileContents"].as_str().unwrap();
+    std::fs::write(&vault, contents).unwrap();
     let mut core = spawn("serve", &data, &locks, &[]);
     core.hello();
     let password = json!({ "password_b64": b64("testpass1") });
@@ -672,10 +690,7 @@ fn opens_a_passphrase_vault_written_by_the_js() {
     let exported = core.call(4, "vault.export_mnemonic", password);
     assert_eq!(decoded(&exported["result"]["mnemonic_b64"]), ABANDON);
     assert_eq!(decoded(&exported["result"]["passphrase_b64"]), PASSPHRASE);
-    assert_eq!(
-        std::fs::read_to_string(&vault).unwrap(),
-        JS_PASSPHRASE_VAULT
-    );
+    assert_eq!(std::fs::read_to_string(&vault).unwrap(), contents);
 }
 
 /// A vault whose version disagrees with what's inside is refused rather

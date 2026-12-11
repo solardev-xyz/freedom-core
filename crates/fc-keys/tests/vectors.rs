@@ -89,6 +89,52 @@ fn keys_json() {
     }
 }
 
+/// Every key of a seed with a BIP-39 passphrase.
+#[test]
+fn wallet_seed_json() {
+    let file = load("wallet-seed.json");
+    let vectors = file["seeds"].as_array().unwrap();
+    assert!(vectors.len() >= 20);
+    let mut seeds = std::collections::BTreeMap::new();
+    for vector in vectors {
+        let id = str_of(vector, "id");
+        let seed = Mnemonic::parse(str_of(vector, "mnemonic"))
+            .unwrap()
+            .with_passphrase(str_of(vector, "passphrase"))
+            .to_seed();
+        assert_eq!(
+            hex::encode(seed.as_bytes()),
+            str_of(vector, "seed"),
+            "{id} seed"
+        );
+        let user_wallets = vector["userWallets"].as_array().unwrap();
+        let publishers = vector["publisherKeys"].as_array().unwrap();
+        assert_eq!((user_wallets.len(), publishers.len()), (3, 3), "{id}");
+        for (wallet, publisher) in user_wallets.iter().zip(publishers) {
+            let index = u32::try_from(wallet["accountIndex"].as_u64().unwrap()).unwrap();
+            check_secp(wallet, &derive_user_wallet(&seed, index).unwrap());
+            assert_eq!(publisher["originIndex"], index, "{id}");
+            check_secp(publisher, &derive_publisher(&seed, index).unwrap());
+        }
+        let all = freedom::derive_all(&seed).unwrap();
+        check_secp(&user_wallets[0], &all.user_wallet);
+        check_secp(&vector["beeWallet"], &all.bee_wallet);
+        check_ed25519(&vector["radicleKey"], &all.radicle);
+        check_ed25519(&vector["ipfsKey"], &all.ipfs);
+        seeds.insert(id, str_of(vector, "seed"));
+    }
+    // One wallet where NFKD makes one text of two, and nowhere else.
+    let distinct: std::collections::BTreeSet<_> = seeds.values().collect();
+    assert_eq!(distinct.len(), seeds.len() - 2);
+    for (a, b) in [
+        ("accent-composed", "accent-decomposed"),
+        ("marks-in-order", "marks-out-of-order"),
+    ] {
+        let seed = |id| seeds[format!("abandon-12/{id}").as_str()];
+        assert_eq!(seed(a), seed(b));
+    }
+}
+
 #[test]
 fn index_above_max_is_rejected_like_ethers() {
     let file = load("keys.json");
