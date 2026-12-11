@@ -269,9 +269,9 @@ pub fn vault_signature(
         return Err(crate::vault::locked());
     }
     let index = u32::try_from(index).map_err(|_| crate::vault::internal())?;
-    records.vault_signs(index)?;
-    let key = state
-        .user_wallet(index)
+    let key = records
+        .vault_key(index)?
+        .derive(state)
         .map_err(crate::vault::locked_or_internal)?;
     let key = key.signing_key();
     if address_of(key) != *address {

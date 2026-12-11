@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use fc_keys::freedom::{self, derive_publisher, derive_user_wallet};
-use fc_keys::{Ed25519Key, Error, Mnemonic, Secp256k1Key, is_valid_mnemonic};
+use fc_keys::{Ed25519Key, Error, Mnemonic, Secp256k1Key, WalletPath, is_valid_mnemonic};
 use serde_json::Value;
 
 const INDICES: [u32; 5] = [0, 1, 2, 1000, 2_147_483_647];
@@ -132,6 +132,29 @@ fn wallet_seed_json() {
     ] {
         let seed = |id| seeds[format!("abandon-12/{id}").as_str()];
         assert_eq!(seed(a), seed(b));
+    }
+}
+
+/// Every path a user may type for a wallet account.
+#[test]
+fn wallet_paths_json() {
+    let file = load("wallet-paths.json");
+    let vectors = file["paths"].as_array().unwrap();
+    assert!(vectors.len() >= 100);
+    for vector in vectors {
+        let path = str_of(vector, "input").parse::<WalletPath>();
+        if let Some(error) = vector.get("error") {
+            assert_eq!(path.unwrap_err().message(), error, "{vector}");
+            continue;
+        }
+        let path = path.unwrap();
+        let expected = &vector["value"];
+        assert_eq!(path.to_string(), str_of(expected, "path"));
+        let seed = Mnemonic::parse(str_of(&file, "mnemonic"))
+            .unwrap()
+            .with_passphrase(str_of(vector, "passphrase"))
+            .to_seed();
+        check_secp(expected, &freedom::derive_wallet_at(&seed, &path).unwrap());
     }
 }
 

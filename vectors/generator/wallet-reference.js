@@ -1,7 +1,8 @@
 'use strict';
 
 // The wallet vectors' own reference: freedom-browser's main, whose wallets
-// have BIP-39 passphrases (#1107), which the other files' references predate.
+// have BIP-39 passphrases (#1107) and accounts at a path the user chose
+// (#1095), which the other files' references predate.
 // Like the Radicle reference (generate.js), it moves on its own, when what
 // the vectors record changes there.
 //

@@ -25,8 +25,9 @@
 //!
 //! Once `core.hello` names `vault_meta` in `store_moved` (G20b), an account
 //! key signs only for an index the core's own records give the vault: below
-//! the hardware range, with a mnemonic record or none. A Ledger's, a
-//! phone's, a Safe's, another type's or any hardware index is refused
+//! the hardware range, with a mnemonic record or none, or for one whose
+//! mnemonic record names its path. A Ledger's, a
+//! phone's, a Safe's, another type's or any other hardware index is refused
 //! `invalid_argument` with the reference's text (`getSigner`,
 //! `withVaultAccount`), after the public work and before the authorization
 //! or the key ([`crate::accounts::vault_signs`]); while a vault journal
@@ -76,6 +77,7 @@ use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::Context;
 use fc_vault::state::VaultState;
 
+use crate::accounts::VaultKey;
 use crate::approvals::{After, Approvals, Clocks, Signed};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -131,7 +133,7 @@ enum Signer {
 /// How the signature is made once authorized.
 enum Signing {
     /// The vault's key, derived for the one digest.
-    Vault(KeyRef),
+    Vault(VaultKey),
     /// The device's operation, on the lane.
     Device(Operation),
 }
@@ -332,7 +334,7 @@ pub(crate) fn device_refusal(refusal: fc_ledger::Refusal) -> ErrorBody {
 }
 
 /// How the request is signed, after its public work and before its
-/// authorization: a vault account's index the core's records give the
+/// authorization: a vault account's key the core's records give the
 /// vault ([`vault_account`]), or a Ledger's record and its operation,
 /// `build` given the record. The account's index, for the authorization.
 fn signing(
@@ -341,7 +343,10 @@ fn signing(
     build: impl FnOnce(fc_ledger::Account) -> Result<Operation, fc_ledger::Refusal>,
 ) -> Result<(u32, Signing), ErrorBody> {
     match signer {
-        Signer::Vault(key) => Ok((vault_account(checks, key)?, Signing::Vault(key))),
+        Signer::Vault(key) => {
+            let (index, key) = vault_account(checks, key)?;
+            Ok((index, Signing::Vault(key)))
+        }
         Signer::Ledger(key) => {
             let account = ledger_record(checks, &key)?;
             let operation = build(account).map_err(device_refusal)?;
@@ -358,20 +363,23 @@ fn device(operation: Operation, after: After, reply: Reply) -> Done {
     }))
 }
 
-/// Derives the key now; it wipes on drop.
+/// Derives a chunk key now; it wipes on drop. An account's is
+/// [`VaultKey::derive`]'s: its index doesn't say where it is.
 fn derive(state: &VaultState, key: KeyRef) -> Result<Secp256k1Key, ErrorBody> {
     let derived = match key {
-        KeyRef::Account(index) => state.user_wallet(index),
+        KeyRef::Account(_) => return Err(crate::vault::internal()),
         KeyRef::Publisher(origin) => state.publisher(origin),
         KeyRef::BeeWallet => state.freedom_keys().map(|keys| keys.bee_wallet),
     };
     derived.map_err(crate::vault::locked_or_internal)
 }
 
-/// Derives the key, signs the 32-byte digest, and drops (wipes) the key:
-/// every public part of a request is done before or after this.
-fn sign_with(state: &VaultState, key: KeyRef, digest: &[u8; 32]) -> Result<[u8; 65], ErrorBody> {
-    let derived = derive(state, key)?;
+/// Derives an account's key, signs the 32-byte digest, and drops (wipes)
+/// the key: every public part of a request is done before or after this.
+fn sign_with(state: &VaultState, key: &VaultKey, digest: &[u8; 32]) -> Result<[u8; 65], ErrorBody> {
+    let derived = key
+        .derive(state)
+        .map_err(crate::vault::locked_or_internal)?;
     fc_evm::sign_digest(derived.signing_key(), digest).map_err(evm_error)
 }
 
@@ -534,17 +542,17 @@ pub struct Checks<'a> {
 /// A token presented to any of them is burnt.
 const AUTHORIZED: [&str; 3] = ["sign.transaction", "sign.message", "sign.typed_data"];
 
-/// An account key's index, once the core's own records say the vault signs
-/// for it (G20b): with `vault_meta` moved, a Ledger's, a phone's, a Safe's,
-/// any other type's, or any hardware index is refused here, after the
-/// public work and before the authorization is checked or any key derived
-/// ([`crate::accounts::vault_signs`]). Before the move main's word stands.
-fn vault_account(checks: &Checks<'_>, key: KeyRef) -> Result<u32, ErrorBody> {
+/// An account key's index and where its key is, once the core's own records
+/// say the vault signs for it (G20b): with `vault_meta` moved, a Ledger's, a
+/// phone's, a Safe's, any other type's, or any hardware index with no path
+/// is refused here, after the public work and before the authorization is
+/// checked or any key derived ([`crate::accounts::vault_key`]). Before the
+/// move main's word stands.
+fn vault_account(checks: &Checks<'_>, key: KeyRef) -> Result<(u32, VaultKey), ErrorBody> {
     let KeyRef::Account(index) = key else {
         return Err(crate::vault::internal());
     };
-    checks.approvals.vault_signs(index)?;
-    Ok(index)
+    Ok((index, checks.approvals.vault_key(index)?))
 }
 
 /// A page's message has something in it, through whichever method it asks
@@ -748,7 +756,7 @@ fn handle_parsed(
                 }
                 Signing::Vault(key) => key,
             };
-            let signature = sign_with(state, key, &hashed.hash)?;
+            let signature = sign_with(state, &key, &hashed.hash)?;
             let _ = checks.approvals.signed(after, checks.clocks);
             typed_reply(&signature, hashed.view).map(Done::Reply)
         }
@@ -798,7 +806,7 @@ fn other(
                 }
                 Signing::Vault(key) => key,
             };
-            let signature = sign_with(state, key, &prepared.digest())?;
+            let signature = sign_with(state, &key, &prepared.digest())?;
             // A flagged `dapp-send`'s rule, written as it signs (design
             // 0012, `token-remember`): the reply says what became of it.
             let rule = checks.approvals.signed(after, checks.clocks);
@@ -828,7 +836,7 @@ fn other(
                 }
                 Signing::Vault(key) => key,
             };
-            let signature = sign_with(state, key, &fc_evm::eip191_digest(&message))?;
+            let signature = sign_with(state, &key, &fc_evm::eip191_digest(&message))?;
             let _ = checks.approvals.signed(after, checks.clocks);
             raw(&json!({ "signature": to_hex(&signature) })).map(Done::Reply)
         }

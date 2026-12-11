@@ -1,0 +1,2097 @@
+{
+  "meta": {
+    "freedomBrowserCommit": "893566f6cdee14fcec8c959ac768ccb50d8176d3",
+    "packages": {
+      "ethers": "6.17.0",
+      "@scure/bip39": "2.4.0",
+      "@scure/base": "1.2.6",
+      "micro-key-producer": "0.10.2",
+      "@metamask/browser-passworder": "6.0.0"
+    },
+    "nodeVersion": "v24.15.0",
+    "generator": "vectors/generator/wallet-paths.js"
+  },
+  "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "paths": [
+    {
+      "passphrase": "",
+      "input": "m/44'/60'/0'/0/0",
+      "value": {
+        "privateKey": "0x1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+        "publicKey": "0x0237b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299",
+        "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "path": "m/44'/60'/0'/0/0"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "44'/60'/0'/0/2",
+      "value": {
+        "privateKey": "0x5b824bd1104617939cd07c117ddc4301eb5beeca0904f964158963d69ab9d831",
+        "publicKey": "0x03880bcb4bf46b49bdb071e307e282b11b9166907d9708f8c706092c44743f3e67",
+        "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+        "path": "m/44'/60'/0'/0/2"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": " ﻿m/44'/60'/0'/2\n",
+      "value": {
+        "privateKey": "0xa9b21c138f8b0aa68d35794cbf22a0462d534a55e5b8186d6e5c8dea3bed9721",
+        "publicKey": "0x026d75811e8e933acbffb83e5f7a4f04f5c1dea71e941879ae2298c00613470897",
+        "address": "0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053",
+        "path": "m/44'/60'/0'/2"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/044'/0060'/00'/0/0000000007",
+      "value": {
+        "privateKey": "0xdfb0930bcb8f6ca83296c1870e941998c641d3d0d413013c890b8b255dd537b5",
+        "publicKey": "0x0279b17216ab974c61dcd96feeff8d90e2dc449d27bfe474565859ac3a0df6e3c2",
+        "address": "0x593814d3309e2dF31D112824F0bb5aa7Cb0D7d47",
+        "path": "m/44'/60'/0'/0/7"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "0",
+      "value": {
+        "privateKey": "0xbaa89a8bdd61c5e22b9f10601d8791c9f8fc4b2fa6df9d68d336f0eb03b06eb6",
+        "publicKey": "0x0376bf533d4b15510fa9f4124b6e48616f07debcf2ef0cfb185cdc4a576450b475",
+        "address": "0xd37e28350150dc6D92847eE5Bd86710e86Eb3564",
+        "path": "m/0"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/0",
+      "value": {
+        "privateKey": "0xbaa89a8bdd61c5e22b9f10601d8791c9f8fc4b2fa6df9d68d336f0eb03b06eb6",
+        "publicKey": "0x0376bf533d4b15510fa9f4124b6e48616f07debcf2ef0cfb185cdc4a576450b475",
+        "address": "0xd37e28350150dc6D92847eE5Bd86710e86Eb3564",
+        "path": "m/0"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/0/1/2/3/4/5/6/7/8/2147483647'",
+      "value": {
+        "privateKey": "0x2a992a5d91b13ea49180055bb314a06fe5e9ae922e1eaf7dc9edff70697cc2db",
+        "publicKey": "0x036820218b9a378b137eb974af05309a911f0847d67b8f0a867ba835ae3c2f8c8b",
+        "address": "0x39292F1ddD79Aa83B1ee7bBa589e8Ff68a7BDa98",
+        "path": "m/0/1/2/3/4/5/6/7/8/2147483647'"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/60'/0'/0/1",
+      "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+    },
+    {
+      "passphrase": "",
+      "input": "44'/060'/0'/0/01",
+      "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+    },
+    {
+      "passphrase": "",
+      "input": " m/44'/60'/00'/0/1 ",
+      "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/60'/0'/0/1'",
+      "value": {
+        "privateKey": "0x1f7ca20af45662bcb42e478a284e46acc0c8280ab3f37a65b7f5af5452f5d0bb",
+        "publicKey": "0x03f288fdf8aeb23a04e435a5bef4f3d90f1035030ef5d6c43c03ce3e92d1d93bd9",
+        "address": "0xdBb7C485f170e7f6c964bc0ac1Ea6748A42E185b",
+        "path": "m/44'/60'/0'/0/1'"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/60'/0'/0/1/0",
+      "value": {
+        "privateKey": "0x6ee3d3aa0175c697446a4d96f84eb92c7c9db6120df2da223d0c50ecda58caa6",
+        "publicKey": "0x03251c43ce4f7c31a2f772bb19ebdbd17d007940d16a66719421412d56ac3aafcf",
+        "address": "0x11fA7dAfAd6203D3443248Fb5e12C94682dd9266",
+        "path": "m/44'/60'/0'/0/1/0"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/60'/1'/0/1",
+      "value": {
+        "privateKey": "0xe111283a3b06da37b77e021e30a26b0bef1d954876b802602954138dcca45ebc",
+        "publicKey": "0x0226e593ae184aef22184e8d139b9189715020553c5a5f2f83aa8517fb9435fa2d",
+        "address": "0x61C1a3DD47433e58033cc812E520C0fFd9007198",
+        "path": "m/44'/60'/1'/0/1"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/60'/0'/0",
+      "value": {
+        "privateKey": "0xa29ac2cb17e31cdab42a8fe2d83f04f4b69c5e73bc8d3bf6b5dc96ac239b145a",
+        "publicKey": "0x02ccf96184b4d342c523936910e0222be7131654842db75bb1a5cbc772fe21b2d6",
+        "address": "0xB8Fd42000d00202DCbCF5e18d6640d656345FD6A",
+        "path": "m/44'/60'/0'/0"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/73404'/0'/0'/0'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/73405'/0'/0'/0'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/73406'/0'/0/0",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/73406'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/73407'/1'/2'/3'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": "",
+      "input": "m/044'/073406'/0",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": "",
+      "input": "44'/73404'/9",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": "",
+      "input": "m/49'/73404'/0'",
+      "value": {
+        "privateKey": "0x686bcac535d7fe656b25258c702b70b3e2f944a0c65eaae62f9052702ebc7f41",
+        "publicKey": "0x03839029c7eb00e89e3d86ec313ad8544c8fd19eae4731608c8c8f8cd924dac4d8",
+        "address": "0x31C6cFE3f84e86d2cc141D74Beac1Ce07100AC52",
+        "path": "m/49'/73404'/0'"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/73406/0",
+      "value": {
+        "privateKey": "0x40c45afd81d3c3e02b58e0e858c6793e8c7a67653353c8ab04bb8eb541ccf824",
+        "publicKey": "0x03007cf90dbc7b4219d15783f90487d1baf8ed6a8469859693fad1771a8938c391",
+        "address": "0x1E9CBF8ddb151EfA31c178a0F3688f37B853c500",
+        "path": "m/44'/73406/0"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44/73406'/0",
+      "value": {
+        "privateKey": "0x61ae49cd2866a2da8d65bdc2e19284268a367d44461ae0920368ab56d9d520df",
+        "publicKey": "0x025bbfe6b8a8545cbd0a33904b03adc953004ff1463a9b38e67f073941f48d18a6",
+        "address": "0x81DA699c571776690b2fF1939FEd19EF58C0920F",
+        "path": "m/44/73406'/0"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/734060'/0'",
+      "value": {
+        "privateKey": "0xb936868f7fc715485e117736a4fcd6baa2ff3dd3ca6fb8e27ca58aadca277881",
+        "publicKey": "0x02ca7aac6825ca7bbc1d1eb3f442699ae89ce423e3d100722f660a5e449d8ed065",
+        "address": "0x0693763a9Eeda70d590B27Aaf3704876f832a479",
+        "path": "m/44'/734060'/0'"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'",
+      "value": {
+        "privateKey": "0xcd46049fb82a4fccbd967c5234e61152f4df87d01d1ef833420814c67ee4b7ea",
+        "publicKey": "0x03428a2da3e76291667a67a38ed45468ceb0d156bc8beda6e86fbc4cf295087c2b",
+        "address": "0x10E4a3b2f3d1EB2820c70847B1cb30aFEE4d10C8",
+        "path": "m/44'"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "m/44'/73408'",
+      "value": {
+        "privateKey": "0x91745467656d76213618cf184c311b800a0d73ad30dc7b4eda0c8c3d4f7d3305",
+        "publicKey": "0x03f2b29bd75bc3fe345a3099f5debb2760298ee5ec1185d490bacabc7872f8e735",
+        "address": "0xd071a75e1fdC0023fBc0fBb286cf8A21Fab5A9F0",
+        "path": "m/44'/73408'"
+      }
+    },
+    {
+      "passphrase": "",
+      "input": "",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": " ",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "M/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m//0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0/",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/m/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0''",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/'",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/'0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/-1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/+1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0h",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0H",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/1.5",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/1e3",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/ 1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0x1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/١",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/１",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/2147483648",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/2147483648'",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/4294967296",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/00000000001",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/99999999999999999999",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0/1/2/3/4/5/6/7/8/9/10",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m\\44'",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/44’/60’/0’/0/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": "",
+      "input": "m/0\n/1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/60'/0'/0/0",
+      "value": {
+        "privateKey": "0xd33bcb3e25000842c8b95c05287640df3b80f13a70b69da1a8a2c1667f9088fc",
+        "publicKey": "0x03a86a3dc6d5fba5c7dc5360ad444b14a9eef6504815f4f4159742526743f65050",
+        "address": "0x9d26A9f30d258ce9B9084aDa8030522D8C830342",
+        "path": "m/44'/60'/0'/0/0"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "44'/60'/0'/0/2",
+      "value": {
+        "privateKey": "0x156974c2ea63d26ea7ebeaaf8a7a3fa1e11755755f5ac91390d9be71564a3fd9",
+        "publicKey": "0x038e9873b565a7d3ed7341c336e1f25ada5e1307587084531242e740123d0c1110",
+        "address": "0xb602b5CFfBf46790F08FB66c61e9F01453D31880",
+        "path": "m/44'/60'/0'/0/2"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": " ﻿m/44'/60'/0'/2\n",
+      "value": {
+        "privateKey": "0x9ee18f933520379c5588e6e03d7acda650e1968803aaa722629c378d60df1430",
+        "publicKey": "0x03adcc6ebb0fdb067b1caa92fa4ca9e680678605a67572f49a0f80667670701d46",
+        "address": "0x9A158654f468b09995646F5B98Dd9AC508786DD7",
+        "path": "m/44'/60'/0'/2"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/044'/0060'/00'/0/0000000007",
+      "value": {
+        "privateKey": "0x89797ab59fcbcb03d08473bbd889c717aa106e8feb0747207de6ca34c0b09ffa",
+        "publicKey": "0x02c7555621c3d1a74faaaa16868aa8bb9c70cdb9304b54f5406b34d7b987036985",
+        "address": "0x315f218451d85e213f121238B88966C5723B8381",
+        "path": "m/44'/60'/0'/0/7"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "0",
+      "value": {
+        "privateKey": "0x9db9ec0fbb16bcd3e766b94a7cd510eb0a45f966570df4bd3b19ac7adf2469c0",
+        "publicKey": "0x03a9da1159d3f44d64b23e3c67dcdc199a03f8a4082c0a926219259d7048b99b63",
+        "address": "0x3446a70de9f262de8b621DF62C60Ae5f5Bd2989C",
+        "path": "m/0"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0",
+      "value": {
+        "privateKey": "0x9db9ec0fbb16bcd3e766b94a7cd510eb0a45f966570df4bd3b19ac7adf2469c0",
+        "publicKey": "0x03a9da1159d3f44d64b23e3c67dcdc199a03f8a4082c0a926219259d7048b99b63",
+        "address": "0x3446a70de9f262de8b621DF62C60Ae5f5Bd2989C",
+        "path": "m/0"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0/1/2/3/4/5/6/7/8/2147483647'",
+      "value": {
+        "privateKey": "0xb630d24dc6f2d76b9da7cb5e92df5f18c17e5574255eb01bd59b17744b168b97",
+        "publicKey": "0x038d4fb6d194d83e9c0355b1187efd2965fb4686e2acae80a3339db7791fbb43b9",
+        "address": "0x624D50d3A4425C956dA93ef6Bcc9f8d5D9c341E1",
+        "path": "m/0/1/2/3/4/5/6/7/8/2147483647'"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/60'/0'/0/1",
+      "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "44'/060'/0'/0/01",
+      "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": " m/44'/60'/00'/0/1 ",
+      "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/60'/0'/0/1'",
+      "value": {
+        "privateKey": "0x17002f499e371cbca839479fb28db14225063465ec62d6c090e2872df197f440",
+        "publicKey": "0x0371bdc665958925cfb7f236b59ceac8362772410086ed5611c3a0659f4fd354e6",
+        "address": "0x7429fffb9889bA512a7011E5c130f5fd806b6723",
+        "path": "m/44'/60'/0'/0/1'"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/60'/0'/0/1/0",
+      "value": {
+        "privateKey": "0xac5c8793d3bd861f13dc06fe8ce558b0dc39d9e5e57be45f7dfe2a5daa9f279a",
+        "publicKey": "0x03b22563c5a98b5a4c7127cffca97e33770d9fe2f7be3e02435c7c743d9bd18c4e",
+        "address": "0xa0F07131B438d5eBfAa1E0077c1C655DA064D52A",
+        "path": "m/44'/60'/0'/0/1/0"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/60'/1'/0/1",
+      "value": {
+        "privateKey": "0x620c53e493219b89fb7136aba6ad0e1bb57d659f907bf1ba074959a996cfa427",
+        "publicKey": "0x0251f211a33efd1b38e210160457d8ce4b3e125af0afaa43765f0bd4876850f8e2",
+        "address": "0x0e1FF3B1024AF036d3F7298E6cd675A67F37FC41",
+        "path": "m/44'/60'/1'/0/1"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/60'/0'/0",
+      "value": {
+        "privateKey": "0x1abd08a496db1f8316ca0ca1154afb234360251d3ef8901b90c4aede9434f4e4",
+        "publicKey": "0x02c9e59df5a039b9a0f8c65643e2e0bf0b66b75378daf77ae61d038dacfa38b818",
+        "address": "0x1542c11aA3992fe2d0719948E42d45323535a240",
+        "path": "m/44'/60'/0'/0"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/73404'/0'/0'/0'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/73405'/0'/0'/0'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/73406'/0'/0/0",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/73406'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/73407'/1'/2'/3'",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/044'/073406'/0",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "44'/73404'/9",
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/49'/73404'/0'",
+      "value": {
+        "privateKey": "0xff6eeaa5108bb819c15f7ee64668528c39052fc39a0cdfd812787347d5ceeea8",
+        "publicKey": "0x022b448aa921be7d4aa67ec471753c8508b459646893889ce09758f7284ab7b96c",
+        "address": "0x3656C3DfED081d898Cb77daeF5a8F646CEB98fa4",
+        "path": "m/49'/73404'/0'"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/73406/0",
+      "value": {
+        "privateKey": "0x7685a84dded95dd9e912e7b681a0e05007b16047f6110e0531fcdcf1d172c7df",
+        "publicKey": "0x03e22dc814aa55a2b41ed4642d690f7864c2ef5825853cab5b73346f4e49aeeab5",
+        "address": "0x3C595307d93F725Cb3BDDeC1eb31daEeEEE74F4e",
+        "path": "m/44'/73406/0"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44/73406'/0",
+      "value": {
+        "privateKey": "0x887a1ff1686480b056407f25cc6ee3a2c11407c92f7939c3d064dc14d7d44941",
+        "publicKey": "0x0313769c44f6f963958d04520bc9887f3461e6ed42fc3336733cf60d35096b9acb",
+        "address": "0x680D06A729ef86761F87fD869FAB1F27d88cD20a",
+        "path": "m/44/73406'/0"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/734060'/0'",
+      "value": {
+        "privateKey": "0xdd5b3a9f7f4a6249a08fe11b4847b94c5fbf8ccc04013d070ae4fc3400fd96fe",
+        "publicKey": "0x032fd14567f86afbc17a4c7bf6e96dea3cd451b0c75fca3d9ac6cae64eb73f3e5b",
+        "address": "0x53BD8B2dFFe657dD458aA42f2147662B4173A17f",
+        "path": "m/44'/734060'/0'"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'",
+      "value": {
+        "privateKey": "0xab714c6985cba10730e8b0359e4c2b69bcecf1cf50b29c08f4ac5b94fb02de57",
+        "publicKey": "0x03c607e97d9fed41ad13af05edbc745fe4d1ea113c343d9f601628c6b69b66775c",
+        "address": "0x689ED2884FD4433F46045232419BaeedE4636621",
+        "path": "m/44'"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44'/73408'",
+      "value": {
+        "privateKey": "0x21aae844a9f9d1be9812773cb5dbf39120baacf165419223e7cc1104697e3b49",
+        "publicKey": "0x02e2c23398dc16c2fbc3b205c5b70d818eb9570a4d9180cc08c22756fff07652be",
+        "address": "0x1D607e13bB6A2709Ea03e15350a11155a08Fb70A",
+        "path": "m/44'/73408'"
+      }
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": " ",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "M/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m//0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0/",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/m/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0''",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/'",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/'0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/-1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/+1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0h",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0H",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/1.5",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/1e3",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/ 1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0x1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/١",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/１",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/2147483648",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/2147483648'",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/4294967296",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/00000000001",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/99999999999999999999",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0/1/2/3/4/5/6/7/8/9/10",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m\\44'",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/44’/60’/0’/0/0",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "passphrase": " Secret ",
+      "input": "m/0\n/1",
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    }
+  ],
+  "previews": [
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {},
+      "result": {
+        "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "path": "m/44'/60'/0'/0/0",
+        "isMainWallet": true
+      }
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "passphrase": ""
+      },
+      "result": {
+        "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "path": "m/44'/60'/0'/0/0",
+        "isMainWallet": true
+      }
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "passphrase": " Secret "
+      },
+      "result": {
+        "address": "0x9d26A9f30d258ce9B9084aDa8030522D8C830342",
+        "path": "m/44'/60'/0'/0/0",
+        "isMainWallet": true
+      }
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "path": "44'/060'/0'/0/2"
+      },
+      "result": {
+        "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+        "path": "m/44'/60'/0'/0/2",
+        "isMainWallet": false
+      }
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "passphrase": " Secret ",
+        "path": "m/44'/60'/0'/0/2"
+      },
+      "result": {
+        "address": "0xb602b5CFfBf46790F08FB66c61e9F01453D31880",
+        "path": "m/44'/60'/0'/0/2",
+        "isMainWallet": false
+      }
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "path": "m/44'/60'/0'/0/0"
+      },
+      "result": {
+        "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "path": "m/44'/60'/0'/0/0",
+        "isMainWallet": true
+      }
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "path": null
+      },
+      "result": {
+        "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "path": "m/44'/60'/0'/0/0",
+        "isMainWallet": true
+      }
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "path": ""
+      },
+      "error": "Enter a path like m/44'/60'/0'/0/0"
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+    },
+    {
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "options": {
+        "path": "m/44'/73404'/0'"
+      },
+      "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+    },
+    {
+      "mnemonic": "not a phrase",
+      "options": {
+        "path": "m/x"
+      },
+      "error": "Invalid mnemonic"
+    }
+  ],
+  "runs": [
+    {
+      "id": "added",
+      "passphrase": "",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  }\n}",
+      "steps": [
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            " 44'/60'/0'/0/2 "
+          ],
+          "result": {
+            "path": "m/44'/60'/0'/0/2",
+            "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+            "existingName": null
+          }
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            " MetaMask 3 ",
+            "44'/060'/0'/0/2"
+          ],
+          "result": {
+            "index": 1000000,
+            "name": "MetaMask 3",
+            "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+            "type": "mnemonic",
+            "path": "m/44'/60'/0'/0/2"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"MetaMask 3\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/44'/60'/0'/0/2"
+          ],
+          "result": {
+            "path": "m/44'/60'/0'/0/2",
+            "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+            "existingName": "MetaMask 3"
+          }
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "Again",
+            "m/44'/60'/0'/0/2"
+          ],
+          "error": "This account is already in your wallet list as \"MetaMask 3\""
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "",
+            "m/44'/60'/0'/2"
+          ],
+          "result": {
+            "index": 1000001,
+            "name": "Wallet 3",
+            "address": "0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053",
+            "type": "mnemonic",
+            "path": "m/44'/60'/0'/2"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"MetaMask 3\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000002\n}"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            null,
+            "m/44'/60'/0'/0/3"
+          ],
+          "result": {
+            "index": 1000002,
+            "name": "Wallet 4",
+            "address": "0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E",
+            "type": "mnemonic",
+            "path": "m/44'/60'/0'/0/3"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"MetaMask 3\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000003\n}"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "Second",
+            "m/44'/60'/1'/0/0"
+          ],
+          "result": {
+            "index": 1000003,
+            "name": "Second",
+            "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+            "type": "mnemonic",
+            "path": "m/44'/60'/1'/0/0"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"MetaMask 3\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Second\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/1'/0/0\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000004\n}"
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "MetaMask 3",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/2"
+            },
+            {
+              "index": 1000001,
+              "name": "Wallet 3",
+              "address": "0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/2"
+            },
+            {
+              "index": 1000002,
+              "name": "Wallet 4",
+              "address": "0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/3"
+            },
+            {
+              "index": 1000003,
+              "name": "Second",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "m/44'/60'/1'/0/0"
+            }
+          ]
+        },
+        {
+          "op": "createDerivedWallet",
+          "args": [
+            "Next"
+          ],
+          "result": {
+            "index": 2,
+            "name": "Next",
+            "address": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"MetaMask 3\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Second\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/1'/0/0\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000004\n}"
+        },
+        {
+          "op": "setActiveWalletIndex",
+          "args": [
+            1000000
+          ],
+          "result": null,
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"MetaMask 3\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Second\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/1'/0/0\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000004,\n  \"activeWalletIndex\": 1000000\n}"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            0
+          ],
+          "result": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            0
+          ],
+          "result": "0x1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            2
+          ],
+          "result": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            2
+          ],
+          "result": "0x4b9aad43cd664b970876f6cf635fe1526819234dec28c4219fc4300a0312de8c"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000000
+          ],
+          "result": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000000
+          ],
+          "result": "0x5b824bd1104617939cd07c117ddc4301eb5beeca0904f964158963d69ab9d831"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000001
+          ],
+          "result": "0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000001
+          ],
+          "result": "0xa9b21c138f8b0aa68d35794cbf22a0462d534a55e5b8186d6e5c8dea3bed9721"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000003
+          ],
+          "result": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000003
+          ],
+          "result": "0x318470c858f622e48a80120a1fc3c8460d67a7bf31b3273a6d27d4c013f2f8d3"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000009
+          ],
+          "error": "This account has no exportable private key — the key never leaves its device"
+        },
+        {
+          "op": "renameDerivedWallet",
+          "args": [
+            1000000,
+            "Old"
+          ],
+          "result": null,
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Old\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Second\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/1'/0/0\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000004,\n  \"activeWalletIndex\": 1000000\n}"
+        },
+        {
+          "op": "deleteDerivedWallet",
+          "args": [
+            1000000
+          ],
+          "result": null,
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Second\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/1'/0/0\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000004,\n  \"activeWalletIndex\": 0\n}"
+        },
+        {
+          "op": "getActiveWalletIndex",
+          "args": [],
+          "result": 0
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000000
+          ],
+          "error": "Wallet with index 1000000 does not exist"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000000
+          ],
+          "error": "This account has no exportable private key — the key never leaves its device"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "Back",
+            "m/44'/60'/0'/0/2"
+          ],
+          "result": {
+            "index": 1000004,
+            "name": "Back",
+            "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+            "type": "mnemonic",
+            "path": "m/44'/60'/0'/0/2"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Wallet 3\",\n      \"address\": \"0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/2\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Wallet 4\",\n      \"address\": \"0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/3\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Second\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/1'/0/0\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Next\",\n      \"address\": \"0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231\"\n    },\n    {\n      \"index\": 1000004,\n      \"name\": \"Back\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    }\n  ],\n  \"nextHardwareWalletIndex\": 1000005,\n  \"activeWalletIndex\": 0\n}"
+        },
+        {
+          "op": "lockVault",
+          "args": [],
+          "result": null
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000001,
+              "name": "Wallet 3",
+              "address": "0xf1e6B562fCb2BdF5579D3A2Fe7069E26A7831053",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/2"
+            },
+            {
+              "index": 1000002,
+              "name": "Wallet 4",
+              "address": "0xF3f50213C1d2e255e4B2bAD430F8A38EEF8D718E",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/3"
+            },
+            {
+              "index": 1000003,
+              "name": "Second",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "m/44'/60'/1'/0/0"
+            },
+            {
+              "index": 2,
+              "name": "Next",
+              "address": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000004,
+              "name": "Back",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/2"
+            }
+          ]
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/0"
+          ],
+          "error": "Vault must be unlocked to create a new wallet"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/0"
+          ],
+          "error": "Vault must be unlocked to preview a wallet"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000001
+          ],
+          "error": "Vault must be unlocked to derive wallet keys"
+        }
+      ]
+    },
+    {
+      "id": "refused",
+      "passphrase": "",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    }\n  ],\n  \"activeWalletIndex\": 0\n}",
+      "steps": [
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/44'/60'/0'/0/1"
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/60'/0'/0/1"
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/044'/60'/0'/0/01"
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/044'/60'/0'/0/01"
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/44'/73404'/0'/0'/0'"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/73404'/0'/0'/0'"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/44'/73405'"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/73405'"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/044'/073406'/0'/0/0"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/044'/073406'/0'/0/0"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/44'/73407'/1'/2'/3'"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/73407'/1'/2'/3'"
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/44'/60'/x"
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/60'/x"
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            ""
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            ""
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            7
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            7
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            null
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            null
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/44'/60'/0'/0/0"
+          ],
+          "result": {
+            "path": "m/44'/60'/0'/0/0",
+            "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "existingName": "Main Wallet"
+          }
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/60'/0'/0/0"
+          ],
+          "error": "This account is already in your wallet list as \"Main Wallet\""
+        }
+      ]
+    },
+    {
+      "id": "among-others",
+      "passphrase": "",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Third\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/2\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000004,\n      \"name\": \"Phone\",\n      \"address\": \"0xbd360E2157d41C9b42e9735720A46D7C4573Af6A\",\n      \"type\": \"remote\"\n    }\n  ],\n  \"activeWalletIndex\": 0\n}",
+      "steps": [
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 2,
+              "name": "Third",
+              "address": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Ledger",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "ledger",
+              "path": "44'/60'/0'/0/2",
+              "addressCheck": "matched"
+            },
+            {
+              "index": 1000004,
+              "name": "Phone",
+              "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A",
+              "type": "remote",
+              "addressCheck": "unchecked"
+            }
+          ]
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/60'/2'/0/0"
+          ],
+          "error": "This account is already in your wallet list as \"Third\""
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/60'/0'/0/2"
+          ],
+          "error": "This account is already in your wallet list as \"Ledger\""
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/60'/9'/0/0"
+          ],
+          "error": "This account is already in your wallet list as \"Phone\""
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "x",
+            "m/44'/60'/8'/0/0"
+          ],
+          "result": {
+            "index": 1000005,
+            "name": "x",
+            "address": "0x1bf8DDB62D4302fb457639Fb68617C77FfAd2554",
+            "type": "mnemonic",
+            "path": "m/44'/60'/8'/0/0"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 2,\n      \"name\": \"Third\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Ledger\",\n      \"address\": \"0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A\",\n      \"type\": \"ledger\",\n      \"path\": \"44'/60'/0'/0/2\",\n      \"addressCheck\": \"matched\"\n    },\n    {\n      \"index\": 1000004,\n      \"name\": \"Phone\",\n      \"address\": \"0xbd360E2157d41C9b42e9735720A46D7C4573Af6A\",\n      \"type\": \"remote\"\n    },\n    {\n      \"index\": 1000005,\n      \"name\": \"x\",\n      \"address\": \"0x1bf8DDB62D4302fb457639Fb68617C77FfAd2554\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/8'/0/0\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000006\n}"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            2
+          ],
+          "result": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            2
+          ],
+          "result": "0x4b9aad43cd664b970876f6cf635fe1526819234dec28c4219fc4300a0312de8c"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000000
+          ],
+          "error": "This account has no derivable private key — the key never leaves its device"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000000
+          ],
+          "error": "This account has no exportable private key — the key never leaves its device"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000004
+          ],
+          "error": "This account has no derivable private key — the key never leaves its device"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000004
+          ],
+          "error": "This account has no exportable private key — the key never leaves its device"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000005
+          ],
+          "result": "0x1bf8DDB62D4302fb457639Fb68617C77FfAd2554"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000005
+          ],
+          "result": "0x76b9485458e0a28c695be78a07fcd87256277c51b74669b1f330f339321029f4"
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 2,
+              "name": "Third",
+              "address": "0x07B5FdfEB4E11826D233403Fe8Db0611CCF4c231",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Ledger",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "ledger",
+              "path": "44'/60'/0'/0/2",
+              "addressCheck": "matched"
+            },
+            {
+              "index": 1000004,
+              "name": "Phone",
+              "address": "0xbd360E2157d41C9b42e9735720A46D7C4573Af6A",
+              "type": "remote",
+              "addressCheck": "unchecked"
+            },
+            {
+              "index": 1000005,
+              "name": "x",
+              "address": "0x1bf8DDB62D4302fb457639Fb68617C77FfAd2554",
+              "type": "mnemonic",
+              "path": "m/44'/60'/8'/0/0"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "edited",
+      "passphrase": "",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\",\n      \"address\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\"\n    },\n    {\n      \"index\": 3,\n      \"name\": \"Low path\",\n      \"path\": \"m/44'/60'/0'/0/5\"\n    },\n    {\n      \"index\": 4,\n      \"name\": \"Low node\",\n      \"address\": \"0xB9506F020318c2ECA294e0557222511f1e5333CB\",\n      \"path\": \"m/44'/60'/0'/0/1\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Path\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"044'/060'/0'/0/2\"\n    },\n    {\n      \"index\": 1000001,\n      \"name\": \"Node\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/1\"\n    },\n    {\n      \"index\": 1000002,\n      \"name\": \"Node, spelt\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \" 44'/060'/0'/0/01\"\n    },\n    {\n      \"index\": 1000003,\n      \"name\": \"Publisher\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/73406'/0'/0/0\"\n    },\n    {\n      \"index\": 1000004,\n      \"name\": \"Site\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/73407'/1'/2'/3'\"\n    },\n    {\n      \"index\": 1000005,\n      \"name\": \"Nonsense\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"nonsense\"\n    },\n    {\n      \"index\": 1000006,\n      \"name\": \"Number\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": 7\n    },\n    {\n      \"index\": 1000007,\n      \"name\": \"Empty\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\",\n      \"path\": \"\"\n    },\n    {\n      \"index\": 1000008,\n      \"name\": \"None\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"mnemonic\"\n    },\n    {\n      \"index\": 1000009,\n      \"name\": \"Phone\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"type\": \"remote\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    },\n    {\n      \"index\": 1000010,\n      \"name\": \"No type\",\n      \"address\": \"0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265\",\n      \"path\": \"m/44'/60'/0'/0/6\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000011\n}",
+      "steps": [
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 3,
+              "name": "Low path",
+              "address": "0xA40cFBFc8534FFC84E20a7d8bBC3729B26a35F6f",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/5"
+            },
+            {
+              "index": 4,
+              "name": "Low node",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/1"
+            },
+            {
+              "index": 1000000,
+              "name": "Path",
+              "address": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A",
+              "type": "mnemonic",
+              "path": "044'/060'/0'/0/2"
+            },
+            {
+              "index": 1000001,
+              "name": "Node",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/1"
+            },
+            {
+              "index": 1000002,
+              "name": "Node, spelt",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": " 44'/060'/0'/0/01"
+            },
+            {
+              "index": 1000003,
+              "name": "Publisher",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "m/44'/73406'/0'/0/0"
+            },
+            {
+              "index": 1000004,
+              "name": "Site",
+              "address": null,
+              "type": "mnemonic",
+              "path": "m/44'/73407'/1'/2'/3'"
+            },
+            {
+              "index": 1000005,
+              "name": "Nonsense",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "nonsense"
+            },
+            {
+              "index": 1000006,
+              "name": "Number",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": 7
+            },
+            {
+              "index": 1000007,
+              "name": "Empty",
+              "address": "0xeA7259C954FD60801a5ACA008cA98f4FD0b20Ef3",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000008,
+              "name": "None",
+              "address": "0x49CB5AD9F41472D4B8C29e440B65C13e92DC4DC1",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000009,
+              "name": "Phone",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "remote",
+              "path": "m/44'/60'/0'/0/2",
+              "addressCheck": "unchecked"
+            },
+            {
+              "index": 1000010,
+              "name": "No type",
+              "address": "0xB191a13bfE648B61002F2e2135867015B71816a6",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/6"
+            }
+          ]
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            0
+          ],
+          "result": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            0
+          ],
+          "result": "0x1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            3
+          ],
+          "result": "0xA40cFBFc8534FFC84E20a7d8bBC3729B26a35F6f"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            3
+          ],
+          "result": "0x5a8787e6b7e11a74a22ee97b8164c7d69cd5668c6065bbfbc87e6a34a24b135c"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            4
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            4
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000000
+          ],
+          "result": "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000000
+          ],
+          "result": "0x5b824bd1104617939cd07c117ddc4301eb5beeca0904f964158963d69ab9d831"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000001
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000001
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000002
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000002
+          ],
+          "error": "This path is your Swarm node's wallet, so it can't be added as an account"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000003
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000003
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000004
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000004
+          ],
+          "error": "This path is reserved for Freedom's node, publishing and encryption keys"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000005
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000005
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000006
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000006
+          ],
+          "error": "Enter a path like m/44'/60'/0'/0/0"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000007
+          ],
+          "error": "This account has no derivable private key — the key never leaves its device"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000007
+          ],
+          "error": "This account has no exportable private key — the key never leaves its device"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000008
+          ],
+          "error": "This account has no derivable private key — the key never leaves its device"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000008
+          ],
+          "error": "This account has no exportable private key — the key never leaves its device"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000009
+          ],
+          "error": "This account has no derivable private key — the key never leaves its device"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000009
+          ],
+          "error": "This account has no exportable private key — the key never leaves its device"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000010
+          ],
+          "result": "0xB191a13bfE648B61002F2e2135867015B71816a6"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000010
+          ],
+          "result": "0x56e506258e5b0e3b6023b17941d84f8a13d655c525419b9ff0a52999a2c687a3"
+        },
+        {
+          "op": "lockVault",
+          "args": [],
+          "result": null
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "type": "mnemonic"
+            },
+            {
+              "index": 3,
+              "name": "Low path",
+              "address": null,
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/5"
+            },
+            {
+              "index": 4,
+              "name": "Low node",
+              "address": "0xB9506F020318c2ECA294e0557222511f1e5333CB",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/1"
+            },
+            {
+              "index": 1000000,
+              "name": "Path",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "044'/060'/0'/0/2"
+            },
+            {
+              "index": 1000001,
+              "name": "Node",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/1"
+            },
+            {
+              "index": 1000002,
+              "name": "Node, spelt",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": " 44'/060'/0'/0/01"
+            },
+            {
+              "index": 1000003,
+              "name": "Publisher",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "m/44'/73406'/0'/0/0"
+            },
+            {
+              "index": 1000004,
+              "name": "Site",
+              "address": null,
+              "type": "mnemonic",
+              "path": "m/44'/73407'/1'/2'/3'"
+            },
+            {
+              "index": 1000005,
+              "name": "Nonsense",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "nonsense"
+            },
+            {
+              "index": 1000006,
+              "name": "Number",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": 7
+            },
+            {
+              "index": 1000007,
+              "name": "Empty",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000008,
+              "name": "None",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000009,
+              "name": "Phone",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "remote",
+              "path": "m/44'/60'/0'/0/2",
+              "addressCheck": "unchecked"
+            },
+            {
+              "index": 1000010,
+              "name": "No type",
+              "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "passphrase",
+      "passphrase": " Secret ",
+      "start": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\"\n    }\n  ],\n  \"activeWalletIndex\": 0\n}",
+      "steps": [
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "",
+            "m/44'/60'/0'/0/2"
+          ],
+          "result": {
+            "index": 1000000,
+            "name": "Wallet 2",
+            "address": "0xb602b5CFfBf46790F08FB66c61e9F01453D31880",
+            "type": "mnemonic",
+            "path": "m/44'/60'/0'/0/2"
+          },
+          "text": "{\n  \"userKnowsPassword\": true,\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\",\n  \"addresses\": {\n    \"userWallet\": \"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\n    \"beeWallet\": \"0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\"\n  },\n  \"derivedWallets\": [\n    {\n      \"index\": 0,\n      \"name\": \"Main Wallet\"\n    },\n    {\n      \"index\": 1000000,\n      \"name\": \"Wallet 2\",\n      \"address\": \"0xb602b5CFfBf46790F08FB66c61e9F01453D31880\",\n      \"type\": \"mnemonic\",\n      \"path\": \"m/44'/60'/0'/0/2\"\n    }\n  ],\n  \"activeWalletIndex\": 0,\n  \"nextHardwareWalletIndex\": 1000001\n}"
+        },
+        {
+          "op": "getDerivedWallets",
+          "args": [],
+          "result": [
+            {
+              "index": 0,
+              "name": "Main Wallet",
+              "address": "0x9d26A9f30d258ce9B9084aDa8030522D8C830342",
+              "type": "mnemonic"
+            },
+            {
+              "index": 1000000,
+              "name": "Wallet 2",
+              "address": "0xb602b5CFfBf46790F08FB66c61e9F01453D31880",
+              "type": "mnemonic",
+              "path": "m/44'/60'/0'/0/2"
+            }
+          ]
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            0
+          ],
+          "result": "0x9d26A9f30d258ce9B9084aDa8030522D8C830342"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            0
+          ],
+          "result": "0xd33bcb3e25000842c8b95c05287640df3b80f13a70b69da1a8a2c1667f9088fc"
+        },
+        {
+          "op": "getUserWalletKey",
+          "args": [
+            1000000
+          ],
+          "result": "0xb602b5CFfBf46790F08FB66c61e9F01453D31880"
+        },
+        {
+          "op": "exportPrivateKeyForAccount",
+          "args": [
+            1000000
+          ],
+          "result": "0x156974c2ea63d26ea7ebeaaf8a7a3fa1e11755755f5ac91390d9be71564a3fd9"
+        }
+      ]
+    },
+    {
+      "id": "no-file",
+      "passphrase": "",
+      "start": null,
+      "steps": [
+        {
+          "op": "previewWalletAtPath",
+          "args": [
+            "m/0"
+          ],
+          "error": "No vault found"
+        },
+        {
+          "op": "addWalletAtPath",
+          "args": [
+            "",
+            "m/0"
+          ],
+          "error": "No vault found"
+        }
+      ]
+    }
+  ]
+}
