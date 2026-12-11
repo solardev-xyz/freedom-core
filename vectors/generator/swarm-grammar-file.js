@@ -744,6 +744,11 @@ function forbiddenFrom(honest, env) {
   add('readFeedEntry-latest-entry-other-than-head', 'read-feed-latest-404-probe', 'value', 'the SOC of another index than the probe\'s head',
     (calls) => [...calls.slice(0, -1), entryAt(calls, 1)]);
   add('readFeedEntry-latest-empty', 'read-feed-latest-404', 'order', 'a SOC where the probe found no update', (calls) => [...calls, entryAt(calls, 0)]);
+  add('readFeedEntry-latest-malformed-next', 'read-feed-latest', 'order', 'a SOC after a lookup whose swarm-feed-index-next is no feed index',
+    (calls) => {
+      calls[0].reply.headers['swarm-feed-index-next'] = 'zz';
+      return calls;
+    });
   // Writes.
   add('publishData-second-stamps', 'publish-data-string', 'count', 'a second /stamps', (calls) => [calls[0], structuredClone(calls[0])]);
   add('publishData-upload-before-stamps', 'publish-data-string', 'order', 'an upload before its stamps', (calls) => [calls[1]]);
