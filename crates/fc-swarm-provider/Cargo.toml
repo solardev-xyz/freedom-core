@@ -38,6 +38,10 @@ thiserror = "2"
 # committed URL's `bzz:` host, and `normalizeOrigin`'s origin for another
 # URL. fc-approval, fc-naming, fc-dweb and fc-chain link it.
 url = "2"
+# `deriveSharedSecrets`' secrets are wiped when dropped (AGENTS.md rule 3).
+# Already in the daemon and freedom-mobile-ffi (rule 7), and in this
+# crate's graph through k256.
+zeroize = "1.8"
 
 [dev-dependencies]
 # vectors/swarm.json's bodies (base64) and digests (SHA-256), as fc-swarm's

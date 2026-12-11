@@ -126,6 +126,17 @@ fn hex_digit(nibble: u8) -> u8 {
     b'0' + nibble + (letter & (b'a' - b'0' - 10))
 }
 
+/// Appends `bytes` as lowercase hex, without `0x`, without a table lookup
+/// indexed by secret data: for a secret written straight into a response's
+/// `Zeroizing` buffer by a writer of its own, whose room for it the caller
+/// reserved (`2 * bytes.len()`).
+pub fn hex_into(bytes: &[u8], out: &mut Vec<u8>) {
+    for byte in bytes {
+        out.push(hex_digit(byte >> 4));
+        out.push(hex_digit(byte & 0x0f));
+    }
+}
+
 impl fmt::Debug for SecretResponse<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecretResponse")
@@ -207,10 +218,7 @@ impl<'a> SecretResponse<'a> {
                     }
                     Encoding::Hex => {
                         out.extend_from_slice(b"0x");
-                        for byte in bytes.iter() {
-                            out.push(hex_digit(byte >> 4));
-                            out.push(hex_digit(byte & 0x0f));
-                        }
+                        hex_into(bytes, &mut out);
                     }
                 }
                 out.push(b'"');

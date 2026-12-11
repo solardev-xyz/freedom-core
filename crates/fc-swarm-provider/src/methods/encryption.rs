@@ -29,7 +29,8 @@ pub(crate) struct Encryption {
 
 enum Stage {
     Vault(AskId),
-    /// The live facts for the guard, with the answer to disclose.
+    /// The live facts for the guard, with the answer to disclose: secrets
+    /// a refusal drops are wiped as they go ([`machine::SharedSecrets`]).
     Guard {
         id: AskId,
         answer: machine::Encryption,
@@ -98,16 +99,15 @@ impl Encryption {
                 if let Err(refused) = guard(cx, live, self.approval, Capability::Signing) {
                     return fail(refused);
                 }
-                done(match answer {
-                    machine::Encryption::Public(key) => Value::object([
+                match answer {
+                    machine::Encryption::Public(key) => done(Value::object([
                         ("publicKey", Value::str(&hex(&key))),
                         ("curve", Value::str("secp256k1")),
-                    ]),
-                    machine::Encryption::Secrets(secrets) => Value::object([(
-                        "sharedSecrets",
-                        Value::array(secrets.iter().map(|secret| Value::str(&hex(secret)))),
-                    )]),
-                })
+                    ])),
+                    // Never a value: the daemon writes them into the
+                    // answer's own wiped buffer.
+                    machine::Encryption::Secrets(secrets) => Step::Done(Outcome::Secrets(secrets)),
+                }
             }
             _ => fail(Failure::internal_error()),
         }
