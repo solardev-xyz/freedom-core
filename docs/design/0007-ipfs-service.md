@@ -62,7 +62,7 @@ This design moves it into **its own supervised process, `freedom-ipfsd`**:
   - Every accounted allocation reserves its bytes before it is made, and memory stores have a hard page cap.
   - Admitted work that can't reserve waits for a bounded time, then ends with `busy`.
 - **Network policy becomes configuration, behind one gate.**
-  - `direct`, or `socks5` for all of the service's traffic. Under SOCKS, QUIC and the local DNS resolvers are off.
+  - `direct`, or `socks5` for all of the service's traffic. Under SOCKS, QUIC and the local DNS resolvers are off. `none`, for a process that serves only its store, opens no connection and resolves no name ([Modes](#modes)).
   - In both modes, a name is resolved, every answer is checked, and the connection is pinned to a checked address. Under SOCKS, names are resolved through the proxy (Tor's `RESOLVE`), and only onions are handed to it as names.
   - Every target is classified once (onion, IP literal or name) before any expansion. The policy is applied again after expansion, before each connection, and on every HTTP redirect hop.
   - By default, a target learned from the network must be a globally reachable unicast address. Loopback, private, link-local and the other special-purpose ranges are refused, and so is an IPv6 form that embeds a refused IPv4 address. Configured endpoints are exempt.
@@ -150,7 +150,7 @@ Electron main (profile P)
 - **The environment** is cleared except for `PATH`, `HOME`/`USERPROFILE`, `LANG`, `RUST_LOG` and `SystemRoot` (`core-client.js`'s `scrubbedEnv`). That drops:
   - the proxy variables `reqwest` would otherwise read;
   - the `FREEDOM_IPFS_*` tuning variables freedom-ipfs's routing and retrieval crates read.
-- **The network policy** is an argument: `--network direct`, or `--network socks5:<ip>:<port>`. It is fixed for the process's life ([Changing the policy](#changing-the-policy)), so [0010](0010-service-confinement.md)'s confinement can apply it before `ipfs.hello`.
+- **The network policy** is an argument: `--network direct`, `--network socks5:<ip>:<port>`, or `--network none` ([Modes](#modes)). It is fixed for the process's life ([Changing the policy](#changing-the-policy)), so [0010](0010-service-confinement.md)'s confinement can apply it before `ipfs.hello`.
   - `<ip>` is an IPv4 address, or an IPv6 address in brackets, which are the argument's syntax, not part of the address. The address is written plainly: no zone, no shorthand, no hex or octal. An IPv4-mapped IPv6 address is read as the IPv4 address it maps. It may not be unspecified, multicast or broadcast. Loopback and private addresses are allowed, since an external Tor may sit on the LAN.
   - `<port>` is from 1 to 65535.
   - No credentials are taken: the service makes each instance's own ([The SOCKS contract](#the-gate), *Stream isolation*).
@@ -458,7 +458,7 @@ Aborting a task doesn't stop work that is blocked in `block_in_place`, and work 
   "params": { "protocol": 1, "shell_version": "0.9.0", "frames": ["stream"] } }
 { "type": "response", "id": 1, "result": { "protocol": 1, "service_version": "0.1.0",
   "freedom_ipfs": { "version": "0.4.6", "git_commit": "ee6b95c…" }, "kind": "persistent",
-  "network": { "mode": "direct" },                                  // or { "mode": "socks5", "ip": "127.0.0.1", "port": 9150 }
+  "network": { "mode": "direct" },                                  // or { "mode": "socks5", "ip": "127.0.0.1", "port": 9150 }, or { "mode": "none" }
   "confinement": { … } } }                                          // 0010's per-property report
 
 { "type": "request", "id": 2, "method": "ipfs.start", "params": {
@@ -494,7 +494,7 @@ Aborting a task doesn't stop work that is blocked in `block_in_place`, and work 
     - It sits in `routing` beside the routers because it is checked and exempted exactly as they are: a [configured target](#the-gate).
   - **The routers and the DoH endpoint** are `http` or `https` URLs, read as the gate reads a configured endpoint: WHATWG, ASCII, no userinfo, a host it classifies, and no fragment.
     - An onion among them needs `socks5`: `direct` has [no route to one](#the-onion-route).
-  - **The network policy** is the process's, from `--network` ([Spawn](#spawn)), and every instance runs under it. In a `socks5` process, `routing.mode` is `delegated` or `offline` only ([Open questions](#open-questions), 4).
+  - **The network policy** is the process's, from `--network` ([Spawn](#spawn)), and every instance runs under it. In a `socks5` process, `routing.mode` is `delegated` or `offline` only ([Open questions](#open-questions), 4). In a `none` process it is `offline` only, and, as under `direct`, an onion router or DoH endpoint is refused ([Modes](#modes)). Either refusal is `invalid_argument`.
   - The persistent process accepts one `disk` instance at a time. The ephemeral process accepts only `memory` instances of at most 32 MiB, and at most 8 of them.
   - A start is admitted only within the free [budget](#budgets). Anything else is `invalid_argument`, or `busy` when the budget isn't free.
 - **`ipfs.request`:**
@@ -588,7 +588,7 @@ Aborting a task doesn't stop work that is blocked in `block_in_place`, and work 
   - **The reply fits one frame.** A snapshot's events are bounded by count, but neither they nor its active targets are bounded by bytes. If the reply would pass 1 MiB, it keeps as many active targets as fit, in order, then as many of the newest events as fit. `active_count` and `event_count` stay the recorder's, so a reader can tell what was cut.
   - Main has no `clearProgress`, and neither does the service: a target closes when its request ends or its span closes.
 - **`store`:** `block_count` and `total_bytes`, or `null` if the store can't say. Out of memory is no `null`: the process ends with exit 71 ([Errors](#errors)).
-- **`network`:** the instance's mode, and, under `direct`, what [NAT64 discovery](#network-specific-nat64-prefixes) knows and the process's DNS configuration. It is `{ mode: "direct", nat64: { state, prefixes, failures }, dns: { generation, changed_at_ms } }` or `{ mode: "socks5", nat64: null, dns: null }`.
+- **`network`:** the instance's mode, and, under `direct`, what [NAT64 discovery](#network-specific-nat64-prefixes) knows and the process's DNS configuration. It is `{ mode: "direct", nat64: { state, prefixes, failures }, dns: { generation, changed_at_ms } }`, `{ mode: "socks5", nat64: null, dns: null }` or `{ mode: "none", nat64: null, dns: null }`.
   - `dns`: how many times the configuration changed since the process read it first (0 until it does), and when it last changed, in milliseconds since the Unix epoch (`null` until it does). It follows the system's ([The resolver contract](#the-resolver-contract)).
   - `state` is `pending`, `known`, `unknown` or `incomplete`. In `unknown` and `incomplete`, it is why IPv6 targets are refused; in `pending`, why they wait. Pending with failures is a round that has failed and hasn't ended.
   - `prefixes` are the prefixes learned, as `address/length`.
@@ -857,6 +857,19 @@ ipfsBackend({ partition }) → { ref: { ipfs: 'native', up }, url: null,
 - **Where the proxy comes from:**
   - A new per-profile setting, **Route IPFS through Tor**, off by default, passes Arti's SOCKS endpoint from `tor-manager` at spawn, as an IP and port (`--network`). It is a switch of its own, apart from 0008's Route Radicle through Tor; a future "everything through Tor" mode would turn both on ([Open questions](#open-questions), 3).
   - Today Tor in Freedom means onion access. Clearnet and the dweb protocols stay direct (`docs/features.md`), and this design keeps that default.
+- **`none`:** the process opens no connection and resolves no name, and the service itself enforces it, not an address assumed unused.
+  - **Why:** freedom-browser's cache-only node (#1476) serves pages saved in the profile's store while IPFS is off, from a persistent process with one `offline` instance. Offline routing still tries the providers the store remembers for a block it doesn't hold (freedom-ipfs's own tests rely on it; freedom-ipfs #95), so offline routing alone doesn't keep a process off the network. Before `none`, the browser named a proxy nobody should listen on, `--network socks5:127.0.0.1:1`. That denies only while nothing listens there: the gate and the confinement permit the proxy's endpoint, so a SOCKS server bound to that port (an unprivileged process can bind port 1 on Windows) would carry the remembered providers' dials (Codex's review of #1476).
+  - **Routing:** `offline` only, which builds no delegated router, DHT, IPNS or DoH client; names resolve from the store alone. `ipfs.start` refuses every other mode, as `socks5` refuses all but `delegated` and `offline`. The routers and DoH endpoint it names are checked as in every mode, and are configured targets of a network that reaches nothing; an onion among them is refused, as under `direct`, whose shape the network has.
+  - **The network is revoked before the instance holds it.** Each instance's network is `direct`'s, every address checked, its NAT64 state fixed at none learned, its lookups over a DNS configuration with no server, read from nothing; and its capability is revoked as it is built, before the builder takes it. From then on, as after a teardown's step 2:
+    - every HTTP request and redirect hop asks the capability first, and reqwest's connector takes a permit of it before any resolution or connect: the remembered HTTP providers, and the DoH client Bitswap's `/dnsaddr` expansion builds, are refused before anything is sent;
+    - every libp2p dial passes the outer gate first, above TCP, QUIC, WebSocket and the DNS layer, which takes a permit: the remembered Bitswap peers, Kademlia's and identify's dials if a swarm made them, and `/dnsaddr` expansion are refused before any socket. The service binds nothing, so no swarm listens;
+    - the gate's resolver takes a permit before every lookup, and a lookup that started anyway would find no server to ask;
+    - candidate choice asks the capability too, so a remembered provider is dropped before it is tried, and the request is a miss at once (upstream's 502 or 504), not a wait.
+  - **No NAT64 discovery, no DNS configuration:** a `none` instance takes no hold on discovery, so the process sends no discovery query, and the process reads no DNS configuration ([The resolver contract](#the-resolver-contract)). `ipfs.stats` gives `nat64` and `dns` as null.
+  - **Confinement denies every socket where the OS can** ([0010](0010-service-confinement.md#what-each-service-needs)): nothing is granted for the network or for name resolution, no resolver file included.
+    - **macOS:** the Seatbelt profile has no network rule at all, and none of `direct`'s Mach services or mDNSResponder's socket. `network` is `enforced`.
+    - **Linux:** seccomp refuses `socket` for every family, so no TCP, UDP or other socket can be made, and from Landlock ABI 4 TCP connect and bind are handled with no rule. `network` is `enforced` wherever the seccomp filter is installed, whatever Landlock's ABI.
+    - **Windows:** neither the restricted token nor the job names a network rule (0010: no AppContainer), so `network` is `unavailable`, with that reason, and the revoked network is what enforces `none` there. The relaunch keeps `socks5`'s SID set (S1), as for every ipfsd process.
 
 ### The gate
 
@@ -1141,7 +1154,7 @@ An address under such a prefix is classified as the global unicast address it lo
 ### Changing the policy
 
 - **The policy is per process.** Main passes it at spawn (`--network`), and the process never changes it. So [0010](0010-service-confinement.md)'s confinement can fix the kernel's network rules before `ipfs.hello`.
-- **What a change does:** a switch between `direct` and `socks5`, or a new Arti endpoint, starts a new generation of each IPFS process:
+- **What a change does:** a switch between `direct`, `socks5` and `none`, or a new Arti endpoint, starts a new generation of each IPFS process:
   - main retires each process's generation first, so every captured pair fails at once, and nothing more is sent to it;
   - it sends `ipfs.shutdown`, and kills the process 5 s later, as at any stop. In-flight requests fail as they do when a process exits;
   - it spawns the persistent process again with the new policy once the old one has exited, and the ephemeral one when a private window next needs it. Private instances come back cold, under new IDs.
@@ -1424,6 +1437,7 @@ As 0006's 4.7 did, before anything moves:
   - **Onion:** `.onion` and `/onion3` targets in `direct` mode open no socket.
   - **Policy changes:** `direct` → `socks5` → `direct`, and Arti's port P → Q. Each starts a new generation of both processes with the new `--network`; a plan delayed across the change fails, and nothing reaches the new generation; the proxy and the canary see nothing from the old one after its exit; a private partition's instance comes back cold after each change.
   - **`--network`:** each form the argument refuses (a name, a zone, shorthand, an IPv6 address without brackets, port 0) exits 64.
+  - **`none`** (`tests/network_none.rs`): `ipfs.hello` reports `{ "mode": "none" }`, and `ipfs.stats` `nat64` and `dns` as null, with a NAT64 resolver of the test's that gets no datagram; `ipfs.start` refuses `auto`, `delegated` and `light_dht`. The store remembers, for a block it doesn't hold, an HTTP provider and a Bitswap peer over TCP and QUIC at one loopback canary, whose host and port are a delegated router's (so the address policy exempts them), and an HTTP provider by name; a SOCKS5 proxy listens, forwarding to the canary. The offline instance's request is a miss at once, and the canary gets no connection or datagram, the proxy no connection, and the DNS server a `direct` process would ask no query. The controls, each on a store of its own: under `socks5` the proxy relays the remembered providers to the canary; under `direct` the canary gets TCP and QUIC, and the name is looked up. `tests/confinement.rs` checks `none`'s report on each OS, and a unit test that the network is revoked as it is built and refuses a request to a configured target with no connection.
 - **Live:** `ipfs:native:smoke` re-pointed at the service, with `/ipns/ipfs.tech/` and #102's fan-out of 48 concurrent requests and no `gateway_busy`.
 
 ### Parity
@@ -1565,6 +1579,8 @@ Every body already passes through main today, so the pipe adds one copy into the
 **2026-12-06, the DNS configuration follows the system's:** after a move to another network, the service kept asking the first network's resolvers until it restarted (freedom-core #616). It now reads the system's configuration again while it runs ([The resolver contract](#the-resolver-contract)), and `ipfs.stats` gives its generation ([Stats](#stats)). [0010](0010-service-confinement.md#name-resolution-through-glibc) has the details, the Linux case confinement keeps it from, and the Windows encrypted-DNS gap.
 
 **2026-12-10, a stale resolver beside an answering one (freedom-core #615):** on a Windows 11 desktop, after the ISP renumbered the home network's IPv6 prefix overnight, the Wi-Fi adapter still listed the router's DNS address on the old prefix, learned by RDNSS and kept until its lifetime ends. It timed out while the adapter's three other servers answered in a few milliseconds, so every round ended **unknown**, and published **pending** at its timeout first. On an IPv6-only network with NAT64, that would leave the network's own prefix unconfirmed for as long as the stale entry lasts. Discovery now takes each resolver with the adapters that list it, and a timeout doesn't count while another resolver of each of them answers ([Adapters](#network-specific-nat64-prefixes)); a resolver whose timeout counted in the last round doesn't publish pending again by itself. Linux's files don't say which link a server is for, so there every resolver stays a group of its own.
+
+**2026-12-11, `--network none`:** freedom-browser's cache-only node (#1476) needs a process that reaches nothing, and named an unused proxy, `socks5:127.0.0.1:1`, for want of one; Codex's review of #1476 showed that denies only while nothing listens there. [Modes](#modes) adds `none`: offline routing only, each instance's network revoked as it is built, no NAT64 discovery and no DNS configuration, and confinement with no network where the OS has a rule for it (macOS, Linux; not Windows). [Spawn](#spawn), [Methods](#methods), [Stats](#stats), [Changing the policy](#changing-the-policy) and the tests follow, and so does [0010](0010-service-confinement.md#2026-12-11---network-none). `none` is `freedom-ipfsd`'s alone: `fc-service`'s `--network` forms, which `freedom-radicled` shares, are unchanged.
 
 **2026-12-06, a dropped lookup counts:** the read at once after a lookup that reached no server rarely came, because the delegated routing request's 10 s ended a lookup through a silent server before hickory's default timeouts failed it (freedom-core #629). A lookup its caller drops after 3 s or more, having heard no response, now counts as one that reached no server ([The resolver contract](#the-resolver-contract); [0010's amendment](0010-service-confinement.md#2026-12-06-a-lookup-dropped-after-its-servers-stayed-silent-629) has the limits).
 
