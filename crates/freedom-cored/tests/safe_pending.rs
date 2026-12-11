@@ -578,6 +578,37 @@ fn a_failed_write_is_reported_with_the_store_unchanged() {
     assert_eq!(main.bytes().unwrap(), b"{}");
 }
 
+/// Each set-aside is told by the name it went to, the latest one: a
+/// second damaged file goes beside the first's copy, and one whose
+/// set-aside failed is told once it goes (#1086).
+#[test]
+fn the_latest_copy_set_aside_is_the_one_told() {
+    let mut main = Main::new(&["safe_pending"]);
+    main.start(&[]);
+    let told = |main: &mut Main| {
+        let listed = main.call("safe_pending.list", json!({}));
+        result(&listed)["set_aside"].clone()
+    };
+    main.write(b"{\"1\": {");
+    assert_eq!(told(&mut main), ASIDE);
+    main.write(b"[");
+    assert_eq!(told(&mut main), format!("{ASIDE}-2"));
+    assert_eq!(std::fs::read(main.path(ASIDE)).unwrap(), b"{\"1\": {");
+    assert_eq!(
+        std::fs::read(main.path(&format!("{ASIDE}-2"))).unwrap(),
+        b"["
+    );
+    // A third whose set-aside fails: nothing answers until it goes.
+    let third = format!("{ASIDE}-3");
+    std::fs::create_dir(main.path(&third)).unwrap();
+    std::fs::write(main.path(&third).join("x"), b"x").unwrap();
+    main.write(b"{");
+    main.refuses_every_request();
+    std::fs::remove_dir_all(main.path(&third)).unwrap();
+    assert_eq!(told(&mut main), third);
+    assert_eq!(std::fs::read(main.path(&third)).unwrap(), b"{");
+}
+
 /// A damaged file whose set-aside fails: no request answers from it or
 /// writes it (`storage`).
 #[test]
