@@ -287,7 +287,7 @@ impl Store {
         let bytes = match read_file(&file, MAX_LEGACY_BYTES) {
             Read::Bytes(bytes) => bytes,
             Read::Missing => return Legacy::Absent,
-            Read::Unreadable => return kept("unreadable"),
+            Read::Unreadable | Read::Failed(_) => return kept("unreadable"),
         };
         // `readFileSync(path, 'utf-8')`: invalid UTF-8 as U+FFFD, a
         // byte-order mark kept (and refused by `JSON.parse`).
@@ -533,7 +533,7 @@ fn hand_over_of(
     let bytes = match read_file(&original, legacy.max_bytes) {
         Read::Bytes(bytes) => bytes,
         Read::Missing => return Handover::Absent,
-        Read::Unreadable => {
+        Read::Unreadable | Read::Failed(_) => {
             not_imported_of(legacy, "unreadable");
             return Handover::Kept;
         }
@@ -543,7 +543,7 @@ fn hand_over_of(
     let found = |path: &Path| match read_file(path, legacy.max_bytes) {
         Read::Missing => Found::Missing,
         Read::Bytes(theirs) if theirs == bytes => Found::Same,
-        Read::Bytes(_) | Read::Unreadable => Found::Other,
+        Read::Bytes(_) | Read::Unreadable | Read::Failed(_) => Found::Other,
     };
     let (marker_found, copy_found) = (found(&marker), found(&copy));
     // 6, before 4 and 5: either name holding something that isn't this

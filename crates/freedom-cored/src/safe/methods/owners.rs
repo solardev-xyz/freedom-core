@@ -331,7 +331,11 @@ fn current(
             safe.index
         )));
     }
-    let raw = ctx.pending.entry(safe.index).ok_or_else(&refusal)?;
+    let raw = ctx
+        .pending
+        .entry(safe.index)
+        .map_err(Failure::error)?
+        .ok_or_else(&refusal)?;
     let read = entry::read(&raw, &safe.address, safe.setup.owners())
         .ok()
         .filter(|read| read.hash == *hash)
@@ -382,7 +386,7 @@ impl Safes {
         let safe = resolve(records, index)?;
         // `signSafePending`'s order: the SafeTx named, one pending, not
         // marked superseded.
-        let entry = pending_entry(ctx.pending, &safe);
+        let entry = pending_entry(ctx.pending, &safe)?;
         if let Some(named) = named_hash
             && entry.as_ref().map(|entry| entry.hash) != Some(named)
         {
@@ -593,6 +597,7 @@ fn board(records: &Records, safe: &Safe, ctx: &Ctx) -> Result<JsValue, ErrorBody
     let raw = ctx
         .pending
         .entry(safe.index)
+        .map_err(Failure::error)?
         .ok_or_else(|| plain(NO_PENDING_TEXT))?;
     let read = entry::read(&raw, &safe.address, safe.setup.owners())
         .map_err(|_| plain(NO_PENDING_TEXT))?;

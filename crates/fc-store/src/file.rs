@@ -4,12 +4,14 @@
 //! - **Reading** ([`read_file`]) follows 0001's rules: a regular file the
 //!   user owns, never through a symlink, judged on the open handle, and no
 //!   more than a bound. Anything else is [`Read::Unreadable`]; what that
-//!   means for the store is the caller's.
+//!   means for the store is the caller's. A read the OS failed is
+//!   [`Read::Failed`]: it says nothing about what the file holds, so a
+//!   store whose loss matters leaves the file where it is and tries again.
 //! - **Writing** ([`write_file`]) is 0001's single-file write
 //!   ([`fsx::replace`]): a temp file of mode `0600`, its fsync, the rename,
 //!   the directory's flush, with a test build's failure at each step.
-//! - **A file that can't be read** is renamed aside once
-//!   ([`set_aside`]: `<name>.unreadable`).
+//! - **A damaged file** is renamed aside ([`set_aside`]:
+//!   `<name>.unreadable`, or the next free name after it).
 
 use std::io;
 use std::path::Path;
@@ -23,8 +25,11 @@ use crate::fsx::{self, Done};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Read {
     Missing,
-    /// Not a regular file the user owns, past the bound, or an I/O error.
+    /// Not a regular file the user owns, or past the bound.
     Unreadable,
+    /// The OS failed the read (no permission, too many open files, another
+    /// program's hold on it, a disk error): the file may be whole.
+    Failed(io::ErrorKind),
     Bytes(Vec<u8>),
 }
 
@@ -32,21 +37,22 @@ pub enum Read {
 /// following a symlink and judged on the open handle, owned by the user,
 /// and no more than `bound` bytes. On Windows the owner is read from the
 /// handle too (freedom-core#360), so a file another account planted in a
-/// split root (`--profile-dir`) reads as unreadable, as does one whose
-/// owner can't be read; an administrator's files owned by the
+/// split root (`--profile-dir`) reads as unreadable, and one whose owner
+/// can't be read as failed; an administrator's files owned by the
 /// Administrators group, as an elevated run's may be, count as the user's,
 /// under 0010's restricted token too (`fc_sys::windows::owned_by_current_user`). A file the user owns that
 /// another account may still edit is 0001's owner-only DACL follow-up.
 pub fn read_file(path: &Path, bound: usize) -> Read {
-    let Some(file) = open_owned(path) else {
-        return Read::Missing;
-    };
-    let Ok(file) = file else {
-        return Read::Unreadable;
+    let file = match open_owned(path) {
+        Opened::File(file) => file,
+        Opened::Missing => return Read::Missing,
+        Opened::Refused => return Read::Unreadable,
+        Opened::Failed(kind) => return Read::Failed(kind),
     };
     match fsx::read_at_most(&file, bound as u64) {
         Ok(Some(bytes)) => Read::Bytes(bytes),
-        Ok(None) | Err(_) => Read::Unreadable,
+        Ok(None) => Read::Unreadable,
+        Err(e) => Read::Failed(e.kind()),
     }
 }
 
@@ -55,6 +61,8 @@ pub enum SecretRead {
     Missing,
     /// As [`Read::Unreadable`].
     Unreadable,
+    /// As [`Read::Failed`].
+    Failed(io::ErrorKind),
     /// In one buffer, wiped on drop.
     Bytes(Zeroizing<Vec<u8>>),
 }
@@ -63,45 +71,56 @@ pub enum SecretRead {
 /// plaintext file): the same rules, the bytes read by
 /// [`fsx::read_secret_at_most`].
 pub fn read_secret_file(path: &Path, bound: usize) -> SecretRead {
-    let Some(file) = open_owned(path) else {
-        return SecretRead::Missing;
-    };
-    let Ok(file) = file else {
-        return SecretRead::Unreadable;
+    let file = match open_owned(path) {
+        Opened::File(file) => file,
+        Opened::Missing => return SecretRead::Missing,
+        Opened::Refused => return SecretRead::Unreadable,
+        Opened::Failed(kind) => return SecretRead::Failed(kind),
     };
     match fsx::read_secret_at_most(&file, bound as u64) {
         Ok(Some(bytes)) => SecretRead::Bytes(bytes),
-        Ok(None) | Err(_) => SecretRead::Unreadable,
+        Ok(None) => SecretRead::Unreadable,
+        Err(e) => SecretRead::Failed(e.kind()),
     }
 }
 
-/// `path` opened as [`read_file`] reads it: `None` when missing, `Err` when
-/// it isn't a regular file the user owns.
-fn open_owned(path: &Path) -> Option<Result<std::fs::File, ()>> {
+/// `path` as [`open_owned`] found it.
+enum Opened {
+    Missing,
+    /// Not a regular file the user owns.
+    Refused,
+    /// The OS failed the open, or wouldn't say what was opened.
+    Failed(io::ErrorKind),
+    File(std::fs::File),
+}
+
+/// `path` opened as [`read_file`] reads it.
+fn open_owned(path: &Path) -> Opened {
     let file = match fsx::open_regular(path, false) {
         Ok(fsx::Regular::File(file)) => file,
-        Ok(fsx::Regular::Missing) => return None,
-        Ok(fsx::Regular::Other) | Err(_) => return Some(Err(())),
+        Ok(fsx::Regular::Missing) => return Opened::Missing,
+        Ok(fsx::Regular::Other) => return Opened::Refused,
+        Err(e) => return Opened::Failed(e.kind()),
     };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         match file.metadata() {
             Ok(metadata) if metadata.uid() == rustix::process::getuid().as_raw() => {}
-            _ => return Some(Err(())),
+            Ok(_) => return Opened::Refused,
+            Err(e) => return Opened::Failed(e.kind()),
         }
     }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsHandle;
-        if !matches!(
-            fc_sys::windows::owned_by_current_user(file.as_handle()),
-            Ok(true)
-        ) {
-            return Some(Err(()));
+        match fc_sys::windows::owned_by_current_user(file.as_handle()) {
+            Ok(true) => {}
+            Ok(false) => return Opened::Refused,
+            Err(e) => return Opened::Failed(e.kind()),
         }
     }
-    Some(Ok(file))
+    Opened::File(file)
 }
 
 /// 0001's single-file write of `target` ([`fsx::replace`], nothing checked
@@ -120,11 +139,25 @@ pub fn write_file(target: &Path, contents: &[u8], hooks: &dyn Hooks) -> io::Resu
     }
 }
 
-/// Renames `dir/name`, which can't be read, aside to `dir/<name>.unreadable`
-/// (replacing an earlier one), then makes the rename durable
-/// ([`fsx::sync_rename`]). An error: the rename failed, and nothing moved.
+/// How many damaged copies of one file are kept.
+const MAX_ASIDE: u32 = 9;
+
+/// Renames `dir/name`, which is damaged, aside to `dir/<name>.unreadable`,
+/// then makes the rename durable ([`fsx::sync_rename`]). An earlier copy
+/// there is kept, and this one named `<name>.unreadable-2`, and so on to
+/// `-9`, which the next replaces. An error: the rename failed, and nothing
+/// moved.
 pub fn set_aside(dir: &Path, name: &str) -> io::Result<Done> {
-    let aside = dir.join(format!("{name}.unreadable"));
+    let first = format!("{name}.unreadable");
+    // A name whose state can't be told counts as free: the rename decides.
+    let kept = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    let mut aside = dir.join(&first);
+    for n in 2..=MAX_ASIDE {
+        if !kept(&aside) {
+            break;
+        }
+        aside = dir.join(format!("{first}-{n}"));
+    }
     std::fs::rename(dir.join(name), &aside)?;
     Ok(fsx::flushed(fsx::sync_rename(dir, &aside)))
 }

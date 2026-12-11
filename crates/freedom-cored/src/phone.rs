@@ -459,7 +459,7 @@ impl Phone {
         let records = match file::read_file(&path, phone::MAX_FILE_BYTES) {
             FileRead::Missing => Ok(Vec::new()),
             FileRead::Bytes(bytes) => phone::read_file(&bytes).map_err(|_| ()),
-            FileRead::Unreadable => Err(()),
+            FileRead::Unreadable | FileRead::Failed(_) => Err(()),
         };
         let records = match records {
             Ok(records) => records,
@@ -605,6 +605,7 @@ impl Phone {
                 payload_fields = object(payload, &["message"], &[])?;
                 message = fc_evm::parse_bytes(string(payload_fields, "message")?, "message")
                     .map_err(|e| invalid(e.to_string()))?;
+                crate::signing::signable(context, &message)?;
                 (
                     Binds::Message(message.clone()),
                     Signed::Message {

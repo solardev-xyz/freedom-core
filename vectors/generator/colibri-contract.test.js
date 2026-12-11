@@ -73,13 +73,14 @@ test('a checkpoint operation admits only checkpoint_root', () => {
 });
 
 test('a payload is at most 64 KiB', () => {
-  // eth_blockNumber's params are passed as sent, so its payload can be padded to any length.
+  // A block read's params are passed as sent, so its payload can be padded to any length.
   const sized = (bytes) => {
-    const empty = Buffer.byteLength(JSON.stringify({ method: 'eth_blockNumber', params: [''], version: 196611 }));
-    const params = ['x'.repeat(bytes - empty)];
-    const request = post({ method: 'eth_blockNumber', params });
+    const padded = (pad) => ['latest', false, pad];
+    const empty = Buffer.byteLength(JSON.stringify({ method: 'eth_getBlockByNumber', params: padded(''), version: 196611 }));
+    const params = padded('x'.repeat(bytes - empty));
+    const request = post({ method: 'eth_getBlockByNumber', params });
     assert.equal(Buffer.byteLength(JSON.stringify(request.payload)), bytes);
-    return classify(request, op('eth_blockNumber', params), SERVERS);
+    return classify(request, op('eth_getBlockByNumber', params), SERVERS);
   };
   assert.equal(MAX_PAYLOAD, 65536);
   assert.equal(sized(65536), 'block');

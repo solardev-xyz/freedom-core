@@ -115,6 +115,20 @@ impl Main {
         }
     }
 
+    /// Every method answers `storage`, naming the store.
+    fn refuses_every_request(&mut self) {
+        for (method, params) in [
+            ("safe_pending.list", json!({})),
+            ("safe_pending.get", json!({ "index": 1 })),
+            ("safe_pending.set", json!({ "index": 1, "entry": {} })),
+            ("safe_pending.clear", json!({ "index": 1 })),
+        ] {
+            let reply = self.call(method, params);
+            assert_eq!(code(&reply), "storage", "{method}: {reply}");
+            assert_eq!(reply["error"]["data"]["store"], "safe_pending", "{method}");
+        }
+    }
+
     /// The names in `grant_root`, sorted.
     fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(&self.grant_root)
@@ -559,8 +573,8 @@ fn a_failed_write_is_reported_with_the_store_unchanged() {
     assert_eq!(main.bytes().unwrap(), b"{}");
 }
 
-/// An unreadable file whose set-aside fails: the reads answer empty, and
-/// nothing writes the file (`storage`).
+/// A damaged file whose set-aside fails: no request answers from it or
+/// writes it (`storage`).
 #[test]
 fn an_unreadable_file_that_cannot_be_set_aside() {
     let mut main = Main::new(&["safe_pending"]);
@@ -569,17 +583,7 @@ fn an_unreadable_file_that_cannot_be_set_aside() {
     // A directory in the way of the rename.
     std::fs::create_dir(main.path(ASIDE)).unwrap();
     std::fs::write(main.path(ASIDE).join("x"), b"x").unwrap();
-    let reply = main.call("safe_pending.list", json!({}));
-    assert_eq!(result(&reply)["indices"], json!([]));
-    let reply = main.call("safe_pending.get", json!({ "index": 1 }));
-    assert_eq!(result(&reply)["entry"], Value::Null);
-    for (method, params) in [
-        ("safe_pending.set", json!({ "index": 1, "entry": {} })),
-        ("safe_pending.clear", json!({ "index": 1 })),
-    ] {
-        let reply = main.call(method, params);
-        assert_eq!(code(&reply), "storage", "{method}: {reply}");
-    }
+    main.refuses_every_request();
     assert_eq!(main.bytes().unwrap(), b"{\"1\": {");
     // Once the way is clear, it is set aside and the store starts empty.
     std::fs::remove_dir_all(main.path(ASIDE)).unwrap();
@@ -590,6 +594,33 @@ fn an_unreadable_file_that_cannot_be_set_aside() {
     assert_eq!(result(&reply)["durable"], true);
     assert_eq!(std::fs::read(main.path(ASIDE)).unwrap(), b"{\"1\": {");
     assert_eq!(main.bytes().unwrap(), SET_OVER_EMPTY.as_bytes());
+}
+
+/// A file the OS won't let the core read: every request is refused, the
+/// file stays where it is, and its entries are there again once it can be
+/// read. Nothing says it is damaged.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_read_fails_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut main = Main::new(&["safe_pending"]);
+    main.start(&[]);
+    let text = br#"{"1":{"signatures":["0xaa"]}}"#;
+    main.write(text);
+    mode(&main.path(FILE), 0o000);
+    if main.bytes().is_some() {
+        // Root reads it all the same.
+        return;
+    }
+    main.refuses_every_request();
+    assert_eq!(main.names(), [FILE]);
+    mode(&main.path(FILE), 0o600);
+    assert_eq!(main.bytes().unwrap(), text);
+    let reply = main.call("safe_pending.list", json!({}));
+    assert_eq!(result(&reply)["indices"], json!([1]));
 }
 
 /// The 1 MiB bound at a set (stores.json's `bound`, whose one-entry form

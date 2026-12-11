@@ -316,15 +316,73 @@ fn an_unreadable_file_is_renamed_aside() {
     assert!(!dir.path().join(name).exists());
     let aside = dir.path().join("dapp-permissions.json.unreadable");
     assert_eq!(std::fs::read(&aside).unwrap(), b"not json");
-    // A later one replaces the earlier.
-    std::fs::write(dir.path().join(name), b"again").unwrap();
-    assert_eq!(set_aside(dir.path(), name).unwrap(), Done::Durable);
-    assert_eq!(std::fs::read(&aside).unwrap(), b"again");
     // Nothing there: an error, and nothing moved.
     assert!(set_aside(dir.path(), name).is_err());
-    assert_eq!(std::fs::read(&aside).unwrap(), b"again");
     assert_eq!(
         others(dir.path(), &[]),
         ["dapp-permissions.json.unreadable"]
     );
+}
+
+/// A second damaged file leaves the first one's copy: each gets the next
+/// name, up to nine, and only the ninth is replaced.
+#[test]
+fn an_earlier_copy_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "safe-pending.json";
+    for n in 1..=11 {
+        std::fs::write(dir.path().join(name), n.to_string()).unwrap();
+        assert_eq!(set_aside(dir.path(), name).unwrap(), Done::Durable);
+        assert!(!dir.path().join(name).exists());
+    }
+    let read = |suffix: &str| {
+        std::fs::read_to_string(dir.path().join(format!("{name}.unreadable{suffix}"))).unwrap()
+    };
+    assert_eq!(read(""), "1");
+    for n in 2..=8 {
+        assert_eq!(read(&format!("-{n}")), n.to_string());
+    }
+    assert_eq!(read("-9"), "11");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 9);
+}
+
+/// A read the OS fails isn't a damaged file: one the user may not open,
+/// and one another program holds.
+#[test]
+fn a_failed_read_is_its_own_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("safe-pending.json");
+    std::fs::write(&path, b"{}").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            // Root reads it all the same.
+            return;
+        }
+        let denied = std::io::ErrorKind::PermissionDenied;
+        assert_eq!(read_file(&path, 1024), Read::Failed(denied));
+        assert!(matches!(
+            read_secret_file(&path, 1024),
+            SecretRead::Failed(kind) if kind == denied
+        ));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(matches!(read_file(&path, 1024), Read::Failed(_)));
+        assert!(matches!(
+            read_secret_file(&path, 1024),
+            SecretRead::Failed(_)
+        ));
+        drop(held);
+    }
+    assert_eq!(read_file(&path, 1024), Read::Bytes(b"{}".to_vec()));
 }

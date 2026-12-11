@@ -6,14 +6,14 @@
 //! Colibri is asked, and the Colibri service (`freedom-colibrid`, 0014)
 //! applies it again to what main sends it. Both use this crate, so the two
 //! can't drift. The rule is freedom-browser #1048's, merged in the core as
-//! #279.
+//! #279, with what #1048 took after that.
 
 use fc_json::index::{Index, KeyOrder, Kind};
 
 /// The read methods Colibri serves, in the router's `READ_METHODS` order:
 /// every read method but the single-node ones, `eth_getLogs` and
 /// [`COLIBRI_UNPROVEN_METHODS`] (0014's table).
-pub const COLIBRI_SERVED_METHODS: [&str; 10] = [
+pub const COLIBRI_SERVED_METHODS: [&str; 9] = [
     "eth_blockNumber",
     "eth_getBalance",
     "eth_getCode",
@@ -23,7 +23,6 @@ pub const COLIBRI_SERVED_METHODS: [&str; 10] = [
     "eth_getBlockByHash",
     "eth_getTransactionByHash",
     "eth_getTransactionReceipt",
-    "eth_maxPriorityFeePerGas",
 ];
 
 /// The read methods Colibri never serves (main's #1046). Colibri 3.0.3
@@ -36,13 +35,17 @@ pub const COLIBRI_SERVED_METHODS: [&str; 10] = [
 /// checked against the proven code hash (`call_ctx.c`'s
 /// `call_account_get_code`, `eth_account.c`), and a call that reads no
 /// storage and no block context fetches no proof at all (`verify_call.c`'s
-/// `verify_call_result_and_finish`). So Colibri doesn't serve them, and the
-/// next source answers, labelled as itself.
-pub const COLIBRI_UNPROVEN_METHODS: [&str; 4] = [
+/// `verify_call_result_and_finish`). It answers `eth_maxPriorityFeePerGas`
+/// with a hard-coded 1 gwei (`verify_block.c`'s `eth_set_block_data`),
+/// attached to a proven header but not derived from it (main's #1060). So
+/// Colibri doesn't serve them, and the next source answers, labelled as
+/// itself.
+pub const COLIBRI_UNPROVEN_METHODS: [&str; 5] = [
     "eth_gasPrice",
     "eth_feeHistory",
     "eth_call",
     "eth_estimateGas",
+    "eth_maxPriorityFeePerGas",
 ];
 
 /// Where each read method Colibri serves takes its block parameter, as
@@ -111,13 +114,30 @@ pub enum ColibriParams {
 ///   `justified` it names but doesn't gate (`eth_verify.h`). Params that
 ///   aren't an array (Colibri reads them as `[params]`) are refused too;
 /// - `eth_getBlockByHash` at a 32-byte hash (`0x` and 64 hex digits), the
-///   only string `c4_eth_matches_blocknumber` compares as a hash.
+///   only string `c4_eth_matches_blocknumber` compares as a hash;
+/// - `eth_blockNumber` with no params (`null` included). It takes none, and
+///   every RPC answers the head; Colibri holds its proven header to the
+///   freshness gate only with none, or at `latest`, and matches any other
+///   first param with any proven block (`verify_block.c`), so a lying
+///   prover's old number would pass.
 ///
 /// A block that isn't a string (an EIP-1898 object, `null`, a number, a
 /// boolean, an array) is refused for each of them
 /// ([`COLIBRI_NOT_A_STRING`]): no verifier compares one. Every other method
 /// is asked as sent, as are params that don't parse.
 pub fn colibri_request_params(method: &str, params: &str) -> ColibriParams {
+    if method == "eth_blockNumber" {
+        let none = Index::new(params).is_ok_and(|index| match index.root().kind() {
+            Kind::Null => true,
+            Kind::Array => index.root().children().next().is_none(),
+            _ => false,
+        });
+        return if none {
+            ColibriParams::AsSent
+        } else {
+            ColibriParams::Refused("with params".encode_utf16().collect())
+        };
+    }
     let Some(position) = COLIBRI_BLOCK_PARAM
         .iter()
         .find(|(name, _)| *name == method)
@@ -416,15 +436,35 @@ mod tests {
             );
         }
         // Methods that take no block parameter Colibri reads.
-        for method in [
-            "eth_getTransactionReceipt",
-            "eth_blockNumber",
-            "eth_getLogs",
-        ] {
+        for method in ["eth_getTransactionReceipt", "eth_getLogs"] {
             assert_eq!(
                 ask(method, r#"["pending","pending","pending"]"#),
                 ColibriParams::AsSent,
                 "{method}"
+            );
+        }
+        // eth_blockNumber takes none: asked with none alone.
+        for params in ["[]", "null", " [ ] "] {
+            assert_eq!(
+                ask("eth_blockNumber", params),
+                ColibriParams::AsSent,
+                "{params}"
+            );
+        }
+        for params in [
+            r#"["latest"]"#,
+            r#"["finalized"]"#,
+            r#"["0x10"]"#,
+            "[null]",
+            r#"[{"blockTag":"finalized"}]"#,
+            r#""finalized""#,
+            "{}",
+            "nonsense",
+        ] {
+            assert_eq!(
+                ask("eth_blockNumber", params),
+                refused("with params"),
+                "{params}"
             );
         }
         // The params Colibri is then asked with.
