@@ -1036,7 +1036,7 @@ fn a_pages_safe_message_is_signed_and_completed() {
         let reply = call(&mut core, id, caller, "safe.message_start", start.clone());
         assert_eq!(reply["error"]["code"], "forbidden", "{caller}: {reply}");
     }
-    send(&mut core, 10, "page", "safe.message_start", start);
+    send(&mut core, 10, "page", "safe.message_start", start.clone());
     let (reply, methods) = served_for(&mut core, 10, &owners);
     let session = reply["result"]["session"].as_str().unwrap().to_owned();
     let state = reply["result"]["state"].clone();
@@ -1073,4 +1073,12 @@ fn a_pages_safe_message_is_signed_and_completed() {
     assert_eq!(reply["result"]["signature"], case["signature"], "{reply}");
     let reply = call(&mut core, 18, "chrome", "safe.message_state", named);
     assert_eq!(reply["result"], Value::Null, "{reply}");
+    // Nothing to sign is refused before the token is looked at.
+    for (id, message) in [(90, ""), (91, "0x")] {
+        let mut empty = start.clone();
+        empty["request"]["params"][0] = message.into();
+        let reply = call(&mut core, id, "page", "safe.message_start", empty);
+        assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
+        assert_eq!(reply["error"]["message"], "Empty messages cannot be signed");
+    }
 }

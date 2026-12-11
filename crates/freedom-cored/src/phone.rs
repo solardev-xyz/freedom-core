@@ -605,6 +605,7 @@ impl Phone {
                 payload_fields = object(payload, &["message"], &[])?;
                 message = fc_evm::parse_bytes(string(payload_fields, "message")?, "message")
                     .map_err(|e| invalid(e.to_string()))?;
+                crate::signing::signable(context, &message)?;
                 (
                     Binds::Message(message.clone()),
                     Signed::Message {

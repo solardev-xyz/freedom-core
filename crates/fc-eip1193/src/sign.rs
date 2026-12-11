@@ -585,7 +585,7 @@ const INVALID_HEX: &str =
     "Invalid hex message: expected 0x followed by an even number of hex digits";
 
 /// A `personal_sign` of nothing: its signature is the same for every site.
-const EMPTY_MESSAGE: &str = "Empty messages cannot be signed";
+pub const EMPTY_MESSAGE: &str = "Empty messages cannot be signed";
 
 #[allow(clippy::cast_possible_truncation)]
 /// `normalizeMessage`'s bytes: 0x hex decoded, strictly, or the text as
