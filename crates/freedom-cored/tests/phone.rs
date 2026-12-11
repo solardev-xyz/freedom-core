@@ -564,6 +564,35 @@ fn a_job_comes_only_from_a_checked_authorization() {
     refused(&standing, "not_authorized", None);
 }
 
+/// Main's sign-in to a site (freedom-browser #1152) is signed on the phone
+/// under its token, and no other message is.
+#[test]
+fn a_sign_in_s_job_is_its_token_s() {
+    let root = tempfile::tempdir().unwrap();
+    let mut world = World::start(root.path());
+    let text = "club.example wants you to sign in with your Ethereum account:\n\
+        0x9858EfFD232B4033E47d90003D41EC34EcaEda94\n\n\
+        \nURI: https://club.example/\nVersion: 1\nChain ID: 1\nNonce: 8nQ2vLx0mK91\n\
+        Issued At: 2026-12-11T18:00:00.000Z";
+    let payload = json!({ "message": fc_evm::to_hex(text.as_bytes()) });
+    let token = world.token(&shell(), "sign-in", payload.clone(), false);
+    let authorization = json!({ "token": token });
+    let other = world.job(
+        &shell(),
+        "message",
+        json!({ "message": "0x68656c6c6f" }),
+        Some(authorization),
+    );
+    refused(&other, "not_authorized", Some("mismatch"));
+    let token = world.token(&shell(), "sign-in", payload.clone(), false);
+    let authorization = json!({ "token": token });
+    let opened = world.job(&shell(), "message", payload, Some(authorization.clone()));
+    let job = job_of(&opened);
+    let signature = sign(ACCOUNT, &fc_evm::eip191_digest(text.as_bytes()));
+    let answered = world.result(&job, TARGET, signature.clone().into());
+    assert_eq!(answered["result"]["signature"], signature, "{answered}");
+}
+
 /// `phone.sent` and `phone.result` only from the job's target: another
 /// sender is refused and the job stays open for its own. A second answer,
 /// one for another job, and one after the job's life are refused.

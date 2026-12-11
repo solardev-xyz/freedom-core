@@ -42,6 +42,7 @@ pub mod rate;
 
 // The standing rules' decisions (APR-2): the grants, the rate and the fee
 // check, per request kind.
+mod sign_in;
 pub mod standing;
 
 // Safe approvals (APR-3): what a spent `safe-send` or `safe-message` token

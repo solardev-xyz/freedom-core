@@ -210,6 +210,7 @@ fn a_page_mints_nothing_itself() {
         "intent-close",
         "executor-send",
         "x402-payment",
+        "sign-in",
     ];
     let mut agent = site();
     agent["page"]["agent"] = json!(true);
@@ -364,6 +365,70 @@ fn each_caller_mints_only_its_kinds() {
         "invalid_argument",
         None,
     );
+}
+
+/// A `sign-in` token (freedom-browser #1152) is main's, for one sign-in
+/// message by one account: it signs that message under `shell`, once, and
+/// is minted for no other.
+#[test]
+fn a_sign_in_signs_its_own_message() {
+    let (_root, mut core) = unlocked();
+    let mut id = 10;
+    let hex = |text: &str| fc_evm::to_hex(text.as_bytes());
+    let message = |nonce: &str| {
+        hex(&format!(
+            "club.example wants you to sign in with your Ethereum account:\n\
+             0x9858EfFD232B4033E47d90003D41EC34EcaEda94\n\n\
+             \nURI: https://club.example/members\nVersion: 1\nChain ID: 1\nNonce: {nonce}\n\
+             Issued At: 2026-12-11T18:00:00.000Z"
+        ))
+    };
+    let asked = message("8nQ2vLx0mK91");
+    let params = |message: &str| json!({ "kind": "sign-in", "account": 0, "payload": { "message": message } });
+    for context in [chrome(), site()] {
+        let reply = issue(&mut core, &mut id, &context, params(&asked));
+        refused(&reply, "forbidden", None);
+    }
+    // Nothing else is confirmed as one: a hash, a page's message, a start.
+    for other in [
+        fc_evm::to_hex(&[7; 32]),
+        hex("hello"),
+        "0x".to_owned(),
+        hex("club.example wants you to sign in with your Ethereum account:"),
+    ] {
+        let reply = issue(&mut core, &mut id, &shell(), params(&other));
+        refused(&reply, "invalid_argument", None);
+    }
+    let token =
+        |core: &mut Core, id: &mut u64| token_of(&issue(core, id, &shell(), params(&asked)));
+    let sign = |core: &mut Core,
+                id: &mut u64,
+                context: Value,
+                index: u32,
+                message: &str,
+                token: &str| {
+        let params = json!({ "key": account(index), "message": message, "authorization": { "token": token } });
+        call_as(core, id, &context, "sign.message", params)
+    };
+    // Another message, another account, a page: each burns the token.
+    for (context, index, message) in [
+        (shell(), 0, message("another1")),
+        (shell(), 1, asked.clone()),
+        (site(), 0, asked.clone()),
+    ] {
+        let token = token(&mut core, &mut id);
+        let reply = sign(&mut core, &mut id, context, index, &message, &token);
+        refused(&reply, "not_authorized", Some("mismatch"));
+        let again = sign(&mut core, &mut id, shell(), 0, &asked, &token);
+        refused(&again, "not_authorized", Some("unknown_token"));
+    }
+    let token = token(&mut core, &mut id);
+    let signed = sign(&mut core, &mut id, shell(), 0, &asked, &token);
+    let bare = json!({ "key": account(0), "message": asked });
+    let plain = call_as(&mut core, &mut id, &shell(), "sign.message", bare);
+    assert_eq!(result(&signed)["signature"], result(&plain)["signature"]);
+    let again = sign(&mut core, &mut id, shell(), 0, &asked, &token);
+    refused(&again, "not_authorized", Some("unknown_token"));
 }
 
 /// A page gets no signature of an empty message (freedom-browser#1408),
