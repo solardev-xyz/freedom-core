@@ -1940,6 +1940,7 @@ impl Main<'_> {
                 };
                 self.give(request, checker, id, Event::Owner(answer));
             }
+            Need::Encryption { .. } => panic!("no case asks for an encryption key"),
             Need::Sign(soc) => {
                 let answer = match (self.rng.below(10), self.signing_key(soc.key)) {
                     (0, _) | (_, None) => Err(JsString::from("Vault is locked")),
@@ -2100,6 +2101,8 @@ fn row_of(method: &str, calls: &[(NodeCall, Option<Answered>)]) -> Option<&'stat
         "swarm_writeFeedEntry" => "writeFeedEntry",
         "swarm_writeSingleOwnerChunk" => "writeSingleOwnerChunk",
         "swarm_getSigningIdentity" => "getSigningIdentity",
+        "swarm_getEncryptionKey" => "getEncryptionKey",
+        "swarm_deriveSharedSecrets" => "deriveSharedSecrets",
         "swarm_getMessagingIdentity" => "getMessagingIdentity",
         "swarm_sendPss" => "sendPss",
         "swarm_sendGsoc" => "sendGsoc",
