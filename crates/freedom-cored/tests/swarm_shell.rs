@@ -2796,7 +2796,7 @@ fn every_shell_case_through_the_pipe() {
             ("swarm.identities", 21),
             ("swarm.manifest", 24),
             ("swarm.publish", 21),
-            ("swarm.stamps", 5),
+            ("swarm.stamps", 8),
             ("swarm.upload_status", 4),
         ]
     );

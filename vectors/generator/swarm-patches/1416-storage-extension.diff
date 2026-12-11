@@ -1,0 +1,65 @@
+freedom-browser main's #1416 (177df66f8): sites fund storage for the user's
+node (the storage extension). So far only main's diff of stamp-service.js,
+whose batch model gains `propagating`, `expired` and `relay`, the last read
+from the node's raw `/stamps` (Ant's relay upload mode). The context lines
+are the swarm reference's, with one place written by hand, where the pin's
+code is its own: the pin's stamp-service.js has no `batch-sizes.js` (main's
+#1257), so the first hunk's context lacks its require. main's docs,
+changelog fragment and tests are left out.
+
+diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
+index f18bbcdb9..9f74bcd7b 100644
+--- a/src/main/swarm/stamp-service.js
++++ b/src/main/swarm/stamp-service.js
+@@ -9,10 +9,19 @@
+  */
+ 
+ const { ipcMain } = require('electron');
+-const { getBee, isPendingStamp, batchIdKey } = require('./swarm-service');
++const { getBee, isPendingStamp, isPropagatingStamp, batchIdKey } = require('./swarm-service');
+ const antApi = require('./ant-storage-api');
+ const log = require('electron-log');
+ 
++/** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
++function isExpiredStamp(raw) {
++  // A batch the node says is on its way isn't expired, whatever else it says.
++  if (!raw || raw.usable === true || raw.propagating === true) return false;
++  if (raw.exists === false) return true;
++  const ttl = Number(raw.batchTTL);
++  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
++}
++
+ /**
+  * Normalize a bee-js PostageBatch to the Freedom batch model.
+  * Uses public bee-js class methods (toBytes, toSeconds) rather than
+@@ -73,12 +82,22 @@ function normalizeBatch(batch, raw = null) {
+     usable: batch.usable === true,
+     // A just-bought batch the network does not know yet (see isPendingStamp).
+     pending: batch.usable !== true && isPendingStamp(raw),
++    // The strict form: the node says outright that the batch is on its way
++    // and takes uploads for it (Ant's `propagating`, see isPropagatingStamp).
++    propagating: batch.usable !== true && isPropagatingStamp(raw),
++    // The node reports the batch gone from the chain or out of balance. Read
++    // from `raw`: bee-js clamps an expired batchTTL to 1, so ttlSeconds can't
++    // say it. False when the raw JSON couldn't be read.
++    expired: isExpiredStamp(raw),
+     isMutable: batch.immutableFlag === false,
+     sizeBytes,
+     remainingBytes,
+     usagePercent: Math.round(usageRaw * 100),
+     ttlSeconds,
+     expiresApprox,
++    // The relay the node uploads this batch's chunks through (Ant's relay
++    // upload mode, freedom-hq/ant#345), or null when it pushes them itself.
++    relay: typeof raw?.relay === 'string' ? raw.relay : null,
+   };
+ }
+ 
+@@ -119,6 +138,7 @@ function registerSwarmIpc() {
+ }
+ 
+ module.exports = {
++  getStamps,
+   normalizeBatch,
+   registerSwarmIpc,
+ };

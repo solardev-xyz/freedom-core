@@ -1313,7 +1313,9 @@ fn stamps_reply(body: Vec<u8>) -> NodeFn<'static> {
 }
 
 /// A mapped batch as the vector writes it, then the raw fields
-/// `swarm.stamps` keeps beside it.
+/// `swarm.stamps` keeps beside it: `exists`, `propagating` and `batchTTL`
+/// in their type, and `relay` and `stampedChunks` where main's batch model
+/// keeps them (`kept`, #1416 and #1444).
 fn mapped_with_raw(case: V<'_, '_>) -> Value {
     let Value::Object(mut members) =
         Value::from_js(&fc_json::parse(get(case, "mapped").raw()).unwrap())
@@ -1331,6 +1333,23 @@ fn mapped_with_raw(case: V<'_, '_>) -> Value {
     }
     if let Some(ttl) = raw.get("batchTTL").filter(|t| t.kind() == Kind::Number) {
         members.push((JsString::from("batchTTL"), Value::Number(number(ttl))));
+    }
+    let kept = get(case, "kept");
+    if let Some(relay) = kept.get("relay").filter(|r| r.kind() == Kind::String) {
+        let units: Vec<u16> = relay.units().collect();
+        members.push((
+            JsString::from("relay"),
+            Value::String(JsString::from_units(&units)),
+        ));
+    }
+    if let Some(chunks) = kept
+        .get("stampedChunks")
+        .filter(|n| n.kind() == Kind::Number)
+    {
+        members.push((
+            JsString::from("stampedChunks"),
+            Value::Number(number(chunks)),
+        ));
     }
     Value::Object(members)
 }
@@ -1401,7 +1420,7 @@ fn every_mapped_batch_through_swarm_stamps() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 23);
+    assert_eq!(seen, 33);
 }
 
 /// `stamps.select` through the methods that choose a batch: a content
@@ -3453,7 +3472,7 @@ fn every_shell_case_through_the_machines() {
         .collect();
     named.sort();
     assert_eq!(left_out, named, "every left-out case is in the vectors");
-    assert_eq!(played, 49, "cases played");
+    assert_eq!(played, 52, "cases played");
 }
 
 // ---------------------------------------------------------------------------

@@ -145,7 +145,8 @@ main's own diffs; both files' `meta.patches` names each by its SHA-256): #1056's
 write, #1181's page-signed SOC (`publishSingleOwnerChunk`), #1187's ACT shares (`openAct`;
 its `act-*.js` modules loaded from the patch), #1160's manifest names (`swarm-manifest.json`
 first, then `freedom-manifest.json`), #1153's encryption key, #1170's
-latest feed entry, #1162's PSS `history` and unsubscribe, and #1164's site keys, in main's
+latest feed entry, #1162's PSS `history` and unsubscribe, #1164's site keys, and so far
+#1416's and #1444's batch model (`relay`, `stampedChunks`: stamp-service.js), in main's
 merge order (a module main added, `shared-secrets-request.js`, loaded from its patch). Its
 generator (`generator/swarm.js`) loads that checkout's `src/main/swarm/`,
 `src/main/page/page-swarm.js` and `src/main/identity-manager.js` whole,

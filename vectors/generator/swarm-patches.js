@@ -26,6 +26,8 @@ const PATCHES = [
   '1170-latest-feed-entry.diff',
   '1162-pss-history.diff',
   '1164-site-publisher-keys.diff',
+  '1416-storage-extension.diff',
+  '1444-stored-bytes.diff',
 ];
 
 const DIR = 'swarm-patches';

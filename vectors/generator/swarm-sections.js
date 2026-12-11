@@ -479,6 +479,18 @@ const RAW_BATCHES = [
   // core refuses the batch instead (batch-depth).
   ['depth-fraction', C.batch({ depth: 22.5 })],
   ['bucket-depth-fraction', C.batch({ bucketDepth: 16.5 })],
+  // A relay batch and the chunks the node stamped (#1416, #1444): kept
+  // only in the type main's batch model keeps.
+  ['relay-and-chunks', C.batch({ relay: 'wss://relay.example/chunks/stream', stampedChunks: 28 })],
+  ['relay-empty-chunks-zero', C.batch({ relay: '', stampedChunks: 0 })],
+  ['relay-number-chunks-text', C.batch({ relay: 7, stampedChunks: '28' })],
+  ['relay-null-chunks-null', C.batch({ relay: null, stampedChunks: null })],
+  ['relay-unicode-chunks-fraction', C.batch({ relay: 'wss://relä.example/ü', stampedChunks: 1.5 })],
+  ['chunks-negative', C.batch({ stampedChunks: -1 })],
+  ['chunks-max-safe', C.batch({ stampedChunks: 2 ** 53 - 1 })],
+  ['chunks-past-safe', C.batch({ stampedChunks: 2 ** 53 })],
+  ['relay-object-chunks-boolean', C.batch({ relay: { href: 'wss://relay.example' }, stampedChunks: true })],
+  ['relay-lone-surrogate', C.batch({ relay: 'wss://\ud800.example', stampedChunks: 7 })],
 ];
 const BATCH_DEPTH = { error: { name: 'Error', message: 'Swarm node reply has a non-integer batch depth' } };
 const MAPPED_DEVIATIONS = { 'depth-fraction': BATCH_DEPTH, 'bucket-depth-fraction': BATCH_DEPTH };
@@ -509,7 +521,10 @@ async function buildStamps(env) {
       };
       try {
         const [batch] = await service.getBee().stamp.getAll();
-        return { classified, mapped: mappedBatch(batch) };
+        // What main's batch model keeps of the node's raw fields bee-js
+        // drops (stamp-service.js's normalizeBatch, #1416 and #1444).
+        const model = ref.load('./stamp-service.js').normalizeBatch(batch, raw);
+        return { classified, mapped: mappedBatch(batch), kept: { relay: model.relay, stampedChunks: model.stampedChunks } };
       } catch (err) {
         return { classified, error: errorRecord(err) };
       }
