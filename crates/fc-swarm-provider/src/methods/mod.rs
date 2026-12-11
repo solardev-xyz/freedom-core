@@ -4,7 +4,8 @@
 //! feed index lookup the feed writes use, the Publish group
 //! (`publishData`, `publishFiles`, `publishChunk`, `getUploadStatus`), the
 //! feed and SOC writes (`createFeed`, `updateFeed`, `writeFeedEntry`,
-//! `writeSingleOwnerChunk`, `getSigningIdentity`) and Messaging
+//! `writeSingleOwnerChunk`, `getSigningIdentity`), the site's encryption
+//! key (`getEncryptionKey`, `deriveSharedSecrets`) and Messaging
 //! (`getMessagingIdentity`, `sendPss`, `sendGsoc`, `subscribe`); and main's
 //! own node methods, the shell parents ([`crate::machine::shell`]):
 //! `swarm.publish`, `swarm.feed`, `swarm.stamps` and `swarm.upload_status`.
@@ -20,6 +21,7 @@ pub mod access;
 mod body;
 pub mod chunk_reads;
 pub mod create_feed;
+pub mod encryption;
 pub mod feed_index;
 pub mod feed_read;
 pub mod feed_write;
@@ -76,6 +78,8 @@ pub mod limits {
     /// messaging-service.js's `MAX_TARGET_DEPTH`.
     pub const MAX_TARGET_DEPTH: u64 = 3;
     pub const MAX_SUBSCRIPTIONS: u64 = 32;
+    /// shared-secrets-request.js's `MAX_SHARED_SECRET_KEYS`.
+    pub const MAX_SHARED_SECRET_KEYS: u64 = 256;
 }
 
 impl From<Failure> for Outcome {

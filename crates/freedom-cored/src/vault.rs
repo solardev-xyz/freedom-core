@@ -93,6 +93,8 @@ const MSG_LOCKED: &str = "Vault is locked";
 /// What a page's SOC reads when D15's check refuses it at the vault (design
 /// 0015): the text 0012's page-SOC refusal gave.
 const SOC_NOT_COVERED: &str = "the page's Swarm grant doesn't cover this SOC";
+/// The same for a site's encryption key.
+const ENCRYPTION_NOT_COVERED: &str = "the page's Swarm grant doesn't cover its encryption key";
 const MSG_WEAK: &str = "Password must be at least 8 characters";
 const MSG_INVALID_MNEMONIC: &str = "Invalid mnemonic";
 const MSG_EXISTS_CREATE: &str = "Vault already exists. Use importVault to replace.";
@@ -1531,6 +1533,9 @@ impl Vault {
             VaultAsk::Owner(key) => VaultAnswer::Event(Event::Owner(self.swarm_owner(*key))),
             VaultAsk::Sign(sign) => VaultAnswer::Event(Event::Signed(self.swarm_sign(sign))),
             VaultAsk::OwnSign(own) => VaultAnswer::Event(Event::Signed(self.swarm_own_sign(own))),
+            VaultAsk::Encryption(ask) => {
+                VaultAnswer::Event(Event::Encryption(self.swarm_encryption(ask)))
+            }
             VaultAsk::Accounts => VaultAnswer::Accounts(self.swarm_accounts()),
         }
     }
@@ -1617,6 +1622,50 @@ impl Vault {
             Err(body) if body.code == ErrorCode::VaultLocked => Ok(None),
             Err(body) => Err(fc_json::JsString::from(body.message.as_str())),
         }
+    }
+
+    /// A site's encryption key's public key, or what it shares with the
+    /// keys asked for: `None` while the vault is locked; another failure's
+    /// text. Only for a site that is connected and holds its feed grant, the
+    /// check a page's SOC takes ([`Vault::swarm_sign`]), though the machine
+    /// already checked; and only with the key derived from that site's own
+    /// permission key. The key agrees on secrets and signs nothing.
+    fn swarm_encryption(
+        &self,
+        ask: &crate::swarm::engine::EncryptionAsk,
+    ) -> Result<Option<fc_swarm_provider::machine::Encryption>, fc_json::JsString> {
+        use fc_swarm_provider::machine::Encryption;
+        let decision = fc_approval::standing::SocAsk {
+            key: &ask.key,
+            feed_grant: ask.feed_grant,
+        };
+        if let Err(reason) = self.approvals.swarm_soc_covered(&decision, self.clocks()) {
+            crate::log::warn(
+                "swarm: an encryption key the grants don't cover reached the vault",
+                serde_json::json!({ "reason": reason }),
+            );
+            return Err(fc_json::JsString::from(ENCRYPTION_NOT_COVERED));
+        }
+        let site = fc_swarm_provider::site_keys::encryption_site(&ask.key);
+        let key = match self
+            .state
+            .site_encryption(&site)
+            .map_err(locked_or_internal)
+        {
+            Ok(key) => key,
+            Err(body) if body.code == ErrorCode::VaultLocked => return Ok(None),
+            Err(body) => return Err(fc_json::JsString::from(body.message.as_str())),
+        };
+        Ok(Some(match &ask.keys {
+            None => Encryption::Public(key.public_key()),
+            Some(keys) => Encryption::Secrets(
+                keys.iter()
+                    .map(|public| key.shared_x(public))
+                    .collect::<Result<_, _>>()
+                    // The machine read each as a point on the curve.
+                    .map_err(|_| fc_json::JsString::from("Internal error"))?,
+            ),
+        }))
     }
 
     /// A page's SOC's signature and its key's owner. It signs only once

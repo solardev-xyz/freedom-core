@@ -1,15 +1,33 @@
-//! A site's own publisher keys (freedom-browser #1155): the recipe of the
-//! Swarm provider SWIP (ethersphere/SWIPs#94), so a restored recovery
-//! phrase gives a site its keys, and so its feeds, back in any browser that
-//! follows it. The machine names such a key by the site's SHA-256 and the
-//! site's identity number; the vault derives it
-//! (`fc_keys::freedom::site_publisher_path`).
+//! A site's own keys: its publisher keys (freedom-browser #1155) and its
+//! encryption key (#991), by the recipe of the Swarm provider SWIP
+//! (ethersphere/SWIPs#94), so a restored recovery phrase gives a site its
+//! keys, and so its feeds and what was encrypted to it, back in any browser
+//! that follows it. Each is named by the site's SHA-256 under its domain;
+//! the vault derives it (`fc_keys::freedom::site_publisher_path`,
+//! `site_encryption_path`).
 
 use sha2::{Digest, Sha256};
 
 /// `SITE_PUBLISHER_KEY_DOMAIN`: a change to it changes the owner of every
 /// feed these keys sign.
 const PUBLISHER_DOMAIN: &str = "swarm-provider/publisher-key/v1\n";
+
+/// `SITE_ENCRYPTION_KEY_DOMAIN`: a change to it makes what was encrypted to
+/// a site unreadable.
+const ENCRYPTION_DOMAIN: &str = "swarm-provider/encryption-key/v1\n";
+
+/// The site of an encryption key (`deriveSiteEncryptionKey`): SHA-256 of
+/// its domain and the site's permission key.
+pub fn encryption_site(site: &str) -> [u8; 32] {
+    digest(ENCRYPTION_DOMAIN, site)
+}
+
+fn digest(domain: &str, site: &str) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    hash.update(site);
+    hash.finalize().into()
+}
 
 /// A site's publisher key number `index` (`siteKey: { site, index }`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,9 +43,6 @@ impl SiteKey {
     /// `deriveSitePublisherKey`'s key for `site`, as the store kept it, and
     /// `index`, a non-negative integer.
     pub fn publisher(site: &str, index: f64) -> SiteKey {
-        let mut hash = Sha256::new();
-        hash.update(PUBLISHER_DOMAIN);
-        hash.update(site);
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
@@ -35,7 +50,7 @@ impl SiteKey {
         )]
         let index = index as u64;
         SiteKey {
-            site: hash.finalize().into(),
+            site: digest(PUBLISHER_DOMAIN, site),
             index: u32::try_from(index).unwrap_or(u32::MAX),
         }
     }

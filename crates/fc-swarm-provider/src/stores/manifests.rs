@@ -117,7 +117,9 @@ impl Capability {
         match self {
             Capability::Publish => "Use your postage stamps and bandwidth.",
             Capability::Feeds => "Create and update app feeds without repeated approval.",
-            Capability::Signing => "Use an app-scoped publisher identity.",
+            Capability::Signing => {
+                "Use an app-scoped publisher identity and this site’s encryption key."
+            }
             Capability::Messaging => "Use PSS and GSOC messaging.",
         }
     }

@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
-use fc_keys::freedom::{self, derive_publisher, derive_site_publisher, derive_user_wallet};
+use fc_keys::freedom::{
+    self, derive_publisher, derive_site_encryption, derive_site_publisher, derive_user_wallet,
+};
 use fc_keys::{Ed25519Key, Error, Mnemonic, Secp256k1Key, is_valid_mnemonic};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -41,6 +43,16 @@ fn check_secp(expected: &Value, key: &Secp256k1Key) {
         str_of(expected, "publicKey")
     );
     assert_eq!(key.address().to_string(), str_of(expected, "address"));
+}
+
+/// The site a key's derivation takes: its recipe's hash of the permission
+/// key.
+fn site_of(domain: &str, expected: &Value) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(domain)
+        .chain_update(str_of(expected, "site"))
+        .finalize()
+        .into()
 }
 
 fn check_ed25519(expected: &Value, key: &Ed25519Key) {
@@ -87,16 +99,30 @@ fn keys_json() {
         let sites = vector["sitePublisherKeys"].as_array().unwrap();
         assert_eq!(sites.len(), 15, "{id}: site key count");
         for expected in sites {
-            let site: [u8; 32] = Sha256::new()
-                .chain_update("swarm-provider/publisher-key/v1\n")
-                .chain_update(str_of(expected, "site"))
-                .finalize()
-                .into();
+            let site = site_of("swarm-provider/publisher-key/v1\n", expected);
             let index = u32::try_from(expected["index"].as_u64().unwrap()).unwrap();
             check_secp(
                 expected,
                 &derive_site_publisher(&seed, &site, index).unwrap(),
             );
+        }
+        // And its encryption key, with what it shares with each key.
+        let sites = vector["siteEncryptionKeys"].as_array().unwrap();
+        assert_eq!(sites.len(), 5, "{id}: encryption key count");
+        for expected in sites {
+            let site = site_of("swarm-provider/encryption-key/v1\n", expected);
+            let key = derive_site_encryption(&seed, &site).unwrap();
+            assert_eq!(key.path().to_string(), str_of(expected, "path"));
+            let public = format!("0x{}", hex::encode(key.public_key()));
+            assert_eq!(public, str_of(expected, "publicKey"));
+            for shared in expected["shared"].as_array().unwrap() {
+                let public = hex::decode(str_of(shared, "public")).unwrap();
+                assert_eq!(
+                    hex::encode(key.shared_x(&public).unwrap()),
+                    str_of(shared, "secret")
+                );
+            }
+            assert_eq!(key.shared_x(&[5; 33]).unwrap_err(), Error::InvalidPoint);
         }
         let all = freedom::derive_all(&seed).unwrap();
         check_secp(&vector["beeWallet"], &all.bee_wallet);

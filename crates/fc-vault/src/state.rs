@@ -221,6 +221,12 @@ impl VaultState {
             .map_err(Error::Keys)
     }
 
+    /// A site's encryption key ([`freedom::site_encryption_path`]), derived
+    /// now.
+    pub fn site_encryption(&self, site: &[u8; 32]) -> Result<Secp256k1Key, Error> {
+        freedom::derive_site_encryption(&self.unlocked()?.prepared.seed, site).map_err(Error::Keys)
+    }
+
     fn unlocked(&self) -> Result<&Unlocked, Error> {
         self.unlocked.as_ref().ok_or(Error::Locked)
     }

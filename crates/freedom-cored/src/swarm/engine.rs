@@ -376,6 +376,10 @@ pub enum VaultAsk {
     /// so no page decision), signed only with the Bee wallet key (SW-1:
     /// `swarm.feed` takes only that key). Answered [`Event::Signed`].
     OwnSign(Box<OwnSignAsk>),
+    /// [`Need::Encryption`]: the site's encryption key, answered
+    /// [`Event::Encryption`], once the same decision as a page's SOC's
+    /// covers it.
+    Encryption(Box<EncryptionAsk>),
     /// A store op's [`ops::Need::Accounts`]: the user's accounts as
     /// `accounts.list` reads them for main (`getDerivedWallets`), answered
     /// [`VaultAnswer::Accounts`].
@@ -385,7 +389,8 @@ pub enum VaultAsk {
 /// The vault's answer to a [`VaultAsk`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum VaultAnswer {
-    /// An owner ([`Event::Owner`]) or a signature ([`Event::Signed`]).
+    /// An owner ([`Event::Owner`]), a signature ([`Event::Signed`]) or an
+    /// encryption key's answer ([`Event::Encryption`]).
     Event(Event),
     /// The user's accounts, or the text their list failed with.
     Accounts(Result<Vec<fc_json::JsValue>, JsString>),
@@ -402,6 +407,19 @@ pub struct SignAsk {
     pub feed_grant: bool,
     /// Its request's cancellation: the vault signs nothing once it is set.
     pub cancelled: Cancelled,
+}
+
+/// A site's encryption key asked for ([`Need::Encryption`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncryptionAsk {
+    /// `PageContext.origin`: the site's key, whose encryption key alone the
+    /// vault derives.
+    pub key: String,
+    /// The site holds its feed grant in the keeper's store now.
+    pub feed_grant: bool,
+    /// [`Need::Encryption`]'s: the keys to share a secret with, or none for
+    /// the public key.
+    pub keys: Option<Vec<[u8; 33]>>,
 }
 
 /// Main's own SOC to sign (`swarm.feed`'s update), and its request's
@@ -586,7 +604,7 @@ impl World for StepWorld<'_> {
 /// The methods that read or write the stores (D3): `not_moved` until main
 /// hands them over. `readFeedEntry` reads a feed by its name from the feed
 /// store.
-pub const STORE_METHODS: [&str; 10] = [
+pub const STORE_METHODS: [&str; 12] = [
     "swarm_listFeeds",
     "swarm_readFeedEntry",
     "swarm_publishData",
@@ -597,6 +615,8 @@ pub const STORE_METHODS: [&str; 10] = [
     "swarm_writeFeedEntry",
     "swarm_writeSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
 ];
 
 /// What the door makes of a request's method.
@@ -2167,6 +2187,23 @@ impl Engine {
                 self.next_vault += 1;
                 let tag = self.next_vault;
                 io.vault(tag, VaultAsk::Owner(*key));
+                self.vaults.insert(tag, (id, ask_id));
+                Stage::Vault(tag)
+            }
+            Need::Encryption { keys } => {
+                let origin = slot.page.as_ref().map_or("", |page| page.origin.as_str());
+                let ask = EncryptionAsk {
+                    key: origin.to_owned(),
+                    feed_grant: self
+                        .shared
+                        .keeper
+                        .store()
+                        .has_feed_grant(&JsString::from(origin)),
+                    keys: keys.clone(),
+                };
+                self.next_vault += 1;
+                let tag = self.next_vault;
+                io.vault(tag, VaultAsk::Encryption(Box::new(ask)));
                 self.vaults.insert(tag, (id, ask_id));
                 Stage::Vault(tag)
             }

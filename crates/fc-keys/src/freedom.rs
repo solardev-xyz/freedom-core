@@ -1,6 +1,7 @@
 //! Freedom's derivation paths, as in freedom-browser's
 //! `src/main/identity/derivation.js` (`PATHS`, `deriveAllKeys`,
-//! `deriveUserWallet`, `derivePublisherKey`, `deriveSitePublisherKey`).
+//! `deriveUserWallet`, `derivePublisherKey`, `deriveSitePublisherKey`,
+//! `deriveSiteEncryptionKey`).
 
 use crate::{
     ChildIndex, DerivationPath, Ed25519Key, Error, Secp256k1Key, Seed, derive_ed25519,
@@ -40,6 +41,23 @@ pub fn site_publisher_path(site: &[u8; 32], index: u32) -> Result<DerivationPath
         ChildIndex::hardened(b)?,
         ChildIndex::hardened(c)?,
         ChildIndex::hardened(index)?,
+    ]
+    .into_iter()
+    .collect())
+}
+
+/// `m/44'/73407'/{a}'/{b}'/{c}'`: a site's encryption key (freedom-browser
+/// #991), for key agreement alone: it signs nothing. `site` as for
+/// [`site_publisher_path`], under the recipe's other domain. It can never
+/// change either: what others encrypted to the key would be unreadable.
+pub fn site_encryption_path(site: &[u8; 32]) -> Result<DerivationPath, Error> {
+    let [a, b, c] = site_words(site);
+    Ok([
+        ChildIndex::hardened(44)?,
+        ChildIndex::hardened(73407)?,
+        ChildIndex::hardened(a)?,
+        ChildIndex::hardened(b)?,
+        ChildIndex::hardened(c)?,
     ]
     .into_iter()
     .collect())
@@ -98,6 +116,10 @@ pub fn derive_site_publisher(
     derive_secp256k1(seed, &site_publisher_path(site, index)?)
 }
 
+pub fn derive_site_encryption(seed: &Seed, site: &[u8; 32]) -> Result<Secp256k1Key, Error> {
+    derive_secp256k1(seed, &site_encryption_path(site)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,6 +131,10 @@ mod tests {
         assert_eq!(
             site_publisher_path(&site, 5).unwrap().to_string(),
             "m/44'/73406'/1'/2147483647'/2'/5'"
+        );
+        assert_eq!(
+            site_encryption_path(&site).unwrap().to_string(),
+            "m/44'/73407'/1'/2147483647'/2'"
         );
         assert_eq!(
             site_publisher_path(&site, 1 << 31).unwrap_err(),

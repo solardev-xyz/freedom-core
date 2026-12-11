@@ -128,6 +128,19 @@ impl Secp256k1Key {
         &self.key
     }
 
+    /// Key agreement (ECDH) with `public`, a SEC1 public key: the shared
+    /// point's x coordinate, as ethers' `SigningKey.computeSharedSecret`'s.
+    /// An error for bytes that are no point on the curve.
+    pub fn shared_x(&self, public: &[u8]) -> Result<[u8; 32], Error> {
+        use k256::elliptic_curve::point::AffineCoordinates;
+        let public = k256::PublicKey::from_sec1_bytes(public).map_err(|_| Error::InvalidPoint)?;
+        // Neither the point nor the key is the identity, so their product
+        // isn't.
+        let shared = k256::ProjectivePoint::from(*public.as_affine())
+            * *Zeroizing::new(**self.key.as_nonzero_scalar());
+        Ok(shared.to_affine().x().into())
+    }
+
     /// The raw 32-byte private key. Only for the user-requested export and
     /// keystore encoding.
     pub fn to_secret_bytes(&self) -> Zeroizing<[u8; 32]> {

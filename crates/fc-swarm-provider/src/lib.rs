@@ -74,7 +74,9 @@
 //! - **`writeSingleOwnerChunk`** ([`methods::soc_write`]): SW-1's check in
 //!   today's place, its re-check in the step that hands the signature to
 //!   the vault, and the signature asked under SW-1's hold.
-//! - **`getSigningIdentity`** ([`methods::signing`]).
+//! - **`getSigningIdentity`** ([`methods::signing`]), and the site's
+//!   encryption key, `getEncryptionKey` and `deriveSharedSecrets`
+//!   ([`methods::encryption`]).
 //! - **SW-1's keeper** ([`machine::keeper`]): every feed-store change, the
 //!   listed ones deferred while a hold stands, each kept only once written
 //!   (deviation `store-refusal`); allocation past every stored index

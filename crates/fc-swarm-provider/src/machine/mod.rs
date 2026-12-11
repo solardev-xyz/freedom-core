@@ -83,7 +83,7 @@ use crate::stores::origin::normalize_origin;
 use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
-pub const KNOWN_METHODS: [&str; 21] = [
+pub const KNOWN_METHODS: [&str; 23] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -100,6 +100,8 @@ pub const KNOWN_METHODS: [&str; 21] = [
     "swarm_writeSingleOwnerChunk",
     "swarm_readSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
     "swarm_getMessagingIdentity",
     "swarm_subscribe",
     "swarm_unsubscribe",
@@ -241,6 +243,11 @@ pub enum Need {
     /// `resolveSwarmSigner`), which needs the unlocked vault. Answered
     /// [`Event::Owner`].
     Owner(SignKey),
+    /// The vault: the site's encryption key (`getSiteEncryptionKey`), which
+    /// needs the unlocked vault: its public key, or, with `keys`
+    /// (compressed, each a point on the curve), what it shares with each.
+    /// Answered [`Event::Encryption`].
+    Encryption { keys: Option<Vec<[u8; 33]>> },
     /// Writes to one topic go one at a time (feed-service.js's
     /// `withWriteLock`): answered [`Event::Locked`] once no other request
     /// holds `topic`, which this request then holds until it ends.
@@ -322,6 +329,27 @@ pub enum SignKey {
     Publisher(u32),
     /// A site's own publisher key.
     SitePublisher(SiteKey),
+}
+
+/// What the vault answers with a site's encryption key
+/// ([`Need::Encryption`]): never the key.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Encryption {
+    /// Its public key, compressed.
+    Public([u8; 33]),
+    /// What it shares with each key asked for, in their order: the shared
+    /// point's x coordinate.
+    Secrets(Vec<[u8; 32]>),
+}
+
+/// The secrets are the page's alone: never printed.
+impl std::fmt::Debug for Encryption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Encryption::Public(_) => f.write_str("Public(..)"),
+            Encryption::Secrets(secrets) => write!(f, "Secrets({})", secrets.len()),
+        }
+    }
 }
 
 /// A store write. A write can't be called back: once asked it is made,
@@ -417,6 +445,9 @@ pub enum Event {
     /// The vault's answer to [`Need::Owner`]: the owner, `None` while the
     /// vault is locked, or the vault's failure.
     Owner(Result<Option<[u8; 20]>, JsString>),
+    /// The vault's answer to [`Need::Encryption`]: `None` while the vault is
+    /// locked, or the vault's failure.
+    Encryption(Result<Option<Encryption>, JsString>),
     /// The topic is this request's ([`Need::Lock`]).
     Locked,
     /// The live facts ([`Need::Live`]).
@@ -612,6 +643,7 @@ enum Kind {
     Reserve,
     Mine,
     Owner,
+    Encryption,
     Lock,
     Live,
     Subscribe,
@@ -663,6 +695,7 @@ impl Asks {
             Need::Reserve => Kind::Reserve,
             Need::Mine(_) => Kind::Mine,
             Need::Owner(_) => Kind::Owner,
+            Need::Encryption { .. } => Kind::Encryption,
             Need::Lock(_) => Kind::Lock,
             Need::Live => Kind::Live,
             Need::Subscribe(_) => Kind::Subscribe,
@@ -826,6 +859,7 @@ impl Asks {
             | (Kind::Reserve, Event::Reserved)
             | (Kind::Mine, Event::Mined(_))
             | (Kind::Owner, Event::Owner(_))
+            | (Kind::Encryption, Event::Encryption(_))
             | (Kind::Lock, Event::Locked)
             | (Kind::Live, Event::Live(_))
             | (Kind::Subscribe, Event::Opened(_))
@@ -1011,6 +1045,11 @@ impl<W: World> Cx<'_, W> {
         self.asks.push(Need::Owner(key), 0)
     }
 
+    /// The vault: the site's encryption key ([`Need::Encryption`]).
+    pub fn encryption(&mut self, keys: Option<Vec<[u8; 33]>>) -> AskId {
+        self.asks.push(Need::Encryption { keys }, 0)
+    }
+
     /// The topic's turn among the writes to it.
     pub fn lock(&mut self, topic: [u8; 32]) -> AskId {
         self.asks.push(Need::Lock(topic), 0)
@@ -1042,6 +1081,7 @@ enum Running {
     Publish(Box<methods::publish::Publish>),
     UploadStatus(methods::upload_status::UploadStatus),
     Signing(methods::signing::Signing),
+    Encryption(methods::encryption::Encryption),
     CreateFeed(methods::create_feed::CreateFeed),
     FeedWrite(Box<methods::feed_write::FeedWrite>),
     SocWrite(methods::soc_write::SocWrite),
@@ -1254,7 +1294,7 @@ impl Request {
         };
         let params = &call.params;
         use methods::{access, chunk_reads, feed_read, publish, read_data, upload_status};
-        use methods::{create_feed, feed_write, messaging, signing, soc_write};
+        use methods::{create_feed, encryption, feed_write, messaging, signing, soc_write};
         let started = match method.as_str() {
             "swarm_requestAccess" => Err(access::request_access(&mut cx)),
             "swarm_getCapabilities" => {
@@ -1280,6 +1320,13 @@ impl Request {
             }
             "swarm_getSigningIdentity" => {
                 signing::Signing::start(&mut cx, call.approval).map(Running::Signing)
+            }
+            "swarm_getEncryptionKey" => {
+                encryption::Encryption::key(&mut cx, call.approval).map(Running::Encryption)
+            }
+            "swarm_deriveSharedSecrets" => {
+                encryption::Encryption::secrets(&mut cx, params, call.approval)
+                    .map(Running::Encryption)
             }
             "swarm_createFeed" => create_feed::CreateFeed::start(&mut cx, params, call.approval)
                 .map(Running::CreateFeed),
@@ -1360,6 +1407,7 @@ impl Request {
             Running::Publish(m) => m.on(&mut cx, id, event),
             Running::UploadStatus(m) => m.on(&mut cx, id, event),
             Running::Signing(m) => m.on(&mut cx, id, event),
+            Running::Encryption(m) => m.on(&mut cx, id, event),
             Running::CreateFeed(m) => m.on(&mut cx, id, event),
             Running::FeedWrite(m) => m.on(&mut cx, id, event),
             Running::SocWrite(m) => m.on(&mut cx, id, event),
