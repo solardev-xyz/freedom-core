@@ -1994,8 +1994,9 @@ fn gate_a_write_failure_during_the_hold() {
     assert_eq!((thread.vault.signed.len(), thread.node.soc_posts), (1, 1));
 }
 
-/// Allocation: with the counter at or below the held index, an allocation
-/// during the hold takes a fresh index and isn't deferred.
+/// Allocation: another site's new identity is its own (#1155), and with the
+/// counter at or below the held index an allocation during the hold takes a
+/// fresh one; neither is deferred.
 #[test]
 fn gate_allocation_during_the_hold() {
     let text = text_of("keys.json");
@@ -2014,13 +2015,13 @@ fn gate_allocation_during_the_hold() {
     };
     assert_eq!(
         made.value.get("activeIdentityId").and_then(JsValue::as_str),
-        Some("app-scoped:1"),
-        "a fresh index"
+        Some("app-scoped:site:0"),
+        "its own"
     );
     let Ran::Applied(Ok(index)) = thread.change(FeedChange::AllocatePublisherKeyIndex) else {
         panic!("not deferred")
     };
-    assert_eq!(index.value, JsValue::Number(2.0));
+    assert_eq!(index.value, JsValue::Number(1.0));
     thread.answer(sign);
     assert!(matches!(thread.run(), Outcome::Result(_)));
     assert_eq!((thread.vault.signed.len(), thread.node.soc_posts), (1, 1));

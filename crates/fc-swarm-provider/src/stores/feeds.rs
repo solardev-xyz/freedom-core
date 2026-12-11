@@ -2189,44 +2189,176 @@ mod tests {
         let text = "{\"version\":2,\"nextPublisherKeyIndex\":1,\"origins\":{\"a\":{\"activeIdentityId\":\"app-scoped:5\",\"identities\":{\"app-scoped:5\":{\"id\":\"app-scoped:5\",\"mode\":\"app-scoped\",\"publisherKeyIndex\":5},\"x\":{\"mode\":\"app-scoped\",\"publisherKeyIndex\":9.5},\"y\":{\"mode\":\"bee-wallet\",\"publisherKeyIndex\":40}}}}}";
         let mut store = FeedStore::load(Some(text.as_bytes()), NOW, |_| false).store;
         assert_eq!(store.next_publisher_key_index(), 6.0);
-        // The prompt's preview and the check of an index agree with it.
-        let preview = store
-            .preview_app_scoped_identity(&key("b"), &UNDEFINED, NOW, &mut Locked)
-            .unwrap_err();
-        assert_eq!(
-            preview.message,
-            "Vault must be unlocked to derive publisher keys"
+        assert_eq!(store.allocate_publisher_key_index().unwrap().value, 6.0);
+        assert_eq!(store.next_publisher_key_index(), 7.0);
+    }
+
+    /// A store from its sites' JSON.
+    fn store(origins: &str) -> FeedStore {
+        let text = format!(r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{origins}}}"#);
+        FeedStore::load(Some(text.as_bytes()), NOW, |_| false).store
+    }
+
+    fn member<'v>(value: &'v JsValue, path: &[&str]) -> &'v JsValue {
+        path.iter().fold(value, |value, name| {
+            get(value, &key(name)).unwrap_or(&UNDEFINED)
+        })
+    }
+
+    // feed-store.test.js at freedom-browser #1164.
+    #[test]
+    fn a_new_app_scoped_identity_is_the_sites_own() {
+        let mut feeds = store("{}");
+        let explicit = js(r#"{"identityMode":"app-scoped","publisherKeyIndex":0}"#);
+        feeds
+            .set_origin_entry(&key("myapp.eth"), &explicit, NOW)
+            .unwrap();
+        // The prompt's preview names the key the site gets next, and asks
+        // the vault for it.
+        let preview = feeds.preview_app_scoped_identity(
+            &key("myapp.eth"),
+            &UNDEFINED,
+            NOW,
+            &mut OneSite("myapp.eth", 0.0),
         );
-        let taken = store
+        let preview = preview.unwrap();
+        for (name, want) in [
+            ("id", "app-scoped:site:0"),
+            ("owner", "0xSite"),
+            ("label", "App-scoped identity 2"),
+        ] {
+            assert_eq!(preview.get(name).and_then(JsValue::as_str), Some(want));
+        }
+        assert_eq!(preview.get("shared"), Some(&JsValue::Bool(false)));
+        // The identity made before stays, and the counter doesn't move.
+        let made = feeds
             .create_app_scoped_identity_at(
-                &key("b"),
-                &JsValue::Number(1.0),
+                &key("myapp.eth"),
+                &JsValue::Number(0.0),
                 &UNDEFINED,
                 Source::User,
                 NOW,
             )
-            .unwrap_err();
+            .unwrap()
+            .value;
+        assert_eq!(
+            member(&made, &["identities", "app-scoped:site:0"]).stringify(),
+            format!(
+                r#"{{"id":"app-scoped:site:0","mode":"app-scoped","publisherKeyIndex":null,"siteKey":{{"site":"myapp.eth","index":0}},"walletIndex":null,"label":"App-scoped identity 2","createdAt":{NOW},"lastUsedAt":{NOW}}}"#
+            )
+        );
+        assert_eq!(
+            member(&made, &["identities", "app-scoped:0", "publisherKeyIndex"]),
+            &JsValue::Number(0.0)
+        );
+        assert_eq!(
+            made.get("activeIdentityId").and_then(JsValue::as_str),
+            Some("app-scoped:site:0")
+        );
+        assert_eq!(
+            member(&made, &["siteKey"]).stringify(),
+            r#"{"site":"myapp.eth","index":0}"#
+        );
+        assert_eq!(feeds.next_publisher_key_index(), 1.0);
+        // The key the prompt showed is taken now.
+        let taken = feeds.create_app_scoped_identity_at(
+            &key("myapp.eth"),
+            &JsValue::Number(0.0),
+            &UNDEFINED,
+            Source::User,
+            NOW,
+        );
         assert!(matches!(
             taken,
-            StoreError::Thrown(Thrown {
+            Err(StoreError::Thrown(Thrown {
                 code: Some(IDENTITY_TAKEN),
                 ..
-            })
+            }))
         ));
-        let made = store
-            .create_app_scoped_identity_at(
-                &key("b"),
-                &JsValue::Number(6.0),
-                &UNDEFINED,
-                Source::User,
-                NOW,
-            )
-            .unwrap();
-        assert_eq!(
-            made.value.get("activeIdentityId").and_then(JsValue::as_str),
-            Some("app-scoped:6")
-        );
-        assert_eq!(store.next_publisher_key_index(), 7.0);
+        // The site's numbers go on; another site's start at 0.
+        for (site, id, label) in [
+            ("myapp.eth", "app-scoped:site:1", "App-scoped identity 3"),
+            ("other.eth", "app-scoped:site:0", "App-scoped identity 1"),
+        ] {
+            let data = js(r#"{"identityMode":"app-scoped"}"#);
+            let made = feeds
+                .set_origin_entry(&key(site), &data, NOW)
+                .unwrap()
+                .value;
+            let identity = member(&made, &["identities", id]);
+            assert_eq!(identity.get("label").and_then(JsValue::as_str), Some(label));
+            assert_eq!(
+                member(identity, &["siteKey", "site"]).as_str(),
+                Some(site),
+                "{id}"
+            );
+        }
+        assert_eq!(feeds.next_publisher_key_index(), 1.0);
+    }
+
+    #[test]
+    fn a_sites_own_key_is_shared_only_with_a_site_that_holds_it() {
+        let own = r#"{"id":"app-scoped:site:0","mode":"app-scoped","publisherKeyIndex":null,"siteKey":{"site":"a","index":0}}"#;
+        let site = |identity: &str| {
+            let id = js(identity);
+            let id = id.get("id").and_then(JsValue::as_str).unwrap().to_owned();
+            format!(r#"{{"activeIdentityId":"{id}","identities":{{"{id}":{identity}}}}}"#)
+        };
+        let shared = |other: &str| {
+            let feeds = store(&format!(r#"{{"a":{},"b":{}}}"#, site(own), site(other)));
+            feeds.is_identity_shared_with_other_origins(&key("a"), &js(own))
+        };
+        // Its own number under its own site, or another's number: another
+        // key.
+        assert!(!shared(&own.replace(r#""site":"a""#, r#""site":"b""#)));
+        assert!(!shared(&own.replace(r#""index":0"#, r#""index":1"#)));
+        // The same key, in a store edited by hand.
+        assert!(shared(own));
+        // A record with both fields signs with the counter's key.
+        let mixed = own.replace(r#""publisherKeyIndex":null"#, r#""publisherKeyIndex":7"#);
+        assert!(!shared(&mixed));
+        let feeds = store(&format!(r#"{{"a":{},"b":{}}}"#, site(&mixed), site(&mixed)));
+        assert!(feeds.is_identity_shared_with_other_origins(&key("a"), &js(&mixed)));
+        // A site key that names no site, or no whole number, is no key.
+        for broken in [
+            r#""siteKey":{"site":"","index":0}"#,
+            r#""siteKey":{"site":"a","index":0.5}"#,
+            r#""siteKey":{"site":"a","index":-1}"#,
+            r#""siteKey":{"site":"a"}"#,
+            r#""siteKey":null"#,
+        ] {
+            let identity = own.replace(r#""siteKey":{"site":"a","index":0}"#, broken);
+            assert!(
+                feeds.is_identity_shared_with_other_origins(&key("a"), &js(&identity)),
+                "{broken}"
+            );
+            assert_eq!(
+                enrich_identity_owner(&js(&identity), true, &mut Locked)
+                    .unwrap_err()
+                    .message,
+                "App-scoped identity is missing a publisher key index",
+                "{broken}"
+            );
+        }
+    }
+
+    /// A vault asked for one site's own key alone.
+    struct OneSite(&'static str, f64);
+
+    impl Owners for OneSite {
+        fn bee_wallet(&mut self) -> Result<Option<String>, Thrown> {
+            panic!("the Bee wallet's owner")
+        }
+        fn publisher(&mut self, _: f64) -> Result<Option<String>, Thrown> {
+            panic!("a counter's owner")
+        }
+        fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+            assert_eq!(key, SiteKey::publisher(self.0, self.1));
+            Ok(Some("0xSite".to_owned()))
+        }
+        fn wallets(&mut self) -> Result<Vec<JsValue>, Thrown> {
+            panic!("the accounts")
+        }
     }
 
     #[test]

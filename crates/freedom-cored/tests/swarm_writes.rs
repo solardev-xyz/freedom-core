@@ -789,6 +789,8 @@ fn not_moved_before_the_move_writes_nothing() {
         "swarm_writeFeedEntry",
         "swarm_writeSingleOwnerChunk",
         "swarm_getSigningIdentity",
+        "swarm_getEncryptionKey",
+        "swarm_deriveSharedSecrets",
     ] {
         let request = format!(
             r#"{{"method":{{"string":"{method}"}},"params":{{"object":[["name",{{"string":"blog"}}]]}},"approval":"user"}}"#
@@ -1453,6 +1455,130 @@ fn an_end_and_a_page_s_signature_are_one_before_the_other() {
         if how == "deadline" {
             assert_eq!(played.soc_posts, 0, "{kind} {how}: nothing uploaded");
         }
+    }
+}
+
+/// A site's own keys (freedom-browser #1155, #991; freedom-core #319),
+/// derived by the real vault: the publisher key its new identity signs
+/// with, its encryption key, and what that shares with others' keys, each
+/// keys.json's; nothing while the vault is locked, or for a site with no
+/// feed grant.
+#[test]
+fn a_sites_own_keys() {
+    const SITE: &str = "https://app.example";
+    let dir = tempfile::tempdir().unwrap();
+    let mut main = signing_main(&marker_in(&dir), &[]);
+    let vectors = Vectors::read();
+    let index = Index::new(&vectors.text).unwrap();
+    let keys_index = Index::new(&vectors.keys).unwrap();
+    let keys = logic::keys(&keys_index);
+    let mut vault = Vault { unlocked: true };
+    let case = case_of(&index, "signing-identity-bee-wallet");
+    let (mut script, _, key) = staged(&mut main, &mut vault, case, &keys, true);
+    assert_eq!(key, SITE);
+
+    let phrase: serde_json::Value = serde_json::from_str(&vectors.keys).unwrap();
+    let phrase = &phrase["vectors"][0];
+    assert_eq!(phrase["id"], "abandon-12");
+    let of = |list: &str, index: Option<u64>| {
+        let keys = phrase[list].as_array().unwrap();
+        let found = keys.iter().find(|k| {
+            k["site"] == SITE && index.is_none_or(|index| k["index"].as_u64() == Some(index))
+        });
+        found.unwrap().clone()
+    };
+    let ask = |main: &mut Main, script: &mut Script, site: &str, method: &str, params: &str| {
+        let request =
+            format!(r#"{{"method":{{"string":"{method}"}},"params":{params},"approval":"user"}}"#);
+        main.play(script, &page(site), &request).outcome
+    };
+    let answer = |outcome: Outcome| -> serde_json::Value {
+        match outcome {
+            Outcome::Result(value) => {
+                serde_json::from_str(value.stringify().unwrap().as_str()).unwrap()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    const NONE: &str = r#"{"object":[]}"#;
+
+    // Its two own identities, each signed for by its own key.
+    for number in 0..2 {
+        let options = json!({ "activate": true, "source": "user" });
+        let made = main.feed_change(
+            json!({ "op": "createAppScopedIdentity", "key": SITE, "options": options }),
+        );
+        let id = format!("app-scoped:site:{number}");
+        assert_eq!(made["value"]["activeIdentityId"], id, "{made}");
+        let got = answer(ask(
+            &mut main,
+            &mut script,
+            SITE,
+            "swarm_getSigningIdentity",
+            NONE,
+        ));
+        let want = of("sitePublisherKeys", Some(number));
+        assert_eq!(
+            got,
+            json!({ "owner": want["address"], "identityMode": "app-scoped" })
+        );
+    }
+
+    // Its encryption key, whatever identity it signs with.
+    let encryption = of("siteEncryptionKeys", None);
+    let public = encryption["publicKey"].as_str().unwrap();
+    let got = answer(ask(
+        &mut main,
+        &mut script,
+        SITE,
+        "swarm_getEncryptionKey",
+        NONE,
+    ));
+    assert_eq!(
+        got,
+        json!({ "publicKey": public.strip_prefix("0x").unwrap(), "curve": "secp256k1" })
+    );
+    let shared = encryption["shared"].as_array().unwrap();
+    let list: Vec<_> = shared
+        .iter()
+        .map(|s| json!({ "string": s["public"] }))
+        .collect();
+    let params = json!({ "object": [["publicKeys", { "array": list }]] }).to_string();
+    let secrets: Vec<_> = shared.iter().map(|s| s["secret"].clone()).collect();
+    let got = answer(ask(
+        &mut main,
+        &mut script,
+        SITE,
+        "swarm_deriveSharedSecrets",
+        &params,
+    ));
+    assert_eq!(got, json!({ "sharedSecrets": secrets }));
+
+    // Locked: no key.
+    vault.set(&mut main, false);
+    for (method, params) in [
+        ("swarm_getEncryptionKey", NONE),
+        ("swarm_deriveSharedSecrets", params.as_str()),
+    ] {
+        let refused = ask(&mut main, &mut script, SITE, method, params);
+        assert_eq!(
+            failure(&refused),
+            (
+                -32603,
+                "Vault must be unlocked to derive encryption keys".to_owned()
+            ),
+            "{method}"
+        );
+    }
+    // Without the feed grant: refused before the vault.
+    vault.set(&mut main, true);
+    main.feed_change(json!({ "op": "revokeFeedAccess", "key": SITE }));
+    for (method, params) in [
+        ("swarm_getEncryptionKey", NONE),
+        ("swarm_deriveSharedSecrets", params.as_str()),
+    ] {
+        let refused = ask(&mut main, &mut script, SITE, method, params);
+        assert_eq!(failure(&refused).0, 4100, "{method}");
     }
 }
 
