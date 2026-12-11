@@ -21,9 +21,10 @@
 //!   configuration is read (`dns.rs`). Confinement denies every socket where
 //!   the OS can ([`NetworkPolicy::confinement`]).
 //!
-//! This apart from `network.rs`, which builds freedom-ipfs's networks: a
-//! test confines a process with the service's policy (`confinement.rs`)
-//! from fc-service and fc-nat64 alone (`tests/nat64_confined.rs`).
+//! It lives apart from `network.rs`, which builds freedom-ipfs's networks,
+//! so that a test can confine a process with the service's own policy
+//! (`confinement.rs`) using fc-service and fc-nat64 alone
+//! (`tests/nat64_confined.rs`).
 
 use std::net::SocketAddr;
 

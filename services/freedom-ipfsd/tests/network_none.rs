@@ -18,11 +18,14 @@
 //!   listens too, ready to relay to the canary, as a proxy at the address a
 //!   `socks5` policy names would. Under `none` the canary gets no connection
 //!   and no datagram, the proxy no connection, and the DNS server a `direct`
-//!   process would ask no query. The controls, each on a store of its own
-//!   seeded alike: under `socks5` the proxy relays the instance to the
-//!   canary (freedom-browser #1476's review: a deny policy by an address
-//!   nobody should listen on holds only while nobody does); under `direct`
-//!   the canary gets TCP and QUIC, and the name is looked up.
+//!   process would ask no query; and the request is a miss at once, as only
+//!   the service's own refusal makes it (with macOS's sandbox alone denying
+//!   the sockets, it waits until its deadline). The controls, each on a
+//!   store of its own seeded alike: under `socks5` the proxy relays the
+//!   instance to the canary (freedom-browser #1476's review: a deny policy
+//!   by an address nobody should listen on holds only while nobody does);
+//!   under `direct` the canary gets TCP and QUIC, and the name is looked
+//!   up.
 //!
 //! Every server here is on loopback. On Windows no OS rule denies the
 //! network (design 0010), so there the canary's silence is the service's
