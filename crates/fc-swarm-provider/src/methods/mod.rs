@@ -2,7 +2,8 @@
 //! (`requestAccess`, `getCapabilities`), the Reads (`readChunk`,
 //! `readData`, `readSingleOwnerChunk`, `readFeedEntry`, `listFeeds`), the
 //! feed index lookup the feed writes use, the Publish group
-//! (`publishData`, `publishFiles`, `publishChunk`, `getUploadStatus`), the
+//! (`publishData`, `publishFiles`, `publishChunk`,
+//! `publishSingleOwnerChunk`, `getUploadStatus`), the
 //! feed and SOC writes (`createFeed`, `updateFeed`, `writeFeedEntry`,
 //! `writeSingleOwnerChunk`, `getSigningIdentity`), the site's encryption
 //! key (`getEncryptionKey`, `deriveSharedSecrets`) and Messaging
@@ -33,6 +34,7 @@ pub mod shell_publish;
 pub(crate) mod shell_stamps;
 pub(crate) mod shell_status;
 pub mod signing;
+pub mod soc_publish;
 pub mod soc_write;
 pub mod upload_status;
 pub(crate) mod writes;

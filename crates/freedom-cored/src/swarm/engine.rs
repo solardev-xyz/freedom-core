@@ -120,8 +120,8 @@ use fc_swarm_provider::machine::shell::{
 use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Form, Job,
     KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS,
-    Reads, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS,
-    World, whole_charge,
+    Reads, ReadyCheck, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners,
+    WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -376,6 +376,9 @@ pub enum VaultAsk {
     /// so no page decision), signed only with the Bee wallet key (SW-1:
     /// `swarm.feed` takes only that key). Answered [`Event::Signed`].
     OwnSign(Box<OwnSignAsk>),
+    /// [`Need::Ownership`]: whether one of Freedom's keys signs as the
+    /// address, answered [`Event::Ownership`].
+    Ownership([u8; 20]),
     /// [`Need::Encryption`]: the site's encryption key, answered
     /// [`Event::Encryption`], once the same decision as a page's SOC's
     /// covers it.
@@ -604,7 +607,7 @@ impl World for StepWorld<'_> {
 /// The methods that read or write the stores (D3): `not_moved` until main
 /// hands them over. `readFeedEntry` reads a feed by its name from the feed
 /// store.
-pub const STORE_METHODS: [&str; 12] = [
+pub const STORE_METHODS: [&str; 13] = [
     "swarm_listFeeds",
     "swarm_readFeedEntry",
     "swarm_publishData",
@@ -614,6 +617,7 @@ pub const STORE_METHODS: [&str; 12] = [
     "swarm_updateFeed",
     "swarm_writeFeedEntry",
     "swarm_writeSingleOwnerChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_getSigningIdentity",
     "swarm_getEncryptionKey",
     "swarm_deriveSharedSecrets",
@@ -2190,6 +2194,13 @@ impl Engine {
                 self.vaults.insert(tag, (id, ask_id));
                 Stage::Vault(tag)
             }
+            Need::Ownership(owner) => {
+                self.next_vault += 1;
+                let tag = self.next_vault;
+                io.vault(tag, VaultAsk::Ownership(*owner));
+                self.vaults.insert(tag, (id, ask_id));
+                Stage::Vault(tag)
+            }
             Need::Encryption { keys } => {
                 let origin = slot.page.as_ref().map_or("", |page| page.origin.as_str());
                 let ask = EncryptionAsk {
@@ -2753,6 +2764,7 @@ fn category(protocol: Protocol) -> &'static str {
 /// the ask's form.
 fn decode(need: &Need, text: &str) -> Option<Event> {
     match need {
+        Need::Ready(ReadyCheck::Capabilities) => wire::capabilities_reply(text),
         Need::Ready(_) => wire::ready_reply(text).map(Event::Ready),
         Need::Node(call) => wire::api_reply(text, call.stream()),
         Need::Part(_) => stream::part_head(text).map(Event::PartHead),

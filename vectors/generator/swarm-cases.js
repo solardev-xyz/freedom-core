@@ -157,11 +157,12 @@ function methodCases(env) {
     add({ id: `capabilities-${reason}`, method: 'swarm_getCapabilities', params: () => undefined, readiness: { ok: false, reason } });
   }
   add({ id: 'capabilities-readiness-throws', method: 'swarm_getCapabilities', params: () => undefined, readiness: 'throws' });
+  for (const ant of ['other', 'starting']) add({ id: `capabilities-${ant}-node`, method: 'swarm_getCapabilities', params: () => undefined, ant });
   add({ id: 'capabilities-not-connected-not-ready', method: 'swarm_getCapabilities', params: () => undefined, grants: {},
     readiness: { ok: false, reason: 'node-stopped' } });
 
   // The grant comes before every gated method's params.
-  for (const method of ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_getUploadStatus',
+  for (const method of ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_publishSingleOwnerChunk', 'swarm_getUploadStatus',
     'swarm_createFeed', 'swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_writeSingleOwnerChunk',
     'swarm_getSigningIdentity', 'swarm_getEncryptionKey', 'swarm_deriveSharedSecrets', 'swarm_getMessagingIdentity', 'swarm_sendPss',
     'swarm_sendGsoc', 'swarm_subscribe']) {
@@ -527,6 +528,126 @@ function methodCases(env) {
     { method: 'swarm_readData', params: () => ({ reference: rootOf(524288) }) },
     { method: 'swarm_readData', params: () => ({ reference: rootOf(1) }) },
   ], deviation: { id: 'read-data-verified', core: 'the same results, read through the verified walk' } });
+  // -------------------------------------------------------------------------
+  // publishSingleOwnerChunk: a SOC the page signed with a key of its own,
+  // never one of Freedom's (the Bee wallet's, an account's).
+  const PAGE_KEY = '5e'.repeat(32);
+  const psid = '24'.repeat(32);
+  const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  const signedBy = (key, identifier, data, span) => {
+    const soc = env.core.makeContentAddressedChunk(data, span === undefined ? undefined : BigInt(span))
+      .toSingleOwnerChunk(new env.core.Identifier(identifier), key);
+    return { owner: soc.owner.toHex(), signature: soc.signature.toHex() };
+  };
+  // The page's params: its chunk, signed as the page's key signs it unless
+  // `over` says otherwise.
+  const signedSoc = (data, over = {}, signed = {}) => ({
+    owner: signedBy(PAGE_KEY, psid, data).owner,
+    identifier: psid,
+    signature: signedBy(signed.key ?? PAGE_KEY, signed.identifier ?? psid, signed.data ?? data, signed.span).signature,
+    data,
+    ...over,
+  });
+  // A signature's bytes changed: `[r, s, v]` from the page's own.
+  const resigned = (data, change) => {
+    const sig = Buffer.from(signedBy(PAGE_KEY, psid, data).signature, 'hex');
+    const [r, s, v] = change(BigInt(`0x${sig.subarray(0, 32).toString('hex')}`), BigInt(`0x${sig.subarray(32, 64).toString('hex')}`), sig[64]);
+    const hex32 = (n) => n.toString(16).padStart(64, '0');
+    return signedSoc(data, { signature: `${hex32(r)}${hex32(s)}${v.toString(16).padStart(2, '0')}` });
+  };
+  const BEE = env.keys.bee.address;
+  const USER0 = env.keys.users.get(0).address;
+  const USER1 = env.keys.users.get(1).address;
+  const DEVICE = env.otherBee.address;
+  const main0 = { index: 0, name: 'Main Wallet', address: USER0, type: 'mnemonic' };
+  const second = { index: 1, name: 'Second', address: USER1, type: 'mnemonic' };
+  const device = { index: 1000000, name: 'Ledger', address: DEVICE, type: 'ledger', path: "m/44'/60'/0'/0/0" };
+  // vault-meta.json and accounts.list's answer of it, unlocked.
+  const metaOf = (wallets, addresses = { userWallet: USER0, beeWallet: BEE }) => ({ addresses, derivedWallets: wallets });
+  const ps = (id, params, over = {}) => add({ id: `publish-soc-${id}`, method: 'swarm_publishSingleOwnerChunk', params,
+    node: { stamps: STAMPS.usable }, vault_meta: metaOf([main0]), accounts: [main0], ...over });
+  const one = signedSoc('x');
+  ps('params-null', () => null);
+  ps('options-key', () => ({ options: { pin: true }, owner: 5 }));
+  ps('owner-missing', () => ({ identifier: 5 }));
+  ps('owner-number', () => ({ owner: 7, identifier: 5 }));
+  ps('owner-short', () => ({ ...one, owner: one.owner.slice(2) }));
+  ps('owner-0X', () => ({ ...one, owner: `0X${one.owner}` }));
+  ps('owner-non-hex', () => ({ ...one, owner: `0x${'zz'.repeat(20)}` }));
+  ps('identifier-missing', () => ({ ...one, identifier: undefined }));
+  ps('identifier-0x', () => ({ ...one, identifier: `0x${psid}` }));
+  ps('identifier-short', () => ({ ...one, identifier: psid.slice(2) }));
+  ps('signature-missing', () => ({ ...one, signature: undefined }));
+  ps('signature-short', () => ({ ...one, signature: one.signature.slice(2) }));
+  ps('signature-0X', () => ({ ...one, signature: `0X${one.signature}` }));
+  ps('signature-non-hex', () => ({ ...one, signature: 'zz'.repeat(65) }));
+  ps('data-missing', () => ({ ...one, data: undefined }));
+  ps('data-number', () => ({ ...one, data: 7 }));
+  ps('data-empty', () => ({ ...one, data: '' }));
+  ps('data-4097', () => ({ ...one, data: bytes('publish-soc/4097', 4097) }));
+  ps('span-negative', () => ({ ...one, span: -1 }));
+  ps('span-string', () => ({ ...one, span: '1' }));
+  // Freedom's own owners, refused before the node: the Bee wallet's (the
+  // core's while unlocked, vault-meta.json's), an account's (a mnemonic
+  // one's, a device's), in any case and with or without 0x.
+  ps('owner-bee-wallet', () => ({ ...one, owner: BEE }));
+  ps('owner-bee-wallet-locked', () => ({ ...one, owner: BEE.slice(2).toLowerCase() }), { vault: 'locked' });
+  ps('owner-bee-wallet-not-in-meta', () => ({ ...one, owner: BEE }), { vault_meta: metaOf([main0], { userWallet: USER0 }) });
+  ps('owner-bee-wallet-no-meta', () => ({ ...one, owner: BEE }), { vault_meta: undefined });
+  ps('owner-user-wallet', () => ({ ...one, owner: USER0.slice(2).toUpperCase() }));
+  ps('owner-user-wallet-locked', () => ({ ...one, owner: USER0 }), { vault: 'locked' });
+  ps('owner-second-account', () => ({ ...one, owner: USER1 }), { vault_meta: metaOf([main0, second]), accounts: [main0, second] });
+  ps('owner-device-account', () => ({ ...one, owner: DEVICE }), { vault_meta: metaOf([main0, device]), accounts: [main0, device] });
+  // An account whose address isn't known: the check can't be made.
+  ps('locked-account-unknown', () => one, { vault: 'locked', vault_meta: metaOf([main0, { index: 1, name: 'Second', type: 'mnemonic' }]),
+    accounts: [main0, { index: 1, name: 'Second', address: null, type: 'mnemonic' }] });
+  ps('locked-bee-wallet-unknown', () => one, { vault: 'locked', vault_meta: metaOf([main0], { userWallet: USER0 }) });
+  ps('no-meta', () => one, { vault_meta: undefined });
+  ps('accounts-unreadable', () => one, { accounts: 'throws' });
+  // The owner's check comes before readiness; a locked vault that knows
+  // every address publishes.
+  for (const reason of NOT_READY) ps(`not-ready-${reason}`, () => one, { readiness: { ok: false, reason } });
+  ps('readiness-throws', () => one, { readiness: 'throws' });
+  ps('owner-before-readiness', () => ({ ...one, owner: BEE }), { readiness: { ok: false, reason: 'node-stopped' } });
+  ps('locked', () => one, { vault: 'locked' });
+  ps('locked-second-account', () => one, { vault: 'locked', vault_meta: metaOf([main0, second]), accounts: [main0, second] });
+  // The signature, checked before a batch is chosen or a row added.
+  ps('recovery-byte-0', () => resigned('x', (r, s, v) => [r, s, v - 27]));
+  ps('recovery-byte-29', () => resigned('x', (r, s, v) => [r, s, v + 2]));
+  ps('signed-by-another', () => signedSoc('x', {}, { key: '6f'.repeat(32) }));
+  ps('signed-for-another-identifier', () => signedSoc('x', {}, { identifier: '25'.repeat(32) }));
+  ps('signed-for-other-data', () => signedSoc('x', {}, { data: 'y' }));
+  ps('signed-for-another-span', () => signedSoc('x', {}, { span: 1048576 }));
+  ps('signature-r-zero', () => resigned('x', (r, s, v) => [0n, s, v]));
+  ps('signature-s-order', () => resigned('x', (r, s, v) => [r, N, v]));
+  ps('signature-zero', () => ({ ...one, signature: `${'00'.repeat(64)}1b` }));
+  // A high s with the other parity recovers the same owner, which bee-js
+  // takes and Ant refuses: the core refuses it before the node.
+  ps('signature-high-s', () => resigned('x', (r, s, v) => [r, N - s, v === 27 ? 28 : 27]), {
+    deviation: { id: 'signed-soc-low-s', core: { error: { code: -32602, message: 'The signature does not recover to owner for this identifier and chunk',
+      data: { reason: 'invalid_signature' } } } } });
+  // Published.
+  ps('one-byte', () => one);
+  ps('0x', () => ({ ...one, owner: `0x${one.owner}`, signature: `0x${one.signature}` }));
+  ps('uppercase', () => ({ owner: one.owner.toUpperCase(), identifier: psid.toUpperCase(), signature: one.signature.toUpperCase(), data: 'x' }));
+  ps('4096', () => signedSoc(bytes('publish-soc/4096', 4096)));
+  ps('span-number', () => signedSoc(u8('root of something larger'), { span: 1048576 }, { span: 1048576 }));
+  ps('span-bigint-max', () => signedSoc(u8('max span'), { span: (1n << 64n) - 1n }, { span: (1n << 64n) - 1n }));
+  ps('span-zero', () => signedSoc(u8('zero span'), { span: 0 }));
+  ps('prompt-rejected', () => one, { prompts: [{ kind: 'swarm.publish', approve: false }] });
+  ps('rule', () => one, { grants: rule({ publish: true }) });
+  ps('rule-in-custody', () => one, { grants: rule({ publish: true }), custody: true });
+  ps('rule-custody-before-write', () => one, { grants: rule({ publish: true }), node: { stamps: STAMPS.usable, rules: [
+    { match: { method: 'GET', path: '/stamps' }, world: { custody: true }, reply: { status: 200, json: STAMPS.usable } }] } });
+  ps('disconnected-at-service', () => one, { at_execute: { connection: 'revoked' } });
+  ps('no-stamps', () => one, { node: { stamps: STAMPS.none } });
+  ps('node-500', () => one, { node: { stamps: STAMPS.usable, rules: [
+    { match: { prefix: '/soc/' }, reply: { status: 500, json: { code: 500, message: 'invalid soc' } } },
+  ] } });
+  ps('node-other-reference', () => one, { node: { stamps: STAMPS.usable, rules: [
+    { match: { prefix: '/soc/' }, reply: { status: 201, json: { reference: 'ab'.repeat(32) } } },
+  ] } });
+
   add({ id: 'read-data-reserve-refused', grants: {}, node: { data: blobs }, steps: [
     { method: 'swarm_readData', params: () => ({ reference: rootOf(4097) }) },
     { method: 'swarm_readData', params: () => ({ reference: rootOf(524288) }) },
@@ -1228,6 +1349,41 @@ function methodCases(env) {
   su('pss-topic', () => ({ kind: 'pss', topic: 'chat' }));
   su('gsoc-address', () => ({ kind: 'gsoc', address: 'AB'.repeat(32) }));
   su('gsoc-topic', () => ({ kind: 'gsoc', topic: 'chat' }));
+  // `history` (#1162): Ant's PSS mailbox, on Freedom's own antd alone.
+  su('pss-history', () => ({ kind: 'pss', topic: 'chat', history: true }));
+  su('pss-history-false', () => ({ kind: 'pss', topic: 'chat', history: false }));
+  su('pss-history-undefined', () => ({ kind: 'pss', topic: 'chat', history: undefined }));
+  su('gsoc-history', () => ({ kind: 'gsoc', address: 'ab'.repeat(32), history: true }));
+  su('pss-history-string', () => ({ kind: 'pss', history: 'yes' }));
+  su('pss-history-null', () => ({ kind: 'pss', topic: 'chat', history: null }));
+  su('gsoc-history-number', () => ({ kind: 'gsoc', history: 1 }));
+  su('kind-other-history', () => ({ kind: 'feed', history: 1 }));
+  su('pss-history-no-topic', () => ({ kind: 'pss', history: true }));
+  su('pss-history-unreachable', () => ({ kind: 'pss', topic: 'chat', history: true }), {
+    node: { rules: [{ match: { path: '/node' }, reply: { status: 502 } }] } });
+  su('pss-history-other-node', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'other' });
+  su('pss-history-starting-node', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'starting' });
+  su('pss-other-node', () => ({ kind: 'pss', topic: 'chat', history: false }), { ant: 'other' });
+  su('gsoc-history-other-node', () => ({ kind: 'gsoc', address: 'ab'.repeat(32), history: true }), { ant: 'other' });
+  // Refused before the messaging prompt, which stays unused, and no grant is
+  // written (main's renderer, #1157).
+  su('pss-history-other-node-no-grant', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'other', grants: connected(ORIGIN),
+    prompts: [{ kind: 'swarm.messaging', approve: true }] });
+  su('pss-history-string-no-grant', () => ({ kind: 'pss', topic: 'chat', history: 'yes' }), { grants: connected(ORIGIN),
+    prompts: [{ kind: 'swarm.messaging', approve: true }] });
+  su('pss-history-starting-node-no-grant', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'starting', grants: connected(ORIGIN) });
+  // The mailbox's backlog arrives as the socket opens, before the
+  // subscription is established: held, then delivered to the document.
+  const backlog = (repeat) => ({ socket_messages: [{ url_includes: '?history=true', utf8: 'while you were away', repeat }] });
+  su('pss-history-backlog', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(1) });
+  su('pss-history-backlog-document-gone', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(3), document_gone_after: 1 });
+  // More than the page's own outbox holds (64): the subscription closes.
+  su('pss-history-backlog-past-the-page', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(66) });
+  // A history subscription has a socket of its own: the backlog is its alone.
+  su('pss-history-beside-another', () => null, { node: backlog(1), steps: [
+    { method: 'swarm_subscribe', params: () => ({ kind: 'pss', topic: 'chat' }) },
+    { method: 'swarm_subscribe', params: () => ({ kind: 'pss', topic: 'chat', history: true }) },
+  ] });
   su('grant-prompt-rejected', () => ({ kind: 'pss', topic: 'chat' }), { grants: connected(ORIGIN),
     prompts: [{ kind: 'swarm.messaging', approve: false }] });
   su('messaging-revoked-at-service', () => ({ kind: 'pss', topic: 'chat' }), { at_execute: { messaging: 'revoked' } });

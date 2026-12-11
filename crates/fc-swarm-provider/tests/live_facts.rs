@@ -28,8 +28,8 @@ use fc_json::{JsString, JsValue};
 use fc_swarm_provider::machine::node::BodyOut;
 use fc_swarm_provider::machine::{
     Approval, Ask, AskId, Body, CLOSE_BOUND_MS, Call, Effect, Event, Live, Mined, Need, NodeCall,
-    OpenFailed, Outcome, Protocol, ReadyCheck, Request, SignKey, Signed, StoreWrite, Subscription,
-    SubscriptionKind,
+    OpenFailed, Outcome, Ownership, Protocol, ReadyCheck, Request, SignKey, Signed, StoreWrite,
+    Subscription, SubscriptionKind,
 };
 use fc_swarm_provider::stores::feeds::{FeedChange, Source};
 use fc_swarm_provider::stores::manifests::Capability;
@@ -299,6 +299,7 @@ impl Main {
                 });
                 vec![Event::Mined(Mined::Found(index))]
             }
+            Need::Ownership(_) => vec![Event::Ownership(Ownership::Other)],
             Need::Upload => vec![Event::Turn],
             Need::Lock(_) => vec![Event::Locked],
             Need::Subscribe(_) => match &self.open_fails {
@@ -461,6 +462,23 @@ fn publish_chunk(approval: Option<Approval>) -> Call {
     )
 }
 
+/// A SOC the page signed with a key of its own.
+fn publish_soc(approval: Option<Approval>) -> Call {
+    let key = k256::ecdsa::SigningKey::from_slice(&[0x5e; 32]).unwrap();
+    let identifier = [0x24; 32];
+    let signed = fc_swarm::sign_soc(&key, &identifier, None, b"x").unwrap();
+    call(
+        "swarm_publishSingleOwnerChunk",
+        Value::object([
+            ("owner", Value::str(&hex(&signed.owner))),
+            ("identifier", Value::str(&hex(&identifier))),
+            ("signature", Value::str(&hex(&signed.signature))),
+            ("data", Value::str("x")),
+        ]),
+        approval,
+    )
+}
+
 fn publish_files(approval: Option<Approval>) -> Call {
     let file = Value::object([
         ("path", Value::str("index.html")),
@@ -584,6 +602,11 @@ fn methods() -> Vec<Method> {
         method(
             "publishChunk",
             publish_chunk,
+            &[Point::Guard(Grant::Connection)],
+        ),
+        method(
+            "publishSingleOwnerChunk",
+            publish_soc,
             &[Point::Guard(Grant::Connection)],
         ),
         Method {
@@ -896,7 +919,7 @@ fn each_guard_reads_them_in_the_references_order() {
             }
         }
     }
-    assert_eq!(points, 16, "every guard point");
+    assert_eq!(points, 17, "every guard point");
 }
 
 /// Before a signature, the name and the document again; custody and the
@@ -1403,6 +1426,7 @@ fn a_subscription_opens_then_asks_the_name() {
         Need::Subscribe(Subscription {
             kind: SubscriptionKind::Pss,
             key: pss_key(),
+            history: false,
         })
     );
     assert_eq!(open.charge, 0);

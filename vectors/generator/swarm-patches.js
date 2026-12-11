@@ -7,7 +7,9 @@
 // patch is main's own diff, a file of swarm-patches/ that says which, and
 // what in it is written by hand, where integration's code is its own. A
 // module main added is a diff from /dev/null: its source alone, which
-// swarm-world.js loads where the pin has no file. The order here is main's. Every case runs over all of them, and
+// swarm-world.js loads where the pin has no file. The order here is main's
+// merge order, the one they apply in, so each hunk's context is the source
+// as main's earlier patches left it. Every case runs over all of them, and
 // vectors/swarm.json's and swarm-grammar.json's `meta.patches` names them.
 
 const assert = require('node:assert/strict');
@@ -15,7 +17,14 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const PATCHES = ['1056-empty-feed-write.diff', '1170-latest-feed-entry.diff', '1153-site-encryption-key.diff', '1164-site-publisher-keys.diff'];
+const PATCHES = [
+  '1056-empty-feed-write.diff',
+  '1181-signed-soc.diff',
+  '1153-site-encryption-key.diff',
+  '1170-latest-feed-entry.diff',
+  '1162-pss-history.diff',
+  '1164-site-publisher-keys.diff',
+];
 
 const read = (name) => fs.readFileSync(path.join(__dirname, 'swarm-patches', name), 'utf8');
 

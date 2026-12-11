@@ -77,6 +77,9 @@ async function nodeWorld(env, spec = {}, keyOf) {
     feeds: [],
     feedIndex: {},
     rules: (spec.rules || []).map((rule) => ({ ...rule, reply: replyOf(rule.reply) })),
+    // What the node sends on a subscription's socket as it opens (Ant's PSS
+    // mailbox backlog): `{ url_includes, utf8, repeat }`.
+    socketMessages: spec.socket_messages || [],
   };
   const treeOf = async (bytes) => {
     const key = sha256(bytes);
@@ -297,7 +300,10 @@ function pageContext(world, events, { method, params, key, id }) {
       if (typeof fn === 'function') state.after = fn;
     },
     liveDocuments: () => [requester],
+    // A message to the document; the world's `document_gone_after`
+    // deliveries in, the document is gone and it fails.
     sendEvent: async (target, event, data) => {
+      if (event === 'message' && world.deliveries !== undefined && world.deliveries-- <= 0) return { ok: false };
       events.push(event === 'message' ? { delivered: data } : { page_event: { event, data } });
       return { ok: true };
     },
@@ -388,6 +394,12 @@ async function withReference(env, spec, fn) {
   if (feedsBefore !== null) fs.writeFileSync(path.join(dir, 'swarm-feeds.json'), feedsBefore);
   if (spec.manifests !== undefined && spec.manifests !== null) fs.writeFileSync(path.join(dir, 'swarm-manifest-grants.json'), spec.manifests);
   for (const [name, text] of Object.entries(spec.files || {})) fs.writeFileSync(path.join(dir, name), text);
+  // The vault's metadata, identity-manager.js's getVaultMeta: the case's
+  // vault-meta.json, or none.
+  if (spec.vault_meta) {
+    fs.mkdirSync(path.join(dir, 'identity'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'identity', 'vault-meta.json'), JSON.stringify(spec.vault_meta, null, 2));
+  }
   // Settings: the Identity & Wallet switch, which every window.swarm method
   // reads first (settings-store.js, main's own).
   if (!Object.hasOwn(spec.files || {}, 'settings.json')) {
@@ -406,6 +418,8 @@ async function withReference(env, spec, fn) {
     guard: null,
     manifest: spec.manifest,
     readiness: spec.readiness ?? { ok: true },
+    ant: spec.ant ?? 'own',
+    ...(spec.document_gone_after !== undefined ? { deliveries: spec.document_gone_after } : {}),
     unlocked: spec.vault !== 'locked',
     grants: structuredClone(spec.grants ?? env.connected(spec.origin ?? env.ORIGIN)),
     keys: env.keys,
@@ -541,6 +555,7 @@ async function runMethodCase(env, spec) {
     }
     record.steps = out;
     record.websockets = node.websockets.length ? node.websockets : undefined;
+    if (node.websocketsClosed.length) record.websockets_closed = node.websocketsClosed;
     const feedsPath = path.join(dir, 'swarm-feeds.json');
     record.after = {
       feeds: fs.existsSync(feedsPath) ? fs.readFileSync(feedsPath, 'utf8') : null,
@@ -577,8 +592,8 @@ function sessionOf(ref, node, world, session) {
 
 /** Which params positions a method reads as data (design 0015, Main's encoding). */
 function dataPositions(method) {
-  const data = new Set(['swarm_publishData', 'swarm_publishChunk', 'swarm_writeSingleOwnerChunk', 'swarm_writeFeedEntry',
-    'swarm_sendPss', 'swarm_sendGsoc']);
+  const data = new Set(['swarm_publishData', 'swarm_publishChunk', 'swarm_writeSingleOwnerChunk', 'swarm_publishSingleOwnerChunk',
+    'swarm_writeFeedEntry', 'swarm_sendPss', 'swarm_sendGsoc']);
   return (p) => {
     if (data.has(method) && p.length === 1 && p[0] === 'data') return 'data';
     if (method === 'swarm_publishFiles' && p.length === 3 && p[0] === 'files' && p[2] === 'bytes') return 'bytes';

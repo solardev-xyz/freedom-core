@@ -14,6 +14,7 @@
 //   is the run's live guest, on the default session;
 // - the service registry: the fake node's URL (`getAntApiUrl`);
 // - the publish setup service: the run's readiness (`getPublishReadiness`);
+// - the Ant manager: whose node it is (`ant`), for the PSS mailbox;
 // - the vault timer: each reset noted;
 // - the identity core (`core/vault-backend.js`): the vault's status, its
 //   addresses for the test keys of keys.json (`abandon-12`'s Bee wallet and
@@ -58,12 +59,23 @@ function testKeys(keysJson) {
   const vector = keysJson.vectors.find((v) => v.id === 'abandon-12');
   assert.ok(vector, 'keys.json lacks abandon-12');
   const publishers = new Map(vector.publisherKeys.map((k) => [k.originIndex, k]));
+  // The user wallets' accounts, by index: the addresses a wallet list holds.
+  const users = new Map(vector.userWallets.map((k) => [k.accountIndex, k]));
   // A site's own keys (#1155, #991), by site and number: the sites keys.json
   // derives them for.
   const sitePublishers = new Map(vector.sitePublisherKeys.map((k) => [`${k.site}\n${k.index}`, k]));
   const siteEncryption = new Map(vector.siteEncryptionKeys.map((k) => [k.site, k]));
-  return { bee: vector.beeWallet, publishers, sitePublishers, siteEncryption };
+  return { bee: vector.beeWallet, publishers, users, sitePublishers, siteEncryption };
 }
+
+// Whose node it is (a world's `ant`), as ant-manager.js tells it: Freedom's
+// own antd, another's node it reuses or reaches, or not known yet, the node
+// still starting.
+const ANT = {
+  own: { settled: true, managed: true, bundled: true },
+  other: { settled: true, managed: false, bundled: false },
+  starting: { settled: false, managed: true, bundled: false },
+};
 
 /** The reference's patched modules, by their path in the checkout: read once. */
 const patched = new Map();
@@ -74,7 +86,7 @@ function patchesOf(checkout) {
 
 /**
  * Loads the reference fresh and returns its modules and the run's state.
- * `world`: { nodeUrl, readiness, unlocked, grants, keys, core, dir, clock }.
+ * `world`: { nodeUrl, ant, readiness, unlocked, grants, keys, core, dir, clock }.
  */
 function loadReference(checkout, world) {
   const src = path.join(checkout, 'src') + path.sep;
@@ -162,8 +174,14 @@ function loadReference(checkout, world) {
         radicle: null,
       };
     },
-    // The user's accounts (`accounts.list`): none, or the world's.
-    accounts: { list: async () => structuredClone(world.accounts ?? []) },
+    // The user's accounts (`accounts.list`): none, or the world's; a world's
+    // `throws`, a list the core fails.
+    accounts: {
+      list: async () => {
+        if (world.accounts === 'throws') throw Object.assign(new Error('The accounts could not be read'), { code: 'storage' });
+        return structuredClone(world.accounts ?? []);
+      },
+    },
     sign: { soc: signSoc },
     // A site's own keys, as the core's vault derives them from the test
     // mnemonic (keys.json): a publisher key's address, and the encryption
@@ -214,6 +232,11 @@ function loadReference(checkout, world) {
         if (world.readiness === 'throws') throw new Error('readiness failed');
         return world.readiness;
       },
+    },
+    'src/main/ant-manager.js': {
+      isNodeSettled: () => ANT[world.ant].settled,
+      isManagedAntNode: () => ANT[world.ant].managed,
+      isBundledAntNode: () => ANT[world.ant].bundled,
     },
     'src/main/vault-timer.js': { resetVaultAutoLockTimer: () => events.push({ vault_timer_reset: true }) },
     'src/main/core/vault-backend.js': { vaultBackend },

@@ -721,7 +721,9 @@ impl Thread {
         {
             use fc_swarm_provider::machine::Event;
             let kind = match &answer {
-                VaultAnswer::Event(Event::Owner(_) | Event::Encryption(_))
+                VaultAnswer::Event(
+                    Event::Owner(_) | Event::Ownership(_) | Event::Encryption(_),
+                )
                 | VaultAnswer::Accounts(_) => "owner",
                 VaultAnswer::Event(_) => "sign",
             };

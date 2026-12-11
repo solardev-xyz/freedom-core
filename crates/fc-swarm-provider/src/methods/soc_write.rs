@@ -137,48 +137,9 @@ impl SocWrite {
         )?;
         let identifier = bytes32(&identifier.as_str().to_ascii_lowercase().into())
             .ok_or_else(Failure::internal_error)?;
-        // validateChunkPayload.
-        let raw = params.get("data");
-        let data = if raw.is_nullish() { None } else { data_of(raw) };
-        let Some(data) = data else {
-            return Err(invalid(
-                "data must be a string, Uint8Array, or ArrayBuffer",
-                "invalid_params",
-            ));
-        };
-        let len = match &data {
-            Data::Inline(bytes) => bytes.len() as u64,
-            Data::Part { len, .. } => *len,
-        };
-        if len == 0 {
-            return Err(invalid("data must not be empty", "invalid_params"));
-        }
-        if len > MAX_CHUNK_PAYLOAD_BYTES {
-            return Err(Failure::invalid_params_with(
-                format!("Payload exceeds maximum chunk size of {MAX_CHUNK_PAYLOAD_BYTES} bytes"),
-                "payload_too_large",
-                vec![
-                    ("limit", Value::int(MAX_CHUNK_PAYLOAD_BYTES)),
-                    ("actual", Value::int(len)),
-                ],
-            )
-            .into());
-        }
-        let Data::Inline(payload) = data else {
-            // A part is past 64 KiB, so refused above.
-            return Err(Failure::internal_error().into());
-        };
-        let span = validate_span(params.get("span")).ok_or_else(|| {
-            invalid(
-                "span must be a non-negative unsigned 64-bit integer",
-                "invalid_span",
-            )
-        })?;
+        let payload = chunk_payload(params.get("data"))?;
+        let span = chunk_span(params.get("span"), &payload)?;
         let key = check(cx)?;
-        let span = match span {
-            Some(span) if span != 0 => span,
-            _ => payload.len() as u64,
-        };
         Ok(SocWrite {
             approval,
             identifier,
@@ -422,6 +383,56 @@ fn check<W: World>(cx: &Cx<'_, W>) -> Result<SignKey, Failure> {
         return Err(shared_identity());
     }
     signer_key(identity.as_ref())
+}
+
+/// `validateChunkPayload(data)`: a string's UTF-8 or the bytes, of 1 to
+/// 4,096 bytes.
+pub(crate) fn chunk_payload(raw: &Value) -> Result<Vec<u8>, Outcome> {
+    let data = if raw.is_nullish() { None } else { data_of(raw) };
+    let Some(data) = data else {
+        return Err(invalid(
+            "data must be a string, Uint8Array, or ArrayBuffer",
+            "invalid_params",
+        ));
+    };
+    let len = match &data {
+        Data::Inline(bytes) => bytes.len() as u64,
+        Data::Part { len, .. } => *len,
+    };
+    if len == 0 {
+        return Err(invalid("data must not be empty", "invalid_params"));
+    }
+    if len > MAX_CHUNK_PAYLOAD_BYTES {
+        return Err(Failure::invalid_params_with(
+            format!("Payload exceeds maximum chunk size of {MAX_CHUNK_PAYLOAD_BYTES} bytes"),
+            "payload_too_large",
+            vec![
+                ("limit", Value::int(MAX_CHUNK_PAYLOAD_BYTES)),
+                ("actual", Value::int(len)),
+            ],
+        )
+        .into());
+    }
+    let Data::Inline(payload) = data else {
+        // A part is past 64 KiB, so refused above.
+        return Err(Failure::internal_error().into());
+    };
+    Ok(payload)
+}
+
+/// `validateSpan(span)`, then the span bee-js gives the chunk: the page's,
+/// or the payload's length for none or 0.
+pub(crate) fn chunk_span(raw: &Value, payload: &[u8]) -> Result<u64, Outcome> {
+    let span = validate_span(raw).ok_or_else(|| {
+        invalid(
+            "span must be a non-negative unsigned 64-bit integer",
+            "invalid_span",
+        )
+    })?;
+    Ok(match span {
+        Some(span) if span != 0 => span,
+        _ => payload.len() as u64,
+    })
 }
 
 /// `validateSpan(span)`: `Some(None)` for none, `Some(Some(n))` for a span

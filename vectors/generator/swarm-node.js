@@ -88,6 +88,9 @@ class FakeNode {
     this.seq = 0;
     this.sockets = new Set();
     this.websockets = [];
+    // The sockets main closed, in order.
+    this.websocketsClosed = [];
+    this.socketMessages = world.socketMessages || [];
     this.bzzTag = 101;
   }
 
@@ -151,9 +154,18 @@ class FakeNode {
         setImmediate(() => {
           this.readyState = 1;
           this.onopen?.({});
+          // The node's messages as the socket opens, each a binary frame.
+          for (const { url_includes: part, utf8, repeat = 1 } of node.socketMessages) {
+            if (!String(url).includes(part)) continue;
+            for (let i = 0; i < repeat && this.readyState === 1; i += 1) {
+              const bytes = Buffer.from(repeat > 1 ? `${utf8} ${i}` : utf8, 'utf8');
+              this.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) });
+            }
+          }
         });
       }
       close() {
+        if (this.readyState !== 3) node.websocketsClosed.push(node.normalize(String(this.url)));
         this.readyState = 3;
       }
     };

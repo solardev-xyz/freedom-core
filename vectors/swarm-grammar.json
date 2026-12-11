@@ -5,8 +5,10 @@
     "generator": "vectors/generator/generate.js",
     "patches": {
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
+      "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
+      "1153-site-encryption-key.diff": "7ef286a016c4f970b5ee108189eda8e808d9d269b08589ac496d92dbaecf831b",
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
-      "1153-site-encryption-key.diff": "23ef9caee79b7bd735d7a2bfd2bca94a5c52a979f3333642c6cbbf3eb12a1af8",
+      "1162-pss-history.diff": "2f69618b98185fa8b04f73ecaab03af5e0e0f7fc76379ce1eb816e270295a16a",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89"
     },
     "packages": {
@@ -19,7 +21,7 @@
     "design": "0015, SWM-1"
   },
   "formats": {
-    "forms": "design 0015's shell.swarm_api forms: method, path (its values named as in `values`), query names in order, request headers [name, value, when] (when: row, the row says whether; publish, under swarm.publish only; soc-raw, writeSingleOwnerChunk only), the body's kinds (base64 at most 64 KiB, or stream) and byte bounds, and the reply (whole with its cap, or a stream under max_bytes). Main adds main_headers to every call.",
+    "forms": "design 0015's shell.swarm_api forms: method, path (its values named as in `values`), query names in order, request headers [name, value, when] (when: row, the row says whether; publish, under swarm.publish only; soc-raw, writeSingleOwnerChunk and publishSingleOwnerChunk only), the body's kinds (base64 at most 64 KiB, or stream) and byte bounds, and the reply (whole with its cap, or a stream under max_bytes). Main adds main_headers to every call.",
     "rows": "each parent's ready check and calls in order: forms, count [min, max], when, and the values the row binds (the design's text). readFeedEntry_index and readFeedEntry_latest are readFeedEntry with and without params.index.",
     "deviation_requests": "the reference's requests the core drops, by deviation id; vectors/swarm.json marks each such request `deviation`.",
     "checked": "the requests of every vectors/swarm.json methods case, by row: each matched its row as `form <name>`, was its ready probe, or was one of a named deviation's requests.",
@@ -652,6 +654,31 @@
         }
       ]
     },
+    "publishSingleOwnerChunk": {
+      "ready": "publish",
+      "calls": [
+        {
+          "forms": [
+            "stamps"
+          ],
+          "count": [
+            1,
+            1
+          ],
+          "binds": ""
+        },
+        {
+          "forms": [
+            "soc_up"
+          ],
+          "count": [
+            1,
+            1
+          ],
+          "binds": "<o> = params.owner, <id> = params.identifier, sig = params.signature, each lowercased and without 0x; the body = span ‖ the data"
+        }
+      ]
+    },
     "createFeed": {
       "ready": "publish",
       "calls": [
@@ -847,7 +874,7 @@
       "calls": []
     },
     "getCapabilities": {
-      "ready": "publish",
+      "ready": "capabilities",
       "calls": []
     },
     "requestAccess": {
@@ -1057,7 +1084,8 @@
     "stamps-one-read": "the second GET /stamps of a write (selectBestBatch's look for a propagating batch)",
     "index-probe": "the whole GET /feeds/<o>/<t> download of an index lookup (the core asks feed_head, swarm-only-root-chunk: true)",
     "feed-wrap-root": "GET /chunks/<root> after a feed entry's POST /bytes (the core wraps its own root)",
-    "read-data-verified": "readData's whole, unranged GET /bytes/<reference> (the core walks the tree and streams the leaves ranged)"
+    "read-data-verified": "readData's whole, unranged GET /bytes/<reference> (the core walks the tree and streams the leaves ranged)",
+    "signed-soc-low-s": "publishSingleOwnerChunk's GET /stamps and POST /soc for a signature whose s is high (the core refuses it before the node)"
   },
   "checked": {
     "publishData": {
@@ -1084,6 +1112,11 @@
       "ready reachable": 24,
       "form chunk": 24,
       "deviation read-data-verified": 14
+    },
+    "publishSingleOwnerChunk": {
+      "form stamps": 15,
+      "form soc_up": 13,
+      "deviation signed-soc-low-s": 2
     },
     "writeSingleOwnerChunk": {
       "form stamps": 27,
@@ -1136,7 +1169,7 @@
       "form soc_up": 24
     },
     "subscribe": {
-      "ready subscribe": 11
+      "ready subscribe": 25
     }
   },
   "scenarios_checked": {
@@ -12508,6 +12541,1485 @@
             "body": {
               "base64": "AQAAAAAAAAC+"
             }
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-locked",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-locked",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-locked-second-account",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-locked-second-account",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-one-byte",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-one-byte",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-0x",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-0x",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "0xd8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "0xb67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-uppercase",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-uppercase",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "D8291E50E2E68FB2C70D77CCDC707D291A89F209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "B67ED83BE491DF143108DCB797C6A887183A96EFF80C72510D0BB79A77F55E866985178BE534F193EEFF13C123261A8BBA1C84F976D06024BDEE1D9A2F4992B01C"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-4096",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-4096",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "5b78d84ffe4fa167b273fd8fc969840aa40d11039f28905df01028a37b7307d93bf7e139c34b608ad841df2b0ac400a6e2212c6da0d737425168753616b399391b"
+            }
+          ],
+          [
+            "data",
+            {
+              "bytes": 4096,
+              "kind": "Uint8Array",
+              "base64": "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"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "5b78d84ffe4fa167b273fd8fc969840aa40d11039f28905df01028a37b7307d93bf7e139c34b608ad841df2b0ac400a6e2212c6da0d737425168753616b399391b"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 4104,
+            "base64": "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"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-span-number",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-span-number",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "c5ff115bf1e883f040d23732d13e716c5fe35e353366ecf8c8852c85847cf2340d075c6bae0a6213cb4697904c582de691c31a0be1f9de0501c69fd17334e84d1b"
+            }
+          ],
+          [
+            "data",
+            {
+              "bytes": 24,
+              "kind": "Uint8Array",
+              "base64": "cm9vdCBvZiBzb21ldGhpbmcgbGFyZ2Vy"
+            }
+          ],
+          [
+            "span",
+            {
+              "number": "1048576"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "c5ff115bf1e883f040d23732d13e716c5fe35e353366ecf8c8852c85847cf2340d075c6bae0a6213cb4697904c582de691c31a0be1f9de0501c69fd17334e84d1b"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 32,
+            "base64": "AAAQAAAAAAByb290IG9mIHNvbWV0aGluZyBsYXJnZXI="
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-span-bigint-max",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-span-bigint-max",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "2b56d3570eea4354d14d17532cb427b6fb3939fcc314cf9c26848d9fc996348741aba81085ab1e485ad6b9cc5766cefe37aa8eba753cc784806719248aa5ab9f1c"
+            }
+          ],
+          [
+            "data",
+            {
+              "bytes": 8,
+              "kind": "Uint8Array",
+              "base64": "bWF4IHNwYW4="
+            }
+          ],
+          [
+            "span",
+            {
+              "bigint": "18446744073709551615"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "2b56d3570eea4354d14d17532cb427b6fb3939fcc314cf9c26848d9fc996348741aba81085ab1e485ad6b9cc5766cefe37aa8eba753cc784806719248aa5ab9f1c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 16,
+            "base64": "//////////9tYXggc3Bhbg=="
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-span-zero",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-span-zero",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "230ad10e715d83c704e5a1ac42f6b286847ca756e134358c5ba2c562bdf5db206896ddd79e50637ef33731ec56fe6414350210abe05624bd25087f6760152e5b1c"
+            }
+          ],
+          [
+            "data",
+            {
+              "bytes": 9,
+              "kind": "Uint8Array",
+              "base64": "emVybyBzcGFu"
+            }
+          ],
+          [
+            "span",
+            {
+              "number": "0"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "230ad10e715d83c704e5a1ac42f6b286847ca756e134358c5ba2c562bdf5db206896ddd79e50637ef33731ec56fe6414350210abe05624bd25087f6760152e5b1c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 17,
+            "base64": "CQAAAAAAAAB6ZXJvIHNwYW4="
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-rule",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-rule",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-rule-in-custody",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-rule-in-custody",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-rule-custody-before-write",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-rule-custody-before-write",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-no-stamps",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-no-stamps",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-node-500",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-node-500",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "publish-soc-node-other-reference",
+      "row": "publishSingleOwnerChunk",
+      "from": "methods/publish-soc-node-other-reference",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          },
+          "reply": {
+            "status": 201
           }
         }
       ]
@@ -37422,6 +38934,462 @@
       "calls": []
     },
     {
+      "id": "subscribe-pss-history",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-false",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-false",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": false
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-undefined",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-undefined",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "undefined": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-gsoc-history",
+      "row": "subscribe",
+      "from": "methods/subscribe-gsoc-history",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "gsoc"
+            }
+          ],
+          [
+            "address",
+            {
+              "string": "abababababababababababababababababababababababababababababababab"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-unreachable",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-unreachable",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-starting-node",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-starting-node",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-other-node",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-other-node",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": false
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-gsoc-history-other-node",
+      "row": "subscribe",
+      "from": "methods/subscribe-gsoc-history-other-node",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "gsoc"
+            }
+          ],
+          [
+            "address",
+            {
+              "string": "abababababababababababababababababababababababababababababababab"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-starting-node-no-grant",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-starting-node-no-grant",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-backlog",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-backlog",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-backlog-document-gone",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-backlog-document-gone",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-backlog-past-the-page",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-backlog-past-the-page",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-beside-another/0",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-beside-another",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-beside-another/1",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-beside-another",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
       "id": "subscribe-pss-topic-remote-node-proxy",
       "row": "subscribe",
       "from": "methods/subscribe-pss-topic-remote-node-proxy",
@@ -45245,6 +47213,312 @@
             [
               "sig",
               "5fa3e7d1f3337b04bae5f71fe219360ff73dcb19b4ce7733de72ff7ff755d2aa2afcd7de6820a1f0dc48d6e1beb171895491b00d160800ef5e33d9f1401fb6db1c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "publishSingleOwnerChunk-other-owner",
+      "row": "publishSingleOwnerChunk",
+      "from": "honest/publish-soc-one-byte",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "rule": "value",
+      "note": "a soc_up under another <o> than the page's",
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/abababababababababababababababababababab/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "publishSingleOwnerChunk-other-signature",
+      "row": "publishSingleOwnerChunk",
+      "from": "honest/publish-soc-one-byte",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "rule": "value",
+      "note": "a soc_up with another sig than the page's",
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/2424242424242424242424242424242424242424242424242424242424242424",
+          "query": [
+            [
+              "sig",
+              "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab1b"
+            ]
+          ],
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/octet-stream"
+            ],
+            [
+              "swarm-postage-batch-id",
+              "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            ],
+            [
+              "swarm-pin",
+              "true"
+            ],
+            [
+              "swarm-deferred-upload",
+              "false"
+            ]
+          ],
+          "body": {
+            "bytes": 9,
+            "base64": "AQAAAAAAAAB4"
+          }
+        }
+      ]
+    },
+    {
+      "id": "publishSingleOwnerChunk-other-id",
+      "row": "publishSingleOwnerChunk",
+      "from": "honest/publish-soc-one-byte",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "owner",
+            {
+              "string": "d8291e50e2e68fb2c70d77ccdc707d291a89f209"
+            }
+          ],
+          [
+            "identifier",
+            {
+              "string": "2424242424242424242424242424242424242424242424242424242424242424"
+            }
+          ],
+          [
+            "signature",
+            {
+              "string": "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
+            }
+          ],
+          [
+            "data",
+            {
+              "string_bytes": 1,
+              "base64": "eA=="
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "publish",
+        "ok": true
+      },
+      "rule": "value",
+      "note": "a soc_up with another <id>",
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "soc_up",
+          "method": "POST",
+          "path": "/soc/d8291e50e2e68fb2c70d77ccdc707d291a89f209/abababababababababababababababababababababababababababababababab",
+          "query": [
+            [
+              "sig",
+              "b67ed83be491df143108dcb797c6a887183a96eff80c72510d0bb79a77f55e866985178be534f193eeff13c123261a8bba1c84f976d06024bdee1d9a2f4992b01c"
             ]
           ],
           "headers": [
