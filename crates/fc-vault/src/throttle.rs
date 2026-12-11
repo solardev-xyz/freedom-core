@@ -108,6 +108,13 @@ impl Throttle {
         }
     }
 
+    /// A password checked outside the throttle (quick unlock's, which the
+    /// key store holds) was right: the failures are reset, as a right typed
+    /// one resets them.
+    pub fn verified(&mut self) {
+        self.failures = 0;
+    }
+
     pub fn failures(&self) -> u32 {
         self.failures
     }
