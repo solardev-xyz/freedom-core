@@ -21,7 +21,7 @@ use crate::address::value_address_bytes;
 use crate::js;
 use crate::vault_meta::{
     self, Changed, Failed, LEDGER, MNEMONIC, REMOTE, Refusal, SAFE, VaultMeta, is_hardware_index,
-    next_hardware_index, string, type_of, wallet_list,
+    next_hardware_index, string, type_of, usable_index, wallet_list,
 };
 
 /// The refusal of a file that isn't a whole, valid list, and its code.
@@ -356,10 +356,13 @@ impl<V: Vault> Plan<'_, V> {
         row("add", account)
     }
 
-    fn take_index(&mut self) -> JsValue {
-        let index = self.next_index;
-        self.next_index += 1.0;
-        JsValue::Number(index)
+    /// The next hardware index, never one handed out already: none past
+    /// `Number.MAX_SAFE_INTEGER` (a counter edited by hand), where the next
+    /// index is the same double.
+    fn take_index(&mut self) -> Result<JsValue, Refusal> {
+        let index = usable_index(self.next_index)?;
+        self.next_index = index + 1.0;
+        Ok(JsValue::Number(index))
     }
 
     /// A recovery-phrase account: added when the unlocked vault gives that
@@ -369,7 +372,7 @@ impl<V: Vault> Plan<'_, V> {
         position: usize,
         account: &Account,
         path: Option<&str>,
-    ) -> Result<JsValue, V::Error> {
+    ) -> Result<JsValue, Failed<V::Error>> {
         // Checked first so it reads the same while locked.
         let Some(path) = path else {
             return Ok(self.skip(position, account, "reserved-path"));
@@ -377,7 +380,7 @@ impl<V: Vault> Plan<'_, V> {
         if !self.vault.unlocked() {
             return Ok(self.skip(position, account, LOCKED));
         }
-        if key(&self.vault.address_at(path)?) != key(&account.address) {
+        if key(&self.vault.address_at(path).map_err(Failed::Derive)?) != key(&account.address) {
             return Ok(self.skip(position, account, "not-from-seed"));
         }
         // On Freedom's own scheme the record goes back to its own index, as
@@ -394,7 +397,11 @@ impl<V: Vault> Plan<'_, V> {
         });
         let mut record = JsValue::Object(Vec::new());
         let at_path = own.is_none();
-        record.set("index", own.unwrap_or_else(|| self.take_index()));
+        let index = match own {
+            Some(index) => index,
+            None => self.take_index().map_err(Failed::Refused)?,
+        };
+        record.set("index", index);
         record.set("name", JsValue::String(account.name.clone()));
         record.set("address", string(&account.address));
         if at_path {
@@ -406,7 +413,12 @@ impl<V: Vault> Plan<'_, V> {
 
     /// A Safe: added when every owner is listed, or added by this same
     /// import, and its address follows from them.
-    fn safe(&mut self, position: usize, account: &Account, safe: &Safe) -> JsValue {
+    fn safe(
+        &mut self,
+        position: usize,
+        account: &Account,
+        safe: &Safe,
+    ) -> Result<JsValue, Refusal> {
         let owners: Vec<Option<usize>> = safe
             .owners
             .iter()
@@ -418,7 +430,7 @@ impl<V: Vault> Plan<'_, V> {
             .iter()
             .any(|owner| js::equals_str(owner.get("type"), SAFE))
         {
-            return self.skip(position, account, "owner-is-safe");
+            return Ok(self.skip(position, account, "owner-is-safe"));
         }
         let missing: Vec<&String> = safe
             .owners
@@ -451,12 +463,12 @@ impl<V: Vault> Plan<'_, V> {
             let reason = if waits { "owners-locked" } else { "owners" };
             let mut row = self.skip(position, account, reason);
             row.set("missingOwners", named);
-            return row;
+            return Ok(row);
         }
         match self.vault.safe_address(safe) {
             Some(address) if key(&address) == key(&account.address) => {}
-            Some(_) => return self.skip(position, account, "safe-mismatch"),
-            None => return self.skip(position, account, "safe-unchecked"),
+            Some(_) => return Ok(self.skip(position, account, "safe-mismatch")),
+            None => return Ok(self.skip(position, account, "safe-unchecked")),
         }
         let member = |name: &str| {
             let of = |owner: &&JsValue| owner.get(name).cloned().unwrap_or(JsValue::Undefined);
@@ -473,7 +485,7 @@ impl<V: Vault> Plan<'_, V> {
             }
         }
         let mut record = JsValue::Object(Vec::new());
-        record.set("index", self.take_index());
+        record.set("index", self.take_index()?);
         record.set("name", JsValue::String(account.name.clone()));
         record.set("address", string(&account.address));
         record.set("type", string(SAFE));
@@ -483,7 +495,7 @@ impl<V: Vault> Plan<'_, V> {
         record.set("deployed", JsValue::Object(Vec::new()));
         let mut row = self.add(account, record);
         row.set("ownerNames", names);
-        row
+        Ok(row)
     }
 }
 
@@ -529,10 +541,12 @@ impl VaultMeta {
                 }
                 let row = match (plan.listed.get(&account.address), &account.kind) {
                     (Some(at), _) => plan.keep(account, at),
-                    (None, Kind::Mnemonic { path }) => plan
-                        .mnemonic(position, account, path.as_deref())
-                        .map_err(Failed::Derive)?,
-                    (None, Kind::Safe(safe)) => plan.safe(position, account, safe),
+                    (None, Kind::Mnemonic { path }) => {
+                        plan.mnemonic(position, account, path.as_deref())?
+                    }
+                    (None, Kind::Safe(safe)) => plan
+                        .safe(position, account, safe)
+                        .map_err(Failed::Refused)?,
                     (None, Kind::Ledger) => plan.skip(position, account, LEDGER),
                     (None, Kind::Remote) => plan.skip(position, account, REMOTE),
                 };

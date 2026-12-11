@@ -157,7 +157,22 @@ impl Refusal {
 
 pub(crate) const NO_VAULT: &str = "No vault found";
 const MUST_UNLOCK: &str = "Vault must be unlocked to create a new wallet";
-const NO_INDEX_LEFT: &str = "No free account index is left for a new wallet";
+pub(crate) const NO_INDEX_LEFT: &str = "No free account index is left for a new wallet";
+
+/// The largest index handed out: `Number.MAX_SAFE_INTEGER`, past which a
+/// double no longer tells one index from the next, so two records could
+/// share one.
+const MAX_INDEX: f64 = 9_007_199_254_740_991.0;
+
+/// `index`, a hardware index about to be handed out, or the refusal of one
+/// past [`MAX_INDEX`] (a counter edited by hand: no writer reaches it).
+pub(crate) fn usable_index(index: f64) -> Result<f64, Refusal> {
+    if index <= MAX_INDEX {
+        Ok(index)
+    } else {
+        Err(Refusal::new(NO_INDEX_LEFT))
+    }
+}
 
 /// An operation that asks the identity core through the caller's closure:
 /// its refusal, or the closure's own error.
@@ -700,7 +715,7 @@ impl VaultMeta {
             return Err(already_listed(duplicate)?);
         }
         let mut wallets = wallet_list(meta);
-        let index = next_hardware_index(meta, &wallets);
+        let index = usable_index(next_hardware_index(meta, &wallets))?;
         let name = trimmed(name)?.unwrap_or_else(|| format!("Wallet {}", wallets.len() + 1).into());
         let mut wallet = object();
         wallet.set("index", JsValue::Number(index));
@@ -764,7 +779,7 @@ impl VaultMeta {
             return Err(Refusal::new(NO_VAULT));
         };
         let mut wallets = wallet_list(meta);
-        let index = next_hardware_index(meta, &wallets);
+        let index = usable_index(next_hardware_index(meta, &wallets))?;
         let same_type = wallets
             .iter()
             .filter(|wallet| js::equals_str(wallet.get("type"), kind.type_name()))

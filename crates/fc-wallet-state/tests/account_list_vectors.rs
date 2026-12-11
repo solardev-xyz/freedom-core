@@ -151,3 +151,39 @@ fn an_import_never_outgrows_the_file() {
     let text = meta.text().unwrap();
     assert_eq!(VaultMeta::load(text.as_bytes()).unwrap(), meta);
 }
+
+/// Codex's review of #661: past `Number.MAX_SAFE_INTEGER` the next index is
+/// the same double, so a counter edited up to it hands out no index, and the
+/// last one below it goes once.
+#[test]
+fn no_index_is_handed_out_twice() {
+    let at = |counter: u64| {
+        VaultMeta::load(
+            format!(r#"{{"derivedWallets":[],"nextHardwareWalletIndex":{counter}}}"#).as_bytes(),
+        )
+        .unwrap()
+    };
+    let list = |n: usize| {
+        let accounts = (0..n).map(|n| {
+            let mut entry = entry(n + 1, "Account");
+            entry.set("type", JsValue::string("mnemonic"));
+            entry.set("path", JsValue::string(format!("m/1/{}", n + 1).as_str()));
+            entry
+        });
+        parse(&JsValue::Array(accounts.collect()), path).unwrap()
+    };
+    let mut past = at(1 << 53);
+    let before = past.clone();
+    let Err(Failed::Refused(refusal)) = past.import_accounts(&list(2), &[], &Any) else {
+        panic!("indices handed out past 2^53 - 1");
+    };
+    assert_eq!(
+        refusal.message,
+        "No free account index is left for a new wallet"
+    );
+    assert_eq!(past, before);
+    let mut last = at((1 << 53) - 1);
+    assert!(last.import_accounts(&list(2), &[], &Any).is_err());
+    let rows = last.import_accounts(&list(1), &[], &Any).unwrap();
+    assert!(rows.wrote);
+}
