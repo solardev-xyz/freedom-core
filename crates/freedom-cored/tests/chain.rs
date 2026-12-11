@@ -2232,8 +2232,8 @@ fn next_message(core: &mut Core) -> Value {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_answer_is_checked_without_unescaping_anything_first() {
-    // Round 3, R3-M2: with the chain total at 4 MiB, a read's answer comes
-    // with a body of 16 MiB of JSON: 8 Mi escaped backslashes, or (the
+    // Round 3, R3-M2: with the chain total at 4 MiB, a read's exchange fails
+    // with a message of 16 MiB of JSON: 8 Mi escaped backslashes, or (the
     // control) 16 Mi letters. The reply is charged before any of it is
     // parsed, and its check unescapes nothing: both end the read with
     // `budget`, and the escaped one costs the core no more than the plain
@@ -2266,7 +2266,7 @@ fn an_answer_is_checked_without_unescaping_anything_first() {
         reply(
             &mut core,
             &sent,
-            json!({ "result": { "status": 200, "body": value } }),
+            json!({ "error": { "code": "network", "message": value } }),
         );
         let ended = loop {
             let message = next_message(&mut core);
@@ -2281,7 +2281,7 @@ fn an_answer_is_checked_without_unescaping_anything_first() {
     let (plain, escaped) = (grown[0], grown[1]);
     assert!(
         escaped <= plain + 4,
-        "the escaped body cost {escaped} MiB, the plain one {plain} MiB"
+        "the escaped message cost {escaped} MiB, the plain one {plain} MiB"
     );
 }
 

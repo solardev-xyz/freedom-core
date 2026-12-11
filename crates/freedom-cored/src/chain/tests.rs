@@ -2678,8 +2678,7 @@ fn a_request_late_by_this_threads_count_never_goes_whatever_the_machine_says() {
 #[test]
 fn replies_are_checked_in_place() {
     // R3-M2: names and values stay raw JSON; an escaped name, which
-    // JSON.stringify never writes for these, is malformed, and only the
-    // headers the core keeps are unescaped.
+    // JSON.stringify never writes for these, is malformed.
     for (kind, text) in [
         (
             Kind::Rpc,
