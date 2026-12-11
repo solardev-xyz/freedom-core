@@ -62,7 +62,9 @@
 //!   Safe record has, and each records' snapshot drops the Safes it no
 //!   longer holds ([`Safes::records_changed`]), so it is bounded by the
 //!   records.
-//! - **`safe.pending {}`** → `{ states }` (`getAllSafeSendStates`), and
+//! - **`safe.pending {}`** → `{ states, set_aside? }` (`getAllSafeSendStates`;
+//!   `set_aside` as `safe_pending.list` answers it, read after the board in
+//!   the same answer), and
 //!   **`safe.discard { safe, safe_tx_hash? }`** → `{}` (`cancelSafeSend`):
 //!   the Safe's `safe-send` approvals ended, then its entry cleared, under
 //!   the pending store's 1 MiB bound and its set-aside of an unreadable
@@ -1135,7 +1137,15 @@ impl Safes {
             "safe.pending" => {
                 members(raw, &[], &mut params)?;
                 let states = pending_states(&records, ctx.pending, ctx.approvals.safe3())?;
-                let text = JsValue::Object(vec![("states".into(), JsValue::Array(states))]);
+                let mut members = vec![("states".into(), JsValue::Array(states))];
+                // Read after the board, in the same process: a damaged file
+                // the board's read set aside is named in the same answer, so
+                // a core that ends before main asks again can't lose it
+                // (#664's review).
+                if let Some(name) = ctx.pending.set_aside() {
+                    members.push(("set_aside".into(), JsValue::string(name.as_str())));
+                }
+                let text = JsValue::Object(members);
                 let raw = serde_json::value::RawValue::from_string(text.stringify())
                     .map_err(|_| crate::vault::internal())?;
                 let mut payload = Zeroizing::new(Vec::with_capacity(256));

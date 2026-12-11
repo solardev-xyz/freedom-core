@@ -178,12 +178,7 @@ impl SafePending {
             "safe_pending.list" => {
                 let indices = self.read(|store| store.list()).map_err(Failure::error)?;
                 let mut answer = serde_json::json!({ "indices": indices });
-                let aside = self
-                    .set_aside
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(name) = aside {
+                if let Some(name) = self.set_aside() {
                     answer["set_aside"] = serde_json::Value::String(name);
                 }
                 answer.to_string()
@@ -208,6 +203,16 @@ impl SafePending {
     }
 
     /// `not_moved` for a write before the name, whatever its parameters.
+    /// The name the latest damaged file was set aside to in this process,
+    /// if one was: what `safe_pending.list` and `safe.pending` tell main
+    /// (freedom-browser #1086).
+    pub fn set_aside(&self) -> Option<String> {
+        self.set_aside
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn check_moved(&self) -> Result<(), ErrorBody> {
         match &*self.lock() {
             Some(place) if place.moved => Ok(()),
