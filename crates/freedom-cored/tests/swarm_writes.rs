@@ -695,10 +695,10 @@ fn every_feed_and_soc_case_plays_through_the_pipe() {
     assert_eq!(
         counts,
         Counts {
-            cases: 192,
-            played: 183,
+            cases: 194,
+            played: 185,
             main_answered: 11,
-            scenarios: 100,
+            scenarios: 102,
         }
     );
     assert!(lines(&marker) > 50, "{}", lines(&marker));

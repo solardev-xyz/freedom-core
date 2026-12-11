@@ -23,6 +23,7 @@ const sections = require('./swarm-sections');
 const { buildShell } = require('./swarm-shell');
 const grammar = require('./swarm-grammar');
 const { buildGrammar } = require('./swarm-grammar-file');
+const { patchesMeta } = require('./swarm-patches');
 
 const BEE_JS = '13.2.0';
 const CORE_SDK = '0.2.2';
@@ -239,6 +240,7 @@ function inputOf(spec, env) {
 }
 
 async function buildSwarm(checkout, meta, keysJson, dwebVerify) {
+  meta = { ...meta, patches: patchesMeta() };
   const env = await environment(checkout, keysJson);
   env.nodeBodies = new Map();
   env.dwebVerify = dwebVerify;
@@ -332,7 +334,7 @@ const NO_CASE = {
   'vault-soc-recheck': 'no case: it needs the site disconnected between the guard and the signature, where no world change lands; '
     + 'freedom-cored\'s the_vault_decides_a_page_soc_again (tests/swarm_writes.rs) holds the vault\'s owner and revokes the connection',
 };
-const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'reference-check', 'read-data-verified', 'read-pieces',
+const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'reference-check', 'read-data-verified',
   'index-probe', 'index-allocation', 'stamps-one-read', 'deadlines', 'busy', 'reply-bounds', 'reply-syntax', 'batch-depth', 'error-body-bound', 'session-transport',
   'transport-error-text', 'subscribe-proxy', 'history-bound', 'history-blobs', 'store-shapes', 'store-refusal', 'store-error-text', 'own-keys',
   'history-retry', 'legacy-dates', 'identity-references-bound', 'collation', 'owner-read-order', 'detach-timing', 'grant-check-order',
@@ -355,8 +357,8 @@ function deviationsOf(swarm) {
 }
 
 const SWARM_FORMATS = {
-  reference: 'freedom-browser at meta.freedomBrowserCommit (integration/rust-core, with #1057 and #1062), its main-process modules loaded whole, '
-    + 'over meta.packages: bee-js 13.2.0 and core-sdk 0.2.2 exactly. meta.files is every installed package file the run loaded (Node\'s require '
+  reference: 'freedom-browser at meta.freedomBrowserCommit (integration/rust-core, with #1057 and #1062), its main-process modules loaded whole, with what its main '
+    + 'branch changed in them since (meta.patches: each file of generator/swarm-patches/, main\'s own diff, by SHA-256) applied in memory, over meta.packages: bee-js 13.2.0 and core-sdk 0.2.2 exactly. meta.files is every installed package file the run loaded (Node\'s require '
     + 'cache, the GSOC workers\' included: bee-js, core-sdk, cafe-utility, ethers, better-sqlite3\'s JavaScript, isomorphic-ws and the rest) and each '
     + 'such package\'s package.json, keyed <name>@<version>/<path>, by SHA-256; a package whose native addon the run loaded has every addon it '
     + 'ships digested (better-sqlite3\'s prebuilds, each platform\'s), so the list is the same on any machine. Electron, the identity core (core/vault-backend.js), identity-manager.js\'s own lower modules (profile paths, the node '
@@ -429,8 +431,8 @@ const SWARM_FORMATS = {
     + 'entry_exists (from the methods that ran them), metered_read (readFeedPayload over a recording meter: each charge and reserve, refused or not).',
   gsoc: 'bee-js\'s gsocMine (write-side.json\'s shape): the signer\'s index, key, owner and SOC address, or its error.',
   errors: 'http_error: a node error at each call site (bee-js\'s JSON and array-buffer calls, #1057\'s fetchNode, the SOC upload, page-upload.js): '
-    + 'the error\'s class, message and data, and isChunkNotFoundError (fetchNode at 500, which readFeedPayload reads as an empty feed, and at '
-    + '503, which reaches its own text); past 8 KiB, `core` is the same reader over the first 8,192 bytes '
+    + 'the error\'s class, message and data, and isChunkNotFoundError (fetchNode at 500, after which readFeedPayload\'s head probe finds an empty '
+    + 'feed, and at 503, which reaches its own text); past 8 KiB, `core` is the same reader over the first 8,192 bytes '
     + '(error-body-bound). mapping: the method cases that show nodeWriteError\'s and mapChunkReadError\'s mappings.',
   stores: 'feeds: feed-store.js\'s operations from a file\'s text, each result or error, and the files after (backups included); manifests: '
     + 'permission-manifests.js\'s check, decide, useIndividual, disconnect and get over scripted manifests, the grants and files after; history: '

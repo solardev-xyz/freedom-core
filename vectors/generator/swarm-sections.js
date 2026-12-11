@@ -341,7 +341,8 @@ async function meteredReads(env) {
     { key: 'bee', topic: topicStr, index: 3, wrap: true, data: { seed: 'read-feed/524289', length: 524289 } },
   ];
   const latest = (reply) => [{ key: 'bee', topic: topicStr, reply }];
-  const headers = { 'swarm-feed-index': '0000000000000007', 'swarm-feed-index-next': '0000000000000008' };
+  const missing = { status: 404, json: { code: 404, message: 'Not Found' } };
+  const at = (index) => ({ status: 200, headers: { 'swarm-feed-index': `000000000000000${index}`, 'swarm-feed-index-next': `000000000000000${index + 1}` }, body_utf8: 'x' });
   const READS = [
     { id: 'metered-index-inline', index: 0, maxBytes: 524288, left: 524288 },
     { id: 'metered-index-inline-charge-refused', index: 0, maxBytes: 524288, left: 100 },
@@ -355,25 +356,22 @@ async function meteredReads(env) {
       rules: [{ match: { prefix: '/bytes/' }, reply: { status: 200, body_data: { seed: 'read-feed/4097', length: 100 } } }] },
     { id: 'metered-index-one-chunk-held-to-span', index: 6, maxBytes: 524288, left: 524288,
       chunks: [env.feedSoc('bee', topicStr, 6, Buffer.from('thirty bytes of payload, held!'), 10n)] },
-    { id: 'metered-latest-declared', maxBytes: 524288, left: 524288, latest: latest({ status: 200, headers, body_utf8: 'the latest' }) },
-    { id: 'metered-latest-declared-past-max', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, body_data: { seed: 'metered/latest', length: 524289 } }) },
-    { id: 'metered-latest-declared-past-left', maxBytes: 524288, left: 1000,
-      latest: latest({ status: 200, headers, body_data: { seed: 'metered/latest', length: 2000 } }) },
-    { id: 'metered-latest-pieces', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 40000 }, { seed: 'metered/p2', length: 3 }] }) },
-    { id: 'metered-latest-pieces-past-max', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 300000 }, { seed: 'metered/p2', length: 300000 }] }) },
-    { id: 'metered-latest-pieces-past-left', maxBytes: 524288, left: 50000,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 40000 }, { seed: 'metered/p2', length: 40000 }] }) },
-    { id: 'metered-latest-cut-mid-way', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 1000 }], cutAfterPieces: true }) },
-    { id: 'metered-latest-declared-longer-than-sent', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, body_utf8: 'short', declare: 40 }) },
+    // The latest entry, at the index its lookup names: the lookup is never
+    // charged, its entry's reads are as at an explicit index.
+    { id: 'metered-latest-inline', maxBytes: 524288, left: 524288, latest: latest(at(0)) },
+    { id: 'metered-latest-charge-refused', maxBytes: 524288, left: 100, latest: latest(at(0)) },
+    { id: 'metered-latest-wrapped', maxBytes: 524288, left: 524288, latest: latest(at(2)) },
+    { id: 'metered-latest-wrapped-reserve-refused', maxBytes: 524288, left: 3000, latest: latest(at(2)) },
+    { id: 'metered-latest-span-past-max', maxBytes: 524288, left: 524288, latest: latest(at(3)) },
+    // After its 404, each update chunk the head probe reads is charged, the
+    // head's again by its own read.
+    { id: 'metered-latest-probe', maxBytes: 524288, left: 524288, latest: latest(missing), entries: entries.slice(0, 1) },
+    { id: 'metered-latest-probe-charge-refused', maxBytes: 524288, left: 100, latest: latest(missing), entries: entries.slice(0, 1) },
+    { id: 'metered-latest-empty', maxBytes: 524288, left: 524288, latest: latest(missing), entries: [] },
   ];
   const out = [];
   for (const r of READS) {
-    const nodeSpec = { entries, latest: r.latest, rules: r.rules, chunks: r.chunks };
+    const nodeSpec = { entries: r.entries ?? entries, latest: r.latest, rules: r.rules, chunks: r.chunks };
     const record = await withReference(env, { node: nodeSpec }, async (ref, node) => {
       const calls = [];
       let left = r.left;
@@ -580,7 +578,7 @@ async function buildErrors(env, methods) {
     ['bee-js-json', 'GET', '/stamps', (ref) => ref.swarmService.getBee().stamp.getAll()],
     ['bee-js-arraybuffer', 'GET', `/chunks/${'ab'.repeat(32)}`, (ref) => ref.swarmService.getBee().chunk.download('ab'.repeat(32))],
     ['bee-js-bytes', 'GET', `/bytes/${'ab'.repeat(32)}`, (ref) => ref.swarmService.getBee().data.download('ab'.repeat(32))],
-    // #1057's latest-feed reader (fetchNode), reached through readFeedPayload.
+    // feed-service.js's latest-feed lookup (fetchNode), reached through readFeedPayload.
     ['fetch-node', 'GET', null, (ref) => ref.feedService.readFeedPayload(env.keyOf('bee').address,
       env.beeJs.Topic.fromString(`${C.ORIGIN}/blog`), undefined, { maxBytes: 524288, charge: () => null, reserve: () => null })],
     // chunk-service.js's SOC upload.
@@ -591,8 +589,8 @@ async function buildErrors(env, methods) {
   ];
   for (const [site, method, fixedPath, call] of sites) {
     for (const [bodyId, body] of ERROR_BODIES) {
-      // fetchNode's own text needs a status readFeedPayload doesn't read as
-      // an empty feed (it reads a 404 or a 500 so): a 503 too.
+      // fetchNode's own text needs a status readFeedPayload doesn't probe
+      // after (it finds the feed empty after a 404 or a 500): a 503 too.
       const statuses = site === 'bee-js-json' ? ERROR_STATUSES : site === 'fetch-node' ? [ERROR_STATUSES[0], ERROR_STATUSES[3]] : [ERROR_STATUSES[0]];
       for (const [status, statusText] of statuses) {
         const match = fixedPath ? { method, path: fixedPath } : { method, prefix: method === 'GET' ? '/feeds/' : '/soc/' };

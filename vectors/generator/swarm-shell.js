@@ -35,7 +35,7 @@ const path = require('node:path');
 const { withReference, requestRecord } = require('./swarm-run');
 const { sha256 } = require('./swarm-node');
 const { encode, answer } = require('./swarm-typed');
-const { formOf } = require('./swarm-grammar');
+const { formOf, wholeLookup } = require('./swarm-grammar');
 const { errorRecord } = require('./swarm-sections');
 const C = require('./swarm-cases');
 
@@ -152,7 +152,7 @@ function classify(env, caseId, row, params, raws) {
       stamps();
       const look = next();
       if (!look) break;
-      if (formOf(look) !== 'feed_latest' || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
+      if (!wholeLookup(look) || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
       const owner = look.path.split('/')[2];
       take({ deviation: 'index-probe' });
       while (next() && formOf(next()) === 'chunk') take({ form: 'chunk' });
@@ -169,7 +169,7 @@ function classify(env, caseId, row, params, raws) {
       // index; then the head probe, only after its 404.
       const look = next();
       if (!look) break;
-      if (formOf(look) !== 'feed_latest' || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
+      if (!wholeLookup(look) || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
       take({ deviation: 'index-probe' });
       if (look.reply?.status !== 404) break;
       while (next() && formOf(next()) === 'chunk') take({ form: 'chunk' });

@@ -366,6 +366,39 @@ fn each_caller_mints_only_its_kinds() {
     );
 }
 
+/// A page gets no signature of an empty message (freedom-browser#1408),
+/// whichever method it asks: with a token for it, or on a rule's word.
+/// Main's own signs what it says.
+#[test]
+fn a_page_s_empty_message_isn_t_signed() {
+    let (_root, mut core) = unlocked();
+    let mut id = 10;
+    let params = json!({ "kind": "sign-message", "account": 0, "payload": { "message": "0x" }, "handle": HANDLE });
+    let token = token_of(&issue(&mut core, &mut id, &site(), params));
+    for authorization in [
+        json!({ "token": token, "handle": HANDLE }),
+        json!({ "standing": { "paused": false } }),
+    ] {
+        let reply = call_as(
+            &mut core,
+            &mut id,
+            &site(),
+            "sign.message",
+            json!({ "key": account(0), "message": "0x", "authorization": authorization }),
+        );
+        refused(&reply, "invalid_argument", None);
+        assert_eq!(reply["error"]["message"], "Empty messages cannot be signed");
+    }
+    let own = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "sign.message",
+        json!({ "key": account(0), "message": "0x" }),
+    );
+    assert!(result(&own)["signature"].is_string(), "{own}");
+}
+
 /// A page's token signs once, for its own document: another origin,
 /// frame or navigation is refused, and burns it.
 #[test]
