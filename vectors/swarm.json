@@ -5,7 +5,8 @@
     "generator": "vectors/generator/generate.js",
     "patches": {
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
-      "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3"
+      "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
+      "1162-pss-history.diff": "a9866644f66333496ebe3544e13f7dc9b6c99bb03b9fc8b39f035b564fb351b7"
     },
     "packages": {
       "@ethersphere/bee-js": "13.2.0",
@@ -460,9 +461,9 @@
     "clock": "Date.now() is the case's clock (ms) for the whole run, a step's own clock from that step on.",
     "node_url": "the node is a recording fake on loopback; every text names it http://127.0.0.1:1633, or a session's node_url.",
     "typed": "params and non-JSON answers: { string }, { string_json } (a string with a lone surrogate, as its JSON text), { string_repeat, count }, { number: String(n) } (\"-0\", \"NaN\", \"Infinity\"), { bigint }, { boolean }, { null }, { undefined }, { array } ({ hole } for a hole), { object: [[key, value], …] } in key order; where a method reads data, { bytes, kind, base64 } or { string_bytes, base64 } (a string's UTF-8), past 64 KiB { …, part: i } with parts[i] = { seed | repeat+count, length, sha256 }; { bytes_elsewhere, kind, base64 } for bytes where no method reads them; in answers, { string_digest: units, sha256 } for a string past 8,192 units. An answer is `result` or `error` when JSON keeps it exactly, else `result_typed` or `error_typed`; a JSON result past 16 KiB is `result_digest` { json_length, sha256 }.",
-    "methods": "a case: its world (origin, the page key; grants, the Swarm grants by key, their autoApprove the site's rules; feeds, swarm-feeds.json's text before or null; vault, the identity core's, which an approved vault.unlock prompt opens; at_execute, the world's changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; name: moved; messaging, connection or feed_access: revoked, the user's Settings meanwhile); readiness, getPublishReadiness()'s answer or \"throws\"; custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt's active identity, or its new one where the prompt doesn't offer the active one; \"always allow\" off); keyless, a document with no key; identity_wallet: false, the Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document's freedom-manifest.json, which main's manifest check fetches through the bzz: handler (an https: or ens: document's check answers legacy, with no fetch); session, a subscribe-proxy case's; node, the fake node's declarative state; clock) and its steps. A step goes through main's page dispatcher (src/main/page/page-swarm.js, createSwarmDispatchers, loaded whole) with page-requests.js's context scripted: the requester attested (one guest, window, frame and navigation, so a case's steps are one document's), its PageContext, the prompts, the name holding unless the world moves it. Only the dispatcher's UI and core boundaries are injected: the guest's webContents (live, on the default session), Agent custody (the world's) and the setup screen; its hand-off to executeSwarmMethod is observed, never changed. Everything else (the grants through swarm-permissions.js, the manifest check, the feed store, the origin lock, the vault's state through identity-manager.js, settings) is main's own. A step with page: false calls executeSwarmMethod(method, params, origin) directly, with no meta: a method page-requests.js has no row for (it answers those itself, design 0011) and the service's own no-page guards. Each step records the answer, every node request (via fetch or http; method, path, query pairs, the headers the caller set, the body as { bytes, base64 } up to 8 KiB else { bytes, sha256 }, the status, feed { owner, index } for a feed update's address, and the grammar's verdict: form, ready or deviation), and its events in order: the approval path (custody, each read of Agent custody when a rule could answer; prompt { kind, view, answer }; service { key, page, approval }, what the dispatcher handed executeSwarmMethod: the key, a page's meta, how main approved a SOC, auto for the site's rule or user for its prompt; effect { custody, outcome: ran | refused }, the guard just before the effect, with its custody reads when a rule answered; world, a change the case scripts), the identity core's calls (grant, revoke, touch: the grant mirror's writes; sign_soc: the request, its PageContext and authorization), readiness (after_requests node requests in), vault_timer_reset, route_to_setup, page_event (connect) and delivered (a subscription's message), manifest_fetch. `after`: swarm-feeds.json's text, its backups, the publish history (getEntries()), and for a manifest case swarm-manifest-grants.json's text. A case marked deviation records the reference's outcome, and `core` the design's (own-keys' create-feed case: the core's { result, requests, after }, the reference's own new-feed path for that name).",
+    "methods": "a case: its world (origin, the page key; grants, the Swarm grants by key, their autoApprove the site's rules; feeds, swarm-feeds.json's text before or null; vault, the identity core's, which an approved vault.unlock prompt opens; at_execute, the world's changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; name: moved; messaging, connection or feed_access: revoked, the user's Settings meanwhile); readiness, getPublishReadiness()'s answer or \"throws\"; ant, whose node it is where it isn't Freedom's own antd, the one node known to have Ant's PSS mailbox: other, another's (no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is another's); document_gone_after, how many messages the document takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt's active identity, or its new one where the prompt doesn't offer the active one; \"always allow\" off); keyless, a document with no key; identity_wallet: false, the Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document's freedom-manifest.json, which main's manifest check fetches through the bzz: handler (an https: or ens: document's check answers legacy, with no fetch); session, a subscribe-proxy case's; node, the fake node's declarative state; clock) and its steps. A step goes through main's page dispatcher (src/main/page/page-swarm.js, createSwarmDispatchers, loaded whole) with page-requests.js's context scripted: the requester attested (one guest, window, frame and navigation, so a case's steps are one document's), its PageContext, the prompts, the name holding unless the world moves it. Only the dispatcher's UI and core boundaries are injected: the guest's webContents (live, on the default session), Agent custody (the world's) and the setup screen; its hand-off to executeSwarmMethod is observed, never changed. Everything else (the grants through swarm-permissions.js, the manifest check, the feed store, the origin lock, the vault's state through identity-manager.js, settings) is main's own. A step with page: false calls executeSwarmMethod(method, params, origin) directly, with no meta: a method page-requests.js has no row for (it answers those itself, design 0011) and the service's own no-page guards. Each step records the answer, every node request (via fetch or http; method, path, query pairs, the headers the caller set, the body as { bytes, base64 } up to 8 KiB else { bytes, sha256 }, the status, feed { owner, index } for a feed update's address, and the grammar's verdict: form, ready or deviation), and its events in order: the approval path (custody, each read of Agent custody when a rule could answer; prompt { kind, view, answer }; service { key, page, approval }, what the dispatcher handed executeSwarmMethod: the key, a page's meta, how main approved a SOC, auto for the site's rule or user for its prompt; effect { custody, outcome: ran | refused }, the guard just before the effect, with its custody reads when a rule answered; world, a change the case scripts), the identity core's calls (grant, revoke, touch: the grant mirror's writes; sign_soc: the request, its PageContext and authorization), readiness (after_requests node requests in), vault_timer_reset, route_to_setup, page_event (connect) and delivered (a subscription's message), manifest_fetch. `after`: swarm-feeds.json's text, its backups, the publish history (getEntries()), and for a manifest case swarm-manifest-grants.json's text. A case marked deviation records the reference's outcome, and `core` the design's (own-keys' create-feed case: the core's { result, requests, after }, the reference's own new-feed path for that name).",
     "session": "subscribe-proxy's world (design 0015, question 4): proxy and tor (on or off), node_kind, node_url (the node main's service registry names; a remote one's calls reach the fake node), node_loopback (main's own isLoopbackGatewayUrl over it, as bzz:'s transport classifies the Ant node) and subscribe_check, main's answer to the core's subscribe check (shell.swarm_ready), the core's input: { ok: false, reason: proxy-or-tor } while a proxy or Tor is on and the node isn't on loopback, else { ok: true }. The reference reads none of it and opens the socket either way (`websockets`), which is the deviation; where the check answers ok it is parity.",
-    "node": "stamps, addresses, tags, node: JSON answers (stamps_label_bytes: the usable batch with a label of that many bytes of l); data: blobs stored as their whole ChunkSplitter tree and joined from /bytes; chunks: raw bytes at an address; entries: feed updates, SOCs signed under the named test key ({ key, topic (the topic string), index, data, wrap }); latest: GET /feeds/<o>/<t>'s reply; probes: the feeds whose updates 0 to head exist (a hit answers 105 zero bytes); probeFail: one index's status; rules: replies tried first, { match: { method, path | prefix }, reply: { status, statusText, headers, json | body_utf8 | body_hex | body_base64 | body_data, chunked + pieces_data (each piece reaches the reader as one frame, whatever the socket's reads), cutAfterPieces, declare (a Content-Length longer than the body, then the connection cut), hangUp, delayMs, abortPage (the page gives up as this request arrives: the request's signal aborts) }, world (a change to the case's world as the request arrives: custody, rule_off, name) }. Unmatched, the node answers from what it stores: 404 { code, message } for what it lacks, /bzz with SHA-256 of the body as its reference.",
+    "node": "stamps, addresses, tags, node: JSON answers (stamps_label_bytes: the usable batch with a label of that many bytes of l); data: blobs stored as their whole ChunkSplitter tree and joined from /bytes; chunks: raw bytes at an address; entries: feed updates, SOCs signed under the named test key ({ key, topic (the topic string), index, data, wrap }); latest: GET /feeds/<o>/<t>'s reply; probes: the feeds whose updates 0 to head exist (a hit answers 105 zero bytes); probeFail: one index's status; rules: replies tried first, { match: { method, path | prefix }, reply: { status, statusText, headers, json | body_utf8 | body_hex | body_base64 | body_data, chunked + pieces_data (each piece reaches the reader as one frame, whatever the socket's reads), cutAfterPieces, declare (a Content-Length longer than the body, then the connection cut), hangUp, delayMs, abortPage (the page gives up as this request arrives: the request's signal aborts) }, world (a change to the case's world as the request arrives: custody, rule_off, name) }; socket_messages: what the node sends on a subscription's socket as it opens, before the subscription is established (Ant's PSS mailbox backlog), { url_includes, utf8, repeat } (repeat > 1 numbers each, \"<utf8> <i>\"), each a binary frame on every socket whose URL includes the text. Unmatched, the node answers from what it stores: 404 { code, message } for what it lacks, /bzz with SHA-256 of the body as its reference. A case records the sockets main opened (`websockets`) and those it closed (`websockets_closed`), each URL as the node saw it.",
     "bodies": "write-side.json's shapes: tar (page-upload.js's, for window.swarm, each equal to bee-js's collection upload of the same entries; tar-paths cases are bee-js's publishCollection, as freedom://publish uses it), file (publishData's request; the body is the data), bytes (a large feed entry's POST /bytes body, ChunkSplitter's root of it and the SOC upload body that wraps that root), soc (core-sdk), chunk (POST /chunks: span ‖ payload and the address), pss (the request; the body is the message).",
     "trees": "core-sdk's ChunkSplitter: root, span, root payload, and every chunk's count and SHA-256 over address ‖ u64_le(span) ‖ payload by address.",
     "stamps": "mapped: bee-js's stamp.getAll over one raw batch (the fields Freedom reads, or the error), and swarm-service.js's classification; select: selectBestBatch(size, options) over a /stamps answer, its batch or error, and how many /stamps reads it made; where it made two, deviation stamps-one-read, and `core` gives the core's one read, with the same batch or error. A mapped batch with a fractional depth or bucketDepth is deviation batch-depth: `core` is the core's refusal.",
@@ -1934,7 +1935,8 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -1996,7 +1998,8 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -2071,7 +2074,8 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -2146,7 +2150,8 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -2221,7 +2226,8 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -2296,7 +2302,8 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -2368,7 +2375,160 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
+            },
+            "limits": {
+              "maxDataBytes": 10485760,
+              "maxFilesBytes": 52428800,
+              "maxFileCount": 100,
+              "maxPathBytes": 100,
+              "maxChunkPayloadBytes": 4096,
+              "maxMessageBytes": 4000,
+              "maxTargetDepth": 3,
+              "maxSubscriptions": 32
+            }
+          },
+          "requests": [],
+          "events": [
+            {
+              "service": {
+                "key": "https://app.example"
+              }
+            },
+            {
+              "readiness": "publish",
+              "after_requests": 0
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "capabilities-other-node",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "other",
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_getCapabilities",
+          "params": {
+            "undefined": true
+          },
+          "result": {
+            "specVersion": "1.0",
+            "canPublish": true,
+            "reason": null,
+            "publisherIdentityModes": [
+              "app-scoped",
+              "bee-wallet"
+            ],
+            "features": [
+              "messaging"
+            ],
+            "extensions": {
+              "publisherSigning": true,
+              "pssHistory": false
+            },
+            "limits": {
+              "maxDataBytes": 10485760,
+              "maxFilesBytes": 52428800,
+              "maxFileCount": 100,
+              "maxPathBytes": 100,
+              "maxChunkPayloadBytes": 4096,
+              "maxMessageBytes": 4000,
+              "maxTargetDepth": 3,
+              "maxSubscriptions": 32
+            }
+          },
+          "requests": [],
+          "events": [
+            {
+              "service": {
+                "key": "https://app.example"
+              }
+            },
+            {
+              "readiness": "publish",
+              "after_requests": 0
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "capabilities-starting-node",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "starting",
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_getCapabilities",
+          "params": {
+            "undefined": true
+          },
+          "result": {
+            "specVersion": "1.0",
+            "canPublish": true,
+            "reason": null,
+            "publisherIdentityModes": [
+              "app-scoped",
+              "bee-wallet"
+            ],
+            "features": [
+              "messaging"
+            ],
+            "extensions": {
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -2431,7 +2591,8 @@
               "messaging"
             ],
             "extensions": {
-              "publisherSigning": true
+              "publisherSigning": true,
+              "pssHistory": true
             },
             "limits": {
               "maxDataBytes": 10485760,
@@ -110568,6 +110729,2037 @@
       }
     },
     {
+      "id": "subscribe-pss-history",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee?history=true"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-false",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": false
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-undefined",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "undefined": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-gsoc-history",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "gsoc"
+                }
+              ],
+              [
+                "address",
+                {
+                  "string": "abababababababababababababababababababababababababababababababab"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "gsoc",
+            "key": "abababababababababababababababababababababababababababababababab"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/gsoc/subscribe/abababababababababababababababababababababababababababababababab"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-string",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "history",
+                {
+                  "string": "yes"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history must be a boolean",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-null",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "null": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history must be a boolean",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-gsoc-history-number",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "gsoc"
+                }
+              ],
+              [
+                "history",
+                {
+                  "number": "1"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history must be a boolean",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-kind-other-history",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "feed"
+                }
+              ],
+              [
+                "history",
+                {
+                  "number": "1"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "kind must be \"gsoc\" or \"pss\"",
+            "data": {
+              "reason": "invalid_kind"
+            }
+          },
+          "requests": [],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-no-topic",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "topic is required",
+            "data": {
+              "reason": "invalid_topic"
+            }
+          },
+          "requests": [],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-unreachable",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "rules": [
+          {
+            "match": {
+              "path": "/node"
+            },
+            "reply": {
+              "status": 502
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4900,
+            "message": "Node not available: node-stopped",
+            "data": {
+              "reason": "node-stopped"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 502,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-other-node",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "other",
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history is not available on this node",
+            "data": {
+              "reason": "unsupported_option",
+              "option": "history"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-starting-node",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "starting",
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history is not available on this node",
+            "data": {
+              "reason": "unsupported_option",
+              "option": "history"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-other-node",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "other",
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": false
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-gsoc-history-other-node",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "other",
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "gsoc"
+                }
+              ],
+              [
+                "address",
+                {
+                  "string": "abababababababababababababababababababababababababababababababab"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "gsoc",
+            "key": "abababababababababababababababababababababababababababababababab"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/gsoc/subscribe/abababababababababababababababababababababababababababababababab"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-other-node-no-grant",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "other",
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.messaging",
+          "approve": true
+        }
+      ],
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history is not available on this node",
+            "data": {
+              "reason": "unsupported_option",
+              "option": "history"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-string-no-grant",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.messaging",
+          "approve": true
+        }
+      ],
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "string": "yes"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history must be a boolean",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-starting-node-no-grant",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "ant": "starting",
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "history is not available on this node",
+            "data": {
+              "reason": "unsupported_option",
+              "option": "history"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.messaging",
+                "view": {
+                  "method": "swarm_subscribe",
+                  "grantMode": true,
+                  "topic": "chat"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "grant": {
+                "change": {
+                  "op": "messaging"
+                },
+                "caller": "page"
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-backlog",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "socket_messages": [
+          {
+            "url_includes": "?history=true",
+            "utf8": "while you were away",
+            "repeat": 1
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            },
+            {
+              "delivered": {
+                "object": [
+                  [
+                    "type",
+                    {
+                      "string": "swarm_subscription"
+                    }
+                  ],
+                  [
+                    "subscription",
+                    {
+                      "string": "59820d1a24fddf7bceaad40b518018f0"
+                    }
+                  ],
+                  [
+                    "result",
+                    {
+                      "object": [
+                        [
+                          "kind",
+                          {
+                            "string": "pss"
+                          }
+                        ],
+                        [
+                          "key",
+                          {
+                            "string": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+                          }
+                        ],
+                        [
+                          "data",
+                          {
+                            "string": "d2hpbGUgeW91IHdlcmUgYXdheQ=="
+                          }
+                        ],
+                        [
+                          "encoding",
+                          {
+                            "string": "base64"
+                          }
+                        ],
+                        [
+                          "receivedAt",
+                          {
+                            "number": "1767225600123"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee?history=true"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-backlog-document-gone",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "document_gone_after": 1,
+      "custody": false,
+      "node": {
+        "socket_messages": [
+          {
+            "url_includes": "?history=true",
+            "utf8": "while you were away",
+            "repeat": 3
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            },
+            {
+              "delivered": {
+                "object": [
+                  [
+                    "type",
+                    {
+                      "string": "swarm_subscription"
+                    }
+                  ],
+                  [
+                    "subscription",
+                    {
+                      "string": "59820d1a24fddf7bceaad40b518018f0"
+                    }
+                  ],
+                  [
+                    "result",
+                    {
+                      "object": [
+                        [
+                          "kind",
+                          {
+                            "string": "pss"
+                          }
+                        ],
+                        [
+                          "key",
+                          {
+                            "string": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+                          }
+                        ],
+                        [
+                          "data",
+                          {
+                            "string": "d2hpbGUgeW91IHdlcmUgYXdheSAw"
+                          }
+                        ],
+                        [
+                          "encoding",
+                          {
+                            "string": "base64"
+                          }
+                        ],
+                        [
+                          "receivedAt",
+                          {
+                            "number": "1767225600123"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee?history=true"
+      ],
+      "websockets_closed": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee?history=true"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-backlog-past-the-page",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "socket_messages": [
+          {
+            "url_includes": "?history=true",
+            "utf8": "while you were away",
+            "repeat": 66
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            },
+            {
+              "delivered": {
+                "object": [
+                  [
+                    "type",
+                    {
+                      "string": "swarm_subscription"
+                    }
+                  ],
+                  [
+                    "subscription",
+                    {
+                      "string": "59820d1a24fddf7bceaad40b518018f0"
+                    }
+                  ],
+                  [
+                    "result",
+                    {
+                      "object": [
+                        [
+                          "kind",
+                          {
+                            "string": "pss"
+                          }
+                        ],
+                        [
+                          "key",
+                          {
+                            "string": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+                          }
+                        ],
+                        [
+                          "data",
+                          {
+                            "string": "d2hpbGUgeW91IHdlcmUgYXdheSAw"
+                          }
+                        ],
+                        [
+                          "encoding",
+                          {
+                            "string": "base64"
+                          }
+                        ],
+                        [
+                          "receivedAt",
+                          {
+                            "number": "1767225600123"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee?history=true"
+      ],
+      "websockets_closed": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee?history=true"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "subscribe-pss-history-beside-another",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "messaging": true
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "socket_messages": [
+          {
+            "url_includes": "?history=true",
+            "utf8": "while you were away",
+            "repeat": 1
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "59820d1a24fddf7bceaad40b518018f0",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        },
+        {
+          "method": "swarm_subscribe",
+          "params": {
+            "object": [
+              [
+                "kind",
+                {
+                  "string": "pss"
+                }
+              ],
+              [
+                "topic",
+                {
+                  "string": "chat"
+                }
+              ],
+              [
+                "history",
+                {
+                  "boolean": true
+                }
+              ]
+            ]
+          },
+          "result": {
+            "subscriptionId": "3aa33e703e5c70f8977c1db818e5f9be",
+            "kind": "pss",
+            "key": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "subscribe"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            },
+            {
+              "delivered": {
+                "object": [
+                  [
+                    "type",
+                    {
+                      "string": "swarm_subscription"
+                    }
+                  ],
+                  [
+                    "subscription",
+                    {
+                      "string": "3aa33e703e5c70f8977c1db818e5f9be"
+                    }
+                  ],
+                  [
+                    "result",
+                    {
+                      "object": [
+                        [
+                          "kind",
+                          {
+                            "string": "pss"
+                          }
+                        ],
+                        [
+                          "key",
+                          {
+                            "string": "7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+                          }
+                        ],
+                        [
+                          "data",
+                          {
+                            "string": "d2hpbGUgeW91IHdlcmUgYXdheQ=="
+                          }
+                        ],
+                        [
+                          "encoding",
+                          {
+                            "string": "base64"
+                          }
+                        ],
+                        [
+                          "receivedAt",
+                          {
+                            "number": "1767225600123"
+                          }
+                        ]
+                      ]
+                    }
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee",
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee?history=true"
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
       "id": "subscribe-grant-prompt-rejected",
       "origin": "https://app.example",
       "grants": {
@@ -111328,12 +113520,8 @@
               ]
             ]
           },
-          "error": {
-            "code": -32602,
-            "message": "No active subscription: 59820d1a24fddf7bceaad40b518018f0",
-            "data": {
-              "reason": "subscription_not_found"
-            }
+          "result": {
+            "unsubscribed": true
           },
           "requests": [],
           "events": [
@@ -111347,6 +113535,9 @@
         }
       ],
       "websockets": [
+        "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
+      ],
+      "websockets_closed": [
         "ws://127.0.0.1:1633/pss/subscribe/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee"
       ],
       "after": {
@@ -111557,12 +113748,8 @@
               ]
             ]
           },
-          "error": {
-            "code": -32602,
-            "message": "No active subscription: nope",
-            "data": {
-              "reason": "subscription_not_found"
-            }
+          "result": {
+            "unsubscribed": true
           },
           "requests": [],
           "events": [
@@ -111618,12 +113805,8 @@
               ]
             ]
           },
-          "error": {
-            "code": -32602,
-            "message": "No active subscription: nope",
-            "data": {
-              "reason": "subscription_not_found"
-            }
+          "result": {
+            "unsubscribed": true
           },
           "requests": []
         }

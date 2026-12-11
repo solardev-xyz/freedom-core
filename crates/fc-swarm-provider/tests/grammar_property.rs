@@ -1291,6 +1291,8 @@ impl PropNode {
                     }
                 }
                 "addresses" => node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes()),
+                // Main's subscription sockets', which the core never sees.
+                "socket_messages" => {}
                 other => panic!("node spec {other:?}"),
             }
         }
@@ -1888,7 +1890,14 @@ impl Main<'_> {
                 } else {
                     Err(JsString::from(self.rng.pick(&REASONS)))
                 };
-                self.give(request, checker, id, Event::Ready(answer));
+                let answer = match check {
+                    ReadyCheck::Capabilities => Event::Capabilities {
+                        ready: answer,
+                        pss_history: self.rng.chance(50),
+                    },
+                    _ => Event::Ready(answer),
+                };
+                self.give(request, checker, id, answer);
             }
             Need::Node(call) => {
                 if let Err(why) = checker.admit(&call) {

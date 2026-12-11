@@ -43,7 +43,7 @@ use fc_swarm_provider::stores::history::{self, Cell};
 use serde_json::json;
 use swarm_world::logic::write_node::WriteNode;
 use swarm_world::logic::{self, Want, get, number, string};
-use swarm_world::{Main, Script, grants_json, page, wire_typed};
+use swarm_world::{Main, SUBSCRIPTION_ID, Script, grants_json, page, wire_typed};
 
 const PUBLISH: [&str; 4] = [
     "swarm_publishData",
@@ -445,6 +445,8 @@ fn set_up(
         },
         readiness: logic::publish_readiness(case),
         subscribe_check: None,
+        mailbox: (true, true),
+        subscription_id: SUBSCRIPTION_ID.to_owned(),
         key: logic::js(get(case, "origin")),
         naming: None,
         parts: BTreeMap::new(),

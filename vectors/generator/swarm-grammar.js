@@ -136,7 +136,7 @@ const ROWS = {
   sendGsoc: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['soc_up'], count: [1, 1],
     binds: '<id> = keccak256(utf8(params.topic)); the body = span ‖ the message' }] },
   subscribe: { ready: 'subscribe', calls: [] },
-  getCapabilities: { ready: 'publish', calls: [] },
+  getCapabilities: { ready: 'capabilities', calls: [] },
   requestAccess: { ready: null, calls: [] },
   getSigningIdentity: { ready: null, calls: [] },
   listFeeds: { ready: null, calls: [] },

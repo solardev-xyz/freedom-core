@@ -211,6 +211,7 @@ async function buildMethods(env) {
       if (spec.deviation.before) entry.core_before = spec.deviation.before;
     }
     if (record.websockets) entry.websockets = record.websockets;
+    if (record.websockets_closed) entry.websockets_closed = record.websockets_closed;
     entry.after = record.after;
     out.push(entry);
   }
@@ -227,6 +228,8 @@ function inputOf(spec, env) {
   input.vault = spec.vault ?? 'unlocked';
   if (spec.at_execute) input.at_execute = spec.at_execute;
   input.readiness = spec.readiness ?? { ok: true };
+  if (spec.ant) input.ant = spec.ant;
+  if (spec.document_gone_after !== undefined) input.document_gone_after = spec.document_gone_after;
   input.custody = spec.custody === true;
   if (spec.prompts) input.prompts = spec.prompts;
   if (spec.keyless) input.keyless = true;
@@ -380,7 +383,9 @@ const SWARM_FORMATS = {
     + 'swarm-feeds.json\'s text before or null; vault, the identity core\'s, which an approved vault.unlock prompt opens; at_execute, the world\'s '
     + 'changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; '
     + 'name: moved; messaging, connection or feed_access: revoked, the user\'s Settings meanwhile); readiness, getPublishReadiness()\'s answer or '
-    + '"throws"; custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
+    + '"throws"; ant, whose node it is where it isn\'t Freedom\'s own antd, the one node known to have Ant\'s PSS mailbox: other, another\'s '
+    + '(no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is '
+    + 'another\'s); document_gone_after, how many messages the document takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
     + 'choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt\'s active identity, or its new one '
     + 'where the prompt doesn\'t offer the active one; "always allow" off); keyless, a document with no key; identity_wallet: false, the '
     + 'Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document\'s '
@@ -416,8 +421,11 @@ const SWARM_FORMATS = {
     + 'rules: replies tried first, { match: { method, path | prefix }, reply: { status, statusText, headers, json | body_utf8 | body_hex | '
     + 'body_base64 | body_data, chunked + pieces_data (each piece reaches the reader as one frame, whatever the socket\'s reads), cutAfterPieces, declare (a Content-Length longer than the body, then the connection cut), '
     + 'hangUp, delayMs, abortPage (the page gives up as this request arrives: the request\'s signal aborts) }, world (a change to the case\'s world '
-    + 'as the request arrives: custody, rule_off, name) }. Unmatched, the node answers from what it stores: 404 { code, message } for what it lacks, /bzz with SHA-256 of the '
-    + 'body as its reference.',
+    + 'as the request arrives: custody, rule_off, name) }; socket_messages: what the node sends on a subscription\'s socket as it opens, before '
+    + 'the subscription is established (Ant\'s PSS mailbox backlog), { url_includes, utf8, repeat } (repeat > 1 numbers each, "<utf8> <i>"), '
+    + 'each a binary frame on every socket whose URL includes the text. Unmatched, the node answers from what it stores: 404 { code, message } '
+    + 'for what it lacks, /bzz with SHA-256 of the body as its reference. A case records the sockets main opened (`websockets`) and those it '
+    + 'closed (`websockets_closed`), each URL as the node saw it.',
   bodies: 'write-side.json\'s shapes: tar (page-upload.js\'s, for window.swarm, each equal to bee-js\'s collection upload of the same entries; '
     + 'tar-paths cases are bee-js\'s publishCollection, as freedom://publish uses it), file (publishData\'s request; the body is the data), '
     + 'bytes (a large feed entry\'s POST /bytes body, ChunkSplitter\'s root of it and the SOC upload body that wraps that root), soc '

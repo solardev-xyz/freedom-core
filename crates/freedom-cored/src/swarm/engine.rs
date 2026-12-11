@@ -120,8 +120,8 @@ use fc_swarm_provider::machine::shell::{
 use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Form, Job,
     KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS,
-    Reads, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS,
-    World, whole_charge,
+    Reads, ReadyCheck, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners,
+    WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -2716,6 +2716,7 @@ fn category(protocol: Protocol) -> &'static str {
 /// the ask's form.
 fn decode(need: &Need, text: &str) -> Option<Event> {
     match need {
+        Need::Ready(ReadyCheck::Capabilities) => wire::capabilities_reply(text),
         Need::Ready(_) => wire::ready_reply(text).map(Event::Ready),
         Need::Node(call) => wire::api_reply(text, call.stream()),
         Need::Part(_) => stream::part_head(text).map(Event::PartHead),

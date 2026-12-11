@@ -190,6 +190,9 @@ pub enum ReadyCheck {
     Reachable,
     /// The probe after the proxy check (question 4).
     Subscribe,
+    /// `getPublishReadiness()`, and whether the node has Ant's PSS mailbox:
+    /// what `getCapabilities` reports.
+    Capabilities,
 }
 
 impl ReadyCheck {
@@ -198,6 +201,7 @@ impl ReadyCheck {
             ReadyCheck::Publish => "publish",
             ReadyCheck::Reachable => "reachable",
             ReadyCheck::Subscribe => "subscribe",
+            ReadyCheck::Capabilities => "capabilities",
         }
     }
 }
@@ -251,9 +255,9 @@ pub enum Need {
     /// and reads the answer with the rest of its check, in the step that
     /// makes the effect.
     Live,
-    /// `shell.swarm_subscribe { for, kind, key }` (design 0015's D16): main
-    /// opens the subscription for the request's document, under its own
-    /// limits. Answered [`Event::Opened`].
+    /// `shell.swarm_subscribe { for, kind, key, history }` (design 0015's
+    /// D16): main opens the subscription for the request's document, under
+    /// its own limits. Answered [`Event::Opened`].
     Subscribe(Subscription),
     /// `shell.swarm_unsubscribe { id }` (D16): main closes subscription
     /// `id`, which it opened for this request, if it is still open.
@@ -375,6 +379,14 @@ pub enum Effect {
 pub enum Event {
     /// `shell.swarm_ready`'s `{ ok: true }` or `{ ok: false, reason }`.
     Ready(Result<(), JsString>),
+    /// Its answer to [`ReadyCheck::Capabilities`]: the same, and
+    /// `pss_history`.
+    Capabilities {
+        ready: Result<(), JsString>,
+        /// The node has Ant's PSS mailbox, or while main can't tell yet,
+        /// may have it.
+        pss_history: bool,
+    },
     /// A whole reply; for a streamed form, an error status (answered
     /// whole, its body at most 8 KiB).
     Reply(Reply),
@@ -514,11 +526,13 @@ pub enum Outcome {
 
 /// A subscription for main to open ([`Need::Subscribe`]): `kind` and the
 /// 32-byte `key` it listens on (the GSOC address, or the PSS topic's
-/// hash).
+/// hash), and for PSS whether the node sweeps its mailbox for the topic's
+/// earlier messages too (`history`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subscription {
     pub kind: SubscriptionKind,
     pub key: [u8; 32],
+    pub history: bool,
 }
 
 /// `gsoc` or `pss`.
@@ -585,6 +599,7 @@ enum BodyState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Ready,
+    Capabilities,
     Whole {
         max: usize,
         body: BodyState,
@@ -632,6 +647,7 @@ impl Asks {
         self.next += 1;
         let id = AskId(self.next);
         let kind = match &need {
+            Need::Ready(ReadyCheck::Capabilities) => Kind::Capabilities,
             Need::Ready(_) => Kind::Ready,
             Need::Node(call) if call.stream() => Kind::Stream {
                 max: call.max_bytes as u64,
@@ -715,7 +731,9 @@ impl Asks {
                 | Kind::Part { head: false, .. },
                 Event::Refused(_),
             ) => true,
-            (Kind::Ready, Event::Ready(_)) => true,
+            (Kind::Ready, Event::Ready(_)) | (Kind::Capabilities, Event::Capabilities { .. }) => {
+                true
+            }
             (Kind::Whole { body, .. }, Event::BodyOpen) => {
                 if *body != BodyState::Waiting {
                     return Err(Protocol::WrongKind);

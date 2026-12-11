@@ -157,6 +157,7 @@ function methodCases(env) {
     add({ id: `capabilities-${reason}`, method: 'swarm_getCapabilities', params: () => undefined, readiness: { ok: false, reason } });
   }
   add({ id: 'capabilities-readiness-throws', method: 'swarm_getCapabilities', params: () => undefined, readiness: 'throws' });
+  for (const ant of ['other', 'starting']) add({ id: `capabilities-${ant}-node`, method: 'swarm_getCapabilities', params: () => undefined, ant });
   add({ id: 'capabilities-not-connected-not-ready', method: 'swarm_getCapabilities', params: () => undefined, grants: {},
     readiness: { ok: false, reason: 'node-stopped' } });
 
@@ -1179,6 +1180,41 @@ function methodCases(env) {
   su('pss-topic', () => ({ kind: 'pss', topic: 'chat' }));
   su('gsoc-address', () => ({ kind: 'gsoc', address: 'AB'.repeat(32) }));
   su('gsoc-topic', () => ({ kind: 'gsoc', topic: 'chat' }));
+  // `history` (#1162): Ant's PSS mailbox, on Freedom's own antd alone.
+  su('pss-history', () => ({ kind: 'pss', topic: 'chat', history: true }));
+  su('pss-history-false', () => ({ kind: 'pss', topic: 'chat', history: false }));
+  su('pss-history-undefined', () => ({ kind: 'pss', topic: 'chat', history: undefined }));
+  su('gsoc-history', () => ({ kind: 'gsoc', address: 'ab'.repeat(32), history: true }));
+  su('pss-history-string', () => ({ kind: 'pss', history: 'yes' }));
+  su('pss-history-null', () => ({ kind: 'pss', topic: 'chat', history: null }));
+  su('gsoc-history-number', () => ({ kind: 'gsoc', history: 1 }));
+  su('kind-other-history', () => ({ kind: 'feed', history: 1 }));
+  su('pss-history-no-topic', () => ({ kind: 'pss', history: true }));
+  su('pss-history-unreachable', () => ({ kind: 'pss', topic: 'chat', history: true }), {
+    node: { rules: [{ match: { path: '/node' }, reply: { status: 502 } }] } });
+  su('pss-history-other-node', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'other' });
+  su('pss-history-starting-node', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'starting' });
+  su('pss-other-node', () => ({ kind: 'pss', topic: 'chat', history: false }), { ant: 'other' });
+  su('gsoc-history-other-node', () => ({ kind: 'gsoc', address: 'ab'.repeat(32), history: true }), { ant: 'other' });
+  // Refused before the messaging prompt, which stays unused, and no grant is
+  // written (main's renderer, #1157).
+  su('pss-history-other-node-no-grant', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'other', grants: connected(ORIGIN),
+    prompts: [{ kind: 'swarm.messaging', approve: true }] });
+  su('pss-history-string-no-grant', () => ({ kind: 'pss', topic: 'chat', history: 'yes' }), { grants: connected(ORIGIN),
+    prompts: [{ kind: 'swarm.messaging', approve: true }] });
+  su('pss-history-starting-node-no-grant', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'starting', grants: connected(ORIGIN) });
+  // The mailbox's backlog arrives as the socket opens, before the
+  // subscription is established: held, then delivered to the document.
+  const backlog = (repeat) => ({ socket_messages: [{ url_includes: '?history=true', utf8: 'while you were away', repeat }] });
+  su('pss-history-backlog', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(1) });
+  su('pss-history-backlog-document-gone', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(3), document_gone_after: 1 });
+  // More than the page's own outbox holds (64): the subscription closes.
+  su('pss-history-backlog-past-the-page', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(66) });
+  // A history subscription has a socket of its own: the backlog is its alone.
+  su('pss-history-beside-another', () => null, { node: backlog(1), steps: [
+    { method: 'swarm_subscribe', params: () => ({ kind: 'pss', topic: 'chat' }) },
+    { method: 'swarm_subscribe', params: () => ({ kind: 'pss', topic: 'chat', history: true }) },
+  ] });
   su('grant-prompt-rejected', () => ({ kind: 'pss', topic: 'chat' }), { grants: connected(ORIGIN),
     prompts: [{ kind: 'swarm.messaging', approve: false }] });
   su('messaging-revoked-at-service', () => ({ kind: 'pss', topic: 'chat' }), { at_execute: { messaging: 'revoked' } });

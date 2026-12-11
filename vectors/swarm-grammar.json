@@ -5,7 +5,8 @@
     "generator": "vectors/generator/generate.js",
     "patches": {
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
-      "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3"
+      "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
+      "1162-pss-history.diff": "a9866644f66333496ebe3544e13f7dc9b6c99bb03b9fc8b39f035b564fb351b7"
     },
     "packages": {
       "@ethersphere/bee-js": "13.2.0",
@@ -845,7 +846,7 @@
       "calls": []
     },
     "getCapabilities": {
-      "ready": "publish",
+      "ready": "capabilities",
       "calls": []
     },
     "requestAccess": {
@@ -1126,7 +1127,7 @@
       "form soc_up": 24
     },
     "subscribe": {
-      "ready subscribe": 11
+      "ready subscribe": 25
     }
   },
   "scenarios_checked": {
@@ -37401,6 +37402,462 @@
             "topic",
             {
               "string": "chat"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-false",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-false",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": false
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-undefined",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-undefined",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "undefined": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-gsoc-history",
+      "row": "subscribe",
+      "from": "methods/subscribe-gsoc-history",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "gsoc"
+            }
+          ],
+          [
+            "address",
+            {
+              "string": "abababababababababababababababababababababababababababababababab"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-unreachable",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-unreachable",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-starting-node",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-starting-node",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-other-node",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-other-node",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": false
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-gsoc-history-other-node",
+      "row": "subscribe",
+      "from": "methods/subscribe-gsoc-history-other-node",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "gsoc"
+            }
+          ],
+          [
+            "address",
+            {
+              "string": "abababababababababababababababababababababababababababababababab"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-starting-node-no-grant",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-starting-node-no-grant",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-backlog",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-backlog",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-backlog-document-gone",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-backlog-document-gone",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-backlog-past-the-page",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-backlog-past-the-page",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-beside-another/0",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-beside-another",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "subscribe",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "subscribe-pss-history-beside-another/1",
+      "row": "subscribe",
+      "from": "methods/subscribe-pss-history-beside-another",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "kind",
+            {
+              "string": "pss"
+            }
+          ],
+          [
+            "topic",
+            {
+              "string": "chat"
+            }
+          ],
+          [
+            "history",
+            {
+              "boolean": true
             }
           ]
         ]
