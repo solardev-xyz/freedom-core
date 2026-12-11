@@ -45,7 +45,7 @@ const has = (object, key) => Object.hasOwn(object, key);
  * variants apply. `params` is the value main passes (`null` included).
  */
 function served(method, params) {
-  if (['eth_blockNumber', 'eth_maxPriorityFeePerGas'].includes(method)) return true;
+  if (method === 'eth_blockNumber') return params === null || (Array.isArray(params) && params.length === 0);
   if (TX_LOOKUPS.includes(method)) return Array.isArray(params) && params.length === 1 && isHash(params[0]);
   if (ACCOUNT_READS.includes(method)) return Array.isArray(params) && params.length === 2 && params[1] === 'latest';
   if (method === 'eth_getStorageAt') return Array.isArray(params) && params.length === 3 && params[2] === 'latest';

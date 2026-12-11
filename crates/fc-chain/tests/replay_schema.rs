@@ -384,6 +384,19 @@ const SCENARIO_IDS: &[&str] = &[
     "colibri-unproven-fee-quote-quorum",
     "colibri-unproven-fee-quote-direct",
     "colibri-unproven-trust",
+    // What #1048 took later, on the pinned router with the `colibri-bound`
+    // patch after the two it builds on.
+    "colibri-bound-other-transaction",
+    "colibri-bound-hash-case",
+    "colibri-bound-colibri-only-other",
+    "colibri-bound-absence-keeps-mined",
+    "colibri-bound-colibri-only-absence",
+    "colibri-bound-absence-later-sources-failed",
+    "colibri-bound-absence-no-failure",
+    "colibri-bound-block-number",
+    "colibri-bound-block-number-colibri-only",
+    "colibri-bound-priority-fee",
+    "colibri-bound-priority-fee-colibri-only",
 ];
 
 const CALLS: &[&str] = &["request", "getFeeQuote", "broadcastRawTransaction"];
@@ -401,7 +414,12 @@ const OUTCOMES: &[&str] = &["answered", "failed", "aborted", "refused", "open", 
 const DEVIATIONS: &[&str] = &["json-depth", "endpoint-dedup", "singleton-quorum"];
 /// The reference patches a scenario may name (design 0005, Main's #752,
 /// Main's #749 and Main's #1046).
-const PATCHES: &[&str] = &["tx-lookups", "fee-headroom", "colibri-unproven"];
+const PATCHES: &[&str] = &[
+    "tx-lookups",
+    "fee-headroom",
+    "colibri-unproven",
+    "colibri-bound",
+];
 
 fn vectors() -> Json {
     let path = concat!(

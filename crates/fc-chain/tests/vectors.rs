@@ -550,13 +550,13 @@ fn read_methods() {
         let source = str_of(capability, "source");
         let unsupported = strings(&capability["unsupported"]);
         assert_eq!(capability["opt_in"] == true, source == BLOCKSCOUT);
-        // Main's #1046 (`colibri-unproven`) changes Colibri's alone: it
-        // serves none of eth_gasPrice, eth_feeHistory, eth_call and
-        // eth_estimateGas.
+        // Main's #1048 (`colibri-unproven`, `colibri-bound`) changes
+        // Colibri's alone: it serves none of eth_gasPrice, eth_feeHistory,
+        // eth_call, eth_estimateGas and eth_maxPriorityFeePerGas.
         if source == "colibri" {
             assert_eq!(
                 capability["patches"],
-                serde_json::json!(["colibri-unproven"])
+                serde_json::json!(["colibri-unproven", "colibri-bound"])
             );
             let mut pinned = strings(&capability["unpatched"]);
             pinned.extend(COLIBRI_UNPROVEN_METHODS);

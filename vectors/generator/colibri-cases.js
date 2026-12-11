@@ -102,7 +102,6 @@ function chainCases(chain) {
     ['block-null', 'eth_getBlockByNumber', null],
     ['block-by-hash', 'eth_getBlockByHash', (p) => [p.hash, false]],
     ['block-number-warm', 'eth_blockNumber', []],
-    ['priority-fee', 'eth_maxPriorityFeePerGas', []],
     ['tx', 'eth_getTransactionByHash', (p) => [p.tx]],
     ['receipt', 'eth_getTransactionReceipt', (p) => [p.tx]],
   ];
@@ -165,7 +164,6 @@ function chainCases(chain) {
     ['block-number', 'eth_getBlockByNumber', ['latest', false]],
     ['block-hash', 'eth_getBlockByHash', (p) => [p.hash, false]],
     ['block-number-now', 'eth_blockNumber', []],
-    ['priority-fee', 'eth_maxPriorityFeePerGas', []],
   ];
   for (const [name, method, params] of proofable) {
     add({ id: `${chain}-f9-http-${name}`, session: zk, zk: true, store: warm, requests: [{ method, params }],
@@ -180,10 +178,12 @@ function chainCases(chain) {
   add({ id: `${chain}-zk-fallback`, session: zk, zk: true, store: warm, requests: [{ method: 'eth_blockNumber', params: [] }, { method: 'eth_blockNumber', params: [] }],
     rules: [{ name: 'prover:zk-not-ready', match: (request) => isProver(request) && request.payload?.zk_proof === true, answer: { status: 500, body: ZK_NOT_READY } }] });
 
-  // F-1: unproofable reads, answered by the package's public RPC hosts.
+  // F-1: unproofable reads, answered by the package's public RPC hosts, and
+  // the tip, a hard-coded 1 gwei beside a proven header.
   for (const [name, method, params, why] of [
     ['gas-price', 'eth_gasPrice', [], null],
     ['fee-history', 'eth_feeHistory', ['0x4', 'latest', [25, 75]], null],
+    ['priority-fee', 'eth_maxPriorityFeePerGas', [], null],
     ['balance-pending', 'eth_getBalance', [c.account, 'pending'], 'at block "pending"'],
     ['balance-earliest', 'eth_getBalance', [c.account, 'earliest'], 'at block "earliest"'],
   ]) {
@@ -285,7 +285,7 @@ function cutCases() {
     { ...base, id: '1-f9-cut-body', requests: [{ method: 'eth_getBalance', params: [c.account, 'latest'] }],
       rules: [{ name: 'prover:http-503:longer', match: isProver, answer: { status: 503, body: 'y'.repeat(2500) } }] },
     // A transport error whose params carry the completed message across it.
-    { ...base, id: '1-f9-cut-params', requests: [{ method: 'eth_blockNumber', params: ['0x' + 'ab'.repeat(500)] }],
+    { ...base, id: '1-f9-cut-params', requests: [{ method: 'eth_getBlockByNumber', params: ['latest', false, '0x' + 'ab'.repeat(500)] }],
       deviation: 'fetch-error-text', designFetchError: true,
       rules: [{ name: 'prover:transport', match: isProver, answer: { transport: 'fetch failed' } }] },
   ];

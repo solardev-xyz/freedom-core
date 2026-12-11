@@ -5,9 +5,9 @@
 **The reference** is `src/main/networks/chain-data-router.js` at freedom-browser `fb540328`, with `blockscout-logs.js` and the Ant bridge's router options (`swarm/ant-chain-bridge.js`).
 - **Three later rules** are ported without moving the pin:
   - from main `94b0af4e`: #752's Colibri ordering for transaction lookups and its verifier-fault backoff ([Colibri](#colibri)), and #749's fee headroom ([Fee quotes](#fee-quotes));
-  - from freedom-browser #1048 at `a515f9a7`, a fix to main that isn't merged yet: Colibri serves no answer it can't prove (#1046), no call, which it runs on code it doesn't check, nor a read it doesn't tie to the requested block (#1060; [Colibri](#colibri)).
+  - from freedom-browser #1048, at `a515f9a7` and then as it merged: Colibri serves no answer it can't prove (#1046), no call, which it runs on code it doesn't check, nor a read it doesn't tie to the requested block or transaction (#1060; [Colibri](#colibri)).
 
-  Their vectors run the pinned router with those rules patched in, as the reference patches `tx-lookups`, `fee-headroom` and `colibri-unproven` ([Replay](#replay)).
+  Their vectors run the pinned router with those rules patched in, as the reference patches `tx-lookups`, `fee-headroom`, `colibri-unproven` and `colibri-bound` ([Replay](#replay)).
 - **Ground truth** will be a replay harness, `vectors/chain-replay.json`, built like 0004's: it runs the pinned router through scripted worlds and records every exchange, verifier operation, timing, result and error. Its scenario IDs are cited below where a rule depends on them.
 - **Conflicts:** where this document and a vector disagree, the vector wins and the document has a bug.
 
@@ -427,6 +427,7 @@ The router keeps parsed values; the core keeps **text**.
 - **Trust:** the prover's host, and `ZK sync-committee proof` or `Sync-committee proof`.
 - **Unproven answers** (freedom-browser #1046, fixed on main by #1048). Colibri 3.0.3 doesn't prove every answer it gives. For a request it classes as unproofable (`src/chains/eth/verifier/eth_verify.c`), it sends the call to one of its `eth_rpc` servers and returns that server's `result` as a success, even under `Strategy.VerifiedOnly` (`rpc_handle_unproofable`, `src/api/colibri_common.c`). Those servers are the package's default public RPC hosts, which the user never configured. Such an answer, labelled `verified`, would be one public RPC's word. So Colibri serves neither kind:
   - **`eth_gasPrice` and `eth_feeHistory`,** which it never proves (`not_verifieable_yet_methods`): they are among the methods it doesn't serve ([Methods and sources](#methods-and-sources), `source_serves_method`). A read of either leaves Colibri out, and a fee quote's Colibri step fails at once with `Colibri does not support eth_gasPrice`.
+  - **`eth_maxPriorityFeePerGas`,** which it answers with a hard-coded 1 gwei (`verify_block.c`'s `eth_set_block_data`), attached to a proven header but not derived from it: not served either.
   - **A read at a `pending` or `earliest` block** (`eth_has_unproofable_block_tag`: a pending block has no beacon block, and the earliest predates the beacon chain). Before Colibri is asked, its step fails as unavailable with `Colibri cannot prove <method> at block "<tag>"`, as Myotis refuses tags other than `latest` (`colibri_request_params`). The next source answers, labelled as itself.
   - **`eth_call` and `eth_estimateGas`,** which it runs on code it doesn't check. In privacy mode (`privacy_mode: 'basic'`, which main always sets) Colibri runs both locally (`METHOD_LOCAL` in `eth_verify.c`), on contract code it fetches from an `eth_rpc` server and never compares with the proven code hash (`call_ctx.c`'s `call_account_get_code`, `eth_account.c`). A call that reads no storage and no block context fetches no proof at all, and its result is accepted (`verify_call.c`'s `verify_call_result_and_finish`). So both are among the methods it doesn't serve, as the two fee methods are, at any block or none, and the next source answers.
 - **Unbound answers** (freedom-browser #1060, fixed on main by #1048 too). For some reads Colibri 3.0.3 proves the answer from an authenticated block without checking that it is the block the request asked for. A prover that lies, which is what Colibri's proofs exist to catch, could answer from another block, and the answer would be labelled `verified`. So Colibri is asked only what it ties to the requested block (`colibri_request_params`), and the rest fails as unavailable before it is asked:
@@ -437,6 +438,7 @@ The router keeps parsed values; the core keeps **text**.
 
     The refusals: another string fails with `Colibri cannot prove <method> at block "<block>"`; params too short for `latest` to be appended in its place, and params after the block (upstream would read the last one as the block), with `… with params of length <n>`; params that aren't an array with `… with params that aren't an array`.
   - **`eth_getBlockByNumber`** at `latest`, a block number, a 32-byte hash, or with no block (`null` params included, which Colibri reads as `[]`): `verify_block.c` compares a number or a hash with the proven block (`c4_eth_matches_blocknumber`), and holds `latest`, given or left out, to the freshness gate. A number is `0x` and at most 16 hex digits without a leading zero: Colibri's validator refuses a leading zero, and it compares the number as 64 bits (`json_as_uint64`). A hash is `0x` and 64 hex digits. Every other string fails as `pending` and `earliest` do. `c4_eth_matches_blocknumber` compares only a string that starts with `0x`, and matches any other its validator lets through with any proven block: `safe`, `finalized`, and strings such as `0X10` or `1x10`, which `json_validate.c`'s `check_hex` passes. `justified`, a tag Colibri names but doesn't gate (`eth_verify.h`), fails too. So do other params that aren't an array, which Colibri reads as `[params]`.
+  - **`eth_blockNumber`** with no params (`null` included), as every source answers the head. Colibri holds its proven header to the freshness gate only with no params, or at `latest`, and matches any other first param with any proven block (`verify_block.c`), so a lying prover's old number would pass. Params fail with `Colibri cannot prove eth_blockNumber with params`.
   - **`eth_getBlockByHash`** at a 32-byte hash (`0x` and 64 hex digits) only: the one string `c4_eth_matches_blocknumber` compares as a hash. It reads any other string as a tag or a number, and no params as `latest`. Those fail with `… at block "<block>"` and `… without a block hash`.
   - **A block that isn't a string,** for any of these methods: an EIP-1898 object (`{ "blockHash", "requireCanonical" }` or `{ "blockNumber" }`), `null`, a number, a boolean or an array. Colibri 3.0.3 binds no such block: no verifier compares one. Its step fails with `Colibri cannot prove <method> at a block that isn't a string`.
 
@@ -445,10 +447,10 @@ The router keeps parsed values; the core keeps **text**.
     - `params[2]` for `eth_getStorageAt`;
     - `params[0]` for `eth_getBlockByNumber`, and `eth_getBlockByHash`'s hash.
 
-    A string is compared exactly, as upstream compares it. A tag elsewhere doesn't count (`colibri-unproven-off-position`). Upstream's other tagged methods aren't read methods, and `eth_getLogs` isn't Colibri's at all. The other read methods Colibri serves take no block parameter: `eth_blockNumber` and `eth_maxPriorityFeePerGas` read the latest header, held to the freshness gate, and the two transaction lookups name a transaction.
+    A string is compared exactly, as upstream compares it. A tag elsewhere doesn't count (`colibri-unproven-off-position`). Upstream's other tagged methods aren't read methods, and `eth_getLogs` isn't Colibri's at all. The other read methods Colibri serves take no block parameter: `eth_blockNumber` reads the latest header, held to the freshness gate, and the two transaction lookups name a transaction.
 - **The labels** follow the source that answered: Colibri answers only what it proves for the requested block, and a fee quote is never Colibri's. `feeQuote` no longer counts Colibri as verified ([Fee quotes](#fee-quotes)).
 
-  Scenarios of both: `colibri-unproven-*` ([Main's #1046](#mains-1046)).
+  Scenarios of both: `colibri-unproven-*` and `colibri-bound-*` ([Main's #1046](#mains-1046)).
 - **Transaction lookups** (freedom-browser #752; main's `TX_LOOKUP_METHODS` and `txLookupNeedsProof`). Colibri 3.0.2 proves that a transaction is in a block. It can't prove that one is absent or pending: asked for a hash its prover hasn't seen, its verifier spins for seconds and traps (#750). For `eth_getTransactionReceipt` and `eth_getTransactionByHash`:
   - **Colibri goes last.** When the read reaches Colibri and a source still follows it in the order, Colibri moves to the end, once. The sources before it keep their place: where Myotis leads, it is still asked first (`boundary-tx-lookup-myotis-keeps-its-place`). Colibri is asked where it stands when nothing follows it: a Colibri-only order (`tx-lookup-colibri-only-order`), or one whose later sources the request or the method removed. A Colibri route the [adaptive bypass](#adaptive-bypass) has open is bypassed where it stands, as for any read, and isn't moved (`boundary-tx-lookup-bypassed-colibri-not-deferred`).
   - **Final without proof.** Some answers from a source after Colibri are final, labelled as that source's answer, because nothing could prove them. Colibri isn't asked (`tx-lookup-unproven-*`, `boundary-tx-lookup-undefined-final`):
@@ -457,9 +459,9 @@ The router keeps parsed values; the core keeps **text**.
     - a transaction without both a `blockNumber` and a `blockHash` other than `null`: a pending one.
   - **Mined:** any other answer is held. That means a receipt that isn't `null` or `undefined`, whatever its shape, or a transaction whose `blockNumber` and `blockHash` aren't `null` or missing. The test is JavaScript's `!= null` on the parsed result: the last of duplicate members counts, and a result that isn't an object has neither member.
     - **What follows:** the held answer counts as its source's success for the adaptive bypass. The read then goes straight to Colibri, and the sources in between aren't asked.
-    - **If Colibri answers,** its proof replaces the held answer: `source: "colibri"`, `verified: true`, Colibri's trust (`tx-lookup-mined-*-proven`).
+    - **If Colibri answers** with the requested transaction, mined, its proof replaces the held answer: `source: "colibri"`, `verified: true`, Colibri's trust (`tx-lookup-mined-*-proven`). An answer that is another transaction's, or names none, is a failure (`colibri-bound-other-transaction`), and one that is `null` or pending proves nothing, so the held answer is returned (`colibri-bound-absence-keeps-mined`).
     - **If Colibri fails,** or is bypassed or backed off, the held answer is returned as it was, with its source, label and trust. No other source is asked again (`tx-lookup-proof-fails-keeps-answer`, `tx-lookup-backed-off-serves-answer`, `boundary-tx-lookup-myotis-keeps-its-place`).
-  - **Nothing held.** If every source after Colibri failed, Colibri is the last source left, and its answer is the read's, whatever it is (`tx-lookup-later-sources-failed`).
+  - **Nothing held.** If every source after Colibri failed, Colibri is the last source left, and its answer is the read's (`tx-lookup-later-sources-failed`). A `null` or pending one is `verified: false`, without its trust, there and in a Colibri-only order (`colibri-bound-*-absence`): nothing proves an absence.
   - **Budgets** ([Deadlines](#deadlines)):
     - **Before Colibri:** a deferred Colibri is no fallback for the sources before it. A source counts as having a later source only when something other than the deferred Colibri follows it. So a page's lookup on `[colibri, quorum]` gives the quorum its configured budget, not 2 s (`tx-lookup-quorum-terminal-full-budget`).
     - **Colibri itself:** asked to prove a held answer, it has that answer as its fallback, so a page's read caps it at 2 s. Asked with nothing held, it gets `configured`, even for a page (`tx-lookup-later-sources-failed`).
@@ -1052,11 +1054,11 @@ The harness drives the pinned `chain-data-router.js`, with the real `blockscout-
   - nesting at 512 and 513 levels (`boundary-json-depth-512`, and `boundary-json-depth-513` for deviation `json-depth`);
   - canonical-equivalence pairs through the quorum: duplicate keys, number spellings, `__proto__`, lone surrogates (`boundary-agreement-*`);
   - `isCapacityFailure` on Colibri's errors: collapsed whitespace, a phrase past 500 units, elided hex and an error's own `failureKind` (`boundary-adaptive-capacity-*`).
-- **The harness** (`vectors/generator/chain-replay.js`) has 362 scenarios, each with a stable ID and a `from` field citing its source test or this document: 306 from the pinned router, 25 for main's #752 ([Main's #752](#mains-752)), 12 for main's #749 ([Main's #749](#mains-749)) and 19 for #1046 and #1060 ([Main's #1046](#mains-1046)).
+- **The harness** (`vectors/generator/chain-replay.js`) has 373 scenarios, each with a stable ID and a `from` field citing its source test or this document: 306 from the pinned router, 25 for main's #752 ([Main's #752](#mains-752)), 12 for main's #749 ([Main's #749](#mains-749)) and 19 for #1046 and #1060 ([Main's #1046](#mains-1046)).
   - **Values as text:** every value the reference produced or was given is recorded as JSON text, and `undefined` as a field of its own. No value can pass for an encoding, and every value `JSON.parse` makes survives: lone surrogates, any depth, `-0` and infinities.
   - **Large texts:** a text over 64 KiB is stored in its field's repeat form, a repeat unit plus a SHA-256, which keeps the 8 MiB `html()` answers small.
   - **Settle times:** ported scenarios carry the settle times their tests assert, and generation fails if a fixture drifts from them.
-- **The machine replays all 362** (`crates/fc-chain/tests/replay.rs`). A driver plays main from the records: it starts each call when the reference did, and answers each request with the answer its record got, at the time it got it, delivering answers due in one tick in the reference's microtask order (a failed fetch or a non-2xx status settles before a body is read; equal delays settle in registration order). It compares exactly:
+- **The machine replays all 373** (`crates/fc-chain/tests/replay.rs`). A driver plays main from the records: it starts each call when the reference did, and answers each request with the answer its record got, at the time it got it, delivering answers due in one tick in the reference's microtask order (a failed fetch or a non-2xx status settles before a body is read; equal delays settle in registration order). It compares exactly:
   - **every request the core owns** (`shell.rpc`'s endpoint and body with its `id` normalized, a verifier operation and its params, a Blockscout page) with its start, matched to a record of the same call, and **in the reference's order**: no request answers a ledger entry earlier than one already matched. No allowance for unordered concurrency is needed; the order holds across every call of every step. Main's own I/O (Blockscout's hops and DNS lookups, Myotis status samples) feeds the replies main sends instead;
   - **every cancel:** an exchange the reference aborted at T is cancelled at T, and no other is cancelled, except in two permitted races, each counted: a quorum member cancelled when a sibling launched in the same tick answered the same call in the tick both settled (147; the reference's abort came after the member's answer), and a Blockscout page cancelled by the scan's deadline in the tick its own fetch failed with `no answer within` (4). Main never delivers an answer to an exchange the machine cancelled first: it aborted it;
   - **every result and error,** with its settle time: key order, constructor, `name`, message, own properties, `-0` and UTF-16 strings;
@@ -1094,7 +1096,7 @@ The pin stays at `fb540328`. Moving it to main's `94b0af4e` would also bring #74
   - #681's replacement of Colibri's error text for callers, which the core's fixed texts already cover (deviation `adapter-error-text`);
   - the backoff's log line, which the harness's logger drops.
 - **What a patched scenario records:** its patches (`patches: ["tx-lookups"]`), and the unpatched reference's results (`unpatched`). Generation fails unless the patch changes the scenario's results, its state tables or its I/O.
-- **Unpatched ones:** three of the 25 come out the same without the patch, so they are recorded unpatched: `tx-lookup-colibri-only-order`, `tx-lookup-excluded-source-left-out` and `colibri-fault-bystander-not-counted`.
+- **Unpatched ones:** three of the 25 come out the same without the patch, so they are recorded without it: `tx-lookup-colibri-only-order` (which `colibri-bound` later changes, [Main's #1046](#mains-1046)), `tx-lookup-excluded-source-left-out` and `colibri-fault-bystander-not-counted`.
 - **The 306 records don't change.** With the patch applied to every one of them, each record is byte for byte the same: none of their reads is a transaction lookup with Colibri in its order, and none of their Colibri errors is a fault.
 - **Two listed deviations change.** The core's broadcast reconciliation is a transaction lookup the reference never makes, so its rule changes the difference two `broadcast-outcome` scenarios list (`crates/fc-chain/tests/replay.rs`), not their records. In `router-myotis-broadcast-in-band-failure` and `router-myotis-broadcast-uncertain`, the read order is `[myotis, colibri, direct]`. The lookup now goes to Direct, `rpc https://rpc.example at 0` with `eth_getTransactionByHash`, instead of to Colibri. The driver's `null` is final there, and the outcome stays `uncertain`.
 - **Main's side in the replay:** the driver sets `fault` from each recorded Colibri error by main's rule ([The rest](#the-rest)).
@@ -1110,7 +1112,7 @@ The 25, by the test each ports from `chain-data-router.test.js` at `94b0af4e` (i
 | `tx-lookup-all-sources-fail` | 1836 | the aggregate lists Myotis, the quorum, Direct, then Colibri, with nothing excluded; then Colibri's own error, in the core's fixed text (deviation `adapter-error-text`) |
 | `tx-lookup-caller-exclusions-named` | 1862 | only the request's exclusion reads as excluded |
 | `tx-lookup-backed-off-serves-answer` | 1877 | two traps back Colibri off; the third lookup returns Direct's answer with no Colibri operation |
-| `tx-lookup-colibri-only-order` (unpatched) | 1890 | nothing follows Colibri: it is asked in place |
+| `tx-lookup-colibri-only-order` | 1890 | nothing follows Colibri: it is asked in place. Recorded with `colibri-bound` too: its `null` is unverified |
 | `tx-lookup-quorum-terminal-full-budget` | 1903 | a page's lookup on `[colibri, quorum]`: the quorum keeps 5 s and answers at 3 s |
 | `tx-lookup-excluded-source-left-out` (unpatched) | 1924 | Direct excluded: the quorum, short of endpoints, fails before any exchange, and Colibri, asked last, answers |
 | `colibri-fault-backoff-escalates` | 1938 | 60 s, then 5 min, to the millisecond; `eth_getBalance` and chain 100 unaffected |
@@ -1168,14 +1170,14 @@ Main's #749 (`3d9e7b33`, merged in #751) prices fee quotes with headroom ([Fee q
 
 #### Main's #1046
 
-freedom-browser #1048 (head `a515f9a7`, fixes #1046 and #1060) stops main's router from labelling Colibri's unproven answers verified (#1046), the calls it runs on code it doesn't check among them, and those it proves without tying them to the requested block (#1060; [Colibri](#colibri), Unproven answers and Unbound answers). It is a pull request against main, not merged yet. The core follows it, and its rule is a **reference patch**, `colibri-unproven` in the generator's `PATCHES`, as #752's and #749's are.
+freedom-browser #1048 (head `a515f9a7`, fixes #1046 and #1060) stops main's router from labelling Colibri's unproven answers verified (#1046), the calls it runs on code it doesn't check among them, and those it proves without tying them to the requested block (#1060; [Colibri](#colibri), Unproven answers and Unbound answers). The core follows it, and its rule is a **reference patch**, `colibri-unproven` in the generator's `PATCHES`, as #752's and #749's are. What #1048 took between that head and its merge is a second patch, `colibri-bound` ([below](#what-1048-took-later)).
 - **What it is:** #1048's router lines, applied in memory to the pinned router:
   - Colibri's `unsupported` gains `eth_gasPrice`, `eth_feeHistory`, `eth_call` and `eth_estimateGas`;
   - `requestColibri`, after its method check, asks `colibriRequestParams` what Colibri may be asked, through its tables of block parameters and of the account reads Colibri ties to `latest` only, and its patterns for a block number and a 32-byte hash. It refuses the rest, and asks Colibri with the params it returns: an account read without its block gets `latest` appended;
   - `feeQuote` no longer counts `colibri` as verified.
 
   Three edits touch functions `tx-lookups` and `fee-headroom` also edit, so a scenario names `colibri-unproven` after them, and its edits are written to apply after theirs. Each edit's text must still occur exactly once.
-- **When it moves:** once #1048 merges, the patch cites main's commit instead of the branch head. Moving the pin past it ends the patch.
+- **When it moves:** moving the pin past #1048's merge (`9eccfda1`) ends both patches.
 - **What a patched scenario records:** `patches` ending in `colibri-unproven`, and the unpatched reference's results, as the other two patches do. Generation fails unless the patches change the scenario. Where a scenario names other patches too, it also fails unless `colibri-unproven` changes the scenario on its own.
 - **The records it changes:** of the 343 before it, sixteen, all recorded patched. A discovery run of the other 327 with the patch found 31 more, each driving Colibri's own handling with a call; they now drive it with an account read, below. The rest are unchanged byte for byte:
   - **Two reads at `pending`** (#1046):
@@ -1209,16 +1211,36 @@ freedom-browser #1048 (head `a515f9a7`, fixes #1046 and #1060) stops main's rout
 | `colibri-unproven-missing-block-fallback` | 2680 | the four account reads without their block, Colibri failing: Colibri asked at an appended `latest`, Direct with the params as sent |
 | `colibri-unproven-param-shapes` | 2726 | a Colibri-only order: params too short for `latest` to be appended, account reads with params after the block, and params that aren't an array (eth_getBlockByNumber's `'safe'` included) fail with Colibri's refusal; eth_getBlockByNumber's `null` params are Colibri's (as at 2700) |
 | `colibri-unproven-block-hash` | 2754 | a Colibri-only order: `eth_getBlockByHash` at a 32-byte hash, lower or upper case, is Colibri's; at a 31-byte hash, a number, `latest`, `safe`, `finalized`, `justified`, a hash after `0X`, an object or no params, refused |
-| `colibri-unproven-off-position` | 2787 | a tag outside the block parameter, and methods without one: still Colibri's, an account read without its block at an appended `latest` |
+| `colibri-unproven-off-position` | 2787 | a tag outside the block parameter, and methods without one: still Colibri's, an account read without its block at an appended `latest`. Recorded with `colibri-bound` too: `eth_blockNumber` at a tag is refused, and the receipt of no such transaction fails |
 | `colibri-unproven-fee-methods` | 2850 | `eth_gasPrice` and `eth_feeHistory` from Direct |
 | `colibri-unproven-fee-quote-quorum` | 2869 | a fee quote from the quorum, `verified: true` (with `fee-headroom`) |
 | `colibri-unproven-fee-quote-direct` | 2891 | a fee quote from Direct, `verified: false` (with `fee-headroom`; `fee-combination`: `answered: 1`, and B's header read, which fails) |
 | `colibri-unproven-trust` | 2924 | a call's trust, at `pending` or `latest`, is Direct's; code at `latest` carries Colibri's proof |
 
 - **The codec vectors** in `vectors/chain.json`:
-  - **`methods.source_capabilities`** come from the patched router. Colibri's entry names the patch, and keeps the pinned list as `unpatched`.
+  - **`methods.source_capabilities`** come from the patched router. Colibri's entry names both patches, and keeps the pinned list as `unpatched`.
   - **`fee_quotes`:** the four Colibri cases are no longer `verified`, and name both `fee-headroom` and `colibri-unproven`.
-  - **What stays pinned:** the source orders and the failure texts. Their cases ask for none of the four methods Colibri no longer serves: `all-tried`, which has every source fail, asks a balance at `latest`, since a call would now leave Colibri out. The core builds the texts from the messages recorded with them.
+  - **What stays pinned:** the source orders and the failure texts. Their cases ask for none of the methods Colibri no longer serves: `all-tried`, which has every source fail, asks a balance at `latest`, since a call would now leave Colibri out. The core builds the texts from the messages recorded with them.
+
+##### What #1048 took later
+
+Three commits of #1048 after `a515f9a7` (`a21724f1`, `ce3b5ae8` and `41d41275`) bind more of Colibri's answers (#1060). They are the patch `colibri-bound`, main's lines applied after `tx-lookups` and `colibri-unproven`, whose edits it builds on, so a scenario names all three.
+- **A transaction lookup's answer must be the requested transaction's.** In privacy mode Colibri 3.0.3's receipt lookup (`verify_pap_tx.c`) takes the block and index from the prover's `tx_cache`, which nothing authenticates, and proves the receipt at that index without comparing its transaction's hash with the one asked for. A lying prover could hand back another transaction's proven receipt, and a reverted send would read as confirmed. So an answer whose `transactionHash` (a receipt's) or `hash` isn't the requested one, or isn't there, fails with `Colibri's proven <method> answer is not for the requested transaction`, and the mined answer in hand stands.
+- **An absence proves nothing.** Colibri answers a hash its prover holds as pending with success and no data. So its `null` or pending answer never replaces a mined answer it was asked to prove; and with none in hand (a Colibri-only order, or every later source failed) it is served `verified: false`, without its trust. It is an answer, not a failure: neither is recorded for the page's route.
+- **The tip and tagged block numbers** ([Colibri](#colibri)): `eth_maxPriorityFeePerGas` isn't served, and `eth_blockNumber` only with no params.
+- **The records it changes:** two of the 362 before it, `tx-lookup-colibri-only-order` and `colibri-unproven-off-position`, now recorded with it. A run of all 362 with and without it found no other.
+- **New scenarios** port the three commits' tests:
+
+| Scenario | Shows |
+|---|---|
+| `colibri-bound-other-transaction` | Direct's mined answer stands when Colibri's is another transaction's, names none, names it by something that isn't a string, or isn't an object |
+| `colibri-bound-hash-case` | the same hash in another case is the requested one; another hash isn't |
+| `colibri-bound-colibri-only-other` | a Colibri-only order fails with Colibri's own refusal |
+| `colibri-bound-absence-keeps-mined` | Colibri's `null` or pending answer leaves Direct's mined one |
+| `colibri-bound-colibri-only-absence`, `-absence-later-sources-failed` | with nothing else in hand, Colibri's `null` or pending answer is served unverified, without trust |
+| `colibri-bound-absence-no-failure` | a page's next lookup still asks Colibri |
+| `colibri-bound-block-number`, `-colibri-only` | `eth_blockNumber` is Colibri's with no params alone |
+| `colibri-bound-priority-fee`, `-colibri-only` | `eth_maxPriorityFeePerGas` is never Colibri's |
 
 ## Implementation steps
 
