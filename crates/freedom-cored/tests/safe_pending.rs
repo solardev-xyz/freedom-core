@@ -304,6 +304,9 @@ fn every_vector_step_through_the_core() {
 fn malformed_files_once_moved() {
     let mut main = Main::new(&["safe_pending"]);
     main.start(&[]);
+    // Nothing set aside yet: nothing to tell.
+    let first = main.call("safe_pending.list", json!({}));
+    assert!(result(&first).get("set_aside").is_none(), "{first}");
     let section = section();
     for case in items(field(&section, "malformed")) {
         let id = text(field(case, "id"));
@@ -316,6 +319,8 @@ fn malformed_files_once_moved() {
         match text(field(case, "core")) {
             "unreadable" => {
                 assert_eq!(result(&listed)["indices"], json!([]), "{id}");
+                // Main is told, for the rest of the process (#1086).
+                assert_eq!(result(&listed)["set_aside"], ASIDE, "{id}");
                 assert_eq!(main.bytes(), None, "{id}");
                 assert_eq!(std::fs::read(main.path(ASIDE)).unwrap(), bytes, "{id}");
                 let reply = main.call(
