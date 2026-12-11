@@ -120,8 +120,8 @@ use fc_swarm_provider::machine::shell::{
 use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Form, Job,
     KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS,
-    Reads, ReadyCheck, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners,
-    WAITING_REQUESTS, World, whole_charge,
+    Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets, SignKey, SignSoc, StoreWrite,
+    TagOwners, WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -256,6 +256,10 @@ pub enum Sent {
 pub enum Answer {
     /// The result member's JSON: `{ result_typed }` or `{ error_typed }`.
     Result(String),
+    /// `deriveSharedSecrets`' result: the page's secrets, which the thread
+    /// writes straight into the response's wiped buffer
+    /// ([`wire::secrets_response`]), never through a string.
+    Secrets(Arc<SharedSecrets>),
     /// A protocol error: `cancelled`, `not_moved`, `invalid_argument`.
     Error(ErrorBody),
 }
@@ -791,6 +795,7 @@ impl Machine {
         Some(match self {
             Machine::Page(request) => match request.outcome()? {
                 Outcome::Result(value) => Ok(Answer::Result(wire::result_typed(value))),
+                Outcome::Secrets(secrets) => Ok(Answer::Secrets(Arc::clone(secrets))),
                 Outcome::Error(failure) => Ok(Answer::Result(wire::error_typed(failure))),
                 Outcome::Cancelled => Ok(cancelled()),
                 Outcome::Protocol(protocol) => Err(Fault(category(*protocol))),

@@ -118,7 +118,7 @@ fn keys_json() {
             for shared in expected["shared"].as_array().unwrap() {
                 let public = hex::decode(str_of(shared, "public")).unwrap();
                 assert_eq!(
-                    hex::encode(key.shared_x(&public).unwrap()),
+                    hex::encode(*key.shared_x(&public).unwrap()),
                     str_of(shared, "secret")
                 );
             }
