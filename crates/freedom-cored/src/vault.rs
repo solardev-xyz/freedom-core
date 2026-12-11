@@ -62,6 +62,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::accounts::{DEVICE_GONE, ON_DEVICE, SAFE_SIGNS};
 use crate::approvals::{Approvals, Clocks};
 use crate::clock::Clock;
 use crate::journal;
@@ -3500,14 +3501,14 @@ impl Vault {
     }
 
     /// The key of account `index`, for an export: the one the vault signs
-    /// with, at its record's path when it has one. Refused as main's own
-    /// guard refuses it for an account whose key is on a device, or a
-    /// deleted one's index.
+    /// with, at its record's path when it has one. Refused as the reference
+    /// refuses it: an account whose key is on a device, or a deleted one's
+    /// index, in its guard's words, and a path no account may use.
     fn exported_key(&self, index: u32) -> Result<Secp256k1Key, ErrorBody> {
         self.approvals
             .vault_key(index)
-            .map_err(|body| match body.code {
-                ErrorCode::InvalidArgument => {
+            .map_err(|body| match body.message.as_str() {
+                DEVICE_GONE | ON_DEVICE | SAFE_SIGNS => {
                     ErrorBody::new(ErrorCode::InvalidArgument, MSG_NOT_EXPORTABLE)
                 }
                 _ => body,

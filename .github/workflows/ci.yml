@@ -414,7 +414,7 @@ jobs:
           path: safe-phone-reference
           persist-credentials: false
       # The wallet vectors' own reference (wallet-reference.js): main's, with
-      # BIP-39 passphrases (#1107). Its generators read ethers, @scure/bip39,
+      # BIP-39 passphrases (#1107) and accounts at a path (#1095). Its generators read ethers, @scure/bip39,
       # @scure/base, micro-key-producer and @metamask/browser-passworder,
       # which the main reference's lockfile pins at the same versions and
       # integrity, so it links that install (below).
@@ -447,7 +447,9 @@ jobs:
       - name: Link the wallet reference to the main reference's install
         run: ln -s "$GITHUB_WORKSPACE/reference/node_modules" wallet-reference/node_modules
       - name: Check the wallet vectors against their reference
-        run: node vectors/generator/wallet-seed.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
+        run: |
+          node vectors/generator/wallet-seed.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
+          node vectors/generator/wallet-paths.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
       - name: Check every vector against the reference
         env:
           FREEDOM_BROWSER_CHECKOUT: ${{ github.workspace }}/reference

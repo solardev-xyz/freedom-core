@@ -1,6 +1,9 @@
 //! Accounts at a path the user chose (freedom-browser #1095), and the
-//! address an import would give (#1107), through the real binary. The
-//! expected addresses and key are ethers 6.17.0's.
+//! address an import would give (#1107), through the real binary: every
+//! operation `vectors/wallet-paths.json` records from freedom-browser's
+//! `main`, answered as it answers and with the file it writes, byte for
+//! byte; and what that can't show. The expected addresses and key are ethers
+//! 6.17.0's.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -132,6 +135,171 @@ fn export(core: &mut Core, id: &mut u64, account: u64) -> Value {
         "vault.export_private_key",
         json!({ "password_b64": b64(PASSWORD), "account": account }),
     )
+}
+
+fn vectors() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../vectors/wallet-paths.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The reference's refusals the core words otherwise: those of a key the
+/// vault doesn't sign with. It refuses them all the same.
+fn is_signing_refusal(message: &str) -> bool {
+    message.contains("no derivable private key") || message.ends_with("does not exist")
+}
+
+#[test]
+fn every_preview_of_the_vectors() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = start(root.path());
+    let file = vectors();
+    let previews = file["previews"].as_array().unwrap();
+    assert!(previews.len() >= 11);
+    for preview in previews {
+        let mut params = preview["options"].clone();
+        params["mnemonic_b64"] = json!(b64(preview["mnemonic"].as_str().unwrap()));
+        if let Some(passphrase) = params.as_object_mut().unwrap().remove("passphrase") {
+            params["passphrase_b64"] = json!(b64(passphrase.as_str().unwrap()));
+        }
+        let reply = call(&mut core, &mut id, "keys.preview_import", params);
+        if let Some(error) = preview.get("error") {
+            assert_eq!(&reply["error"]["message"], error, "{preview}");
+        } else {
+            let expected = &preview["result"];
+            assert_eq!(
+                result(&reply),
+                &json!({
+                    "address": expected["address"], "path": expected["path"],
+                    "main_wallet": expected["isMainWallet"],
+                }),
+                "{preview}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_run_of_the_vectors() {
+    let file = vectors();
+    let runs = file["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 6);
+    let mut replayed = 0;
+    for run in runs {
+        let name = run["id"].as_str().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let meta = root.path().join("identity").join("vault-meta.json");
+        let (mut core, mut id) = start(root.path());
+        let imported = call(
+            &mut core,
+            &mut id,
+            "vault.import",
+            json!({
+                "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON),
+                "passphrase_b64": b64(run["passphrase"].as_str().unwrap()), "user_knows_password": true,
+            }),
+        );
+        result(&imported);
+        match run["start"].as_str() {
+            Some(text) => std::fs::write(&meta, text).unwrap(),
+            None => std::fs::remove_file(&meta).unwrap(),
+        }
+        let read = || std::fs::read_to_string(&meta).ok();
+        let mut text = read();
+        for (n, step) in run["steps"].as_array().unwrap().iter().enumerate() {
+            let at = format!("{name} {n} {} {}", step["op"], step["args"]);
+            let (x, y) = (&step["args"][0], &step["args"][1]);
+            let index = || x.as_u64().unwrap();
+            let mut ask = |method, params| call(&mut core, &mut id, method, params);
+            // The core's answer, in the reference's form.
+            let (reply, answer) = match step["op"].as_str().unwrap() {
+                "previewWalletAtPath" => {
+                    let reply = ask("accounts.preview_path", json!({ "path": x }));
+                    let shown = &reply["result"];
+                    let answer = json!({
+                        "path": shown["path"], "address": shown["address"],
+                        "existingName": shown["existing_name"],
+                    });
+                    (reply, answer)
+                }
+                "addWalletAtPath" => {
+                    let reply = ask("accounts.add_at_path", json!({ "name": x, "path": y }));
+                    let answer = reply["result"]["wallet"].clone();
+                    (reply, answer)
+                }
+                "createDerivedWallet" => {
+                    let reply = ask("accounts.add_mnemonic", json!({ "name": x }));
+                    let answer = reply["result"]["wallet"].clone();
+                    (reply, answer)
+                }
+                "getDerivedWallets" => {
+                    let reply = ask("accounts.list", json!({}));
+                    let answer = reply["result"]["wallets"].clone();
+                    (reply, answer)
+                }
+                "getActiveWalletIndex" => {
+                    let reply = ask("accounts.active", json!({}));
+                    let answer = reply["result"]["index"].clone();
+                    (reply, answer)
+                }
+                "setActiveWalletIndex" => (
+                    ask("accounts.set_active", json!({ "index": x })),
+                    Value::Null,
+                ),
+                "renameDerivedWallet" => (
+                    ask("accounts.rename", json!({ "index": x, "name": y })),
+                    Value::Null,
+                ),
+                "deleteDerivedWallet" => (
+                    ask(
+                        "accounts.remove",
+                        json!({ "index": x, "swarm_references": [] }),
+                    ),
+                    Value::Null,
+                ),
+                "lockVault" => (ask("vault.lock", json!({})), Value::Null),
+                "exportPrivateKeyForAccount" => {
+                    let reply = export(&mut core, &mut id, index());
+                    let answer = reply["result"]["private_key_hex"].clone();
+                    (reply, answer)
+                }
+                "getUserWalletKey" => {
+                    let reply = sign(&mut core, &mut id, index());
+                    let answer = match reply["result"].is_object() {
+                        true => json!(signer(&reply)),
+                        false => Value::Null,
+                    };
+                    (reply, answer)
+                }
+                op => panic!("no method for {op}"),
+            };
+            match step["error"].as_str() {
+                None => {
+                    result(&reply);
+                    assert_eq!(answer, step["result"], "{at}");
+                }
+                Some(message) => {
+                    let error = &reply["error"];
+                    if message == "Vault must be unlocked to derive wallet keys" {
+                        assert_eq!(error["code"], "vault_locked", "{at}: {reply}");
+                    } else {
+                        assert_eq!(error["code"], "invalid_argument", "{at}: {reply}");
+                        if !is_signing_refusal(message) {
+                            assert_eq!(error["message"], message, "{at}");
+                        }
+                    }
+                }
+            }
+            if let Some(after) = step["text"].as_str() {
+                text = Some(after.to_owned());
+            }
+            assert_eq!(read(), text, "{at}");
+            replayed += 1;
+        }
+    }
+    assert!(replayed >= 80, "{replayed}");
 }
 
 /// `keys.preview_import`: with no vault, nothing written, the address for
@@ -377,7 +545,7 @@ fn a_path_edited_into_the_file_is_checked_again() {
         let signed = sign(&mut core, &mut id, 1_000_000);
         refused(&signed, "invalid_argument", message);
         let exported = export(&mut core, &mut id, 1_000_000);
-        refused(&exported, "invalid_argument", NOT_EXPORTABLE);
+        refused(&exported, "invalid_argument", message);
         assert_eq!(signer(&sign(&mut core, &mut id, 0)), MAIN);
     }
     // Another path a wallet may use: the address shown is the key's.
