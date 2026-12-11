@@ -314,7 +314,7 @@ fn a_device_main_calls_mnemonic_takes_the_device_path() {
                 "read_order": ["direct"], "broadcast_order": ["direct"],
                 "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },
                 "rpc": [{ "endpoint": "e100", "user_configured": false }],
-                "prover": null, "myotis": false, "blockscout": null,
+                "prover": null, "myotis": false,
             })];
             result(&call(
                 &mut core,

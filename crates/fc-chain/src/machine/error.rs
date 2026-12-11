@@ -103,6 +103,9 @@ pub(crate) struct QuorumMiss {
     pub attempted: Vec<String>,
     /// `directFallback`: the lowest-index member that answered.
     pub fallback: Option<Rc<Fallback>>,
+    /// `quorumServesSpan`: a quorum is known to serve this log scan's span,
+    /// so Direct isn't asked to settle it.
+    pub serves_span: bool,
 }
 
 /// A quorum member's answer Direct reuses without a new request.

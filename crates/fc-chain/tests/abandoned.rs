@@ -40,7 +40,6 @@ fn answers_to_ended_callers_are_dropped_at_once() {
             zk: true,
         }),
         myotis: false,
-        blockscout: None,
     };
     let bounds = Bounds {
         request_bytes: 16 * MIB,

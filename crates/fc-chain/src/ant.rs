@@ -1,8 +1,8 @@
 //! The Ant profile (design 0005, Logs): the bundled Ant node's log scans
 //! through its chain bridge (`swarm/ant-chain-bridge.js`). The bridge's
-//! router options become one named profile: the exclusions, Blockscout,
-//! the widened quorum budget, and its two functions over errors as
-//! received, before any reply is built:
+//! router options become one named profile: the exclusions, the widened
+//! quorum budget, and its two functions over errors as received, before
+//! any reply is built:
 //! - [`rank_log_scan_error`] (`rankLogScanError`): how useful a failure is
 //!   to Ant, for the router's keep-the-most-useful-error rule;
 //! - [`log_scan_range_cap`] (`logScanRangeCap`): the block span an
@@ -16,20 +16,37 @@ use fc_json::index::{Index, Kind};
 use crate::js::{is_safe_integer, string_to_number};
 use crate::pattern::{JsPattern, MatchText, lowercase};
 
-/// What the profile's callers exclude: only two sources that agree answer a
-/// scan (the quorum, or Blockscout with one RPC endpoint). Their operator
+/// What the profile's callers exclude: Myotis serves no logs, and Colibri
+/// proves only the logs it returns, not that none are missing. The quorum
+/// verifies every span it can; one no quorum is known to serve (a wallet's
+/// first scan, or a catch-up after long offline) goes on to Direct when the
+/// read order has it next, unverified. The quorum's endpoints' operator
 /// independence isn't enforced yet (#297).
-pub const ANT_EXCLUDE_SOURCES: [&str; 3] = ["myotis", "colibri", "direct"];
+pub const ANT_EXCLUDE_SOURCES: [&str; 2] = ["myotis", "colibri"];
 
-/// The opt-in source the profile names.
-pub const ANT_INCLUDE_SOURCES: [&str; 1] = ["blockscout"];
-
-/// The quorum budget a scan gets: a full-history answer can take seconds.
+/// The quorum budget a scan gets, and each of Direct's endpoints: a
+/// full-history answer can take seconds.
 pub const LOG_SCAN_QUORUM_TIMEOUT_MS: u64 = 30_000;
 
-/// Ant's `is_range_limit_error` needles (Ant v0.5.71,
-/// `ant-chain/src/discover.rs:1766`): its scan halves the window only on an
-/// error whose lowercased message contains one.
+/// What Ant's `is_range_limit_error` reads as a throttle since v0.5.80: its
+/// scan doesn't halve on an error whose lowercased message contains one,
+/// since a narrower window doesn't help.
+pub const ANT_LOG_SCAN_RATE_LIMIT_NEEDLES: [&str; 9] = [
+    "rate limit",
+    "rate-limit",
+    "ratelimit",
+    "rate limited",
+    "too many requests",
+    "request rate",
+    "requests per",
+    "per second",
+    "request limit",
+];
+
+/// Ant's `is_range_limit_error` needles (Ant v0.5.80,
+/// `ant-chain/src/discover.rs`): its scan halves the window only on an
+/// error whose lowercased message contains one, and none of
+/// [`ANT_LOG_SCAN_RATE_LIMIT_NEEDLES`].
 pub const ANT_LOG_SCAN_SHRINK_NEEDLES: [&str; 12] = [
     "block range",
     "range",
@@ -112,7 +129,7 @@ static ENDPOINT_STATE_TEXT: JsPattern = JsPattern::new(
 
 /// A block-range cap named in the message: the number, and `k` for
 /// thousands.
-static BLOCK_RANGE_CAP_TEXT: [JsPattern; 4] = [
+static BLOCK_RANGE_CAP_TEXT: [JsPattern; 5] = [
     JsPattern::new(r"maximum of ([\d,]+)(k?) blocks?\b", "i"),
     JsPattern::new(
         r"max(?:imum)? (?:allowed )?block range(?: is)?:? ?([\d,]+)(k?)\b",
@@ -126,6 +143,10 @@ static BLOCK_RANGE_CAP_TEXT: [JsPattern; 4] = [
         r"ranges? (?:over|above|greater than|larger than|wider than) ([\d,]+)(k?) blocks?\b",
         "i",
     ),
+    JsPattern::new(
+        r"\breads [\d,]+ blocks without the log index, over the maximum of ([\d,]+)(k?) per request\b",
+        "i",
+    ),
 ];
 
 /// Wordings about the answer's size rather than the block range.
@@ -134,9 +155,8 @@ static RESULT_SIZE_TEXT: JsPattern = JsPattern::new(r"\bresults?\b|\blogs?\b|res
 /// `antShrinksLogScanOn(message)`: whether Ant halves its window on it.
 pub fn ant_shrinks_log_scan_on(message: &[u16]) -> bool {
     let lower = lowercase(message);
-    ANT_LOG_SCAN_SHRINK_NEEDLES
-        .iter()
-        .any(|needle| lower.contains(needle))
+    let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    !has(&ANT_LOG_SCAN_RATE_LIMIT_NEEDLES) && has(&ANT_LOG_SCAN_SHRINK_NEEDLES)
 }
 
 /// `rankLogScanError(error)`:

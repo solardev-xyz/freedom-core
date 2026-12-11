@@ -1078,7 +1078,6 @@ fn gnosis(read_order: &[&str]) -> Value {
         ],
         "prover": null,
         "myotis": false,
-        "blockscout": null,
     })
 }
 

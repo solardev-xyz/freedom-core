@@ -2,12 +2,13 @@
 
 **Status:** proposed. Builds on [0001](0001-freedom-cored.md) (process, framing, deadlines), [0002](0002-signing.md) (signing) and [0004](0004-naming-sessions.md) (sessions, `shell.*` requests, verified operations, endpoint references, budgets). It is roadmap item 3.4: freedom-browser's chain-data router moves into the core.
 
-**The reference** is `src/main/networks/chain-data-router.js` at freedom-browser `fb540328`, with `blockscout-logs.js` and the Ant bridge's router options (`swarm/ant-chain-bridge.js`).
-- **Three later rules** are ported without moving the pin:
+**The reference** is `src/main/networks/chain-data-router.js` at freedom-browser `fb540328`, with the Ant bridge's router options (`swarm/ant-chain-bridge.js`).
+- **Four later rules** are ported without moving the pin:
   - from main `94b0af4e`: #752's Colibri ordering for transaction lookups and its verifier-fault backoff ([Colibri](#colibri)), and #749's fee headroom ([Fee quotes](#fee-quotes));
-  - from freedom-browser #1048, at `a515f9a7` and then as it merged: Colibri serves no answer it can't prove (#1046), no call, which it runs on code it doesn't check, nor a read it doesn't tie to the requested block or transaction (#1060; [Colibri](#colibri)).
+  - from freedom-browser #1048, at `a515f9a7` and then as it merged: Colibri serves no answer it can't prove (#1046), no call, which it runs on code it doesn't check, nor a read it doesn't tie to the requested block or transaction (#1060; [Colibri](#colibri));
+  - from main `b0cd6012`: #1148's log scans for the bundled Ant node, without Blockscout's log index, which the pinned router asks ([Logs](#logs)).
 
-  Their vectors run the pinned router with those rules patched in, as the reference patches `tx-lookups`, `fee-headroom`, `colibri-unproven` and `colibri-bound` ([Replay](#replay)).
+  Their vectors run the pinned router with those rules patched in, as the reference patches `tx-lookups`, `fee-headroom`, `colibri-unproven`, `colibri-bound` and `direct-scans` ([Replay](#replay)).
 - **Ground truth** will be a replay harness, `vectors/chain-replay.json`, built like 0004's: it runs the pinned router through scripted worlds and records every exchange, verifier operation, timing, result and error. Its scenario IDs are cited below where a rule depends on them.
 - **Conflicts:** where this document and a vector disagree, the vector wins and the document has a bug.
 
@@ -17,9 +18,8 @@ A chain read, a fee quote or a broadcast becomes a **request** in `freedom-cored
 - **main → core:** `chain.request`, `chain.fee_quote` and `chain.broadcast` replace the router's three entry points. `chain.fee_reference` is new: the evidence for main's fee check ([Plausibility](#plausibility-decided-92)).
 - **core → main:** the request asks main for each I/O it needs:
   - `shell.rpc`: one JSON-RPC exchange with an endpoint, the same executor naming uses;
-  - `shell.verified`: a whole Myotis or Colibri operation through today's adapters;
-  - `shell.blockscout`: one page of Blockscout's log index.
-- **The core decides everything else:** the source order, deadlines, quorum agreement, the hand-off to Direct, log-range learning, the truncation check, Blockscout pairing, fee quotes, broadcast outcomes and trust labels.
+  - `shell.verified`: a whole Myotis or Colibri operation through today's adapters.
+- **The core decides everything else:** the source order, deadlines, quorum agreement, the hand-off to Direct, log-range learning, the truncation check, fee quotes, broadcast outcomes and trust labels.
 
 Main keeps:
 - the wallet IPC surface, the `web3:` handler and the Ant bridge's localhost server, which become drivers;
@@ -62,9 +62,9 @@ All accept caller kinds `chrome` and `shell`.
 
 - **`params`** is the caller's JSON as main serializes it. The core parses it keeping JavaScript's property order, which [normalization](#normalization) depends on.
 - **`origin`** is the router's routing context: the dApp's permission key or the `web3:` page's. It makes the read *interactive*. The core keeps it only in memory, for the [adaptive bypass](#adaptive-bypass), and never logs it.
-- **`profile`** is `default` or `ant_scan`. Callers can't pass functions over the pipe, so the Ant bridge's options (`rankError`, `rangeCapOf`, the exclusions, Blockscout, the widened quorum budget) become one named profile, ported with vectors ([Logs](#logs)).
+- **`profile`** is `default` or `ant_scan`. Callers can't pass functions over the pipe, so the Ant bridge's options (`rankError`, `rangeCapOf`, the exclusions, the widened quorum and Direct budgets) become one named profile, ported with vectors ([Logs](#logs)).
 - **`background`** is the Ant bridge's flag: never queue for Myotis.
-- **`exclude_sources`** is the router's `excludeSources`: sources this read must not ask, each one the router knows (`myotis`, `colibri`, `quorum`, `direct`, `blockscout`) and named at most once. Anything else makes the request invalid. Absent is none. It adds to the profile's own exclusions. An order it empties fails with the [no-source text](#methods-and-sources), which names the dropped sources in read order. Main's wallet uses it as the reference does (freedom-browser #749): payment history's sweep reads receipts without Colibri, and its dropped check re-reads a receipt from the one source that answered the nonce. **Negotiated:** `core.hello`'s capabilities gain `exclude_sources`, and main sends the field only to a core that offers it, since an older core refuses a request with a field it doesn't know. To an older core the read goes without it, in its profile's order, as main's reads did before.
+- **`exclude_sources`** is the router's `excludeSources`: sources this read must not ask, each one the router knows (`myotis`, `colibri`, `quorum`, `direct`) and named at most once. Anything else makes the request invalid. Absent is none. It adds to the profile's own exclusions. An order it empties fails with the [no-source text](#methods-and-sources), which names the dropped sources in read order. Main's wallet uses it as the reference does (freedom-browser #749): payment history's sweep reads receipts without Colibri, and its dropped check re-reads a receipt from the one source that answered the nonce. **Negotiated:** `core.hello`'s capabilities gain `exclude_sources`, and main sends the field only to a core that offers it, since an older core refuses a request with a field it doesn't know. To an older core the read goes without it, in its profile's order, as main's reads did before.
 - **`deadline_ms`** is what is left of the caller's overall deadline when main sends the request, as naming's driver does; at most 120 s ([Deadlines](#deadlines)).
 - **Cancellation** is 0001's `cancel`, which replaces the router's `AbortSignal` ([Cancellation](#cancellation)).
 - **`isReadMethod`** stays in main: it is a constant table, mirrored with a vector.
@@ -76,7 +76,6 @@ All accept caller kinds `chrome` and `shell`.
 |---|---|---|---|
 | `shell.rpc` | `{ endpoint, body, policy: "plain", max_bytes, generation, deadline_ms }` | one exchange through the session's stack | `{ status, body }`, `{ not_sent }` or a transport failure |
 | `shell.verified` | a [verified operation](#verified-operations) | today's adapter, whole | the operation's outcome |
-| `shell.blockscout` | `{ endpoint, query, max_bytes, generation, deadline_ms }` | one page through `blockscout-logs.js`'s redirect and address policy | `{ status, headers, body }` or a transport failure |
 
 - **`shell.rpc`** is naming's executor, with two parameters added:
   - **`policy: "plain"`**: no 429 back-off and no repeated attempts, as today's router does; naming keeps ethers' loop.
@@ -85,11 +84,6 @@ All accept caller kinds `chrome` and `shell`.
 - **`not_sent`** is main's reply when it performed nothing: a stale generation, a cancel before the exchange started, or an endpoint refused before connecting. It proves that no byte of the request left main, which [broadcasts](#broadcast) rely on. Any other failure may have followed a send.
 - **The body** is today's `JSON.stringify({ jsonrpc: '2.0', id, method, params })`, with `id` a per-request counter (deviation `rpc-id`).
 - **Fixed-width numbers.** The core makes a request's frame before the request takes its slot at main ([Deadlines](#deadlines)). Its message `id` and its `deadline_ms` are then written into that frame as 20 characters each: spaces, then the digits (`"deadline_ms":                4850`). JSON allows whitespace before a value, so `JSON.parse` reads them as it reads any number.
-- **`shell.blockscout`** keeps main's DNS check: an off-origin redirect must not resolve to a local address. That check needs DNS, which the core doesn't do.
-  - **Its `headers`** are an object of strings. The core reads three of them, by name with ASCII case ignored: `content-length`, `x-ratelimit-reset` and `retry-after`.
-  - **Main sends those three** when the page has them.
-  - **The bound:** a reply may carry at most 8 headers. A reply with more is malformed.
-  - **Why:** a page's header map is otherwise unbounded, and each header costs the core a vector place and two strings before its reply is charged.
 
 ### Frames
 
@@ -217,7 +211,7 @@ Each operation's params also carry its chain's `generation` and **`serves`** (fr
 - **A change ends the chain's running requests at once,** as 0004 ends a scope's sessions:
   - **Reads and fee quotes** end with `reconfigured`. Main's driver sends them again, once, under the new configuration and within the caller's remaining deadline. The caller sees no error unless the second attempt also ends `reconfigured`.
   - **Broadcasts** end as [Broadcast](#broadcast) says: `uncertain` if an attempt may have been sent, otherwise a definite `not_sent` failure. They are never re-sent automatically.
-  - **Their I/O:** the core cancels the requests' outstanding `shell.rpc` and `shell.blockscout` requests and makes no new ones. Verifier operations keep their slots until main's terminal reply (parity), and their outcomes are dropped. No result built from the old configuration (an endpoint's answer, a prover's trust label) is published after the change.
+  - **Their I/O:** the core cancels the requests' outstanding `shell.rpc` requests and makes no new ones. Verifier operations keep their slots until main's terminal reply (parity), and their outcomes are dropped. No result built from the old configuration (an endpoint's answer, a prover's trust label) is published after the change.
 - **Main** answers a `shell.*` request whose generation is no longer current with `not_sent` and performs nothing.
 - **Replies already made aren't recalled:** a read can finish, and its reply be on its way, just before a change. Main's driver therefore fences replies as naming's does (freedom-browser #672):
   - it sends a chain request only while no chain control is in flight, checked with nothing between the check and the send;
@@ -240,13 +234,13 @@ Each operation's params also carry its chain's `generation` and **`serves`** (fr
   - an interactive read caps a source at 2 s when a later source exists (a transaction lookup's deferred Colibri isn't one for the sources before it: [Colibri](#colibri));
   - the quorum's budget is a *verification* budget: when Direct comes next, its members run on to `configured`;
   - Direct gives every endpoint `configured`, walking them one at a time ([Direct](#direct) on the reference's widening); a fee quote's Direct asks up to three at once ([B](#b-combining-directs-quotes));
-  - the Ant profile widens the quorum budget to 30 s.
+  - the Ant profile widens the quorum budget to 30 s, and each of Direct's endpoints to the same; a scan's quorum rounds share two such budgets ([Logs](#logs)).
 - **Overall:** 120 s per request, or the caller's `deadline_ms` if lower (deviation `overall-deadline`).
   - **Today** a request has no overall bound: an interactive read on chain 1 can take about 39 s, and more with user settings.
   - **Past the deadline,** a read or a fee quote ends with `deadline`, its I/O is cancelled, and nothing more is asked. A call that arrives with no time left (`deadline_ms` 0) replies `deadline` before any I/O, under its chain's current generation.
   - **A broadcast** ends as [Broadcast](#broadcast) says. Its attempts stop 10 s before the deadline, leaving room to [reconcile](#broadcast).
 - **The latest start** of each request the core makes to main is the earliest of three times:
-  - the end of its own exchange, for `shell.rpc`, `shell.blockscout` and Colibri;
+  - the end of its own exchange, for `shell.rpc` and Colibri;
   - its chain request's deadline;
   - for a request that sends a transaction (a Direct `eth_sendRawTransaction` or a Myotis `broadcast`), its broadcast's attempt cutoff. Reconciliation reads may still start after the cutoff, until the deadline.
 - **The latest start is checked last,** as the final step before the request is handed to the writer.
@@ -261,7 +255,7 @@ Each operation's params also carry its chain's `generation` and **`serves`** (fr
 
 ### Cancellation
 
-- **A `cancel`** ends the request at once, unless its response has already begun ([Frames](#frames)): a read or a fee quote replies `cancelled` (deviation `cancel-promptly`). Its pending `shell.rpc` and `shell.blockscout` requests are cancelled, quorum members included (deviation `abandoned-exchanges`: today's caller signal doesn't reach the quorum).
+- **A `cancel`** ends the request at once, unless its response has already begun ([Frames](#frames)): a read or a fee quote replies `cancelled` (deviation `cancel-promptly`). Its pending `shell.rpc` requests are cancelled, quorum members included (deviation `abandoned-exchanges`: today's caller signal doesn't reach the quorum).
   - **Today** the router throws its `AbortError` only at its next check of the signal, so a read waiting on a verifier settles only when that operation does: `cancel-read-no-fallthrough` is aborted at 10 ms and throws at 20 ms, when Myotis's read settles. The core replies at 10 ms.
 - **Verifier work** keeps its slot until main's terminal reply (parity: the router holds Myotis and Colibri slots until the operation physically settles). In `cancel-read-no-fallthrough` the Myotis slot is still held when the core replies. A terminal reply too large for its request's budget still frees the slot: its payload is dropped, and the request ends with `budget`. A terminal reply whose request has already ended is dropped as it arrives, and still frees the slot. A Colibri reply also still counts for its method's [fault record](#colibri).
 - **A broadcast** that is cancelled ends as [Broadcast](#broadcast) says. Today it is an `AbortError`.
@@ -279,8 +273,7 @@ Each operation's params also carry its chain's `generation` and **`serves`** (fr
     "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },   // raw, as the registry merges it
     "rpc": [ { "endpoint": "e3", "user_configured": true }, … ],   // registry order, ≤ 64
     "prover": { "endpoint": "p1", "zk": true },                  // or null
-    "myotis": true,                                              // Myotis serves this chain
-    "blockscout": { "endpoint": "b1" } } ] }                     // the Ant profile's index, or null
+    "myotis": true } ] }                                         // Myotis serves this chain
 ```
 
 - **Main computes the inputs as today:** `access.readOrder`/`broadcastOrder` or the defaults, `getEndpoints(chainId, 'rpc')` in registry order, and the first prover.
@@ -346,9 +339,8 @@ The rules below restate the reference so a reviewer can check them against the c
 | colibri | single-node methods, `eth_getLogs`, `eth_gasPrice`, `eth_feeHistory`, `eth_call`, `eth_estimateGas` | any success is `verified`; account reads at `latest` only (appended when left out), blocks at `latest`, a number or a hash; no other tag and no non-string block ([Colibri](#colibri)) |
 | quorum | single-node methods | |
 | direct | — | |
-| blockscout | everything but `eth_getLogs` | opt-in: the Ant profile only |
 
-- **Order:** the read order, with opt-in sources inserted before `quorum`, minus the request's exclusions and the sources that don't serve the method. An empty order fails with today's `No chain source left …` text, naming the exclusions. With nothing excluded, that text ends in `null`, as today.
+- **Order:** the read order, minus the request's exclusions and the sources that don't serve the method. An empty order fails with today's `No chain source left …` text, naming the exclusions. With nothing excluded, that text ends in `null`, as today.
 
 ### Normalization
 
@@ -377,7 +369,8 @@ The router keeps parsed values; the core keeps **text**.
   **The method:** the core indexes the answer's spans within the request's budget, then hashes in canonical order. It is not a single pass. Independent equivalence vectors pin it: pairs that must agree and pairs that must not.
 - **What it retains,** for a quorum ([Quorum](#quorum)):
   - the text of each group's first-arrived answer, while that group can still reach m;
-  - the text of the lowest-index member that answered, for Direct.
+  - the text of the lowest-index member that answered, for Direct;
+  - between a log scan's rounds ([Logs](#logs)), one text of each group, which a later round may still agree with.
 
   Each text is retained once, even when it serves both purposes.
 
@@ -397,7 +390,7 @@ The router keeps parsed values; the core keeps **text**.
 
 - **Reuse:** with a quorum's `directFallback` waiting, Direct returns its text without a new request, with `user-configured` or `unverified` trust.
 - **Otherwise** it walks the endpoints the quorum didn't ask, one at a time, each at `configured`. Every error falls through to the next. The last error is thrown.
-- **Widening:** the reference also takes a `directTimeoutMs` router option that widens each endpoint's budget, and with it retries the members the quorum cut off, after the endpoints it never asked (`cancel-direct-timeout-widened-never-narrowed`; `cancel-range-limit-not-kept-without-rank`: `d`, then `a` again for 60 s). No shipped caller passes it, so the `default` and `ant_scan` profiles keep "each at `configured`". The machine reproduces the option for the replay, but `chain.request` doesn't expose it: a request names only its profile.
+- **Widening:** the reference also takes a `directTimeoutMs` router option that widens each endpoint's budget, and with it retries the members the quorum cut off, after the endpoints it never asked (`cancel-direct-timeout-widened-never-narrowed`; `cancel-range-limit-not-kept-without-rank`: `d`, then `a` again for 60 s). The `ant_scan` profile widens it to 30 s; the `default` one keeps "each at `configured`". `chain.request` doesn't expose the option: a request names only its profile.
 - **Gnosis without API keys** has no endpoint left after a failed quorum (N = k = 3). Today's `All RPC endpoints failed` stays (parity); whether that is intended is an [open question](#open-questions).
 
 ### Myotis
@@ -512,29 +505,23 @@ The origin is browsing data: it stays in core memory, is never logged and dies w
   - **No learning:** a quorum's probe runs with `learn: false`, so its failures don't cool or cap endpoints.
   - **Vectors** cover a failed probe, the unlearned quorum probe, and a truncation while Direct is still available.
 - **Range learning,** in the Ant profile only:
-  - per endpoint: caps, slow spans and cooldowns, with their 30 min and 30 s lifetimes;
-  - up to two quorum rounds;
-  - `query exceeds max block range <n>` when no quorum can serve the span.
-  - **State** is kept for configured endpoints plus the 64 most recently retired (deviation `state-retention`). Today it is never pruned.
-- **Blockscout pairing,** in the Ant profile, for xBZZ Transfer scans:
-  - the RPC half, then Blockscout's pages back from the newest (50 a page, at most 40 pages). The reference caps a page at 8 Mi UTF-16 units, which can be more than 8 MiB of bytes; the core caps it at 8 MiB of bytes (deviation `blockscout-page-bytes`);
-  - field-by-field agreement, then a quorum over the newest blocks;
-  - **texts that name the pair:** the reference's `<host> answered the span with a malformed log entry` and `Blockscout (<n> logs) and <host> (<m> logs) disagree` embed an endpoint's host, which the core doesn't know. The core says `the paired endpoint` in its place (deviation `paired-endpoint-text`; the paths of `ant-index-malformed-pair-entry-*` and `ant-index-blockscout-missing-old-log-falls-back`). Both texts stay inside the source's failure, and no vector shows them in a final error;
-  - **`shell.blockscout`'s failures** carry no reason: a redirect hop main refuses (off https, a local host, no or a malformed location, too many hops, a name that doesn't resolve) is one `refused`, whose text is `redirected to a refused location`, where the reference names the reason (deviation `adapter-error-text`; `blockscout-redirect-off-https`, `blockscout-redirect-without-location`, `blockscout-redirect-loop`, `blockscout-redirect-local-host-*`, `blockscout-redirect-dns-local`, `blockscout-redirect-dns-fails`). Its cooldown is today's 60 s, and no vector shows the text in a final error;
-  - **today's cooldowns:**
-    - a 429 that names its reset: that time, clamped to 1–15 min;
-    - 5 min for a 429 naming no reset, a throttle in the body, or a disagreement;
-    - 30 min for a malformed pair;
-    - 60 s after an abort, and after every other failure: an HTTP status, non-JSON, a refusal, a page check, a redirect or DNS refusal, a transport failure, a timeout.
-
-    Scenarios: `blockscout-429-cooldown-bounds`, `blockscout-throttle-in-body`, `blockscout-http-500`, `ant-index-*`.
-  - **The Ant profile's error ranking and range-cap parsing** (`rankLogScanError`, `logScanRangeCap`) move into the core. They read errors as received, before any reply is built. The bridge keeps its localhost server, its reply rewriting and its receipt grace.
+  - per endpoint: caps, slow spans and cooldowns, with their 30 min and 30 s lifetimes, and the widest span it has answered (its *served span*), which a smaller cap lowers. The quorum's and Direct's requests teach it alike;
+  - **an endpoint's own cap ends nothing:** another endpoint may serve the span, so its refusal ranks as a hint. `query exceeds max block range <n>`, which ends the request, is the router's: it names the widest span a source can still serve;
+  - **state** is kept for configured endpoints plus the 64 most recently retired (deviation `state-retention`). Today it is never pruned.
+- **A scan's quorum** (main's #1148), in the Ant profile only: rounds over the endpoints whose caps cover its span.
+  - **Each round** asks the first k of them that no earlier round got an answer from, a result or an error. Earlier results stay votes, so an endpoint asked later can agree with one asked before, whose text is then the result. A round runs only while such agreement is possible.
+  - **Two quorum budgets** cover the rounds together, 60 s: a later round runs on what is left, and not at all with less than `configured` left.
+  - **Direct next** doesn't cut its members at `configured`: Direct reuses a lone answer rather than asking again.
+- **A span no quorum is known to serve,** when its quorum fails, goes on to Direct if Direct comes next. Fewer than m endpoints have then a served span as wide. It is a wallet's first scan, or a catch-up after long offline: one keyless Gnosis endpoint serves the full history and the others stop at 10,000 blocks or fewer, so no two can agree on it.
+  - **Direct** reuses a member's answer, or asks the endpoints whose caps cover the span. Its answer is one endpoint's word: `verified: false`. A log that endpoint leaves out is one Ant can't notice; one it adds, Ant catches, since it re-reads every batch and chequebook it finds.
+  - **When no endpoint answers,** the request ends with the range refusal at the widest span one serves.
+- **Any other span stays the quorum's,** whatever its members do: two that disagree have both served it, and one endpoint's word settles nothing the quorum could have verified. It ends with the range refusal at the widest span a quorum serves, or with the quorum's failure and `direct: not asked, a quorum verifies this log span`. So does every span when the read order has no Direct after the quorum.
+- **The Ant profile's error ranking and range-cap parsing** (`rankLogScanError`, `logScanRangeCap`) are the core's. They read errors as received, before any reply is built. The bridge keeps its localhost server, its reply rewriting and its receipt grace.
 
 ### Results and trust
 
-- **Results:** `{ result, source, verified, trust? }`, where `verified` is true for myotis and colibri, and for a quorum or blockscout on a chain whose m is more than 1. `trust` comes only on request.
+- **Results:** `{ result, source, verified, trust? }`, where `verified` is true for myotis and colibri, and for a quorum on a chain whose m is more than 1. `trust` comes only on request.
 - **A quorum with m = 1** (deviation `singleton-quorum`) is one endpoint's answer, whatever the configuration says. Its reply is not `verified`, and its trust's `level` is Direct's for the endpoint that answered: `user-configured` or `unverified`. Its `method` stays `quorum`, and its `quorum` member still reads `{ k, m: 1, achieved: true }`. A fee quote from such a quorum is not `verified` either. Today all of them are labelled `verified` (`boundary-quorum-singleton-not-verified`), and `onchain-app-protocol.js` and the `web3:` gate read that flag alone.
-  - **Blockscout's answer** takes its newest blocks from that quorum, so on such a chain it is one endpoint's word too (#297). Its reply is not `verified`, and its trust's `level` is `unverified`. The rest of its trust is unchanged: `method: "blockscout"`, the index and the paired endpoint in `agreed` and `queried`, and `quorum` `{ k: 2, m: 2, achieved: true }`. Today every Blockscout answer is labelled `verified`. Main's freedom-browser #1097 makes the same change. No vector reads Blockscout with m = 1, so `tests/machine.rs` pins the change. The pair's endpoint may still be the index's own operator; #297 tracks that.
 - **Final failure**, in today's order:
   - a truncation, at once ([Logs](#logs));
   - the Ant profile's best-ranked error;
@@ -975,7 +962,6 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 | one message | 32 MiB, serialized | the request fails with `too_large`; a received one is a protocol error |
 | fragmented responses in flight | one per direction (bulk credit); its bytes reserved at begin, outside the reader's 16 MiB | the sender waits for credit, sending whole messages meanwhile |
 | one request message | one frame (1 MiB) | `too_large` |
-| Blockscout page headers | 8 | a malformed reply |
 | the chain writer | one message cap of unwritten bytes | replies wait in the chain thread's queue, counted in the total |
 | main's chain I/O pool | 192 MiB: bodies being read, verifier results, replies until written; replies under 64 KiB exempt | the exchange fails `busy` |
 | quorum k / endpoints | 9 / 64 | clamped at configuration |
@@ -985,7 +971,7 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 | adaptive routes | 1024 | the oldest evicted |
 | retired endpoint state | 64 | the oldest dropped |
 
-**Memory is reserved before it is allocated.** Each allocation a request makes is charged first, at an upper bound, and settled to what it holds once made: a request body; a replacement-decoded text's growth over its body (whose charge goes with the body); every index, sized by a counting pass before it is built; a writer's scratch; normalized params, their index and copies (a standing reservation held for the request's life); a node error's or a verifier error's copies, held while any copy lives; a decoded answer for as long as its text lives, through a broadcast's classification and the copies of its error; the fee codec's indexes, conversions (`ToPrimitive` text, `BigInt` limbs), messages and quote, a conversion that throws (an object with its own `toString`) being known before any of its text is built; a node error's message, built in a buffer of exactly its length; Blockscout's pages, their indexes and the transfers they add; joined and agreed results; the reply's copy of a result. Some work needs no reservation, because it allocates nothing: a purported transaction hash is read in place into 32 bytes and refused at the first unit that can't belong (its 65th digit included), and a raw transaction is hashed as its hex is read. A reservation the budget refuses stops the request before the allocation, and it ends with `budget`; a broadcast ends through the [outcome table](#outcome), so an attempt that was outstanding stays possibly sent. A request over its budget is never polled again. A reply waiting for the driver counts in the total at what it holds, an error's UTF-16 message included; the message cap is checked on its serialized size, measured without writing it. Once the driver takes a request or a reply, its bytes leave the request's charge and count in the driver's backlog, which main reports, until written.
+**Memory is reserved before it is allocated.** Each allocation a request makes is charged first, at an upper bound, and settled to what it holds once made: a request body; a replacement-decoded text's growth over its body (whose charge goes with the body); every index, sized by a counting pass before it is built; a writer's scratch; normalized params, their index and copies (a standing reservation held for the request's life); a node error's or a verifier error's copies, held while any copy lives; a decoded answer for as long as its text lives, through a broadcast's classification and the copies of its error; the fee codec's indexes, conversions (`ToPrimitive` text, `BigInt` limbs), messages and quote, a conversion that throws (an object with its own `toString`) being known before any of its text is built; a node error's message, built in a buffer of exactly its length; joined and agreed results; the reply's copy of a result. Some work needs no reservation, because it allocates nothing: a purported transaction hash is read in place into 32 bytes and refused at the first unit that can't belong (its 65th digit included), and a raw transaction is hashed as its hex is read. A reservation the budget refuses stops the request before the allocation, and it ends with `budget`; a broadcast ends through the [outcome table](#outcome), so an attempt that was outstanding stays possibly sent. A request over its budget is never polled again. A reply waiting for the driver counts in the total at what it holds, an error's UTF-16 message included; the message cap is checked on its serialized size, measured without writing it. Once the driver takes a request or a reply, its bytes leave the request's charge and count in the driver's backlog, which main reports, until written.
 
 **At the cap**, an 8 MiB document through a quorum of three peaks at about 78 MiB in its request:
 - one base64 message in hand: 24 MiB;
@@ -1001,22 +987,20 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 | `rpc-id` | `id: Date.now()` | a per-request counter | none for nodes; vectors normalize ids |
 | `response-caps` | none | 18 MiB per answer | `too_large`, a source failure |
 | `request-size` | unbounded | one frame (1 MiB) per chain request | `too_large` |
-| `json-depth` | V8's parser, no fixed depth | 512 levels, in answers, Myotis payloads and Blockscout pages | a source failure; a deeper Blockscout page is `answer is not JSON` |
+| `json-depth` | V8's parser, no fixed depth | 512 levels, in answers and Myotis payloads | a source failure |
 | `bigint-width` | `BigInt` of any decimal width, in time quadratic in its length | decimal input, gas prices, a block's base fee and Myotis numbers (balances, nonces, fees, estimates) wider than 4096 bits are refused: such a call-object quantity is left as sent, such a gas price fails its source, such a base fee fails the block read, and such a Myotis number is a plain error; fees computed from an accepted value can print two bits wider (the headroom's 2·base + tip and 125% + floor) | no minutes-long conversions on the chain thread; hex, octal and binary stay exact |
-| `blockscout-page-bytes` | a page capped at 8 Mi UTF-16 units | 8 MiB of bytes | a page with many multi-byte characters may fail as too large |
 | `overall-deadline` | none | 120 s | `deadline` |
 | `admission` | unbounded | 64 running, 256 waiting | `busy` |
 | `quorum-clamps` | `k ≥ 1`, `timeout ≥ 500`, unbounded above | also `k ≤ 9`, `timeout ≤ 60 s`, ≤ 64 endpoints | clamped |
 | `order-validation` | duplicates run twice; unknown names fail late | dropped at configuration | |
 | `endpoint-dedup` | an endpoint listed twice is two quorum members, so it can agree with itself | each endpoint reference once, in its first place; user-configured if any entry is | one endpoint never reaches a quorum alone |
-| `singleton-quorum` | a quorum with m = 1 is labelled `verified`, reads and fee quotes alike, and so is every Blockscout answer | `verified: false`, and the trust level Direct gives that endpoint; a Blockscout answer on such a chain is `verified: false`, trust level `unverified` | one endpoint's answer is never verified evidence |
+| `singleton-quorum` | a quorum with m = 1 is labelled `verified`, reads and fee quotes alike | `verified: false`, and the trust level Direct gives that endpoint | one endpoint's answer is never verified evidence |
 | `config-change` | the registry re-read mid-request; a change applies piecemeal | a change ends the chain's requests; main sends reads and fee quotes again once | callers see the new configuration whole |
 | `abandoned-exchanges` | the caller's signal doesn't reach the quorum | a cancel cancels members | |
 | `cancel-promptly` | the `AbortError` is thrown at the router's next check, so a read waiting on a verifier settles when that operation does | `cancelled` at once; the verifier's slot is held until main's reply | `cancel-read-no-fallthrough` replies at 10 ms, not 20 |
-| `state-retention` | log-range and pair state never pruned | configured + 64 retired | |
+| `state-retention` | log-range state never pruned | configured + 64 retired | |
 | `json-parse-text` | V8's message with a body fragment | a fixed message | |
-| `adapter-error-text` | adapter and transport diagnostics' own text and code, Colibri's errors included | the core's fixed text; only errors parsed from node bodies pass through, and the adapter's own known errors keep their texts and codes; Colibri's capacity limit survives as a class, or beside a verified revert; a refused Blockscout redirect is `redirected to a refused location` | another diagnostic loses its text and its code; a Colibri revert's message reads differently; a Blockscout redirect refusal doesn't name its reason (its 60 s cooldown is unchanged) |
-| `paired-endpoint-text` | Blockscout's pairing texts name the RPC endpoint's host | `the paired endpoint` | a source failure's text reads differently; no final error shows it |
+| `adapter-error-text` | adapter and transport diagnostics' own text and code, Colibri's errors included | the core's fixed text; only errors parsed from node bodies pass through, and the adapter's own known errors keep their texts and codes; Colibri's capacity limit survives as a class, or beside a verified revert| another diagnostic loses its text and its code; a Colibri revert's message reads differently |
 | `myotis-readiness` | `isReady()` sampled live | the last `chain.availability` | |
 | `memory-budgets` | unbounded | per request and in total | `budget`, `busy` |
 | `broadcast-outcome` | the last error wins; lost replies look like failures | attempt classes, exact refusals, `sent` / `uncertain` / `rejected` / `not_sent`, reconciliation, main's record | a lost reply is `uncertain`, not a failure |
@@ -1026,13 +1010,12 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 
 ## Replay
 
-The harness drives the pinned `chain-data-router.js`, with the real `blockscout-logs.js` and the Ant bridge's options, through scripted worlds:
+The harness drives the pinned `chain-data-router.js`, with the Ant bridge's options, through scripted worlds:
 - **World inputs:**
   - a registry snapshot per chain;
   - Myotis readiness and status sequences, and its outcomes per operation, its thrown errors included (each recorded with its class);
   - Colibri outcomes, with and without codes;
   - `fetch` exchanges with their delays, statuses and throws;
-  - Blockscout pages and DNS answers;
   - fake timers;
   - callers' concurrency, origins, profiles and cancels.
 - **Recorded:**
@@ -1041,7 +1024,7 @@ The harness drives the pinned `chain-data-router.js`, with the real `blockscout-
   - each result or error with its key order, code, message and data, `undefined` included;
   - the state tables after each step.
 - **No randomness** to seed.
-- **The existing suites** (`chain-data-router.test.js`, the Ant log-scan and Blockscout suites) define the first scenarios.
+- **The existing suites** (`chain-data-router.test.js` and the Ant log-scan suites) define the first scenarios.
 - **Named boundary cases:**
   - the `html()` limit;
   - Direct's lower-index member that answered later;
@@ -1054,22 +1037,22 @@ The harness drives the pinned `chain-data-router.js`, with the real `blockscout-
   - nesting at 512 and 513 levels (`boundary-json-depth-512`, and `boundary-json-depth-513` for deviation `json-depth`);
   - canonical-equivalence pairs through the quorum: duplicate keys, number spellings, `__proto__`, lone surrogates (`boundary-agreement-*`);
   - `isCapacityFailure` on Colibri's errors: collapsed whitespace, a phrase past 500 units, elided hex and an error's own `failureKind` (`boundary-adaptive-capacity-*`).
-- **The harness** (`vectors/generator/chain-replay.js`) has 373 scenarios, each with a stable ID and a `from` field citing its source test or this document: 306 from the pinned router, 25 for main's #752 ([Main's #752](#mains-752)), 12 for main's #749 ([Main's #749](#mains-749)) and 19 for #1046 and #1060 ([Main's #1046](#mains-1046)).
+- **The harness** (`vectors/generator/chain-replay.js`) has 345 scenarios, each with a stable ID and a `from` field citing its source test or this document: 243 from the pinned router, 35 for main's #1148 ([Main's #1148](#mains-1148)), 25 for main's #752 ([Main's #752](#mains-752)), 12 for main's #749 ([Main's #749](#mains-749)) and 30 for #1046 and #1060 ([Main's #1046](#mains-1046)).
   - **Values as text:** every value the reference produced or was given is recorded as JSON text, and `undefined` as a field of its own. No value can pass for an encoding, and every value `JSON.parse` makes survives: lone surrogates, any depth, `-0` and infinities.
   - **Large texts:** a text over 64 KiB is stored in its field's repeat form, a repeat unit plus a SHA-256, which keeps the 8 MiB `html()` answers small.
   - **Settle times:** ported scenarios carry the settle times their tests assert, and generation fails if a fixture drifts from them.
-- **The machine replays all 373** (`crates/fc-chain/tests/replay.rs`). A driver plays main from the records: it starts each call when the reference did, and answers each request with the answer its record got, at the time it got it, delivering answers due in one tick in the reference's microtask order (a failed fetch or a non-2xx status settles before a body is read; equal delays settle in registration order). It compares exactly:
-  - **every request the core owns** (`shell.rpc`'s endpoint and body with its `id` normalized, a verifier operation and its params, a Blockscout page) with its start, matched to a record of the same call, and **in the reference's order**: no request answers a ledger entry earlier than one already matched. No allowance for unordered concurrency is needed; the order holds across every call of every step. Main's own I/O (Blockscout's hops and DNS lookups, Myotis status samples) feeds the replies main sends instead;
-  - **every cancel:** an exchange the reference aborted at T is cancelled at T, and no other is cancelled, except in two permitted races, each counted: a quorum member cancelled when a sibling launched in the same tick answered the same call in the tick both settled (147; the reference's abort came after the member's answer), and a Blockscout page cancelled by the scan's deadline in the tick its own fetch failed with `no answer within` (4). Main never delivers an answer to an exchange the machine cancelled first: it aborted it;
+- **The machine replays all 345** (`crates/fc-chain/tests/replay.rs`). A driver plays main from the records: it starts each call when the reference did, and answers each request with the answer its record got, at the time it got it, delivering answers due in one tick in the reference's microtask order (a failed fetch or a non-2xx status settles before a body is read; equal delays settle in registration order). It compares exactly:
+  - **every request the core owns** (`shell.rpc`'s endpoint and body with its `id` normalized, a verifier operation and its params) with its start, matched to a record of the same call, and **in the reference's order**: no request answers a ledger entry earlier than one already matched. No allowance for unordered concurrency is needed; the order holds across every call of every step. Main's own I/O (Myotis status samples) feeds the replies main sends instead;
+  - **every cancel:** an exchange the reference aborted at T is cancelled at T, and no other is cancelled, except in one permitted race, which is counted: a quorum member cancelled when a sibling launched in the same tick answered the same call in the tick both settled (94; the reference's abort came after the member's answer). Main never delivers an answer to an exchange the machine cancelled first: it aborted it;
   - **every result and error,** with its settle time: key order, constructor, `name`, message, own properties, `-0` and UTF-16 strings;
   - **the state tables** after each step. Route keys whose target lists several addresses are compared with that list digested ([Adaptive bypass](#adaptive-bypass)). A patched scenario's tables add `colibri_faults`: `["<chain> <method>", { faults, strikes, coolUntil }]` per record, in the reference's insertion order.
   - **24 scenarios show a deviation's difference,** each listed in the test with the whole reply, the requests and the state it must show instead, and every field the deviation doesn't change still compared: `broadcast-outcome` (13: today's error, or a success with another hash, becomes `uncertain`, reporting keccak256 of the raw bytes, with each reconciliation lookup made listed with its endpoint and its whole body or params, the hash included), `config-change` (`boundary-registry-change-mid-request`: the three members asked again at 1,000 listed whole, and the one exchange the change moves, Direct's, given its new start), `order-validation` (`boundary-order-duplicates-and-unknown`), `endpoint-dedup` (`boundary-quorum-duplicate-endpoint`: a asked once, its second exchange never made, and the quorum's miss handed to Direct), `singleton-quorum` (`boundary-quorum-singleton-not-verified`: the same requests, two reads and a fee quote labelled as Direct would), `json-depth` (`boundary-json-depth-513`), `cancel-promptly` (`cancel-read-no-fallthrough`) and `adapter-error-text` (`boundary-colibri-revert-capacity`: the revert reads `execution reverted`, its route blocked as today; `tx-lookup-all-sources-fail`: Colibri's own error reads `Colibri request failed`, as main's has since #681).
-  - **`fee-combination`** ([B](#b-combining-directs-quotes)) changes eleven more: three of the 306 (below); `boundary-fee-quorum-priority-disagrees`, which main's #749 makes reach Direct with three endpoints; five of #749's twelve new scenarios ([Main's #749](#mains-749)); and `boundary-fee-myotis-non-positive-gas-price` and `colibri-unproven-fee-quote-direct`, which #1046 makes reach Direct ([Main's #1046](#mains-1046)).
+  - **`fee-combination`** ([B](#b-combining-directs-quotes)) changes eleven more: three of the pinned router's (below); `boundary-fee-quorum-priority-disagrees`, which main's #749 makes reach Direct with three endpoints; five of #749's twelve new scenarios ([Main's #749](#mains-749)); and `boundary-fee-myotis-non-positive-gas-price` and `colibri-unproven-fee-quote-direct`, which #1046 makes reach Direct ([Main's #1046](#mains-1046)).
     - **What each lists:** its whole requests, with their starts and cancels, and its whole reply.
     - **What is compared:** each reply's values and key order, `answered` last.
     - **The inputs stay:** the endpoints' scripted answers are unchanged.
 
-    The three of the 306, as they read before #749's patch (their patched replies are in [Main's #749](#mains-749)):
+    The three of the pinned router's, as they read before #749's patch (their patched replies are in [Main's #749](#mains-749)):
     - **`router-fee-quote-direct-same-endpoint`:**
       - both endpoints asked at 0;
       - the inputs: primary answers G = 3773, P = 1 (M = 7545), and secondary answers `0x1` to both (G = 1, P = 1, M = 1);
@@ -1078,13 +1061,12 @@ The harness drives the pinned `chain-data-router.js`, with the real `blockscout-
     - **`boundary-fee-direct-priority-unparseable`:** b asked at once with a, not after it. a fails, and b's legacy quote stands: `{"type":"legacy","gasPrice":"16","effectiveGasPrice":"16","source":"direct","verified":false,"answered":1}`.
     - **`boundary-fee-direct-gas-price-fails-first`:** b asked at once with a. a fails, and b's legacy quote stands: `{"type":"legacy","gasPrice":"1000000000","effectiveGasPrice":"1000000000","source":"direct","verified":false,"answered":1}`.
 
-    Before #749's patch, the other fee-quote scenarios among the 306 don't reach Direct with more than one endpoint. None of the three has `colibri` in its read order, so B's header read adds nothing to them. With the patch, the three's replies change and `boundary-fee-quorum-priority-disagrees` joins them ([Main's #749](#mains-749)).
+    Before #749's patch, the pinned router's other fee-quote scenarios don't reach Direct with more than one endpoint. None of the three has `colibri` in its read order, so B's header read adds nothing to them. With the patch, the three's replies change and `boundary-fee-quorum-priority-disagrees` joins them ([Main's #749](#mains-749)).
   - **None is skipped.**
 - **Not replayed:** the machine's own tests cover the second, third, fifth and sixth (`crates/fc-chain/tests/machine.rs` and its unit tests); the first and fourth are main's (step 5):
   - a read's reply overtaken by a configuration change after it was made: that is main's reply fencing ([Generations](#generations)), and the reference has no seam for it;
   - the adaptive table's 1,024-route eviction;
   - a Myotis slot granted in the same turn as its waiter's deadline;
-  - Blockscout's opaque redirect, which Node's `fetch` can't produce;
   - B's collection beyond the three scenarios above (`boundary-fee-combine-*`, [B](#b-combining-directs-quotes));
   - `chain.fee_reference`, which the reference doesn't have ([A](#a-the-check-at-confirmation)).
 - **Deviation vectors** patch the reference in memory where a deviation has no natural trigger, as 0004's do. Broadcast's classes, outcomes and main's record are deviations, specified by their own vectors.
@@ -1097,7 +1079,7 @@ The pin stays at `fb540328`. Moving it to main's `94b0af4e` would also bring #74
   - the backoff's log line, which the harness's logger drops.
 - **What a patched scenario records:** its patches (`patches: ["tx-lookups"]`), and the unpatched reference's results (`unpatched`). Generation fails unless the patch changes the scenario's results, its state tables or its I/O.
 - **Unpatched ones:** three of the 25 come out the same without the patch, so they are recorded without it: `tx-lookup-colibri-only-order` (which `colibri-bound` later changes, [Main's #1046](#mains-1046)), `tx-lookup-excluded-source-left-out` and `colibri-fault-bystander-not-counted`.
-- **The 306 records don't change.** With the patch applied to every one of them, each record is byte for byte the same: none of their reads is a transaction lookup with Colibri in its order, and none of their Colibri errors is a fault.
+- **The pinned router's records don't change.** With the patch applied to every one of them, each record is byte for byte the same: none of their reads is a transaction lookup with Colibri in its order, and none of their Colibri errors is a fault.
 - **Two listed deviations change.** The core's broadcast reconciliation is a transaction lookup the reference never makes, so its rule changes the difference two `broadcast-outcome` scenarios list (`crates/fc-chain/tests/replay.rs`), not their records. In `router-myotis-broadcast-in-band-failure` and `router-myotis-broadcast-uncertain`, the read order is `[myotis, colibri, direct]`. The lookup now goes to Direct, `rpc https://rpc.example at 0` with `eth_getTransactionByHash`, instead of to Colibri. The driver's `null` is final there, and the outcome stays `uncertain`.
 - **Main's side in the replay:** the driver sets `fault` from each recorded Colibri error by main's rule ([The rest](#the-rest)).
 
@@ -1136,7 +1118,7 @@ Main's #749 (`3d9e7b33`, merged in #751) prices fee quotes with headroom ([Fee q
   - **In:** `MIN_PRIORITY_FEE_WEI`, `LEGACY_GAS_PRICE_HEADROOM_PERCENT`, `blockBaseFee`, `eip1559Quote`, `legacyQuote`, `feeQuote` with its block, `requestDirectFeeQuote`'s block read and last resort, and `getFeeQuote`'s Myotis block, block reads and `legacyFallback`.
   - **Out:** the `log.verbose` lines, which the harness's logger drops, and #749's changes outside the router (payment history's `dropped`, the recorder's nonce, `resolveFeeParams`), which are main's.
 - **What a patched scenario records:** `patches: ["fee-headroom"]` and the unpatched reference's results (`unpatched`), as `tx-lookups` does. Generation fails unless the patch changes the scenario's results, its state tables or its I/O.
-- **The 306 records:** the fee-quote scenarios among them change, and are recorded patched. Two come out the same and stay unpatched: `boundary-fee-all-sources-unavailable` (no source reaches a quote) and `boundary-unsupported-requests` (an unsupported chain). The rest are unchanged byte for byte: none of them makes a fee quote.
+- **The pinned router's records:** the fee-quote scenarios among them change, and are recorded patched. Two come out the same and stay unpatched: `boundary-fee-all-sources-unavailable` (no source reaches a quote) and `boundary-unsupported-requests` (an unsupported chain). The rest are unchanged byte for byte: none of them makes a fee quote.
 - **The changed ones,** by what the patch does to them:
   - **The floor and the 2·base cap** on a usable hint: `router-fee-quote-myotis`, `boundary-fee-myotis-priority-equals-gas-price`, `boundary-fee-myotis-priority-zero`, `boundary-fee-myotis-non-positive-gas-price` (Colibri's quote with this patch alone; with `colibri-unproven` after it, as recorded, Direct's: [Main's #1046](#mains-1046)), and `boundary-quorum-singleton-not-verified`'s fee quote (deviation `singleton-quorum` still listed). For example, `router-fee-quote-myotis`'s 100/2 becomes `baseFee` 98, `maxPriorityFeePerGas` 50,000,000, `maxFeePerGas` 50,000,196 and `effectiveGasPrice` 50,000,098.
   - **An unusable hint priced from a block, or its last resort:** `router-fee-quote-inconsistent`, `boundary-fee-myotis-priority-over-gas-price`, `boundary-fee-myotis-priority-negative` and `boundary-fee-myotis-no-priority` (Myotis's block through the read path); `boundary-fee-quorum-priority-disagrees` (the quorum's block); and B's two Direct boundaries (below).
@@ -1242,11 +1224,20 @@ Three commits of #1048 after `a515f9a7` (`a21724f1`, `ce3b5ae8` and `41d41275`) 
 | `colibri-bound-block-number`, `-colibri-only` | `eth_blockNumber` is Colibri's with no params alone |
 | `colibri-bound-priority-fee`, `-colibri-only` | `eth_maxPriorityFeePerGas` is never Colibri's |
 
+#### Main's #1148
+
+How the Ant profile's scans run since freedom-browser #1148 (`b0cd6012`, for #596): the rounds, the hand-off to Direct and what each teaches ([Logs](#logs)). Blockscout's log index, the second full-history source the pinned router pairs with an endpoint, has refused scripted clients since 2026-11-06, and main dropped it there. Two of the bridge's wordings came with it and after: Nethermind's refusal `Logs request reads <n> blocks without the log index, over the maximum of <cap> per request` (#1147), and the words Ant takes for a throttle since v0.5.80, on which it no longer halves its window (#1427).
+
+It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.js`): main's code for the rule, applied in memory to the pinned router and to the pinned bridge. The pinned router's code for Blockscout stays, unreached, since the patched bridge doesn't name it; the scenarios that asked it are gone. `chain.json`'s Ant profile is the patched bridge's, an error the pinned one reads differently keeping that as `unpatched`.
+- **The pinned router's scans** run in a read order without Direct, `[myotis, colibri, quorum]`, as main's own tests of them do since #1148: the pinned bridge excludes Direct and the patched one doesn't. The 20 that scan a numeric range come out differently, in their rounds or in what the endpoints are known to serve, and are recorded patched (`DIRECT_SCANS_PATCHED`); the rest come out the same.
+- **The 35 new ones** (`ant-direct-*`, and `bridge-router-single-answer-direct`) port the test's cases from #1148, most of them in Freedom's default order, where Direct follows the quorum. Their own (from `design 0005: Logs`) add the two budgets, what Direct learns, an agreement's text, and the orders without a quorum or with Direct first.
+- **A scan over no numeric range** has no span to learn from, so its members are still cut at `configured` when Direct comes next, and Direct asks again. Main's test of slow members doesn't show it (its mocked `fetch` ignores the abort); `bridge-router-slow-members-agree` is recorded over a numeric range, as every scan of Ant's is.
+
 ## Implementation steps
 
 1. **Codecs and vectors:**
    - normalization, and the `stableValue` digest with its equivalence vectors;
-   - `feeQuote`, with main's #749 headroom and its block (the `fee-headroom` patch), Myotis payload classification, `blockscout-logs`' mappers and filters;
+   - `feeQuote`, with main's #749 headroom and its block (the `fee-headroom` patch), Myotis payload classification;
    - B's combination (`fee_combinations`);
    - the Ant profile's ranking and cap parsing;
    - the broadcast refusal list and transaction hash;
