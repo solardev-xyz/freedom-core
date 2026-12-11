@@ -263,12 +263,12 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
 
 A reply can still go missing (core crash, hang watchdog), so every mutation can be reconciled. Main runs vault mutations one at a time, which means the state it records before a mutation belongs to exactly that operation.
 
-- **Before a mutation,** main records `vault.status` (`exists`, `fingerprint`, where the fingerprint is the SHA-256 of the vault file). If the mutation ends without a reply (crash or hang), main restarts the core and calls **`vault.reconcile { op, fingerprint_before, password_b64, mnemonic_b64?, install }`**. Error replies are always pre-commit (see above), so they need no reconciliation. The core checks the operation's actual effect:
+- **Before a mutation,** main records `vault.status` (`exists`, `fingerprint`, where the fingerprint is the SHA-256 of the vault file). If the mutation ends without a reply (crash or hang), main restarts the core and calls **`vault.reconcile { op, fingerprint_before, password_b64, mnemonic_b64?, passphrase_b64?, install }`**. Error replies are always pre-commit (see above), so they need no reconciliation. The core checks the operation's actual effect:
 
   | `op` | committed when | then the core |
   |---|---|---|
-  | `create` | a vault exists now, it didn't before, and it decrypts with the password | returns `{ mnemonic, addresses }`; unlocks only if `install` |
-  | `import` | the fingerprint changed and the vault decrypts with the password to the requested mnemonic | returns `{ addresses }`; unlocks only if `install` |
+  | `create` | a vault exists now, it didn't before, and it decrypts with the password, to a seed with no [passphrase](#passphrases) | returns `{ mnemonic, addresses }`; unlocks only if `install` |
+  | `import` | the fingerprint changed and the vault decrypts with the password to the requested mnemonic and passphrase | returns `{ addresses }`; unlocks only if `install` |
   | `change_password` | the fingerprint changed and the vault decrypts with the **new** password | returns `{}`; the vault stays locked after the restart |
   | `delete` | a vault existed and is now absent | returns `{}` |
 
@@ -369,14 +369,14 @@ Main's proxy has to reproduce each JS handler: argument checks and defaults, the
 |---|---|---|---|
 | `keys.generate_mnemonic { words }` | — | none | — |
 | `vault.create { password, words, user_knows_password }` | `vault_exists` "Vault already exists. Use importVault to replace." → `weak_password` "Password must be at least 8 characters" (counts UTF-16 code units, like JS `length`) | **unlocked**, as today (`identity-manager.js:155`) | starts |
-| `vault.import { password, mnemonic, overwrite }` | `invalid_mnemonic` "Invalid mnemonic" → `vault_exists` "Vault already exists. Set overwrite=true to replace." → `weak_password` | **unlocked** (`:191`) | starts |
-| `vault.unlock { password }` | `no_vault` "No vault found. Create one first." → `unsupported_vault_version` "Unsupported vault version: N" → `throttled` → `incorrect_password` "Incorrect password" → `corrupt_vault` "Decrypted data is not a valid mnemonic" | unlocked, new epoch | starts |
+| `vault.import { password, mnemonic, passphrase?, overwrite }` | `invalid_mnemonic` "Invalid mnemonic" → `invalid_argument` "Passphrase contains a character that cannot be used" ([Passphrases](#passphrases)) → `vault_exists` "Vault already exists. Set overwrite=true to replace." → `weak_password` | **unlocked** (`:191`) | starts |
+| `vault.unlock { password }` | `no_vault` "No vault found. Create one first." → `unsupported_vault_version` "Unsupported vault version: N" → `throttled` → `incorrect_password` "Incorrect password" → `corrupt_vault` "Vault version N does not match its contents" → `corrupt_vault` "Decrypted data is not a valid mnemonic" | unlocked, new epoch | starts |
 | `vault.lock` | — | locked, epoch revoked | stops |
-| `vault.verify_password { password }` | `no_vault` "No vault found" → `throttled` → `incorrect_password` | **unchanged** (doesn't mutate) | — |
+| `vault.verify_password { password }` | `no_vault` "No vault found" → `unsupported_vault_version` → `throttled` → `incorrect_password` → `corrupt_vault` "Vault version N does not match its contents" | **unchanged** (doesn't mutate) | — |
 | `vault.change_password { current, new }` | `no_vault` "No vault found. Create one first." → `unsupported_vault_version` → `throttled` → `incorrect_password` → `weak_password` | **lock state unchanged** ⚠ | unchanged ⚠ |
 | `vault.delete { password }` | `no_vault` "No vault found. Create one first." → `unsupported_vault_version` → `throttled` → `incorrect_password` | no vault, locked | stops |
-| `vault.export_mnemonic { password }` | main: "Password is required to export mnemonic" → `no_vault` "No vault found" → `throttled` → `incorrect_password` → `vault_locked` "Vault is locked" (the password is verified **before** the lock check, as today) | unchanged | — |
-| `vault.export_private_key { password, account }` | main: "Password is required to export private key" → main's device and record guards ("This account has no exportable private key — the key never leaves its device") → `no_vault` "No vault found" → `throttled` → `incorrect_password` → `vault_locked` | unchanged | — |
+| `vault.export_mnemonic { password }` | main: "Password is required to export mnemonic" → `vault.verify_password`'s → `vault_locked` "Vault is locked" (the password is verified **before** the lock check, as today) | unchanged | — |
+| `vault.export_private_key { password, account }` | main: "Password is required to export private key" → main's device and record guards ("This account has no exportable private key — the key never leaves its device") → `vault.verify_password`'s → `vault_locked` | unchanged | — |
 
 ⚠ **Intentional changes, need your OK:**
 1. **Lock state after a password change.** JS `changePassword` verifies by calling `unlockVault(dataDir, current, 0)` (`vault.js:204`), and timer 0 starts no timer. What that does depends on the state before:
@@ -393,10 +393,15 @@ Main's proxy has to reproduce each JS handler: argument checks and defaults, the
   - The first 5 failures are free. After that, each attempt has to wait 2^(n−5) s since the last failure, capped at 5 min, and gets `throttled` with `retry_after_ms`.
   - A success resets the counter.
   - An attempt is reserved before its KDF starts. A cancelled or revoked attempt still counts if its KDF ran.
-  - **While the throttle refuses** (#82), a password check still reads the file, but without the password. A missing vault, an unsupported version (unlock, change_password and delete only) or a file that no password could open is reported before `throttled`, in the table's order. Only an attempt that would run the KDF gets `throttled`. `vault.reconcile` is the exception: it answers `throttled` at once, since an honest one never meets the throttle ([Reconciliation](#reconciliation)). As in JS, the version is read before anything else in the envelope, so a later format reports its version whatever its `encrypted` holds.
+  - **While the throttle refuses** (#82), a password check still reads the file, but without the password. A missing vault, an unsupported version or a file that no password could open is reported before `throttled`, in the table's order. Only an attempt that would run the KDF gets `throttled`. `vault.reconcile` is the exception: it answers `throttled` at once, since an honest one never meets the throttle ([Reconciliation](#reconciliation)). As in JS, the version is read before anything else in the envelope, so a later format reports its version whatever its `encrypted` holds.
   - The counter lives in memory. Renderer input can't crash the core, so only main can reset it, and main is trusted.
 - **Vault reading accepts both KDF settings:** `keyMetadata` with any iteration count, and a missing `keyMetadata`, which means the legacy 10,000 iterations.
-- **Vault writing reproduces the JS envelope** (`{ version: 1, encrypted, createdAt }`, 2-space JSON, no trailing newline) with 900,000 iterations. `vectors/fixtures/vaults.json` is the reference in both directions.
+- **Vault writing reproduces the JS envelope** (`{ version: 1, encrypted, createdAt }`, 2-space JSON, no trailing newline; `version` is 2 with a [passphrase](#passphrases)) with 900,000 iterations. `vectors/fixtures/vaults.json` is the reference in both directions.
+- <a id="passphrases"></a>**BIP-39 passphrases** (the "25th word", [freedom-browser#1107](https://github.com/solardev-xyz/freedom-browser/pull/1107)):
+  - **Part of the seed.** `vault.import` takes `passphrase_b64`; absent or empty means none. Every key comes from the words and the passphrase together, so the words alone are another wallet, and nothing says so: every string is a valid passphrase. `fc-keys` keeps both in one `Mnemonic`, so no copy, comparison or write can lose one. The exports answer both, `passphrase_b64` always, `""` for none. `vault.create` takes none: the JS offers one by generating the words and importing them.
+  - **Used exactly as typed,** through NFKD as BIP-39 says. Nothing trims or lowercases it. The core refuses bytes that aren't UTF-8, and more than 64 KiB, which the JS doesn't limit: it keeps the vault under the 1 MiB the core reads. **Main** refuses one that isn't well-formed (`!isWellFormed()`) before it encodes it, with the message above: `Buffer.from` would make it another passphrase.
+  - **Vault version 2.** A vault with a passphrase holds `{ mnemonic, passphrase }` and says `version: 2`; every other stays version 1, byte for byte as before. So a build that knows no passphrase refuses the vault (`unsupported_vault_version`) instead of opening another, empty wallet. A vault whose version disagrees with its contents is refused, by every method that checks a password.
+  - **Stored, not typed at each unlock,** as the JS decided: unlock, Touch ID and the auto-lock work as before. It protects against the words leaking, not against someone with the vault file and its password.
 - **Behavior that stays in main** for the vault and keys:
   - `identity:get-vault-meta`;
   - the composition of `identity:get-status` and `identity:inject-all` results;
@@ -426,7 +431,7 @@ Phase 2 removed the temporary `compat.private_key`, `compat.bee_wallet_key` and 
 
 ### Input validation and secret fields
 
-- **Secret fields travel as base64** of their UTF-8 bytes: `password_b64`, `new_password_b64`, `mnemonic_b64`, and on the way back `mnemonic_b64` and `private_key_hex`.
+- **Secret fields travel as base64** of their UTF-8 bytes: `password_b64`, `new_password_b64`, `mnemonic_b64`, `passphrase_b64`, and on the way back `mnemonic_b64`, `passphrase_b64` and `private_key_hex`.
   - Base64 and hex contain no JSON escapes, so the core's decoder borrows them straight from the frame buffer. serde_json makes no scratch copy, and the core decodes them into `Zeroizing` buffers.
   - Main builds the bytes exactly as the JS does today:
     - **passwords:** `Buffer.from(p, 'utf8')`;

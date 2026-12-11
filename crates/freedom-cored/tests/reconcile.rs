@@ -127,6 +127,60 @@ fn import() {
     assert_eq!(missing["error"]["code"], "invalid_argument");
 }
 
+/// An import with a BIP-39 passphrase is another import than the words
+/// alone: which of the two committed is told by the passphrase.
+#[test]
+fn import_with_a_passphrase() {
+    let (_root, data, locks) = dirs();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let mut id = 1;
+    for imported in ["", " Secret "] {
+        id += 1;
+        let before = fingerprint(&mut core, id);
+        id += 1;
+        let reply = core.call(
+            id,
+            "vault.import",
+            json!({ "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON), "passphrase_b64": b64(imported), "overwrite": true }),
+        );
+        let addresses = reply["result"]["addresses"].clone();
+        assert_eq!(
+            addresses["user_wallet"] == ABANDON_WALLET,
+            imported.is_empty()
+        );
+        for asked in ["", " Secret ", "Secret"] {
+            id += 1;
+            let found = reconcile(
+                &mut core,
+                id,
+                json!({ "op": "import", "fingerprint_before": before, "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON), "passphrase_b64": b64(asked), "install": false }),
+            );
+            if asked == imported {
+                assert_eq!(found["status"], "committed", "{imported:?} {asked:?}");
+                assert_eq!(found["addresses"], addresses);
+            } else {
+                assert_eq!(found["status"], "not_committed", "{imported:?} {asked:?}");
+            }
+        }
+        // `create` makes no seed with a passphrase, so it isn't that one's,
+        // whose words it would answer alone.
+        id += 1;
+        let found = reconcile(
+            &mut core,
+            id,
+            json!({ "op": "create", "fingerprint_before": null, "password_b64": b64("testpass1"), "install": false }),
+        );
+        let (status, phrase) = if imported.is_empty() {
+            ("committed", json!(b64(ABANDON)))
+        } else {
+            ("not_committed", Value::Null)
+        };
+        assert_eq!(found["status"], status, "{imported:?}");
+        assert_eq!(found["mnemonic_b64"], phrase);
+    }
+}
+
 #[test]
 fn change_password_and_delete() {
     let (_root, data, locks) = dirs();

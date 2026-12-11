@@ -124,6 +124,8 @@ def vault_seeds():
     write('vault_open', 'plaintext', bytes([1]) + plain)
     escaped = '{"mnemonic":"' + PHRASE.replace(' ', BS + 'u0020', 1) + '","other":1}'
     write('vault_open', 'plaintext-escapes', bytes([1]) + escaped.encode())
+    both = json.dumps({'mnemonic': PHRASE, 'passphrase': ' Secret '}, separators=(',', ':')).encode()
+    write('vault_open', 'plaintext-passphrase', bytes([1]) + both)
 
 
 def openssh_seeds():

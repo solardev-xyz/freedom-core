@@ -501,6 +501,226 @@ fn two_queued_creates_never_overwrite() {
 // ---- Review regressions (PR #9): commit gating, revocation, deadlines ----
 
 const VAULT: &str = "identity-vault.json";
+
+// ---- BIP-39 passphrases (freedom-browser #1107) ----
+
+/// A passphrase is used exactly as typed, spaces included.
+const PASSPHRASE: &str = " Secret ";
+/// `ABANDON` with [`PASSPHRASE`], from ethers 6.17.0: account 0 and Bee's.
+const PASSPHRASE_WALLET: &str = "0x9d26A9f30d258ce9B9084aDa8030522D8C830342";
+const PASSPHRASE_BEE: &str = "0x40427DB5948869C3C6D6c7643Fc2d1dC80ED21C0";
+/// `ABANDON` with no passphrase: account 0.
+const PLAIN_WALLET: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
+/// `{ mnemonic: ABANDON, passphrase: PASSPHRASE }` under "testpass1", from
+/// `@metamask/browser-passworder` 6.0.0's `encrypt`, in the envelope
+/// freedom-browser's `vault.js` writes for it.
+const JS_PASSPHRASE_VAULT: &str = r#"{
+  "version": 2,
+  "encrypted": "{\"data\":\"XTHj0vBW1uu0aTkZbs27e0ayyGsEOJmSFo7mtSyJLOUG111BsfPI/Qm5WgPv8m/rCQU2bi1LXuSAVSXaR4fIeDmJSmKWOnF19QejrsFS5jGd64bmiTlGe0MoqD7mvnXpKeBY/Xtmi/deo4twsoKrfxJTVYNEI3pM3pZ/C/msM/mfx2vUwwELKhTNU2itGxtQMlgmSA==\",\"iv\":\"RTi+0XhqFOhfvOBdOVIr2Q==\",\"keyMetadata\":{\"algorithm\":\"PBKDF2\",\"params\":{\"iterations\":900000}},\"salt\":\"8vrL2UuqHD6Oboe39IaGp9De62j+QeZ2Bp5qHBzDMuA=\"}",
+  "createdAt": "2026-12-11T10:00:00.000Z"
+}"#;
+
+/// `vault.import`'s params, under "testpass1".
+fn import_with(passphrase: &str) -> Value {
+    json!({ "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON), "passphrase_b64": b64(passphrase) })
+}
+
+/// The passphrase is part of the seed wherever the vault goes: a lock and
+/// unlock, a restart, a password change, the export.
+#[test]
+fn a_passphrase_stays_with_its_words() {
+    let (_root, data, locks) = dirs();
+    let vault = data.join("identity-vault.json");
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let imported = core.call(2, "vault.import", import_with(PASSPHRASE));
+    let addresses = json!({ "user_wallet": PASSPHRASE_WALLET, "bee_wallet": PASSPHRASE_BEE });
+    assert_eq!(imported["result"]["addresses"], addresses, "{imported}");
+    let text = std::fs::read_to_string(&vault).unwrap();
+    assert!(text.starts_with("{\n  \"version\": 2,\n"), "{text}");
+    assert!(!text.contains("Secret"), "encrypted: {text}");
+    drop(core);
+
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let password = json!({ "password_b64": b64("testpass1") });
+    let unlocked = core.call(2, "vault.unlock", password.clone());
+    assert_eq!(unlocked["result"]["addresses"], addresses);
+    // Every key is the passphrase's, not only the two above.
+    let derived = core.call(
+        3,
+        "keys.addresses",
+        json!({ "accounts": [0, 1], "publishers": [0] }),
+    );
+    let result = &derived["result"];
+    assert_eq!(result["user_wallets"][0]["address"], PASSPHRASE_WALLET);
+    assert_eq!(result["bee_wallet"], PASSPHRASE_BEE);
+    let exported = core.call(4, "vault.export_mnemonic", password.clone());
+    assert_eq!(decoded(&exported["result"]["mnemonic_b64"]), ABANDON);
+    assert_eq!(decoded(&exported["result"]["passphrase_b64"]), PASSPHRASE);
+
+    let change = json!({ "password_b64": b64("testpass1"), "new_password_b64": b64("testpass2") });
+    assert_eq!(
+        core.call(5, "vault.change_password", change)["result"],
+        json!({})
+    );
+    core.call(6, "vault.lock", json!({}));
+    let old = core.call(7, "vault.unlock", password);
+    assert_eq!(old["error"]["code"], "incorrect_password");
+    let password = json!({ "password_b64": b64("testpass2") });
+    let unlocked = core.call(8, "vault.unlock", password.clone());
+    assert_eq!(unlocked["result"]["addresses"], addresses);
+    let exported = core.call(9, "vault.export_mnemonic", password.clone());
+    assert_eq!(decoded(&exported["result"]["passphrase_b64"]), PASSPHRASE);
+    assert_eq!(core.call(10, "vault.delete", password)["result"], json!({}));
+    assert!(!vault.exists());
+}
+
+/// Without one, nothing changes: the version 1 every build reads, and an
+/// export that says there's none.
+#[test]
+fn no_passphrase_is_the_vault_it_always_was() {
+    for passphrase in [None, Some(json!("")), Some(Value::Null)] {
+        let (_root, data, locks) = dirs();
+        let mut core = spawn("serve", &data, &locks, &[]);
+        core.hello();
+        let mut params = import_with("");
+        params.as_object_mut().unwrap().remove("passphrase_b64");
+        if let Some(passphrase) = passphrase {
+            params["passphrase_b64"] = passphrase;
+        }
+        let imported = core.call(2, "vault.import", params);
+        assert_eq!(
+            imported["result"]["addresses"]["user_wallet"], PLAIN_WALLET,
+            "{imported}"
+        );
+        let text = std::fs::read_to_string(data.join("identity-vault.json")).unwrap();
+        assert!(text.starts_with("{\n  \"version\": 1,\n"), "{text}");
+        let exported = core.call(
+            3,
+            "vault.export_mnemonic",
+            json!({ "password_b64": b64("testpass1") }),
+        );
+        assert_eq!(decoded(&exported["result"]["mnemonic_b64"]), ABANDON);
+        assert_eq!(exported["result"]["passphrase_b64"], "");
+    }
+}
+
+#[test]
+fn a_passphrase_that_cannot_be_used_is_refused_before_anything_is_written() {
+    let (_root, data, locks) = dirs();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let with = |passphrase: &[u8]| json!({ "password_b64": b64("testpass1"), "mnemonic_b64": b64(ABANDON), "passphrase_b64": STANDARD.encode(passphrase) });
+    for (id, passphrase, message) in [
+        (
+            2,
+            &b"\xff"[..],
+            "Passphrase contains a character that cannot be used",
+        ),
+        // A lone surrogate, encoded as if UTF-8 could.
+        (
+            3,
+            b"\xed\xa0\x80",
+            "Passphrase contains a character that cannot be used",
+        ),
+        (4, &[b'x'; (64 << 10) + 1], "Passphrase is too long"),
+    ] {
+        let refused = core.call(id, "vault.import", with(passphrase));
+        assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+        assert_eq!(refused["error"]["message"], message);
+    }
+    // The words are checked first, as in JS.
+    let mut both = with(b"\xff");
+    both["mnemonic_b64"] = json!(b64("not a phrase"));
+    let refused = core.call(5, "vault.import", both);
+    assert_eq!(refused["error"]["code"], "invalid_mnemonic", "{refused}");
+    assert_eq!(
+        core.call(6, "vault.status", json!({}))["result"]["exists"],
+        false
+    );
+    // The longest, of what JSON escapes longest: the vault still opens.
+    let longest = core.call(7, "vault.import", with(&[1; 64 << 10]));
+    assert!(longest["result"].is_object(), "{longest}");
+    core.call(8, "vault.lock", json!({}));
+    let unlocked = core.call(
+        9,
+        "vault.unlock",
+        json!({ "password_b64": b64("testpass1") }),
+    );
+    assert_eq!(unlocked["result"], longest["result"], "{unlocked}");
+}
+
+#[test]
+fn opens_a_passphrase_vault_written_by_the_js() {
+    let (_root, data, locks) = dirs();
+    std::fs::create_dir_all(&data).unwrap();
+    let vault = data.join("identity-vault.json");
+    std::fs::write(&vault, JS_PASSPHRASE_VAULT).unwrap();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let password = json!({ "password_b64": b64("testpass1") });
+    assert_eq!(
+        core.call(2, "vault.verify_password", password.clone())["result"],
+        json!({})
+    );
+    let unlocked = core.call(3, "vault.unlock", password.clone());
+    assert_eq!(
+        unlocked["result"]["addresses"]["user_wallet"],
+        PASSPHRASE_WALLET
+    );
+    let exported = core.call(4, "vault.export_mnemonic", password);
+    assert_eq!(decoded(&exported["result"]["mnemonic_b64"]), ABANDON);
+    assert_eq!(decoded(&exported["result"]["passphrase_b64"]), PASSPHRASE);
+    assert_eq!(
+        std::fs::read_to_string(&vault).unwrap(),
+        JS_PASSPHRASE_VAULT
+    );
+}
+
+/// A vault whose version disagrees with what's inside is refused rather
+/// than opened as another wallet, and left as it is.
+#[test]
+fn a_vault_whose_version_does_not_match_is_refused() {
+    let (_root, data, locks) = dirs();
+    let vault = data.join("identity-vault.json");
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    let mut id = 2;
+    for (version, edited, passphrase) in [(2, 1, PASSPHRASE), (1, 2, "")] {
+        let mut params = import_with(passphrase);
+        params["overwrite"] = json!(true);
+        assert!(core.call(id, "vault.import", params)["result"].is_object());
+        let text = std::fs::read_to_string(&vault).unwrap().replacen(
+            &format!("\"version\": {version}"),
+            &format!("\"version\": {edited}"),
+            1,
+        );
+        std::fs::write(&vault, &text).unwrap();
+        for method in [
+            "vault.unlock",
+            "vault.verify_password",
+            "vault.change_password",
+            "vault.export_mnemonic",
+            "vault.delete",
+        ] {
+            id += 1;
+            let refused = core.call(
+                id,
+                method,
+                json!({ "password_b64": b64("testpass1"), "new_password_b64": b64("testpass2") }),
+            );
+            assert_eq!(refused["error"]["code"], "corrupt_vault", "{refused}");
+            assert_eq!(
+                refused["error"]["message"],
+                format!("Vault version {edited} does not match its contents")
+            );
+        }
+        assert_eq!(std::fs::read_to_string(&vault).unwrap(), text);
+        id += 1;
+    }
+}
+
 /// Every vault job stalls this long before doing anything (pre-commit).
 const SLOW_JOBS: (&str, &str) = ("FREEDOM_CORED_TEST_JOB_DELAY_MS", "800");
 
@@ -1187,31 +1407,30 @@ fn verify_and_exports_check_passwords_like_js() {
     )
     .unwrap();
     let fixture = &fixtures["fixtures"][0];
-    let contents =
-        fixture["fileContents"]
-            .as_str()
-            .unwrap()
-            .replacen("\"version\": 1", "\"version\": 2", 1);
+    let original = fixture["fileContents"].as_str().unwrap();
+    let contents = original.replacen("\"version\": 1", "\"version\": 3", 1);
     let (_root, data, locks) = dirs();
     std::fs::create_dir_all(&data).unwrap();
     std::fs::write(data.join(VAULT), contents).unwrap();
     let mut core = spawn("serve", &data, &locks, &[]);
     core.hello();
     let password = b64(fixture["password"].as_str().unwrap());
-    assert_eq!(
-        core.call(
-            2,
-            "vault.verify_password",
-            json!({ "password_b64": password })
-        )["result"],
-        json!({})
-    );
-    let unlock = core.call(3, "vault.unlock", json!({ "password_b64": password }));
-    assert_eq!(unlock["error"]["code"], "unsupported_vault_version");
-    assert_eq!(unlock["error"]["message"], "Unsupported vault version: 2");
+    // The version is checked by unlock and verify alike.
+    for (id, method) in [(2, "vault.verify_password"), (3, "vault.unlock")] {
+        let refused = core.call(id, method, json!({ "password_b64": password }));
+        assert_eq!(refused["error"]["code"], "unsupported_vault_version");
+        assert_eq!(refused["error"]["message"], "Unsupported vault version: 3");
+    }
     // Exports: password first, then the lock state.
-    let export = core.call(
+    std::fs::write(data.join(VAULT), original).unwrap();
+    let wrong = core.call(
         4,
+        "vault.export_mnemonic",
+        json!({ "password_b64": b64("nope-nope") }),
+    );
+    assert_eq!(wrong["error"]["code"], "incorrect_password", "{wrong}");
+    let export = core.call(
+        5,
         "vault.export_mnemonic",
         json!({ "password_b64": password }),
     );
@@ -1680,8 +1899,7 @@ fn a_temp_vault_swapped_after_its_check_is_never_committed() {
 }
 
 /// #82: design 0001's parity table orders `no_vault`, then
-/// `unsupported_vault_version`, before `throttled` (verify and the exports:
-/// `no_vault`, then `throttled`). The attempt used to be reserved before
+/// `unsupported_vault_version`, before `throttled`. The attempt used to be reserved before
 /// the file was read, so a throttled core said `throttled` for a vault that
 /// was gone or unsupported.
 #[test]
@@ -1756,42 +1974,36 @@ fn file_errors_come_before_throttled() {
         assert_eq!(error["message"], message, "{method}");
     }
 
-    // An unsupported version: unlock, change_password and delete say so;
-    // verify and the exports check no version, as JS verifyPassword.
-    std::fs::write(&vault, good.replacen("\"version\": 1", "\"version\": 2", 1)).unwrap();
-    for method in ["vault.unlock", "vault.change_password", "vault.delete"] {
-        let params = if method == "vault.change_password" {
-            &change
-        } else {
-            &password
-        };
-        let error = call(&mut core, method, params);
-        assert_eq!(
-            error["code"], "unsupported_vault_version",
-            "{method}: {error}"
-        );
-        assert_eq!(error["message"], "Unsupported vault version: 2");
+    // An unsupported version. It comes first, whatever `encrypted` holds, as
+    // in JS (a later format may change it).
+    for unsupported in [
+        good.replacen("\"version\": 1", "\"version\": 3", 1),
+        r#"{"version":3,"encrypted":7}"#.to_owned(),
+    ] {
+        std::fs::write(&vault, unsupported).unwrap();
+        for (method, params) in [
+            ("vault.unlock", &password),
+            ("vault.change_password", &change),
+            ("vault.delete", &password),
+            ("vault.verify_password", &password),
+            ("vault.export_mnemonic", &password),
+            ("vault.export_private_key", &export_key),
+        ] {
+            let error = call(&mut core, method, params);
+            assert_eq!(
+                error["code"], "unsupported_vault_version",
+                "{method}: {error}"
+            );
+            assert_eq!(error["message"], "Unsupported vault version: 3");
+        }
     }
+    // A version that only the contents, and so the password, show to be
+    // wrong: the attempt waits.
+    std::fs::write(&vault, good.replacen("\"version\": 1", "\"version\": 2", 1)).unwrap();
     assert_eq!(
-        call(&mut core, "vault.verify_password", &password)["code"],
+        call(&mut core, "vault.unlock", &password)["code"],
         "throttled"
     );
-    // The version comes first, whatever `encrypted` holds, as in JS (a later
-    // format may change it).
-    std::fs::write(&vault, r#"{"version":2,"encrypted":7}"#).unwrap();
-    for method in ["vault.unlock", "vault.change_password", "vault.delete"] {
-        let params = if method == "vault.change_password" {
-            &change
-        } else {
-            &password
-        };
-        let error = call(&mut core, method, params);
-        assert_eq!(
-            error["code"], "unsupported_vault_version",
-            "{method}: {error}"
-        );
-        assert_eq!(error["message"], "Unsupported vault version: 2");
-    }
 
     // Not a vault at all: corrupt, whatever the password.
     std::fs::write(&vault, "not json").unwrap();

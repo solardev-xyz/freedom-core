@@ -1050,6 +1050,63 @@ fn pending_bytes(grant_root: &Path) -> Vec<u8> {
     std::fs::read(grant_root.join("safe-pending.json")).unwrap()
 }
 
+/// An import with a BIP-39 passphrase (freedom-browser #1107) writes the
+/// vault and its metadata as one: the metadata's addresses are the
+/// passphrase's wallet's, and so are the accounts added to it after a
+/// restart. The addresses are ethers 6.17.0's.
+#[test]
+fn an_import_with_a_passphrase_writes_its_accounts() {
+    const MAIN: &str = "0x9d26A9f30d258ce9B9084aDa8030522D8C830342";
+    const BEE: &str = "0x40427DB5948869C3C6D6c7643Fc2d1dC80ED21C0";
+    const SECOND: &str = "0x2331bD02FD6cb6130dC5c21B6123Ce6680d5550b";
+    let root = tempfile::tempdir().unwrap();
+    let mut id = 1;
+    let (mut core, _) = start(root.path(), &["vault_meta"], &["dapp"], &[]);
+    let imported = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "vault.import",
+        json!({
+            "password_b64": STANDARD.encode(PASSWORD), "mnemonic_b64": STANDARD.encode(ABANDON),
+            "passphrase_b64": STANDARD.encode(" Secret "), "user_knows_password": true,
+        }),
+    );
+    assert_eq!(
+        result(&imported)["addresses"]["user_wallet"],
+        MAIN,
+        "{imported}"
+    );
+    assert!(imported["result"].get("durable").is_none(), "{imported}");
+    let meta = read_meta(root.path()).unwrap();
+    assert!(!meta.contains("Secret"), "{meta}");
+    let meta: Value = serde_json::from_str(&meta).unwrap();
+    assert_eq!(
+        meta["addresses"],
+        json!({ "userWallet": MAIN, "beeWallet": BEE })
+    );
+    drop(core);
+
+    let mut id = 1;
+    let (mut core, _) = start(root.path(), &["vault_meta"], &["dapp"], &[]);
+    let unlocked = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode(PASSWORD) }),
+    );
+    assert_eq!(result(&unlocked)["addresses"]["user_wallet"], MAIN);
+    let added = call_as(
+        &mut core,
+        &mut id,
+        &chrome(),
+        "accounts.add_mnemonic",
+        json!({ "name": "Second" }),
+    );
+    assert_eq!(result(&added)["wallet"]["address"], SECOND, "{added}");
+}
+
 /// Design 0013, "`accounts.remove`": once `safe_pending` is moved, a
 /// Safe's removal clears its `safe-pending.json` entry, and its grant and
 /// record go too. Another account's removal leaves the entry at its
