@@ -62,7 +62,8 @@ function bodyRecord(body) {
  *   signed by core-sdk with the test key, `wrap` storing the data's tree and
  *   wrapping its root chunk;
  * - `latest`: `[{ key, topic, reply }]`: GET /feeds' answers;
- * - `rules`: answers tried first.
+ * - `rules`: answers tried first;
+ * - `act`: the ACT shares the node opens (#1187; swarm-node.js).
  */
 async function nodeWorld(env, spec = {}, keyOf) {
   const { core } = env;
@@ -80,6 +81,7 @@ async function nodeWorld(env, spec = {}, keyOf) {
     // What the node sends on a subscription's socket as it opens (Ant's PSS
     // mailbox backlog): `{ url_includes, utf8, repeat }`.
     socketMessages: spec.socket_messages || [],
+    act: spec.act || [],
   };
   const treeOf = async (bytes) => {
     const key = sha256(bytes);
@@ -341,6 +343,7 @@ function dispatchersFor(ref, world, events) {
       if (meta?.page) {
         handed.page = true;
         if (meta.page.soc) handed.approval = meta.page.soc.approval;
+        if (meta.page.act) handed.approval = meta.page.act.approval;
       }
       events.push({ service: handed });
       if (world.atExecute) world.change(world.atExecute);

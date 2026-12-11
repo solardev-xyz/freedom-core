@@ -63,7 +63,12 @@ function fixedDate(clock) {
  * - `chunks`: address → the bytes the node stores (span ‖ payload, or a SOC);
  * - `blobs`: root address → the bytes `/bytes` joins;
  * - `feeds`: `[{ owner, topic, latest }]`: `latest` is GET /feeds' answer;
- * - `stamps`, `addresses`, `tags`, `node`: JSON answers.
+ * - `stamps`, `addresses`, `tags`, `node`: JSON answers;
+ * - `act`: `[{ reference, publisher, history, timestamp?, path?, body,
+ *   contentType? }]`, the shares ACT opens for this node, as Ant answers a
+ *   GET with `swarm-act-*` headers (#1187): the share whose reference,
+ *   compressed publisher, history and path match (and timestamp, where it
+ *   names one), else 404 `act or history entry not found`.
  * Uploads are stored as a node would: `/chunks` and `/soc` by their address,
  * `/bytes` with every chunk of its tree.
  */
@@ -78,6 +83,7 @@ class FakeNode {
     this.stamps = world.stamps;
     this.addresses = world.addresses;
     this.tags = world.tags || {};
+    this.act = world.act || [];
     this.nodeInfo = world.node || { beeMode: 'light', chequebookEnabled: true, swapEnabled: true };
     // address → { owner, index }: the feed updates the case's probes may ask for.
     this.feedIndex = new Map(Object.entries(world.feedIndex || {}));
@@ -331,6 +337,17 @@ class FakeNode {
     if (method === 'GET' && path.startsWith('/chunks/')) {
       const chunk = this.chunks.get(path.slice('/chunks/'.length));
       return chunk ? { status: 200, headers: { 'content-type': 'binary/octet-stream' }, body: chunk } : notFound;
+    }
+    const actPublisher = request.headers.find(([name]) => name === 'swarm-act-publisher')?.[1];
+    if (method === 'GET' && actPublisher !== undefined && (path.startsWith('/bytes/') || path.startsWith('/bzz/'))) {
+      const header = (name) => request.headers.find(([n]) => n === name)?.[1];
+      const [, kind, reference, ...rest] = path.split('/');
+      const sharePath = kind === 'bzz' ? rest.map(decodeURIComponent).join('/') : undefined;
+      const share = this.act.find((s) => s.reference === reference && s.publisher === actPublisher
+        && s.history === header('swarm-act-history-address') && s.path === sharePath
+        && (s.timestamp === undefined || String(s.timestamp) === header('swarm-act-timestamp')));
+      if (!share) return { status: 404, statusText: 'Not Found', json: { code: 404, message: 'act or history entry not found' } };
+      return { status: 200, headers: { 'content-type': share.contentType ?? 'application/octet-stream' }, body: Buffer.from(share.body, 'utf8') };
     }
     if (method === 'GET' && path.startsWith('/bytes/')) {
       const blob = this.blobs.get(path.slice('/bytes/'.length));

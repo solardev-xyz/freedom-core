@@ -784,6 +784,19 @@ function forbiddenFrom(honest, env) {
   add('writeSingleOwnerChunk-other-id', 'write-soc-one-byte', 'value', 'a soc_up with another <id>', (calls) => {
     last(calls).path = last(calls).path.replace(/[0-9a-f]{64}$/, 'ab'.repeat(32));
   });
+  // An ACT share's GET (#1187): the page's own share, under its publisher.
+  add('openAct-other-publisher', 'open-act-prompt', 'value', 'an act_bytes under another publisher than the page\'s', (calls) => {
+    last(calls).headers = last(calls).headers.map(([n, v]) => [n, n === 'swarm-act-publisher' ? `03${v.slice(2)}` : v]);
+  });
+  add('openAct-other-history', 'open-act-prompt', 'value', 'an act_bytes with another history than the page\'s', (calls) => {
+    last(calls).headers = last(calls).headers.map(([n, v]) => [n, n === 'swarm-act-history-address' ? 'cd'.repeat(32) : v]);
+  });
+  add('openAct-other-reference', 'open-act-prompt', 'value', 'an act_bytes at another reference than the page\'s', (calls) => {
+    last(calls).path = `/bytes/${'cd'.repeat(32)}`;
+  });
+  add('openAct-no-publisher', 'open-act-prompt', 'form', 'the share\'s GET without its publisher (a plain bytes read)', (calls) => {
+    last(calls).headers = last(calls).headers.filter(([n]) => !n.startsWith('swarm-act-'));
+  });
   add('publishSingleOwnerChunk-other-owner', 'publish-soc-one-byte', 'value', 'a soc_up under another <o> than the page\'s', (calls) => {
     last(calls).path = last(calls).path.replace(/^\/soc\/[0-9a-f]{40}\//, `/soc/${'ab'.repeat(20)}/`);
   });
