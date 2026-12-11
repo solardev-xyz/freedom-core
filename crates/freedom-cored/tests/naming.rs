@@ -471,6 +471,35 @@ fn configure_reports_every_generation() {
         reset["result"],
         json!({ "ens": 1, "tezos": 1, "lifecycle": 1 })
     );
+    // Providers (#1097): every entry names one, or none does. A
+    // regrouping is an ENS change, and drops what was verified under the
+    // old grouping, as a provider reset does.
+    let mut grouped = snapshot();
+    let count = grouped["rpc"].as_array().unwrap().len();
+    assert!(count >= 2, "{grouped}");
+    for (i, entry) in grouped["rpc"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["provider"] = json!(i);
+    }
+    let first = core.call(4, "naming.configure", grouped.clone());
+    assert_eq!(
+        first["result"],
+        json!({ "ens": 2, "tezos": 1, "lifecycle": 2 })
+    );
+    grouped["rpc"][1]["provider"] = json!(0);
+    let regrouped = core.call(5, "naming.configure", grouped.clone());
+    assert_eq!(
+        regrouped["result"],
+        json!({ "ens": 3, "tezos": 1, "lifecycle": 3 })
+    );
+    let mut some = grouped;
+    some["rpc"][1].as_object_mut().unwrap().remove("provider");
+    let refused = core.call(6, "naming.configure", some);
+    assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
 }
 
 /// Design 0003, decision 4: the core owns the result cache, so every

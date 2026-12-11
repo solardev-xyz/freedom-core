@@ -94,7 +94,9 @@ pub(crate) async fn pinned_block(ctx: &Ctx) -> Result<Option<(i64, String)>, Thr
         return Ok(Some((anchor.number, anchor.hash.clone())));
     }
 
-    let available = ctx.available();
+    // Each provider once (#1097): two endpoints of one would agree on the
+    // head by construction.
+    let available = ctx.quorum_available();
     if available.len() < MIN_QUORUM_PROVIDERS {
         return Ok(None);
     }

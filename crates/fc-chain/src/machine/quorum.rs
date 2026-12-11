@@ -400,7 +400,8 @@ pub(crate) async fn request_quorum(
 ) -> Result<SourceResult, Thrown> {
     let chain = &req.chain;
     let m = chain.m;
-    let endpoints = chain.urls();
+    // Each provider once (#1097): Direct, after it, keeps every endpoint.
+    let endpoints = chain.quorum_urls();
     #[allow(clippy::cast_precision_loss)]
     if (endpoints.len() as f64) < m {
         return Err(Thrown::unavailable(

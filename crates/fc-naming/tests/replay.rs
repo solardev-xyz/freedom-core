@@ -139,6 +139,8 @@ fn config(world: &JsValue, system: &str) -> Config {
     };
     Config {
         rpc,
+        // The naming vectors list each provider once.
+        providers: Default::default(),
         tezos,
         direct,
         order,

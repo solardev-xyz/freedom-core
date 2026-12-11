@@ -255,6 +255,19 @@ fn configure_is_validated_strictly() {
     array_prover["prover"] = json!(["p1", true]);
     let mut array_quorum = ok.clone();
     array_quorum["quorum"] = json!([3, 2, 5000]);
+    // A provider named for some endpoints and not the others (#1097).
+    let mut some_providers = ok.clone();
+    some_providers["rpc"][0]["provider"] = json!(0);
+    some_providers["rpc"][2]["provider"] = json!(1);
+    let mut bad_provider = ok.clone();
+    for (i, entry) in bad_provider["rpc"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["provider"] = if i == 0 { json!(-1) } else { json!(i) };
+    }
     for chains in [
         json!([many]),
         json!([unknown]),
@@ -265,12 +278,30 @@ fn configure_is_validated_strictly() {
         json!([array_rpc]),
         json!([array_prover]),
         json!([array_quorum]),
+        json!([some_providers]),
+        json!([bad_provider]),
         json!([ok.clone(), ok.clone()]),
         json!("nope"),
     ] {
         let reply = t.configure(chains.clone());
         assert_eq!(reply["error"]["code"], "invalid_argument", "{chains}");
     }
+    // Every endpoint with its provider, or none (an older main), is fine,
+    // and a regrouping is a change.
+    let mut grouped = ok.clone();
+    for (i, entry) in grouped["rpc"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["provider"] = json!(i);
+    }
+    assert!(t.configure(json!([grouped.clone()]))["result"].is_object());
+    let generation = |reply: Value| reply["result"]["generations"]["1"].clone();
+    let before = generation(t.configure(json!([grouped.clone()])));
+    grouped["rpc"][1]["provider"] = json!(0);
+    assert_ne!(generation(t.configure(json!([grouped]))), before);
     // At most 64 endpoints is fine.
     let mut prover = ok.clone();
     prover["prover"] = json!({ "endpoint": "p1", "zk": true });
