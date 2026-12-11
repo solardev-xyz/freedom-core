@@ -44187,6 +44187,75 @@
       ]
     },
     {
+      "id": "readFeedEntry-latest-malformed-next",
+      "row": "readFeedEntry_latest",
+      "from": "honest/read-feed-latest",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "name",
+            {
+              "string": "blog"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "rule": "order",
+      "note": "a SOC after a lookup whose swarm-feed-index-next is no feed index",
+      "calls": [
+        {
+          "form": "feed_head",
+          "method": "GET",
+          "path": "/feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-only-root-chunk",
+              "true"
+            ]
+          ],
+          "reply": {
+            "status": 200,
+            "headers": {
+              "swarm-feed-index": "0000000000000000",
+              "swarm-feed-index-next": "zz"
+            }
+          }
+        },
+        {
+          "form": "chunk",
+          "method": "GET",
+          "path": "/chunks/a9cd4c4142bc7409cb2cd9340a7c91fb4be5a0b30b61dca86acd7e696e06acb6",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "feed": {
+            "owner": "6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+            "index": 0
+          }
+        }
+      ]
+    },
+    {
       "id": "publishData-second-stamps",
       "row": "publishData",
       "from": "honest/publish-data-string",

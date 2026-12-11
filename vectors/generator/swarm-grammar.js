@@ -173,6 +173,15 @@ class GrammarError extends Error {
   }
 }
 
+/** A feed index header as core-sdk's `FeedIndex` reads it (the core's
+ * `bytes_from_hex::<8>`): 16 hex digits, `0x` before them or not; the index
+ * as a BigInt, or null for any other text, on which the lookup throws. */
+function feedIndexHeader(text) {
+  if (typeof text !== 'string' || text === '') return null;
+  const digits = /^0[xX]/.test(text) ? text.slice(2) : text;
+  return /^[0-9a-fA-F]{16}$/.test(digits) ? BigInt(`0x${digits}`) : null;
+}
+
 function fail(ctx, req, message) {
   throw new GrammarError(`${ctx.caseId} step ${ctx.step} (${ctx.row}): ${req ? `${req.method} ${req.path}: ` : ''}${message}`);
 }
@@ -318,9 +327,11 @@ function checkStep(ctx, requests) {
       take({ form: 'feed_head' });
       let index;
       if (look.status >= 200 && look.status < 300) {
-        const named = look.replyHeaders?.['swarm-feed-index'];
-        const both = named && look.replyHeaders['swarm-feed-index-next'];
-        if (both && /^[0-9a-f]{16}$/.test(named) && BigInt(`0x${named}`) <= BigInt(Number.MAX_SAFE_INTEGER)) index = Number(BigInt(`0x${named}`));
+        // Both headers read as feed indexes, or the lookup throws and nothing
+        // more is asked.
+        const named = feedIndexHeader(look.replyHeaders?.['swarm-feed-index']);
+        const next = feedIndexHeader(look.replyHeaders?.['swarm-feed-index-next']);
+        if (named !== null && next !== null && named <= BigInt(Number.MAX_SAFE_INTEGER)) index = Number(named);
       } else if (look.status === 404 || look.status === 500) {
         const next = probeRun(ctx, requests, () => i, (c) => take(c), env, topic, owner);
         // A head, or a feed with none (0), or a probe that ended early.
@@ -446,8 +457,9 @@ function checkStep(ctx, requests) {
         take({ deviation: 'index-probe' });
         if (!peek()) break;
         if (r.status >= 200 && r.status < 300) {
-          const index = r.replyHeaders?.['swarm-feed-index'];
-          writeIndex = index && r.replyHeaders['swarm-feed-index-next'] ? Number(BigInt(`0x${index}`)) + 1 : null;
+          const index = feedIndexHeader(r.replyHeaders?.['swarm-feed-index']);
+          const next = feedIndexHeader(r.replyHeaders?.['swarm-feed-index-next']);
+          writeIndex = index !== null && next !== null ? Number(index) + 1 : null;
         } else if (r.status === 404 || r.status === 500) {
           writeIndex = probeRun(ctx, requests, () => i, (c) => take(c), env, topic, owner);
         } else {
