@@ -606,7 +606,14 @@ fn a_file_whose_read_fails_stays() {
             "{method}"
         );
     }
+    // The core's own checks have no records to answer from either.
+    let sign = json!({ "key": { "kind": "account", "index": 0 }, "message": "0x68656c6c6f" });
+    let reply = call_as(&mut core, &mut id, &shell(), "sign.message", sign.clone());
+    assert_eq!(code(&reply), "storage", "{reply}");
     mode(0o600);
+    // The next request reads the file again, whichever it is.
+    let reply = call_as(&mut core, &mut id, &shell(), "sign.message", sign);
+    assert!(result(&reply)["signature"].is_string(), "{reply}");
     assert_eq!(read_meta(root.path()).unwrap(), before);
     assert!(
         !root

@@ -1018,9 +1018,13 @@ impl Safes {
     /// The records' snapshot changed (G20): the session's reports, the
     /// prepared sends' tokens and the offers kept only for the Safes
     /// `records` still hold, so a removed Safe's go with its record. The
-    /// tokens of the sends dropped, for the caller to burn.
+    /// tokens of the sends dropped, for the caller to burn. A snapshot of a
+    /// failed read drops nothing: the next one read says what is held.
     #[must_use]
     pub fn records_changed(&mut self, records: Option<&Records>) -> Vec<Zeroizing<String>> {
+        if matches!(records, Some(Records::Unread)) {
+            return Vec::new();
+        }
         self.session.retain(|address| holds_safe(records, address));
         self.offers
             .retain(|index, offer| holds_safe_at(records, *index, &offer.safe));

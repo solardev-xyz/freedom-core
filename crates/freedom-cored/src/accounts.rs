@@ -356,7 +356,7 @@ impl Store {
         let meta = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
             Read::Missing | Read::Unreadable => VaultMeta::none(),
-            Read::Failed(_) => return Some(Records::Pending),
+            Read::Failed(_) => return Some(Records::Unread),
         };
         Some(Records::Read(meta))
     }
@@ -898,11 +898,15 @@ pub fn account_of(meta: &VaultMeta, index: u32) -> Account {
 /// each at a point where no vault job is running.
 #[derive(Debug, Clone)]
 pub enum Records {
-    /// A vault journal remained when it was taken (the files may be a
-    /// replaced vault's), or the OS failed the read. Every check answers
-    /// `storage`, as the vault's reads do, until the next snapshot taken
-    /// with recovery finished and the file read.
+    /// A vault journal remained when it was taken: the files may be a
+    /// replaced vault's. Every check answers `storage`, as the vault's
+    /// reads do, until recovery finishes it and the next snapshot is taken.
     Pending,
+    /// The OS failed the file's read. Every check answers `storage`, and
+    /// the loop takes the snapshot again before the next request while no
+    /// vault job runs. It says nothing about the accounts, so what the core
+    /// holds for a Safe stays ([`crate::safe::methods::Safes::records_changed`]).
+    Unread,
     /// The file as it stood. A damaged one reads as no file and stays
     /// where it is: the store's next request sets it aside.
     Read(VaultMeta),
@@ -914,7 +918,7 @@ impl Records {
     /// SAFE-2).
     pub fn record(&self, index: f64) -> Result<Option<JsValue>, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => Ok(meta.record(index)),
         }
     }
@@ -922,7 +926,7 @@ impl Records {
     /// Account `index` as the snapshot records it.
     pub fn account(&self, index: u32) -> Result<Account, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => Ok(account_of(meta, index)),
         }
     }
@@ -952,7 +956,7 @@ impl Records {
     /// `storage` while a vault journal holds the records back.
     pub fn ledger_checks(&self) -> Result<Vec<LedgerCheck>, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => Ok(ledger_checks(meta)),
         }
     }
@@ -961,7 +965,7 @@ impl Records {
     /// reference's refusal, `invalid_argument` with its message, if not.
     pub fn vault_signs(&self, index: u32) -> Result<(), ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => vault_signs(meta, index)
                 .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
         }
@@ -971,7 +975,7 @@ impl Records {
     /// its message if account `index` has none a Ledger signs for.
     pub fn ledger_account(&self, index: u32) -> Result<fc_ledger::Account, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => ledger_account(meta, index)
                 .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
         }

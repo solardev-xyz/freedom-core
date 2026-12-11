@@ -797,6 +797,29 @@ fn an_ended_session_gives_way() {
     assert!(h.safes.sessions.open.is_empty());
 }
 
+/// Records the OS wouldn't let the core read say nothing about the Safes:
+/// the methods answer `storage` meanwhile, and the session is still there
+/// once they can be read.
+#[test]
+fn a_failed_read_of_the_records_keeps_the_session() {
+    let mut h = world(S3, 3);
+    h.state = VaultState::new();
+    let session = session_of(&h.message_started(S3, &personal(S3, "Hello, Safe")));
+    let before = h.board("safe.message_state", S3, &session, None);
+    h.approvals.set_records(Some(Records::Unread));
+    let burnt = h.safes.records_changed(h.approvals.account_records());
+    assert!(burnt.is_empty());
+    for method in ["safe.message_sign", "safe.message_state"] {
+        let reply = h.board(method, S3, &session, None);
+        assert_eq!(reply["error"]["code"], "storage", "{method}: {reply}");
+    }
+    assert!(h.safes.sessions.open.contains_key(&S3));
+    h.records();
+    let after = h.board("safe.message_state", S3, &session, None);
+    assert_eq!(result(&after), result(&before));
+    assert!(result(&after).is_object(), "{after}");
+}
+
 /// The session follows the records: a Safe removed drops it, and one
 /// removed while its start's reads were out opens none.
 #[test]
