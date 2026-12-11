@@ -180,7 +180,9 @@ pub(super) fn vector_signatures(case: &Value) -> Vec<(String, String)> {
 /// owners sign in the record's order until the threshold, each signature
 /// the reference's, and answers the session's state with the reference's
 /// SafeMessage hash; `safe.message_complete` then gives the reference's
-/// joined signature and drops the session.
+/// joined signature and drops the session. The four of an empty message,
+/// which the reference signs, are refused with nothing read (design 0012,
+/// deviation `message-refused`).
 #[test]
 fn start_and_complete_give_the_reference_s_signatures() {
     let cases: Vec<Value> = vectors()["messages"]
@@ -191,11 +193,22 @@ fn start_and_complete_give_the_reference_s_signatures() {
         .cloned()
         .collect();
     assert_eq!(cases.len(), 18);
+    let mut empty = 0;
     for case in cases {
         let id = case["id"].as_str().unwrap();
         let index = index_of_safe(case["safe"]["name"].as_str().unwrap());
         let mut h = world(index, 3);
         let answer = h.message_started(index, &case["request"]);
+        if id.contains("-empty-") {
+            assert_eq!(answer["error"]["code"], "invalid_argument", "{id}");
+            assert_eq!(
+                answer["error"]["message"],
+                "Empty messages cannot be signed"
+            );
+            assert!(h.asked.is_empty(), "{id}");
+            empty += 1;
+            continue;
+        }
         assert_eq!(h.asked, SIGNING_READS, "{id}: {answer}");
         let session = session_of(&answer);
         let state = &result(&answer)["state"];
@@ -246,6 +259,7 @@ fn start_and_complete_give_the_reference_s_signatures() {
             "No signature request is open for this account"
         );
     }
+    assert_eq!(empty, 4);
 }
 
 /// A Safe with a Ledger and a phone among its owners (`S4`, D, A and E, 2 of
@@ -795,6 +809,29 @@ fn an_ended_session_gives_way() {
     }
     assert!(h.drive(queue).is_none());
     assert!(h.safes.sessions.open.is_empty());
+}
+
+/// Records the OS wouldn't let the core read say nothing about the Safes:
+/// the methods answer `storage` meanwhile, and the session is still there
+/// once they can be read.
+#[test]
+fn a_failed_read_of_the_records_keeps_the_session() {
+    let mut h = world(S3, 3);
+    h.state = VaultState::new();
+    let session = session_of(&h.message_started(S3, &personal(S3, "Hello, Safe")));
+    let before = h.board("safe.message_state", S3, &session, None);
+    h.approvals.set_records(Some(Records::Unread));
+    let burnt = h.safes.records_changed(h.approvals.account_records());
+    assert!(burnt.is_empty());
+    for method in ["safe.message_sign", "safe.message_state"] {
+        let reply = h.board(method, S3, &session, None);
+        assert_eq!(reply["error"]["code"], "storage", "{method}: {reply}");
+    }
+    assert!(h.safes.sessions.open.contains_key(&S3));
+    h.records();
+    let after = h.board("safe.message_state", S3, &session, None);
+    assert_eq!(result(&after), result(&before));
+    assert!(result(&after).is_object(), "{after}");
 }
 
 /// The session follows the records: a Safe removed drops it, and one

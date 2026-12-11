@@ -268,7 +268,7 @@ impl Grants {
         let loaded = match read_file(&path, MAX_FILE_BYTES) {
             Read::Missing => return S::default(),
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
-            Read::Unreadable => None,
+            Read::Unreadable | Read::Failed(_) => None,
         };
         if let Some(store) = loaded {
             return store;
@@ -294,7 +294,7 @@ impl Grants {
         };
         let store = match read_file(&path, MAX_FILE_BYTES) {
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).unwrap_or_default(),
-            Read::Missing | Read::Unreadable => S::default(),
+            Read::Missing | Read::Unreadable | Read::Failed(_) => S::default(),
         };
         Cow::Owned(store)
     }

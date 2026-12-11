@@ -1089,22 +1089,22 @@ const METHOD_PROBES = [
   '__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf',
 ];
 
-// The sources' capabilities are main's #1046 (`colibri-unproven`, from
-// `unproven`): Colibri doesn't serve eth_gasPrice or eth_feeHistory. A
-// source it changes names the patch, with the pinned router's list as
-// `unpatched`.
-async function buildMethods(router, unproven) {
+// The sources' capabilities are main's #1048's (`colibri-unproven`, then
+// `colibri-bound`, from `bound`): Colibri doesn't serve eth_gasPrice,
+// eth_feeHistory, the calls or eth_maxPriorityFeePerGas. A source they
+// change names them, with the pinned router's list as `unpatched`.
+async function buildMethods(router, bound) {
   const { READ_METHODS, SINGLE_NODE_METHODS } = router.__internals;
-  const capabilities = Object.entries(unproven.SOURCE_CAPABILITIES).map(([source, capability]) => {
+  const capabilities = Object.entries(bound.SOURCE_CAPABILITIES).map(([source, capability]) => {
     const unsupported = [...capability.unsupported];
     const pinned = [...router.SOURCE_CAPABILITIES[source].unsupported];
     return {
       source, unsupported, opt_in: capability.optIn === true,
-      ...(JSON.stringify(pinned) === JSON.stringify(unsupported) ? {} : { patches: ['colibri-unproven'], unpatched: pinned }),
+      ...(JSON.stringify(pinned) === JSON.stringify(unsupported) ? {} : { patches: ['colibri-unproven', 'colibri-bound'], unpatched: pinned }),
     };
   });
-  assert.deepEqual(Object.keys(unproven.SOURCE_CAPABILITIES), Object.keys(router.SOURCE_CAPABILITIES));
-  assert.ok(capabilities.some((capability) => capability.patches), 'colibri-unproven changes no capability');
+  assert.deepEqual(Object.keys(bound.SOURCE_CAPABILITIES), Object.keys(router.SOURCE_CAPABILITIES));
+  assert.ok(capabilities.some((capability) => capability.patches), 'the patches change no capability');
   const probes = [...READ_METHODS, ...SINGLE_NODE_METHODS, ...METHOD_PROBES];
   const unsupported = [];
   for (const method of ['eth_sendRawTransaction', 'eth_chainId', '', 'eth call', 'méthode 😀', 'x'.repeat(600)]) {
@@ -2402,9 +2402,12 @@ async function buildChain(checkout, ethers, privateKey, meta) {
   // with the router loaded last, which every other case uses.
   const headroom = loadRouter(checkout, world, ['fee-headroom']);
   // Main's #1046 after #749 (`colibri-unproven`, freedom-browser #1048):
-  // the Colibri quotes' label and the sources' capabilities. Loaded before
-  // the router the other cases use, for the same reason.
+  // the Colibri quotes' label; and with what #1048 took later
+  // (`colibri-bound`, over the two it builds on), the sources'
+  // capabilities. Loaded before the router the other cases use, for the
+  // same reason.
   const unproven = loadRouter(checkout, world, ['fee-headroom', 'colibri-unproven']);
+  const bound = loadRouter(checkout, world, ['tx-lookups', 'colibri-unproven', 'colibri-bound']);
   const router = loadRouter(checkout, world);
   assert.equal(router.__internals.stableValue({ b: 1, a: [2] }), '{"a":[2],"b":1}', 'STOP: stableValue sanity check failed');
   const normalization = buildNormalization(router);
@@ -2431,7 +2434,7 @@ async function buildChain(checkout, ethers, privateKey, meta) {
   const bridge = loadBridge(checkout);
   const blockscout = loadBlockscout(checkout);
   Object.assign(chain, {
-    methods: await buildMethods(router, unproven),
+    methods: await buildMethods(router, bound),
     source_orders: await buildSourceOrders(router, world, bridge, blockscout),
     myotis: await buildMyotis(router, world),
     ant_profile: buildAntProfile(bridge, router),

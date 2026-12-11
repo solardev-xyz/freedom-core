@@ -151,6 +151,73 @@ fn may_truncate(source: &str) -> bool {
 /// 0005, Colibri: transaction lookups; freedom-browser #752).
 const TX_LOOKUP_METHODS: [&str; 2] = ["eth_getTransactionReceipt", "eth_getTransactionByHash"];
 
+/// The field of a transaction lookup's answer that names its transaction
+/// (`TX_LOOKUP_HASH_FIELD`).
+fn tx_hash_field(method: &str) -> Option<&'static str> {
+    match method {
+        "eth_getTransactionReceipt" => Some("transactionHash"),
+        "eth_getTransactionByHash" => Some("hash"),
+        _ => None,
+    }
+}
+
+/// `colibriTxLookupUnbound`: whether Colibri's answer to a transaction
+/// lookup isn't the requested transaction's. Colibri 3.0.3's receipt lookup
+/// in privacy mode takes the block and index from the prover's `tx_cache`,
+/// which nothing authenticates, and proves the receipt there without
+/// comparing its transaction's hash with the one asked for: a lying prover
+/// could hand back another transaction's proven receipt, and a reverted
+/// send would read as confirmed (main's #1060). The receipt's
+/// `transactionHash` is the proven transaction's own, so comparing it binds
+/// the answer to the request; the transaction lookup is held to the same.
+/// Hex in any case is the same hash. `null` and `undefined` name none.
+fn unbound(req: &Req, method: &str, params: &str, result: &ResultText) -> Result<bool, Over> {
+    let Some(field) = tx_hash_field(method) else {
+        return Ok(false);
+    };
+    let Some(text) = result else {
+        return Ok(false);
+    };
+    let json = text.json();
+    if json == "null" {
+        return Ok(false);
+    }
+    let Some((asked, _asked)) = indexed(req, params)? else {
+        return Ok(true);
+    };
+    let Some((answer, _answer)) = indexed(req, json)? else {
+        return Ok(true);
+    };
+    let requested = match asked.root().kind() {
+        Kind::Array => asked.root().children().next(),
+        _ => None,
+    };
+    let answered = match answer.root().kind() {
+        Kind::Object => answer.root().get(field),
+        _ => None,
+    };
+    let lower = |unit: u16| match u8::try_from(unit) {
+        Ok(byte) => u16::from(byte.to_ascii_lowercase()),
+        Err(_) => unit,
+    };
+    Ok(!match (requested, answered) {
+        (Some(a), Some(b)) if a.kind() == Kind::String && b.kind() == Kind::String => {
+            a.units().map(lower).eq(b.units().map(lower))
+        }
+        _ => false,
+    })
+}
+
+/// What a source's answer is to the read it was asked for.
+enum Use {
+    /// The read's answer.
+    Final,
+    /// A mined transaction, held for Colibri's proof.
+    Held,
+    /// Colibri's word that a transaction isn't mined, which it can't prove.
+    Absent,
+}
+
 /// `txLookupNeedsProof`: whether a transaction lookup's answer is a mined
 /// transaction for Colibri to prove. `null` and `undefined` aren't; nor is
 /// a transaction without both a `blockNumber` and a `blockHash` other than
@@ -354,7 +421,13 @@ pub(crate) async fn read(
             // Mined: held for Colibri's proof.
             if deferred && source != "colibri" && within!(needs_proof(req, method, &answer.result))
             {
-                return Ok((answer, true));
+                return Ok((answer, Use::Held));
+            }
+            if tx_lookup
+                && source == "colibri"
+                && !within!(needs_proof(req, method, &answer.result))
+            {
+                return Ok((answer, Use::Absent));
             }
             if may_truncate(source) {
                 let direct_url = answered_by.borrow().clone();
@@ -375,11 +448,27 @@ pub(crate) async fn read(
                 ))
                 .await?;
             }
-            Ok::<(SourceResult, bool), Thrown>((answer, false))
+            Ok::<(SourceResult, Use), Thrown>((answer, Use::Final))
         }
         .await;
         match outcome {
-            Ok((answer, true)) => {
+            // Colibri reports the transaction unknown or pending, and nothing
+            // proves an absence (it answers a hash its prover holds as
+            // pending with success and no data; main's #1060). Asked to
+            // prove a transaction another source reported as mined, that
+            // source's answer stands, labelled as its own. With none in hand
+            // Colibri's is served as the unproven word it is: unverified,
+            // without its proof's trust. An answer, not a failure: neither
+            // is recorded for the route.
+            Ok((answer, Use::Absent)) => {
+                return Ok(held.unwrap_or(ReadAnswer {
+                    result: answer.result,
+                    source,
+                    verified: false,
+                    trust: None,
+                }));
+            }
+            Ok((answer, Use::Held)) => {
                 if let Some(key) = &key {
                     req.ctx.state.borrow_mut().adaptive.success(key);
                 }
@@ -387,7 +476,7 @@ pub(crate) async fn read(
                 held = Some(answered(req, source, answer, options.include_trust));
                 i = sources.len() - 1;
             }
-            Ok((answer, false)) => {
+            Ok((answer, Use::Final)) => {
                 if let Some(key) = &key {
                     req.ctx.state.borrow_mut().adaptive.success(key);
                 }
@@ -737,7 +826,7 @@ pub(crate) async fn colibri(
         req.ctx,
         method.len() + params.len() + if appended { LATEST_APPENDED.len() } else { 0 }
     );
-    let params = if appended {
+    let sent = if appended {
         colibri_latest_appended(params).unwrap_or_else(|| params.to_owned())
     } else {
         params.to_owned()
@@ -746,7 +835,7 @@ pub(crate) async fn colibri(
     let request = Request::Verified(VerifiedOp::Colibri {
         chain_id,
         method: method.to_owned(),
-        params,
+        params: sent,
         deadline_ms: ms(budget),
     });
     req.ctx.pend(made);
@@ -761,7 +850,18 @@ pub(crate) async fn colibri(
     match race(reply(&cell), timer).await {
         Either::Left(Delivered { answer, charge, .. }) => match answer {
             // The answer's own buffer is the result: no copy.
-            Answer::Colibri(ColibriReply::Result(json)) => Ok(within!(owned(json, charge))),
+            Answer::Colibri(ColibriReply::Result(json)) => {
+                let result = within!(owned(json, charge));
+                if within!(unbound(req, method, params, &result)) {
+                    return Err(Thrown::error(
+                        format!(
+                            "Colibri's proven {method} answer is not for the requested transaction"
+                        )
+                        .as_str(),
+                    ));
+                }
+                Ok(result)
+            }
             // `undefined`, as the adapter resolved it.
             Answer::Colibri(ColibriReply::Undefined) => Ok(None),
             // A revert the prover verified, rebuilt: `execution reverted`,

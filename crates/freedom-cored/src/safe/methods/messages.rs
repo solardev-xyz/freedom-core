@@ -530,6 +530,19 @@ impl Safes {
                 "Unsupported signing method for Safe accounts: {method}"
             )));
         }
+        // `""` and `"0x"` are a `personal_sign` of nothing, which no page
+        // gets signed (`signing::signable`).
+        if method == "personal_sign"
+            && matches!(
+                request_params.get(0).and_then(Value::as_str),
+                Some("" | "0x")
+            )
+        {
+            return Err(ErrorBody::new(
+                ErrorCode::InvalidArgument,
+                fc_eip1193::sign::EMPTY_MESSAGE,
+            ));
+        }
         // The token's payload, as `eip1193.request`'s `{ device }` minted
         // it: the Safe's address and chain from its record, and the
         // page's request as sent. Its digest is `requestDigest`'s.

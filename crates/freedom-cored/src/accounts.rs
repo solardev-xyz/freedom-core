@@ -381,6 +381,7 @@ impl Store {
         let meta = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
             Read::Missing | Read::Unreadable => VaultMeta::none(),
+            Read::Failed(_) => return Some(Records::Unread),
         };
         Some(Records::Read(meta))
     }
@@ -389,11 +390,13 @@ impl Store {
     /// or not, for the swarm thread's store ops (design 0015, D7): its
     /// mnemonic accounts' addresses derived against `state` (the stored
     /// ones while locked), the first list's default answered, not written.
-    /// A file that can't be read lists none, as before the move.
+    /// A damaged file lists none, as before the move; a read the OS failed
+    /// is `storage`.
     pub fn listed(&self, state: &VaultState) -> Result<Vec<JsValue>, ErrorBody> {
         let meta = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
             Read::Missing | Read::Unreadable => VaultMeta::none(),
+            Read::Failed(kind) => return Err(storage(crate::secrets::io_kind(&kind.into()))),
         };
         meta.listed(|accounts| derive_all(state, accounts))
     }
@@ -550,9 +553,10 @@ impl Store {
         self.dir.join(vault_meta::FILE_NAME)
     }
 
-    /// The file as it stands. An unreadable one reads as no file; once
-    /// moved it is renamed aside first, and a failed rename fails the
-    /// request.
+    /// The file as it stands. A damaged one reads as no file; once moved it
+    /// is renamed aside first, and a failed rename fails the request. So
+    /// does a read the OS failed: the file may be whole, so it stays, no
+    /// write replaces it, and the next request reads it again.
     fn load(&self) -> Result<VaultMeta, ErrorBody> {
         let reason = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Missing => return Ok(VaultMeta::none()),
@@ -561,6 +565,15 @@ impl Store {
                 Err(unreadable) => unreadable.reason(),
             },
             Read::Unreadable => "unreadable_file",
+            Read::Failed(_) if !self.moved => return Ok(VaultMeta::none()),
+            Read::Failed(kind) => {
+                let kind = crate::secrets::io_kind(&kind.into());
+                crate::log::warn(
+                    "vault-meta.json's read failed: left as it is",
+                    json!({ "kind": kind }),
+                );
+                return Err(storage(kind));
+            }
         };
         if !self.moved {
             return Ok(VaultMeta::none());
@@ -944,7 +957,12 @@ pub enum Records {
     /// replaced vault's. Every check answers `storage`, as the vault's
     /// reads do, until recovery finishes it and the next snapshot is taken.
     Pending,
-    /// The file as it stood. An unreadable one reads as no file and stays
+    /// The OS failed the file's read. Every check answers `storage`, and
+    /// the loop takes the snapshot again before the next request while no
+    /// vault job runs. It says nothing about the accounts, so what the core
+    /// holds for a Safe stays ([`crate::safe::methods::Safes::records_changed`]).
+    Unread,
+    /// The file as it stood. A damaged one reads as no file and stays
     /// where it is: the store's next request sets it aside.
     Read(VaultMeta),
 }
@@ -955,7 +973,7 @@ impl Records {
     /// SAFE-2).
     pub fn record(&self, index: f64) -> Result<Option<JsValue>, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => Ok(meta.record(index)),
         }
     }
@@ -963,7 +981,7 @@ impl Records {
     /// Account `index` as the snapshot records it.
     pub fn account(&self, index: u32) -> Result<Account, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => Ok(account_of(meta, index)),
         }
     }
@@ -993,7 +1011,7 @@ impl Records {
     /// `storage` while a vault journal holds the records back.
     pub fn ledger_checks(&self) -> Result<Vec<LedgerCheck>, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => Ok(ledger_checks(meta)),
         }
     }
@@ -1003,7 +1021,7 @@ impl Records {
     /// doesn't.
     pub fn vault_key(&self, index: u32) -> Result<VaultKey, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => vault_key(meta, index)
                 .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
         }
@@ -1013,7 +1031,7 @@ impl Records {
     /// its message if account `index` has none a Ledger signs for.
     pub fn ledger_account(&self, index: u32) -> Result<fc_ledger::Account, ErrorBody> {
         match self {
-            Records::Pending => Err(storage("other")),
+            Records::Pending | Records::Unread => Err(storage("other")),
             Records::Read(meta) => ledger_account(meta, index)
                 .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
         }

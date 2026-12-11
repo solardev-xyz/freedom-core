@@ -1295,12 +1295,27 @@ impl Vault {
     /// new one once the loop has installed its result
     /// ([`crate::accounts::Records`]).
     fn refresh_records(&mut self) {
+        let unread = self.records_unread();
         self.approvals.set_records(self.accounts.snapshot());
+        if !unread && self.records_unread() {
+            crate::log::warn(
+                "vault-meta.json's read failed: left as it is, and tried again at the next request",
+                serde_json::json!({}),
+            );
+        }
         // The Safes' session reports follow the records (design 0016, D4),
         // and so do their prepared sends: a removed Safe's token is burnt.
         for token in self.safes.records_changed(self.approvals.account_records()) {
             self.approvals.burn(&token);
         }
+    }
+
+    /// Whether the last snapshot is of a read the OS failed.
+    fn records_unread(&self) -> bool {
+        matches!(
+            self.approvals.account_records(),
+            Some(crate::accounts::Records::Unread)
+        )
     }
 
     /// An RPC-key request's job, at admission: `not_moved` until the store
@@ -2109,6 +2124,11 @@ impl Vault {
     /// handles each event, so a busy queue can't postpone either.
     pub fn tick(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
+        // The account records a failed read left unread, for the request
+        // the loop handles next.
+        if self.running.is_none() && self.records_unread() {
+            self.refresh_records();
+        }
         let now = self.now_ms();
         if let Some(locked) = self.state.tick(now) {
             out.push(Out::Send(locked_event(locked)));

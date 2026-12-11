@@ -1322,13 +1322,13 @@ fn discard_ends_the_sends_approval_then_clears_its_entry() {
         json!({ "safe": SAFE, "safe_tx_hash": "0xbb" }),
     );
     assert_eq!(refusal(&reply), "SAFE_DISCARDED");
-    assert!(h.pending.entry(SAFE).is_some());
+    assert!(h.pending.entry(SAFE).unwrap().is_some());
     let reply = h.call(
         "safe.discard",
         json!({ "safe": SAFE, "safe_tx_hash": hash }),
     );
     assert_eq!(result(&reply), &json!({}));
-    assert!(h.pending.entry(SAFE).is_none());
+    assert!(h.pending.entry(SAFE).unwrap().is_none());
     assert_eq!(std::fs::read(h.path()).unwrap(), b"{}");
     // Nothing pending: nothing to do, but a named one is refused.
     assert_eq!(
@@ -1348,7 +1348,7 @@ fn discard_ends_the_sends_approval_then_clears_its_entry() {
     let reply = h.call("safe.discard", json!({ "safe": SAFE }));
     assert_eq!(reply["error"]["code"], "not_moved");
     assert_eq!(reply["error"]["data"]["store"], "safe_pending");
-    assert!(h.pending.entry(SAFE).is_some());
+    assert!(h.pending.entry(SAFE).unwrap().is_some());
 }
 
 /// A file of `size` bytes holding one entry at `SAFE`, padded in its
@@ -1386,6 +1386,43 @@ fn the_store_holds_one_mib_and_sets_aside_a_byte_more() {
         result(&h.call("safe.discard", json!({ "safe": SAFE }))),
         &json!({})
     );
+}
+
+/// A read the OS fails is no empty store: every method that reads the store
+/// answers `storage`, a proposal among them, the file stays as it was, and
+/// its entry is there again once it can be read.
+#[cfg(unix)]
+#[test]
+fn a_failed_read_answers_nothing_and_loses_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mut h = Harness::new(meta(false), Chain::deployed());
+    let bytes = file_of(4096);
+    std::fs::write(h.path(), &bytes).unwrap();
+    mode(&h.path(), 0o000);
+    if std::fs::read(h.path()).is_ok() {
+        // Root reads it all the same.
+        return;
+    }
+    for (method, params) in [
+        ("safe.pending", json!({})),
+        ("safe.discard", json!({ "safe": SAFE })),
+        ("safe.execute", json!({ "safe": SAFE })),
+        (
+            "safe.executed",
+            json!({ "safe": SAFE, "safe_tx_hash": format!("0x{}", "ab".repeat(32)), "hash": format!("0x{}", "cd".repeat(32)) }),
+        ),
+    ] {
+        let reply = h.call(method, params);
+        assert_eq!(reply["error"]["code"], "storage", "{method}: {reply}");
+        assert_eq!(reply["error"]["data"]["store"], "safe_pending", "{method}");
+    }
+    mode(&h.path(), 0o600);
+    assert_eq!(std::fs::read(h.path()).unwrap(), bytes);
+    let reply = h.call("safe.pending", json!({}));
+    assert_eq!(result(&reply)["states"].as_array().unwrap().len(), 1);
 }
 
 // --- Arithmetic ------------------------------------------------------------

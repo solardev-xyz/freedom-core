@@ -229,7 +229,6 @@
         "1-block-null",
         "1-block-by-hash",
         "1-block-number-warm",
-        "1-priority-fee",
         "1-flip-cold-proof",
         "1-flip-block",
         "1-stale-block",
@@ -239,8 +238,6 @@
         "1-f9-transport-block-hash",
         "1-f9-http-block-number-now",
         "1-f9-transport-block-number-now",
-        "1-f9-http-priority-fee",
-        "1-f9-transport-priority-fee",
         "1-zk-fallback",
         "1-std-cold",
         "1-std-lagging-checkpoint",
@@ -259,7 +256,6 @@
         "100-block-null",
         "100-block-by-hash",
         "100-block-number-warm",
-        "100-priority-fee",
         "100-flip-cold-proof",
         "100-flip-block",
         "100-stale-block",
@@ -269,8 +265,6 @@
         "100-f9-transport-block-hash",
         "100-f9-http-block-number-now",
         "100-f9-transport-block-number-now",
-        "100-f9-http-priority-fee",
-        "100-f9-transport-priority-fee",
         "100-zk-fallback",
         "100-std-cold",
         "100-std-lagging-checkpoint",
@@ -2946,181 +2940,6 @@
         {
           "ok": true,
           "result": "0x193f4e6"
-        }
-      ],
-      "store_after": {
-        "states_1": {
-          "bytes": 5,
-          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-        },
-        "sync_1_1918": {
-          "bytes": 49152,
-          "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
-        }
-      }
-    },
-    {
-      "id": "1-priority-fee",
-      "kind": "request",
-      "chain": 1,
-      "zk": true,
-      "session": "1-zk",
-      "store": {
-        "from": "1-zk-cold",
-        "entries": {
-          "states_1": {
-            "bytes": 5,
-            "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-          },
-          "sync_1_1918": {
-            "bytes": 49152,
-            "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
-          }
-        }
-      },
-      "requests": [
-        {
-          "method": "eth_maxPriorityFeePerGas",
-          "params": [],
-          "clock": 1795387181390
-        }
-      ],
-      "trace": [
-        {
-          "op": "request",
-          "index": 0
-        },
-        {
-          "op": "create",
-          "method": "eth_chainId",
-          "params": "[]",
-          "chain": "1",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_chainId",
-          "params": "[]",
-          "flags": 2,
-          "type": 4
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 0,
-          "ts": "1795387121"
-        },
-        {
-          "op": "step",
-          "ctx": 0,
-          "status": "{\"status\": \"success\",\"result\": \"0x1\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "create",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "chain": "1",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 1
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 1,
-          "ts": "1795387121"
-        },
-        {
-          "op": "store_get",
-          "key": "states_1",
-          "bytes": 5,
-          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 1,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
-        },
-        {
-          "op": "fetch",
-          "req": 0,
-          "server": "prover",
-          "index": 0,
-          "url": "https://mainnet1.colibri-proof.tech",
-          "method": "POST",
-          "headers": {
-            "Accept": "application/octet-stream",
-            "Content-Type": "application/json"
-          },
-          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true}",
-          "reply": {
-            "status": 200,
-            "bytes": 1262,
-            "sha256": "e15f33700596e7ab19e87db5f9e8aaa63027b99a10b4ab4baa1e397d7aa9e3ee"
-          }
-        },
-        {
-          "op": "response",
-          "req": 0,
-          "node": 0,
-          "bytes": 1262,
-          "sha256": "e15f33700596e7ab19e87db5f9e8aaa63027b99a10b4ab4baa1e397d7aa9e3ee"
-        },
-        {
-          "op": "store_get",
-          "key": "states_1",
-          "bytes": 5,
-          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-        },
-        {
-          "op": "store_get",
-          "key": "sync_1_1918",
-          "bytes": 49152,
-          "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"success\",\"result\": \"0x3b9aca00\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 1
-        }
-      ],
-      "contract": [
-        {
-          "req": 0,
-          "variant": "block"
-        }
-      ],
-      "outcomes": [
-        {
-          "ok": true,
-          "result": "0x3b9aca00"
         }
       ],
       "store_after": {
@@ -15533,352 +15352,6 @@
       }
     },
     {
-      "id": "1-f9-http-priority-fee",
-      "kind": "request",
-      "chain": 1,
-      "zk": true,
-      "session": "1-zk",
-      "store": {
-        "from": "1-zk-cold",
-        "entries": {
-          "states_1": {
-            "bytes": 5,
-            "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-          },
-          "sync_1_1918": {
-            "bytes": 49152,
-            "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
-          }
-        }
-      },
-      "rules": [
-        "prover:http-503"
-      ],
-      "requests": [
-        {
-          "method": "eth_maxPriorityFeePerGas",
-          "params": [],
-          "clock": 1795387223448
-        }
-      ],
-      "trace": [
-        {
-          "op": "request",
-          "index": 0
-        },
-        {
-          "op": "create",
-          "method": "eth_chainId",
-          "params": "[]",
-          "chain": "1",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_chainId",
-          "params": "[]",
-          "flags": 2,
-          "type": 4
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 0,
-          "ts": "1795387163"
-        },
-        {
-          "op": "step",
-          "ctx": 0,
-          "status": "{\"status\": \"success\",\"result\": \"0x1\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "create",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "chain": "1",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 1
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 1,
-          "ts": "1795387163"
-        },
-        {
-          "op": "store_get",
-          "key": "states_1",
-          "bytes": 5,
-          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 1,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
-        },
-        {
-          "op": "fetch",
-          "req": 0,
-          "server": "prover",
-          "index": 0,
-          "url": "https://mainnet1.colibri-proof.tech",
-          "method": "POST",
-          "headers": {
-            "Accept": "application/octet-stream",
-            "Content-Type": "application/json"
-          },
-          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true}",
-          "rule": "prover:http-503",
-          "reply": {
-            "status": 503,
-            "bytes": 30,
-            "sha256": "74fe39082edb1b161d05fccd166a8993db79089706f25c4a9e812c120f1ec7bd",
-            "derived": {
-              "scripted": true,
-              "body": "{\"error\":\"prover unavailable\"}"
-            }
-          }
-        },
-        {
-          "op": "error",
-          "req": 0,
-          "node": 0,
-          "error": "HTTP error! Status: 503, Details: {\"error\":\"prover unavailable\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 1
-        }
-      ],
-      "contract": [
-        {
-          "req": 0,
-          "variant": "block"
-        }
-      ],
-      "outcomes": [
-        {
-          "ok": false,
-          "error": {
-            "name": "ProviderRpcError",
-            "message": "Error in rpc call eth_maxPriorityFeePerGas[] : remote proof failed (no local proving): HTTP error! Status: 503, Details: {\"error\":\"prover unavailable\"}",
-            "code": 4900
-          }
-        }
-      ],
-      "store_after": {
-        "states_1": {
-          "bytes": 5,
-          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-        },
-        "sync_1_1918": {
-          "bytes": 49152,
-          "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
-        }
-      }
-    },
-    {
-      "id": "1-f9-transport-priority-fee",
-      "kind": "request",
-      "chain": 1,
-      "zk": true,
-      "session": "1-zk",
-      "store": {
-        "from": "1-zk-cold",
-        "entries": {
-          "states_1": {
-            "bytes": 5,
-            "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-          },
-          "sync_1_1918": {
-            "bytes": 49152,
-            "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
-          }
-        }
-      },
-      "rules": [
-        "prover:transport"
-      ],
-      "deviation": "fetch-error-text",
-      "requests": [
-        {
-          "method": "eth_maxPriorityFeePerGas",
-          "params": [],
-          "clock": 1795387223456
-        }
-      ],
-      "trace": [
-        {
-          "op": "request",
-          "index": 0
-        },
-        {
-          "op": "create",
-          "method": "eth_chainId",
-          "params": "[]",
-          "chain": "1",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_chainId",
-          "params": "[]",
-          "flags": 2,
-          "type": 4
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 0,
-          "ts": "1795387163"
-        },
-        {
-          "op": "step",
-          "ctx": 0,
-          "status": "{\"status\": \"success\",\"result\": \"0x1\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "create",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "chain": "1",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 1
-        },
-        {
-          "op": "method_type",
-          "chain": "1",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 1,
-          "ts": "1795387163"
-        },
-        {
-          "op": "store_get",
-          "key": "states_1",
-          "bytes": 5,
-          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 1,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
-        },
-        {
-          "op": "fetch",
-          "req": 0,
-          "server": "prover",
-          "index": 0,
-          "url": "https://mainnet1.colibri-proof.tech",
-          "method": "POST",
-          "headers": {
-            "Accept": "application/octet-stream",
-            "Content-Type": "application/json"
-          },
-          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true}",
-          "rule": "prover:transport",
-          "reply": {
-            "transport": "fetch failed"
-          }
-        },
-        {
-          "op": "error",
-          "req": 0,
-          "node": 0,
-          "error": "Request to https://mainnet1.colibri-proof.tech with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed"
-        },
-        {
-          "op": "free",
-          "ctx": 1
-        }
-      ],
-      "contract": [
-        {
-          "req": 0,
-          "variant": "block"
-        }
-      ],
-      "outcomes": [
-        {
-          "ok": false,
-          "error": {
-            "name": "ProviderRpcError",
-            "message": "Error in rpc call eth_maxPriorityFeePerGas[] : remote proof failed (no local proving): Request to https://mainnet1.colibri-proof.tech with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed",
-            "code": -32603
-          }
-        }
-      ],
-      "store_after": {
-        "states_1": {
-          "bytes": 5,
-          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
-        },
-        "sync_1_1918": {
-          "bytes": 49152,
-          "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
-        }
-      },
-      "design": {
-        "fetch_error": "Request to <url> with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed",
-        "outcomes": [
-          {
-            "ok": false,
-            "error": {
-              "name": "ProviderRpcError",
-              "message": "Error in rpc call eth_maxPriorityFeePerGas[] : remote proof failed (no local proving): Request to <url> with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed",
-              "code": -32603
-            }
-          }
-        ]
-      }
-    },
-    {
       "id": "1-zk-fallback",
       "kind": "request",
       "chain": 1,
@@ -16611,6 +16084,196 @@
             "error": {
               "name": "ProviderRpcError",
               "message": "Error in rpc call eth_feeHistory[\"0x4\",\"latest\",[25,75]] : Method eth_feeHistory is not supported",
+              "code": 4200
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "1-priority-fee",
+      "kind": "request",
+      "chain": 1,
+      "zk": true,
+      "session": "1-zk",
+      "store": {
+        "from": "1-zk-cold",
+        "entries": {
+          "states_1": {
+            "bytes": 5,
+            "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
+          },
+          "sync_1_1918": {
+            "bytes": 49152,
+            "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
+          }
+        }
+      },
+      "deviation": "colibri-unproofable",
+      "requests": [
+        {
+          "method": "eth_maxPriorityFeePerGas",
+          "params": [],
+          "clock": 1795387181390
+        }
+      ],
+      "trace": [
+        {
+          "op": "request",
+          "index": 0
+        },
+        {
+          "op": "create",
+          "method": "eth_chainId",
+          "params": "[]",
+          "chain": "1",
+          "prover_flags": 128,
+          "verify_flags": 2,
+          "mode": 1,
+          "ctx": 0
+        },
+        {
+          "op": "method_type",
+          "chain": "1",
+          "method": "eth_chainId",
+          "params": "[]",
+          "flags": 2,
+          "type": 4
+        },
+        {
+          "op": "min_latest_block_ts",
+          "ctx": 0,
+          "ts": "1795387121"
+        },
+        {
+          "op": "step",
+          "ctx": 0,
+          "status": "{\"status\": \"success\",\"result\": \"0x1\"}"
+        },
+        {
+          "op": "free",
+          "ctx": 0
+        },
+        {
+          "op": "method_type",
+          "chain": "1",
+          "method": "eth_maxPriorityFeePerGas",
+          "params": "[]",
+          "flags": 2,
+          "type": 1
+        },
+        {
+          "op": "create",
+          "method": "eth_maxPriorityFeePerGas",
+          "params": "[]",
+          "chain": "1",
+          "prover_flags": 128,
+          "verify_flags": 2,
+          "mode": 1,
+          "ctx": 1
+        },
+        {
+          "op": "method_type",
+          "chain": "1",
+          "method": "eth_maxPriorityFeePerGas",
+          "params": "[]",
+          "flags": 2,
+          "type": 1
+        },
+        {
+          "op": "min_latest_block_ts",
+          "ctx": 1,
+          "ts": "1795387121"
+        },
+        {
+          "op": "store_get",
+          "key": "states_1",
+          "bytes": 5,
+          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
+        },
+        {
+          "op": "step",
+          "ctx": 1,
+          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 1,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
+        },
+        {
+          "op": "fetch",
+          "req": 0,
+          "server": "prover",
+          "index": 0,
+          "url": "https://mainnet1.colibri-proof.tech",
+          "method": "POST",
+          "headers": {
+            "Accept": "application/octet-stream",
+            "Content-Type": "application/json"
+          },
+          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true}",
+          "reply": {
+            "status": 200,
+            "bytes": 1262,
+            "sha256": "e15f33700596e7ab19e87db5f9e8aaa63027b99a10b4ab4baa1e397d7aa9e3ee"
+          }
+        },
+        {
+          "op": "response",
+          "req": 0,
+          "node": 0,
+          "bytes": 1262,
+          "sha256": "e15f33700596e7ab19e87db5f9e8aaa63027b99a10b4ab4baa1e397d7aa9e3ee"
+        },
+        {
+          "op": "store_get",
+          "key": "states_1",
+          "bytes": 5,
+          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
+        },
+        {
+          "op": "store_get",
+          "key": "sync_1_1918",
+          "bytes": 49152,
+          "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
+        },
+        {
+          "op": "step",
+          "ctx": 1,
+          "status": "{\"status\": \"success\",\"result\": \"0x3b9aca00\"}"
+        },
+        {
+          "op": "free",
+          "ctx": 1
+        }
+      ],
+      "contract": [
+        {
+          "req": 0,
+          "variant": null
+        }
+      ],
+      "outcomes": [
+        {
+          "ok": true,
+          "result": "0x3b9aca00"
+        }
+      ],
+      "store_after": {
+        "states_1": {
+          "bytes": 5,
+          "sha256": "742c66cd3e9286703e2003579d2ae9457053fa28da7f91eb94de86ae6431b60e"
+        },
+        "sync_1_1918": {
+          "bytes": 49152,
+          "sha256": "43052ead37de1d31270bb93d8d5e258072ee9c1307cfcf2a0cc60da343aafef7"
+        }
+      },
+      "design": {
+        "refused": "Method eth_maxPriorityFeePerGas is not supported",
+        "fetches": 0,
+        "outcomes": [
+          {
+            "ok": false,
+            "error": {
+              "name": "ProviderRpcError",
+              "message": "Error in rpc call eth_maxPriorityFeePerGas[] : Method eth_maxPriorityFeePerGas is not supported",
               "code": 4200
             }
           }
@@ -24562,8 +24225,10 @@
       "deviation": "fetch-error-text",
       "requests": [
         {
-          "method": "eth_blockNumber",
+          "method": "eth_getBlockByNumber",
           "params": [
+            "latest",
+            false,
             "0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
           ],
           "clock": 1795387226422
@@ -24609,15 +24274,15 @@
         {
           "op": "method_type",
           "chain": "1",
-          "method": "eth_blockNumber",
-          "params": "[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"]",
+          "method": "eth_getBlockByNumber",
+          "params": "[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"]",
           "flags": 2,
           "type": 1
         },
         {
           "op": "create",
-          "method": "eth_blockNumber",
-          "params": "[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"]",
+          "method": "eth_getBlockByNumber",
+          "params": "[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"]",
           "chain": "1",
           "prover_flags": 128,
           "verify_flags": 2,
@@ -24627,8 +24292,8 @@
         {
           "op": "method_type",
           "chain": "1",
-          "method": "eth_blockNumber",
-          "params": "[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"]",
+          "method": "eth_getBlockByNumber",
+          "params": "[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"]",
           "flags": 2,
           "type": 1
         },
@@ -24646,7 +24311,7 @@
         {
           "op": "step",
           "ctx": 1,
-          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 1,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_blockNumber\", \"params\": [\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
+          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 1,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_getBlockByNumber\", \"params\": [\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
         },
         {
           "op": "fetch",
@@ -24659,7 +24324,7 @@
             "Accept": "application/octet-stream",
             "Content-Type": "application/json"
           },
-          "body": "{\"method\":\"eth_blockNumber\",\"params\":[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true}",
+          "body": "{\"method\":\"eth_getBlockByNumber\",\"params\":[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true}",
           "rule": "prover:transport",
           "reply": {
             "transport": "fetch failed"
@@ -24669,7 +24334,7 @@
           "op": "error",
           "req": 0,
           "node": 0,
-          "error": "Request to https://mainnet1.colibri-proof.tech with payload {\"method\":\"eth_blockNumber\",\"params\":[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed"
+          "error": "Request to https://mainnet1.colibri-proof.tech with payload {\"method\":\"eth_getBlockByNumber\",\"params\":[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed"
         },
         {
           "op": "free",
@@ -24687,7 +24352,7 @@
           "ok": false,
           "error": {
             "name": "ProviderRpcError",
-            "message": "Error in rpc call eth_blockNumber[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"] : remote proof failed (no local proving): Request to https://mainnet1.colibri-proof.tech with payload {\"method\":\"eth_blockNumber\",\"params\":[\"0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababa",
+            "message": "Error in rpc call eth_getBlockByNumber[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"] : remote proof failed (no local proving): Request to https://mainnet1.colibri-proof.tech with payload {\"method\":\"eth_getBlockByNumber\",\"params\":[\"latest\",false,\"0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababa",
             "code": -32603
           }
         }
@@ -24703,13 +24368,13 @@
         }
       },
       "design": {
-        "fetch_error": "Request to <url> with payload {\"method\":\"eth_blockNumber\",\"params\":[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed",
+        "fetch_error": "Request to <url> with payload {\"method\":\"eth_getBlockByNumber\",\"params\":[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"],\"version\":196611,\"c4\":\"0x017e070000\",\"zk_proof\":true} failed: fetch failed",
         "outcomes": [
           {
             "ok": false,
             "error": {
               "name": "ProviderRpcError",
-              "message": "Error in rpc call eth_blockNumber[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"] : remote proof failed (no local proving): Request to <url> with payload {\"method\":\"eth_blockNumber\",\"params\":[\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababa",
+              "message": "Error in rpc call eth_getBlockByNumber[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab\"] : remote proof failed (no local proving): Request to <url> with payload {\"method\":\"eth_getBlockByNumber\",\"params\":[\"latest\",false,\"0xabababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababa",
               "code": -32603
             }
           }
@@ -27496,181 +27161,6 @@
         {
           "ok": true,
           "result": "0x2f20eb2"
-        }
-      ],
-      "store_after": {
-        "states_100": {
-          "bytes": 5,
-          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-        },
-        "sync_100_3818": {
-          "bytes": 49152,
-          "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
-        }
-      }
-    },
-    {
-      "id": "100-priority-fee",
-      "kind": "request",
-      "chain": 100,
-      "zk": true,
-      "session": "100-zk",
-      "store": {
-        "from": "100-zk-cold",
-        "entries": {
-          "states_100": {
-            "bytes": 5,
-            "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-          },
-          "sync_100_3818": {
-            "bytes": 49152,
-            "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
-          }
-        }
-      },
-      "requests": [
-        {
-          "method": "eth_maxPriorityFeePerGas",
-          "params": [],
-          "clock": 1795387231509
-        }
-      ],
-      "trace": [
-        {
-          "op": "request",
-          "index": 0
-        },
-        {
-          "op": "create",
-          "method": "eth_chainId",
-          "params": "[]",
-          "chain": "100",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_chainId",
-          "params": "[]",
-          "flags": 2,
-          "type": 4
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 0,
-          "ts": "1795387171"
-        },
-        {
-          "op": "step",
-          "ctx": 0,
-          "status": "{\"status\": \"success\",\"result\": \"0x64\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "create",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "chain": "100",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 1
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 1,
-          "ts": "1795387171"
-        },
-        {
-          "op": "store_get",
-          "key": "states_100",
-          "bytes": 5,
-          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 100,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
-        },
-        {
-          "op": "fetch",
-          "req": 0,
-          "server": "prover",
-          "index": 0,
-          "url": "https://gnosis.colibri-proof.tech",
-          "method": "POST",
-          "headers": {
-            "Accept": "application/octet-stream",
-            "Content-Type": "application/json"
-          },
-          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true}",
-          "reply": {
-            "status": 200,
-            "bytes": 1241,
-            "sha256": "c8bed2c0c0a54cae16313f2ab17150aa1c3468a7b2db5f6635dbad265ad48584"
-          }
-        },
-        {
-          "op": "response",
-          "req": 0,
-          "node": 0,
-          "bytes": 1241,
-          "sha256": "c8bed2c0c0a54cae16313f2ab17150aa1c3468a7b2db5f6635dbad265ad48584"
-        },
-        {
-          "op": "store_get",
-          "key": "states_100",
-          "bytes": 5,
-          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-        },
-        {
-          "op": "store_get",
-          "key": "sync_100_3818",
-          "bytes": 49152,
-          "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"success\",\"result\": \"0x3b9aca00\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 1
-        }
-      ],
-      "contract": [
-        {
-          "req": 0,
-          "variant": "block"
-        }
-      ],
-      "outcomes": [
-        {
-          "ok": true,
-          "result": "0x3b9aca00"
         }
       ],
       "store_after": {
@@ -49192,352 +48682,6 @@
       }
     },
     {
-      "id": "100-f9-http-priority-fee",
-      "kind": "request",
-      "chain": 100,
-      "zk": true,
-      "session": "100-zk",
-      "store": {
-        "from": "100-zk-cold",
-        "entries": {
-          "states_100": {
-            "bytes": 5,
-            "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-          },
-          "sync_100_3818": {
-            "bytes": 49152,
-            "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
-          }
-        }
-      },
-      "rules": [
-        "prover:http-503"
-      ],
-      "requests": [
-        {
-          "method": "eth_maxPriorityFeePerGas",
-          "params": [],
-          "clock": 1795387251378
-        }
-      ],
-      "trace": [
-        {
-          "op": "request",
-          "index": 0
-        },
-        {
-          "op": "create",
-          "method": "eth_chainId",
-          "params": "[]",
-          "chain": "100",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_chainId",
-          "params": "[]",
-          "flags": 2,
-          "type": 4
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 0,
-          "ts": "1795387191"
-        },
-        {
-          "op": "step",
-          "ctx": 0,
-          "status": "{\"status\": \"success\",\"result\": \"0x64\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "create",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "chain": "100",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 1
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 1,
-          "ts": "1795387191"
-        },
-        {
-          "op": "store_get",
-          "key": "states_100",
-          "bytes": 5,
-          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 100,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
-        },
-        {
-          "op": "fetch",
-          "req": 0,
-          "server": "prover",
-          "index": 0,
-          "url": "https://gnosis.colibri-proof.tech",
-          "method": "POST",
-          "headers": {
-            "Accept": "application/octet-stream",
-            "Content-Type": "application/json"
-          },
-          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true}",
-          "rule": "prover:http-503",
-          "reply": {
-            "status": 503,
-            "bytes": 30,
-            "sha256": "74fe39082edb1b161d05fccd166a8993db79089706f25c4a9e812c120f1ec7bd",
-            "derived": {
-              "scripted": true,
-              "body": "{\"error\":\"prover unavailable\"}"
-            }
-          }
-        },
-        {
-          "op": "error",
-          "req": 0,
-          "node": 0,
-          "error": "HTTP error! Status: 503, Details: {\"error\":\"prover unavailable\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 1
-        }
-      ],
-      "contract": [
-        {
-          "req": 0,
-          "variant": "block"
-        }
-      ],
-      "outcomes": [
-        {
-          "ok": false,
-          "error": {
-            "name": "ProviderRpcError",
-            "message": "Error in rpc call eth_maxPriorityFeePerGas[] : remote proof failed (no local proving): HTTP error! Status: 503, Details: {\"error\":\"prover unavailable\"}",
-            "code": 4900
-          }
-        }
-      ],
-      "store_after": {
-        "states_100": {
-          "bytes": 5,
-          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-        },
-        "sync_100_3818": {
-          "bytes": 49152,
-          "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
-        }
-      }
-    },
-    {
-      "id": "100-f9-transport-priority-fee",
-      "kind": "request",
-      "chain": 100,
-      "zk": true,
-      "session": "100-zk",
-      "store": {
-        "from": "100-zk-cold",
-        "entries": {
-          "states_100": {
-            "bytes": 5,
-            "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-          },
-          "sync_100_3818": {
-            "bytes": 49152,
-            "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
-          }
-        }
-      },
-      "rules": [
-        "prover:transport"
-      ],
-      "deviation": "fetch-error-text",
-      "requests": [
-        {
-          "method": "eth_maxPriorityFeePerGas",
-          "params": [],
-          "clock": 1795387251385
-        }
-      ],
-      "trace": [
-        {
-          "op": "request",
-          "index": 0
-        },
-        {
-          "op": "create",
-          "method": "eth_chainId",
-          "params": "[]",
-          "chain": "100",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_chainId",
-          "params": "[]",
-          "flags": 2,
-          "type": 4
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 0,
-          "ts": "1795387191"
-        },
-        {
-          "op": "step",
-          "ctx": 0,
-          "status": "{\"status\": \"success\",\"result\": \"0x64\"}"
-        },
-        {
-          "op": "free",
-          "ctx": 0
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "create",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "chain": "100",
-          "prover_flags": 128,
-          "verify_flags": 2,
-          "mode": 1,
-          "ctx": 1
-        },
-        {
-          "op": "method_type",
-          "chain": "100",
-          "method": "eth_maxPriorityFeePerGas",
-          "params": "[]",
-          "flags": 2,
-          "type": 1
-        },
-        {
-          "op": "min_latest_block_ts",
-          "ctx": 1,
-          "ts": "1795387191"
-        },
-        {
-          "op": "store_get",
-          "key": "states_100",
-          "bytes": 5,
-          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-        },
-        {
-          "op": "step",
-          "ctx": 1,
-          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 100,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
-        },
-        {
-          "op": "fetch",
-          "req": 0,
-          "server": "prover",
-          "index": 0,
-          "url": "https://gnosis.colibri-proof.tech",
-          "method": "POST",
-          "headers": {
-            "Accept": "application/octet-stream",
-            "Content-Type": "application/json"
-          },
-          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true}",
-          "rule": "prover:transport",
-          "reply": {
-            "transport": "fetch failed"
-          }
-        },
-        {
-          "op": "error",
-          "req": 0,
-          "node": 0,
-          "error": "Request to https://gnosis.colibri-proof.tech with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true} failed: fetch failed"
-        },
-        {
-          "op": "free",
-          "ctx": 1
-        }
-      ],
-      "contract": [
-        {
-          "req": 0,
-          "variant": "block"
-        }
-      ],
-      "outcomes": [
-        {
-          "ok": false,
-          "error": {
-            "name": "ProviderRpcError",
-            "message": "Error in rpc call eth_maxPriorityFeePerGas[] : remote proof failed (no local proving): Request to https://gnosis.colibri-proof.tech with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true} failed: fetch failed",
-            "code": -32603
-          }
-        }
-      ],
-      "store_after": {
-        "states_100": {
-          "bytes": 5,
-          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
-        },
-        "sync_100_3818": {
-          "bytes": 49152,
-          "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
-        }
-      },
-      "design": {
-        "fetch_error": "Request to <url> with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true} failed: fetch failed",
-        "outcomes": [
-          {
-            "ok": false,
-            "error": {
-              "name": "ProviderRpcError",
-              "message": "Error in rpc call eth_maxPriorityFeePerGas[] : remote proof failed (no local proving): Request to <url> with payload {\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true} failed: fetch failed",
-              "code": -32603
-            }
-          }
-        ]
-      }
-    },
-    {
       "id": "100-zk-fallback",
       "kind": "request",
       "chain": 100,
@@ -50270,6 +49414,196 @@
             "error": {
               "name": "ProviderRpcError",
               "message": "Error in rpc call eth_feeHistory[\"0x4\",\"latest\",[25,75]] : Method eth_feeHistory is not supported",
+              "code": 4200
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "100-priority-fee",
+      "kind": "request",
+      "chain": 100,
+      "zk": true,
+      "session": "100-zk",
+      "store": {
+        "from": "100-zk-cold",
+        "entries": {
+          "states_100": {
+            "bytes": 5,
+            "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
+          },
+          "sync_100_3818": {
+            "bytes": 49152,
+            "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
+          }
+        }
+      },
+      "deviation": "colibri-unproofable",
+      "requests": [
+        {
+          "method": "eth_maxPriorityFeePerGas",
+          "params": [],
+          "clock": 1795387231509
+        }
+      ],
+      "trace": [
+        {
+          "op": "request",
+          "index": 0
+        },
+        {
+          "op": "create",
+          "method": "eth_chainId",
+          "params": "[]",
+          "chain": "100",
+          "prover_flags": 128,
+          "verify_flags": 2,
+          "mode": 1,
+          "ctx": 0
+        },
+        {
+          "op": "method_type",
+          "chain": "100",
+          "method": "eth_chainId",
+          "params": "[]",
+          "flags": 2,
+          "type": 4
+        },
+        {
+          "op": "min_latest_block_ts",
+          "ctx": 0,
+          "ts": "1795387171"
+        },
+        {
+          "op": "step",
+          "ctx": 0,
+          "status": "{\"status\": \"success\",\"result\": \"0x64\"}"
+        },
+        {
+          "op": "free",
+          "ctx": 0
+        },
+        {
+          "op": "method_type",
+          "chain": "100",
+          "method": "eth_maxPriorityFeePerGas",
+          "params": "[]",
+          "flags": 2,
+          "type": 1
+        },
+        {
+          "op": "create",
+          "method": "eth_maxPriorityFeePerGas",
+          "params": "[]",
+          "chain": "100",
+          "prover_flags": 128,
+          "verify_flags": 2,
+          "mode": 1,
+          "ctx": 1
+        },
+        {
+          "op": "method_type",
+          "chain": "100",
+          "method": "eth_maxPriorityFeePerGas",
+          "params": "[]",
+          "flags": 2,
+          "type": 1
+        },
+        {
+          "op": "min_latest_block_ts",
+          "ctx": 1,
+          "ts": "1795387171"
+        },
+        {
+          "op": "store_get",
+          "key": "states_100",
+          "bytes": 5,
+          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
+        },
+        {
+          "op": "step",
+          "ctx": 1,
+          "status": "{\"status\": \"pending\",\"requests\": [{\"req_ptr\": 0,\"chain_id\": 100,\"encoding\": \"ssz\",\"exclude_mask\": \"0\",\"method\": \"post\",\"url\": \"\",\"payload\": {\"method\": \"eth_maxPriorityFeePerGas\", \"params\": [],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true},\"type\": \"prover\"}]}"
+        },
+        {
+          "op": "fetch",
+          "req": 0,
+          "server": "prover",
+          "index": 0,
+          "url": "https://gnosis.colibri-proof.tech",
+          "method": "POST",
+          "headers": {
+            "Accept": "application/octet-stream",
+            "Content-Type": "application/json"
+          },
+          "body": "{\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[],\"version\":196611,\"c4\":\"0x01ea0e0000\",\"zk_proof\":true}",
+          "reply": {
+            "status": 200,
+            "bytes": 1241,
+            "sha256": "c8bed2c0c0a54cae16313f2ab17150aa1c3468a7b2db5f6635dbad265ad48584"
+          }
+        },
+        {
+          "op": "response",
+          "req": 0,
+          "node": 0,
+          "bytes": 1241,
+          "sha256": "c8bed2c0c0a54cae16313f2ab17150aa1c3468a7b2db5f6635dbad265ad48584"
+        },
+        {
+          "op": "store_get",
+          "key": "states_100",
+          "bytes": 5,
+          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
+        },
+        {
+          "op": "store_get",
+          "key": "sync_100_3818",
+          "bytes": 49152,
+          "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
+        },
+        {
+          "op": "step",
+          "ctx": 1,
+          "status": "{\"status\": \"success\",\"result\": \"0x3b9aca00\"}"
+        },
+        {
+          "op": "free",
+          "ctx": 1
+        }
+      ],
+      "contract": [
+        {
+          "req": 0,
+          "variant": null
+        }
+      ],
+      "outcomes": [
+        {
+          "ok": true,
+          "result": "0x3b9aca00"
+        }
+      ],
+      "store_after": {
+        "states_100": {
+          "bytes": 5,
+          "sha256": "688d0320109bb959df76f5d912e14dbb5757b91c9f8594d29dbda3babb0b7c98"
+        },
+        "sync_100_3818": {
+          "bytes": 49152,
+          "sha256": "44bf7311d05fc2aa2fe81576d146e3301ae325d9a409de42a1c46e6904bf32d9"
+        }
+      },
+      "design": {
+        "refused": "Method eth_maxPriorityFeePerGas is not supported",
+        "fetches": 0,
+        "outcomes": [
+          {
+            "ok": false,
+            "error": {
+              "name": "ProviderRpcError",
+              "message": "Error in rpc call eth_maxPriorityFeePerGas[] : Method eth_maxPriorityFeePerGas is not supported",
               "code": 4200
             }
           }
