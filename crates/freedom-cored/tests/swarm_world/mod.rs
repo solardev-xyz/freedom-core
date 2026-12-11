@@ -857,6 +857,11 @@ impl Main {
                 }
                 if call.method() == "POST" {
                     script.node.upload(call.method(), &call.path, body)
+                } else if matches!(call.form, Form::ActBytes | Form::ActBzz)
+                    && script.node.matching(call.method(), &call.path).is_none()
+                {
+                    // An ACT share, as the node opens it (#1187).
+                    script.node.act_reply(call)
                 } else {
                     script.node.reply(call.method(), &call.path)
                 }
@@ -1416,6 +1421,16 @@ pub fn grants_json(world: &TestWorld) -> Value {
         });
         if world.messaging.contains(key) {
             entry["messaging"] = json!({ "grantedAt": 1 });
+        }
+        // Its ACT grants (#1187), each publisher's compressed key.
+        let act: serde_json::Map<String, Value> = world
+            .act
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, publisher)| (publisher.clone(), json!({ "grantedAt": 1 })))
+            .collect();
+        if !act.is_empty() {
+            entry["act"] = Value::Object(act);
         }
         grants.insert(key.as_str().to_owned(), entry);
     }

@@ -44,7 +44,7 @@ use swarm_world::{
 };
 
 /// The methods whose cases this step plays.
-const PLAYED: [&str; 12] = [
+const PLAYED: [&str; 13] = [
     "swarm_requestAccess",
     "swarm_listFeeds",
     "swarm_getCapabilities",
@@ -57,6 +57,7 @@ const PLAYED: [&str; 12] = [
     "swarm_subscribe",
     "swarm_sendPss",
     "swarm_sendGsoc",
+    "swarm_openAct",
 ];
 
 /// Cases of those methods not played, each with why.
@@ -88,6 +89,7 @@ fn row_of(method: &str, params: fc_json::index::Value<'_, '_>) -> &'static str {
         "swarm_subscribe" => "subscribe",
         "swarm_sendPss" => "sendPss",
         "swarm_sendGsoc" => "sendGsoc",
+        "swarm_openAct" => "openAct",
         other => panic!("{other}"),
     }
 }
@@ -131,6 +133,18 @@ fn indexed(params: fc_json::index::Value<'_, '_>) -> bool {
 /// How main approved a send: a standing rule read custody and showed no
 /// prompt; anything else the user's. Other methods carry none.
 fn approval_of(method: &str, step: fc_json::index::Value<'_, '_>) -> Option<&'static str> {
+    if method == "swarm_openAct" {
+        // `meta.page.act.approval`, as the service was handed it.
+        let service = step
+            .get("events")?
+            .children()
+            .find_map(|e| e.get("service"))?;
+        return match service.get("approval").map(logic::string).as_deref() {
+            Some("user") => Some("user"),
+            Some("auto") => Some("auto"),
+            _ => None,
+        };
+    }
     if method != "swarm_sendPss" && method != "swarm_sendGsoc" {
         return None;
     }
@@ -403,10 +417,10 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (712, 22, 7, 0),
+        (730, 49, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 190);
+    assert_eq!(scenarios_used.len(), 208);
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.
