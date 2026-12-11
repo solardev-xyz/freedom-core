@@ -616,6 +616,8 @@ fn enroll_unlock_export_and_disable() {
     // The exports, locked: they unlock first, as the Touch ID path does.
     main.call("vault.lock", json!({}));
     let phrase = main.call("quick_unlock.export_mnemonic", json!({}));
+    // It says that there's no BIP-39 passphrase.
+    assert_eq!(phrase["result"]["passphrase_b64"], "");
     let phrase = STANDARD
         .decode(phrase["result"]["mnemonic_b64"].as_str().unwrap())
         .unwrap();

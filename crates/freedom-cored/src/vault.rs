@@ -74,6 +74,10 @@ use crate::worker::Job;
 pub const VAULT_FILE: &str = "identity-vault.json";
 /// The largest vault file read. Real vaults are about 1 KB.
 pub(crate) const MAX_VAULT_BYTES: u64 = 1 << 20;
+/// The longest BIP-39 passphrase imported, in bytes. The JS has no limit;
+/// this one keeps the vault within [`MAX_VAULT_BYTES`] however its JSON
+/// escapes it, so a vault written is a vault that opens.
+const MAX_PASSPHRASE_BYTES: usize = 64 << 10;
 /// Total budget for a KDF method, from admission (design 0001).
 const KDF_DEADLINE: Duration = Duration::from_secs(30);
 /// Queued KDF requests before `busy`.
@@ -97,6 +101,8 @@ const MSG_WEAK: &str = "Password must be at least 8 characters";
 const MSG_INVALID_MNEMONIC: &str = "Invalid mnemonic";
 const MSG_EXISTS_CREATE: &str = "Vault already exists. Use importVault to replace.";
 const MSG_EXISTS_IMPORT: &str = "Vault already exists. Set overwrite=true to replace.";
+const MSG_INVALID_PASSPHRASE: &str = "Passphrase contains a character that cannot be used";
+const MSG_LONG_PASSPHRASE: &str = "Passphrase is too long";
 const MSG_DECRYPTED_INVALID: &str = "Decrypted data is not a valid mnemonic";
 
 /// What the vault asks the event loop to do.
@@ -151,6 +157,9 @@ pub enum OpError {
     Corrupt,
     Incorrect,
     DecryptedInvalid,
+    /// The vault holds a passphrase its version says it doesn't, or the
+    /// reverse.
+    VersionMismatch(u8),
     Weak,
     /// create, or import without overwrite, found a vault at job time.
     Exists {
@@ -189,6 +198,7 @@ impl OpError {
             fc_vault::Error::UnsupportedVersion(v) => OpError::Unsupported(v),
             fc_vault::Error::Corrupt(_) => OpError::Corrupt,
             fc_vault::Error::InvalidDecryptedMnemonic => OpError::DecryptedInvalid,
+            fc_vault::Error::VersionMismatch(version) => OpError::VersionMismatch(version),
             _ => OpError::Internal,
         }
     }
@@ -209,6 +219,10 @@ impl OpError {
             OpError::DecryptedInvalid => {
                 ErrorBody::new(ErrorCode::CorruptVault, MSG_DECRYPTED_INVALID)
             }
+            OpError::VersionMismatch(version) => ErrorBody::new(
+                ErrorCode::CorruptVault,
+                format!("Vault version {version} does not match its contents"),
+            ),
             OpError::Weak => ErrorBody::new(ErrorCode::WeakPassword, MSG_WEAK),
             OpError::Exists { import: false } => {
                 ErrorBody::new(ErrorCode::VaultExists, MSG_EXISTS_CREATE)
@@ -453,20 +467,20 @@ pub const RPC_KEY_METHODS: &[&str] = &[
 ];
 
 impl Kind {
-    /// What a password check the throttle refuses still checks, without the
-    /// password, before it answers `throttled` (design 0001's parity table,
-    /// #82): `Some(true)` for the file's existence, structure and version
-    /// (unlock, change_password, delete), `Some(false)` for existence and
-    /// structure (verify and the exports, which check no version, as JS
-    /// `verifyPassword`). `None`: `throttled` at once (reconcile among
-    /// them: an honest one never meets the throttle, #78).
-    fn precheck(&self) -> Option<bool> {
+    /// Whether a password check the throttle refuses still checks the file,
+    /// without the password, before it answers `throttled` (design 0001's
+    /// parity table, #82): its existence, structure and version. False:
+    /// `throttled` at once (reconcile among them: an honest one never meets
+    /// the throttle, #78).
+    fn precheck(&self) -> bool {
         match self {
-            Kind::Unlock { .. } | Kind::ChangePassword { .. } | Kind::Delete { .. } => Some(true),
-            Kind::Verify { .. }
+            Kind::Unlock { .. }
+            | Kind::ChangePassword { .. }
+            | Kind::Delete { .. }
+            | Kind::Verify { .. }
             | Kind::ExportMnemonic { .. }
             | Kind::ExportPrivateKey { .. }
-            | Kind::QuickEnroll { .. } => Some(false),
+            | Kind::QuickEnroll { .. } => true,
             Kind::Create { .. }
             | Kind::Import { .. }
             | Kind::Reconcile { .. }
@@ -477,7 +491,7 @@ impl Kind {
             | Kind::QuickExportPrivateKey { .. }
             | Kind::QuickDisable
             | Kind::RpcKeys(_)
-            | Kind::Accounts(_) => None,
+            | Kind::Accounts(_) => false,
         }
     }
 
@@ -854,6 +868,9 @@ struct ImportParams<'a> {
     password_b64: &'a RawValue,
     #[serde(borrow)]
     mnemonic_b64: &'a RawValue,
+    /// The BIP-39 passphrase, as typed. Absent or empty: none.
+    #[serde(borrow, default)]
+    passphrase_b64: Option<&'a RawValue>,
     #[serde(default)]
     overwrite: bool,
     /// As create's.
@@ -875,6 +892,9 @@ struct ReconcileParams<'a> {
     password_b64: &'a RawValue,
     #[serde(borrow, default)]
     mnemonic_b64: Option<&'a RawValue>,
+    /// As import's.
+    #[serde(borrow, default)]
+    passphrase_b64: Option<&'a RawValue>,
     #[serde(default)]
     install: bool,
 }
@@ -1011,6 +1031,32 @@ fn word_count(words: u8) -> Option<WordCount> {
 fn secret(raw: &RawValue) -> Result<SecretBytes, ErrorBody> {
     SecretBytes::from_raw(raw)
         .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
+}
+
+/// The seed an import names: its words, with its BIP-39 passphrase when it
+/// has one. The words are checked first, as in JS.
+fn imported_seed(
+    mnemonic: &RawValue,
+    passphrase: Option<&RawValue>,
+) -> Result<Mnemonic, ErrorBody> {
+    let phrase = secret(mnemonic)?;
+    let mnemonic = phrase
+        .as_str()
+        .ok()
+        .and_then(|words| Mnemonic::parse(words).ok())
+        .ok_or_else(|| ErrorBody::new(ErrorCode::InvalidMnemonic, MSG_INVALID_MNEMONIC))?;
+    let Some(passphrase) = passphrase else {
+        return Ok(mnemonic);
+    };
+    let refused = |message| ErrorBody::new(ErrorCode::InvalidArgument, message);
+    let passphrase = secret(passphrase)?;
+    if passphrase.as_bytes().len() > MAX_PASSPHRASE_BYTES {
+        return Err(refused(MSG_LONG_PASSPHRASE));
+    }
+    let passphrase = passphrase
+        .as_str()
+        .map_err(|_| refused(MSG_INVALID_PASSPHRASE))?;
+    Ok(mnemonic.with_passphrase(passphrase))
 }
 
 /// Parses method params from the frame's slice; a missing params object
@@ -2539,15 +2585,8 @@ impl Vault {
             }
             "vault.import" => {
                 let p = params::<ImportParams>(raw)?;
-                // JS order: mnemonic, exists, then password strength.
-                let phrase = secret(p.mnemonic_b64)?;
-                let mnemonic = phrase
-                    .as_str()
-                    .ok()
-                    .and_then(|m| Mnemonic::parse(m).ok())
-                    .ok_or_else(|| {
-                        ErrorBody::new(ErrorCode::InvalidMnemonic, MSG_INVALID_MNEMONIC)
-                    })?;
+                // JS order: the seed, exists, then password strength.
+                let mnemonic = imported_seed(p.mnemonic_b64, p.passphrase_b64)?;
                 if self.vault_exists()? && !p.overwrite {
                     return Err(ErrorBody::new(ErrorCode::VaultExists, MSG_EXISTS_IMPORT));
                 }
@@ -2578,9 +2617,7 @@ impl Vault {
                 let password = secret(p.password_b64)?;
                 let mnemonic = match (p.op, p.mnemonic_b64) {
                     (ReconcileOp::Import, Some(raw)) => {
-                        let phrase = secret(raw)?;
-                        let parsed = phrase.as_str().ok().and_then(|m| Mnemonic::parse(m).ok());
-                        Some(parsed.ok_or_else(invalid)?)
+                        Some(imported_seed(raw, p.passphrase_b64).map_err(|_| invalid())?)
                     }
                     (ReconcileOp::Import, None) => return Err(invalid()),
                     _ => None,
@@ -2744,28 +2781,23 @@ impl Vault {
             let attempt = if pending.kind.throttled() {
                 match self.throttle.reserve(now) {
                     Ok(attempt) => Some(attempt),
-                    Err(throttled) => match pending.kind.precheck() {
-                        // The file first, with no password (design 0001's
-                        // parity table): its errors come before `throttled`.
-                        Some(version) => {
-                            precheck = Some((
-                                RunningKind::Precheck {
-                                    short: pending.kind.short_no_vault(),
-                                    ready_at: now.saturating_add(throttled.retry_after_ms),
-                                },
-                                version,
-                            ));
-                            None
-                        }
-                        None => {
-                            self.reply_error(
-                                out,
-                                pending.id,
-                                throttled_error(throttled.retry_after_ms),
-                            );
-                            continue;
-                        }
-                    },
+                    // The file first, with no password (design 0001's
+                    // parity table): its errors come before `throttled`.
+                    Err(throttled) if pending.kind.precheck() => {
+                        precheck = Some(RunningKind::Precheck {
+                            short: pending.kind.short_no_vault(),
+                            ready_at: now.saturating_add(throttled.retry_after_ms),
+                        });
+                        None
+                    }
+                    Err(throttled) => {
+                        self.reply_error(
+                            out,
+                            pending.id,
+                            throttled_error(throttled.retry_after_ms),
+                        );
+                        continue;
+                    }
                 }
             } else {
                 None
@@ -2775,7 +2807,7 @@ impl Vault {
             let control = JobControl::new(pending.deadline - self.kdf_deadline / 3);
             let (kind, job) = match precheck {
                 // The request's secrets are dropped (wiped) here, unused.
-                Some((kind, version)) => (kind, self.precheck_job(version, Arc::clone(&control))),
+                Some(kind) => (kind, self.precheck_job(Arc::clone(&control))),
                 None => self.job_for(pending.kind, Arc::clone(&control)),
             };
             self.running = Some(Running {
@@ -2835,12 +2867,12 @@ impl Vault {
     /// The job of a password check the throttle refused: it reads the file,
     /// and holds no password. Recovery first, as in every job that reads
     /// the vault ([`Vault::job_for`]).
-    fn precheck_job(&self, version: bool, control: Arc<JobControl>) -> Job {
+    fn precheck_job(&self, control: Arc<JobControl>) -> Job {
         let dir = self.dir.clone();
         let secrets = self.secrets.clone();
         Box::new(move || {
-            let result = recover_first(&dir, secrets.as_deref())
-                .and_then(|()| job_precheck(&dir, version, &control));
+            let result =
+                recover_first(&dir, secrets.as_deref()).and_then(|()| job_precheck(&dir, &control));
             Finished(JobOutput::Prechecked(result))
         })
     }
@@ -3243,17 +3275,11 @@ impl Vault {
                                     &serde_json::json!({ "epoch": epoch.get() }),
                                 )));
                                 match kind {
-                                    RunningKind::QuickExportMnemonic => {
-                                        self.state.mnemonic().map_err(|_| locked()).and_then(
-                                            |mnemonic| {
-                                                secret_result(
-                                                    request,
-                                                    "mnemonic_b64",
-                                                    mnemonic.phrase().as_bytes(),
-                                                )
-                                            },
-                                        )
-                                    }
+                                    RunningKind::QuickExportMnemonic => self
+                                        .state
+                                        .mnemonic()
+                                        .map_err(|_| locked())
+                                        .and_then(|mnemonic| export_reply(request, mnemonic)),
                                     RunningKind::QuickExportPrivateKey(account) => self
                                         .state
                                         .user_wallet(*account)
@@ -3438,8 +3464,7 @@ impl Vault {
                 ))
             }
             RunningKind::ExportMnemonic => {
-                let mnemonic = self.state.mnemonic().map_err(|_| locked())?;
-                secret_result(request, "mnemonic_b64", mnemonic.phrase().as_bytes())
+                export_reply(request, self.state.mnemonic().map_err(|_| locked())?)
             }
             RunningKind::ExportPrivateKey(account) => {
                 let key = self
@@ -3558,6 +3583,22 @@ fn is_fingerprint(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The exports' reply: the phrase and its BIP-39 passphrase, `""` when it
+/// has none. Always both fields: the words alone restore another wallet when
+/// there is a passphrase, so a caller must be able to tell that there's none
+/// from a core that doesn't say.
+fn export_reply(
+    request: u64,
+    mnemonic: &Mnemonic,
+) -> Result<Option<Zeroizing<Vec<u8>>>, ErrorBody> {
+    SecretResponse::new(request)
+        .secret("mnemonic_b64", mnemonic.phrase().as_bytes())
+        .secret("passphrase_b64", mnemonic.passphrase().as_bytes())
+        .finish()
+        .map(Some)
+        .map_err(|_| internal())
 }
 
 /// create's reply: the addresses, and the phrase for backup display.
@@ -4140,7 +4181,7 @@ fn job_unlock(
 }
 
 /// verify and the exports' password check: JS `vault.verifyPassword`, which
-/// only decrypts (no version or mnemonic checks).
+/// decrypts but doesn't check the mnemonic.
 fn job_verify(dir: &Path, password: &SecretBytes, control: &JobControl) -> Result<(), OpError> {
     if control.abandoned() {
         return Err(OpError::Abandoned);
@@ -4357,14 +4398,14 @@ fn job_quick_disable(secrets: Option<&Secrets>, control: &JobControl) -> Result<
 
 /// A password check the throttle refused (#82): what the file says without
 /// the password, in design 0001's order (`no_vault`, then
-/// `unsupported_vault_version` if `version`, or a corrupt file). `Ok`: the
+/// `unsupported_vault_version`, or a corrupt file). `Ok`: the
 /// answer is `throttled`.
-fn job_precheck(dir: &Path, version: bool, control: &JobControl) -> Result<(), OpError> {
+fn job_precheck(dir: &Path, control: &JobControl) -> Result<(), OpError> {
     if control.abandoned() {
         return Err(OpError::Abandoned);
     }
     let contents = read_vault(dir)?.ok_or(OpError::NoVault)?;
-    format::check_structure(&contents, version).map_err(OpError::from_vault)
+    format::check_structure(&contents).map_err(OpError::from_vault)
 }
 
 /// The worker's commit claim, right before the rename or unlink. After it,
@@ -4450,7 +4491,7 @@ fn seal_vault(mnemonic: &Mnemonic, password: &[u8]) -> Result<String, OpError> {
 
 /// Writes the vault file `contents` (sealing `mnemonic` under `password`)
 /// durably, after checking that the staged file decrypts to the same
-/// mnemonic. The job's claim, right before the rename, is the commit point.
+/// mnemonic and passphrase. The job's claim, right before the rename, is the commit point.
 ///
 /// With a re-wrap's credential `staged` ([`Secrets::stage`], written before
 /// this), the vault's commit folds it in, and a failure takes it back: the
@@ -4482,8 +4523,6 @@ fn install_vault(
     control: &JobControl,
 ) -> Result<Commit, OpError> {
     std::fs::create_dir_all(dir).map_err(|e| storage(&e))?;
-    let expected = mnemonic.phrase().to_owned();
-    let expected = Zeroizing::new(expected);
     let claimed = std::cell::Cell::new(false);
     let written = fsx::replace(
         &dir.join(VAULT_FILE),
@@ -4493,10 +4532,10 @@ fn install_vault(
             let staged = read_handle(staged)
                 .map_err(|e| format!("the staged vault can't be read: {e:?}"))?;
             let opened = format::open(&staged, password).map_err(|e| e.to_string())?;
-            if opened.mnemonic.phrase() == expected.as_str() {
+            if opened.mnemonic.same_as(mnemonic) {
                 Ok(())
             } else {
-                Err("staged vault decrypts to a different mnemonic".into())
+                Err("staged vault decrypts to a different seed".into())
             }
         },
         || {
@@ -4706,12 +4745,11 @@ fn write_pair(
     let written = std::fs::create_dir_all(dir)
         .map_err(mj::Error::Io)
         .and_then(|()| {
-            let expected = Zeroizing::new(mnemonic.phrase().to_owned());
             let check = |bytes: &[u8]| {
                 std::str::from_utf8(bytes)
                     .ok()
                     .and_then(|text| format::open(text, password).ok())
-                    .is_some_and(|opened| opened.mnemonic.phrase() == expected.as_str())
+                    .is_some_and(|opened| opened.mnemonic.same_as(mnemonic))
             };
             let pair = mj::Pair {
                 op,
@@ -4775,7 +4813,7 @@ fn job_create(dir: &Path, words: WordCount, new: &NewPair<'_>, control: &JobCont
             return Err(OpError::Exists { import: false });
         }
         let mnemonic = Mnemonic::generate(&mut OsRng, words).map_err(|_| OpError::Internal)?;
-        let phrase = Mnemonic::parse(mnemonic.phrase()).map_err(|_| OpError::Internal)?;
+        let phrase = mnemonic.duplicate();
         let addresses = addresses_of(&mnemonic)?;
         let done = new.write(
             dir,
@@ -4825,8 +4863,8 @@ type NewVault = (Prepared, Addresses, Option<Mnemonic>);
 ///
 /// | op | committed when |
 /// |---|---|
-/// | create | no vault before, one now, and it decrypts with `password` |
-/// | import | the fingerprint changed, and it decrypts to `requested` |
+/// | create | no vault before, one now, and it decrypts with `password`, to a seed with no passphrase (create makes no other) |
+/// | import | the fingerprint changed, and it decrypts to `requested`, passphrase included |
 /// | change_password | the fingerprint changed, and it decrypts with the new `password` |
 /// | delete | a vault before, none now |
 ///
@@ -4883,15 +4921,12 @@ fn job_reconcile(
     let tried = Outcome::Success;
     let result = match op {
         ReconcileOp::ChangePassword => Ok(Some(Reconciled::default())),
-        ReconcileOp::Import
-            if requested.map(Mnemonic::phrase) != Some(opened.mnemonic.phrase()) =>
-        {
-            Ok(None)
-        }
+        ReconcileOp::Import if !requested.is_some_and(|m| opened.mnemonic.same_as(m)) => Ok(None),
+        ReconcileOp::Create if !opened.mnemonic.passphrase().is_empty() => Ok(None),
         _ => (|| {
             let addresses = addresses_of(&opened.mnemonic)?;
             let phrase = if op == ReconcileOp::Create {
-                Some(Mnemonic::parse(opened.mnemonic.phrase()).map_err(|_| OpError::Internal)?)
+                Some(opened.mnemonic.duplicate())
             } else {
                 None
             };

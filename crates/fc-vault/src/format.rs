@@ -9,6 +9,10 @@
 //! }
 //! ```
 //!
+//! `version` is 1, or 2 when the seed has a BIP-39 passphrase, so a build
+//! that knows no passphrase refuses the vault instead of opening another,
+//! empty wallet from its words.
+//!
 //! 2-space indentation and no trailing newline. The payload is compact JSON
 //! `{"data","iv","keyMetadata","salt"}`:
 //!
@@ -18,7 +22,8 @@
 //! - **Cipher:** AES-256-GCM with a 16-byte IV (not the usual 12). `data` is
 //!   ciphertext followed by the 16-byte tag.
 //! - **Encoding:** `data`, `iv` and `salt` are standard padded base64.
-//! - **Plaintext:** `JSON.stringify({ mnemonic })`.
+//! - **Plaintext:** `JSON.stringify({ mnemonic })`, or
+//!   `JSON.stringify({ mnemonic, passphrase })` in version 2.
 
 use aes_gcm::aead::{AeadInOut, KeyInit};
 use aes_gcm::aes::Aes256;
@@ -83,16 +88,43 @@ impl std::fmt::Debug for SealParams {
     }
 }
 
-/// Writes a vault file for `mnemonic`, encrypted with `password` (its UTF-8
+/// `identity-vault.json`'s versions. Which one a vault is says whether it
+/// holds a passphrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Version {
+    Plain = 1,
+    WithPassphrase = 2,
+}
+
+impl Version {
+    fn of(mnemonic: &Mnemonic) -> Self {
+        if mnemonic.passphrase().is_empty() {
+            Version::Plain
+        } else {
+            Version::WithPassphrase
+        }
+    }
+}
+
+/// Writes a vault file for `mnemonic` (its words, and its passphrase when it
+/// has one), encrypted with `password` (its UTF-8
 /// bytes, as `Buffer.from(password, 'utf8')` produces them).
 pub fn seal(mnemonic: &Mnemonic, password: &[u8], params: &SealParams) -> Result<String, Error> {
     let key = derive_key(password, &params.salt, params.iterations)?;
     let cipher = Aes256Gcm16::new(&key);
 
-    // JSON.stringify({ mnemonic }); sized up front so it never reallocates.
-    let phrase = mnemonic.phrase();
-    let mut buffer = Zeroizing::new(Vec::with_capacity(phrase.len() * 6 + 32));
-    serde_json::to_writer(&mut *buffer, &Plaintext { mnemonic: phrase })
+    // JSON.stringify({ mnemonic }) or ({ mnemonic, passphrase }); sized up
+    // front (an escaped byte is 6 at most) so it never reallocates.
+    let (phrase, passphrase) = (mnemonic.phrase(), mnemonic.passphrase());
+    let version = Version::of(mnemonic);
+    let plaintext = Plaintext {
+        mnemonic: phrase,
+        passphrase: (version == Version::WithPassphrase).then_some(passphrase),
+    };
+    let mut buffer = Zeroizing::new(Vec::with_capacity(
+        (phrase.len() + passphrase.len()) * 6 + 64,
+    ));
+    serde_json::to_writer(&mut *buffer, &plaintext)
         .map_err(|_| Error::Internal("plaintext encoding"))?;
     cipher
         .encrypt_in_place(&Nonce::from(params.iv), b"", &mut *buffer)
@@ -110,7 +142,8 @@ pub fn seal(mnemonic: &Mnemonic, password: &[u8], params: &SealParams) -> Result
     let created_at = serde_json::to_string(&params.created_at)
         .map_err(|_| Error::Internal("timestamp encoding"))?;
     Ok(format!(
-        "{{\n  \"version\": 1,\n  \"encrypted\": {encrypted},\n  \"createdAt\": {created_at}\n}}"
+        "{{\n  \"version\": {},\n  \"encrypted\": {encrypted},\n  \"createdAt\": {created_at}\n}}",
+        version as u8,
     ))
 }
 
@@ -132,6 +165,8 @@ impl std::fmt::Debug for Opened {
 #[derive(serde::Serialize)]
 struct Plaintext<'a> {
     mnemonic: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    passphrase: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -141,7 +176,7 @@ struct Envelope {
     #[serde(default, deserialize_with = "present")]
     version: Option<serde_json::Value>,
     /// Any JSON value: its type is checked only after the version, as JS
-    /// reads `vault.encrypted` only once `version === 1` holds, so a later
+    /// reads `vault.encrypted` only once it knows the version, so a later
     /// format's envelope reports its version, not a corrupt file.
     encrypted: Option<serde_json::Value>,
 }
@@ -174,77 +209,85 @@ struct Payload {
     key_metadata: Option<serde_json::Value>,
 }
 
-/// The decrypted plaintext, with the mnemonic kept as raw JSON so it is
-/// unescaped into a `Zeroizing` buffer by [`unescape_json_string`], never
-/// through serde_json's scratch buffer.
-#[derive(Deserialize)]
+/// The decrypted plaintext, with its secrets kept as raw JSON so they are
+/// unescaped into `Zeroizing` buffers by [`unescape_json_string`], never
+/// through serde_json's scratch buffer. Neither, for valid JSON of another
+/// shape: `decrypted.mnemonic` is undefined in JS.
+#[derive(Deserialize, Default)]
 struct DecryptedPlaintext<'a> {
     #[serde(borrow, default)]
     mnemonic: Option<&'a serde_json::value::RawValue>,
+    #[serde(borrow, default)]
+    passphrase: Option<&'a serde_json::value::RawValue>,
 }
 
-/// Reads the envelope and returns the passworder payload string, with the
-/// checks `vault.js` makes before decrypting (`version === 1`).
-pub fn read_envelope(file: &str) -> Result<String, Error> {
+impl DecryptedPlaintext<'_> {
+    /// The passphrase (`""`: none), checked against the envelope's
+    /// `version`: there in version 2, and only there.
+    fn passphrase(&self, version: Version) -> Result<Zeroizing<String>, Error> {
+        let passphrase = match self.passphrase {
+            None => Some(Zeroizing::default()),
+            Some(raw) => unescape_json_string(raw.get()),
+        };
+        passphrase
+            .filter(|passphrase| passphrase.is_empty() == (version == Version::Plain))
+            .ok_or(Error::VersionMismatch(version as u8))
+    }
+}
+
+/// Reads the envelope and returns its version and the passworder payload
+/// string, with the checks `vault.js` makes before decrypting (`version` 1
+/// or 2).
+pub fn read_envelope(file: &str) -> Result<(Version, String), Error> {
     let envelope: Envelope =
         serde_json::from_str(file).map_err(|_| Error::Corrupt("vault file is not valid JSON"))?;
-    match &envelope.version {
+    let version = match &envelope.version {
         // JS compares numbers, so `1.0` counts as 1 too.
-        Some(version) if version.as_f64() == Some(1.0) => {}
+        Some(version) if version.as_f64() == Some(1.0) => Version::Plain,
+        Some(version) if version.as_f64() == Some(2.0) => Version::WithPassphrase,
         Some(version) => return Err(Error::UnsupportedVersion(js_string(version))),
         None => return Err(Error::UnsupportedVersion("undefined".into())),
-    }
-    envelope.payload()
+    };
+    Ok((version, envelope.payload()?))
 }
 
 /// Decrypts a vault file with `password` (UTF-8 bytes), accepting what
 /// passworder's reader accepts: Node's lenient base64, 12- or 16-byte IVs,
 /// iteration counts as numbers or numeric strings, any algorithm label.
 pub fn open(file: &str, password: &[u8]) -> Result<Opened, Error> {
-    let payload_json = read_envelope(file)?;
+    let (version, payload_json) = read_envelope(file)?;
     let (buffer, iterations) = decrypt_payload(&payload_json, password)?;
-    // Valid JSON of another shape: `decrypted.mnemonic` is undefined.
-    let plaintext: DecryptedPlaintext<'_> =
-        serde_json::from_slice(buffer.as_slice()).map_err(|_| Error::InvalidDecryptedMnemonic)?;
+    let plaintext: DecryptedPlaintext<'_> = serde_json::from_slice(&buffer).unwrap_or_default();
+    let passphrase = plaintext.passphrase(version)?;
     let raw = plaintext.mnemonic.ok_or(Error::InvalidDecryptedMnemonic)?;
     let phrase = unescape_json_string(raw.get()).ok_or(Error::InvalidDecryptedMnemonic)?;
-    let mnemonic = Mnemonic::parse(&phrase).map_err(|_| Error::InvalidDecryptedMnemonic)?;
+    let mnemonic = Mnemonic::parse(&phrase)
+        .map_err(|_| Error::InvalidDecryptedMnemonic)?
+        .with_passphrase(&passphrase);
     Ok(Opened {
         mnemonic,
         iterations,
     })
 }
 
-/// Checks `password` as JS `vault.verifyPassword` does: the envelope must be
-/// JSON, and its `encrypted` payload must decrypt (to JSON). Unlike [`open`],
-/// it checks neither the envelope version nor the decrypted mnemonic. The
-/// plaintext is wiped.
+/// Checks `password` as JS `vault.verifyPassword` does: [`open`], without
+/// checking the decrypted mnemonic. The plaintext is wiped.
 pub fn verify_password(file: &str, password: &[u8]) -> Result<(), Error> {
-    decrypt_payload(&encrypted_payload(file)?, password).map(|_| ())
+    let (version, payload_json) = read_envelope(file)?;
+    let (buffer, _) = decrypt_payload(&payload_json, password)?;
+    let plaintext: DecryptedPlaintext<'_> = serde_json::from_slice(&buffer).unwrap_or_default();
+    plaintext.passphrase(version).map(|_| ())
 }
 
-/// Everything [`open`] (`version`) or [`verify_password`] (not `version`)
-/// checks before it derives a key: the envelope, its version if asked,
-/// and the payload's shape (JSON, iteration count, base64 fields, IV
-/// length). A file that fails here fails whatever the password, so a caller
-/// can report it before spending a throttle attempt on it (design 0001's
-/// parity table: `no_vault`, then `unsupported_vault_version`, then
-/// `throttled`).
-pub fn check_structure(file: &str, version: bool) -> Result<(), Error> {
-    let payload_json = if version {
-        read_envelope(file)?
-    } else {
-        encrypted_payload(file)?
-    };
+/// Everything [`open`] and [`verify_password`] check before they derive a
+/// key: the envelope, its version, and the payload's shape (JSON, iteration
+/// count, base64 fields, IV length). A file that fails here fails whatever
+/// the password, so a caller can report it before spending a throttle
+/// attempt on it (design 0001's parity table: `no_vault`, then
+/// `unsupported_vault_version`, then `throttled`).
+pub fn check_structure(file: &str) -> Result<(), Error> {
+    let (_, payload_json) = read_envelope(file)?;
     parse_payload(&payload_json).map(|_| ())
-}
-
-/// The envelope's `encrypted` payload, with no version check (what
-/// `verifyPassword` reads).
-fn encrypted_payload(file: &str) -> Result<String, Error> {
-    let envelope: Envelope =
-        serde_json::from_str(file).map_err(|_| Error::Corrupt("vault file is not valid JSON"))?;
-    envelope.payload()
 }
 
 /// A payload's parts, checked, before any key is derived.
@@ -571,47 +614,36 @@ mod tests {
     #[test]
     fn check_structure_needs_no_password() {
         let good = file_with(br#"{"mnemonic":"x"}"#, b"pw", 16, "");
-        assert!(check_structure(&good, true).is_ok());
-        assert!(check_structure(&good, false).is_ok());
+        assert!(check_structure(&good).is_ok());
         // A wrong password only shows when decrypting.
         assert!(matches!(
             verify_password(&good, b"wrong"),
             Err(Error::IncorrectPassword)
         ));
 
-        let version_2 = good.replacen(r#""version":1"#, r#""version":2"#, 1);
+        // Nor does whether the version matches what's inside.
+        let at_version =
+            |version: u8| good.replacen(r#""version":1"#, &format!(r#""version":{version}"#), 1);
+        assert!(check_structure(&at_version(2)).is_ok());
         assert!(matches!(
-            check_structure(&version_2, true),
-            Err(Error::UnsupportedVersion(v)) if v == "2"
+            check_structure(&at_version(3)),
+            Err(Error::UnsupportedVersion(v)) if v == "3"
         ));
         // The version comes first, whatever `encrypted` holds, as in JS: a
         // later format may well change it (review of #116).
         for envelope in [
-            r#"{"version":2,"encrypted":7}"#,
-            r#"{"version":2,"encrypted":{"data":"x"}}"#,
-            r#"{"version":2}"#,
+            r#"{"version":3,"encrypted":7}"#,
+            r#"{"version":3,"encrypted":{"data":"x"}}"#,
+            r#"{"version":3}"#,
         ] {
-            assert!(
-                matches!(
-                    check_structure(envelope, true),
-                    Err(Error::UnsupportedVersion(v)) if v == "2"
-                ),
-                "{envelope}"
-            );
-            assert!(
-                matches!(
-                    open(envelope, b"pw"),
-                    Err(Error::UnsupportedVersion(v)) if v == "2"
-                ),
-                "{envelope}"
-            );
-            assert!(matches!(
-                check_structure(envelope, false),
-                Err(Error::Corrupt(_))
-            ));
+            for error in [
+                check_structure(envelope).unwrap_err(),
+                open(envelope, b"pw").unwrap_err(),
+                verify_password(envelope, b"pw").unwrap_err(),
+            ] {
+                assert_eq!(error, Error::UnsupportedVersion("3".into()), "{envelope}");
+            }
         }
-        // verifyPassword checks no version.
-        assert!(check_structure(&version_2, false).is_ok());
 
         for corrupt in [
             "not json".to_owned(),
@@ -626,7 +658,7 @@ mod tests {
             good.replacen(r#"\"iv\":\""#, r#"\"iv\":\"AAAA"#, 1),
         ] {
             assert!(
-                matches!(check_structure(&corrupt, false), Err(Error::Corrupt(_))),
+                matches!(check_structure(&corrupt), Err(Error::Corrupt(_))),
                 "{corrupt}"
             );
         }
@@ -685,6 +717,77 @@ mod tests {
                 open_plain(plaintext).unwrap_err(),
                 Error::InvalidDecryptedMnemonic
             );
+        }
+    }
+
+    /// A vault opens only when its version says what it holds: the JS's
+    /// `Vault version N does not match its contents`, checked before the
+    /// mnemonic. Otherwise an edited version could open another wallet.
+    #[test]
+    fn the_version_must_match_the_contents() {
+        let file = |version: u8, plaintext: &str| {
+            file_with(plaintext.as_bytes(), b"pw", 16, META_1000).replacen(
+                r#""version":1"#,
+                &format!(r#""version":{version}"#),
+                1,
+            )
+        };
+        let words = format!(r#"{{"mnemonic":"{PHRASE}"}}"#);
+        let with =
+            |passphrase: &str| format!(r#"{{"mnemonic":"{PHRASE}","passphrase":{passphrase}}}"#);
+
+        for (version, plaintext, passphrase) in [
+            (1, words.clone(), ""),
+            (1, with(r#""""#), ""),
+            (1, with("null"), ""),
+            (2, with(r#"" Secret ""#), " Secret "),
+        ] {
+            let file = file(version, &plaintext);
+            assert_eq!(verify_password(&file, b"pw"), Ok(()), "{plaintext}");
+            let opened = open(&file, b"pw").unwrap().mnemonic;
+            assert_eq!(opened.phrase(), PHRASE);
+            assert_eq!(opened.passphrase(), passphrase, "{plaintext}");
+        }
+        for (version, plaintext) in [
+            (1, with(r#""Secret""#)),
+            (2, words.clone()),
+            (2, with(r#""""#)),
+            (2, with("null")),
+            (2, with("5")),
+            (2, with(r#""BSud800""#).replace("BS", "\\")),
+            (2, "5".to_owned()),
+            (1, r#"{"mnemonic":"zoo","passphrase":"x"}"#.to_owned()),
+        ] {
+            let file = file(version, &plaintext);
+            let mismatch = Error::VersionMismatch(version);
+            assert_eq!(open(&file, b"pw").unwrap_err(), mismatch, "{plaintext}");
+            assert_eq!(verify_password(&file, b"pw"), Err(mismatch), "{plaintext}");
+            // A wrong password says nothing of it.
+            assert_eq!(open(&file, b"no").unwrap_err(), Error::IncorrectPassword);
+        }
+        assert_eq!(
+            Error::VersionMismatch(2).to_string(),
+            "Vault version 2 does not match its contents"
+        );
+    }
+
+    #[test]
+    fn a_passphrase_is_sealed_as_version_2() {
+        let params = SealParams {
+            salt: [1; 32],
+            iv: [2; 16],
+            iterations: 1000,
+            created_at: "x".into(),
+        };
+        let plain = Mnemonic::parse(PHRASE).unwrap();
+        let file = seal(&plain, b"pw", &params).unwrap();
+        assert!(file.starts_with("{\n  \"version\": 1,\n"), "{file}");
+        for passphrase in [" Secret ", "\u{e9}\u{1f510}", "\"\\\u{0}\n"] {
+            let with = plain.duplicate().with_passphrase(passphrase);
+            let file = seal(&with, b"pw", &params).unwrap();
+            assert!(file.starts_with("{\n  \"version\": 2,\n"), "{file}");
+            let opened = open(&file, b"pw").unwrap().mnemonic;
+            assert!(opened.same_as(&with), "{passphrase:?}");
         }
     }
 
@@ -784,14 +887,13 @@ mod tests {
             verify_password(&good, b"nope"),
             Err(Error::IncorrectPassword)
         );
-        // JS verifyPassword ignores the envelope version...
-        let version_2 = good.replacen(r#""version":1"#, r#""version":2"#, 1);
-        assert_eq!(verify_password(&version_2, b"pw"), Ok(()));
-        assert!(matches!(
-            open(&version_2, b"pw"),
-            Err(Error::UnsupportedVersion(_))
-        ));
-        // ...and what the plaintext holds, as long as it is JSON.
+        // It checks the version, as unlock does...
+        let version_3 = good.replacen(r#""version":1"#, r#""version":3"#, 1);
+        assert_eq!(
+            verify_password(&version_3, b"pw"),
+            Err(Error::UnsupportedVersion("3".into()))
+        );
+        // ...but not the mnemonic, as long as the plaintext is JSON.
         let not_a_mnemonic = file_with(br#"{"other":1}"#, b"pw", 12, META_1000);
         assert_eq!(verify_password(&not_a_mnemonic, b"pw"), Ok(()));
         assert_eq!(
@@ -817,16 +919,28 @@ mod tests {
     #[test]
     fn unsupported_versions_render_like_js() {
         assert_eq!(
-            read_envelope(r#"{"version": 2, "encrypted": "x"}"#).unwrap_err(),
-            Error::UnsupportedVersion("2".into())
+            read_envelope(r#"{"version": 3, "encrypted": "x"}"#).unwrap_err(),
+            Error::UnsupportedVersion("3".into())
+        );
+        for (version, expected) in [
+            ("1", Version::Plain),
+            ("1.0", Version::Plain),
+            ("2", Version::WithPassphrase),
+            ("2.0", Version::WithPassphrase),
+        ] {
+            assert_eq!(
+                read_envelope(&format!(r#"{{"version": {version}, "encrypted": "x"}}"#)).unwrap(),
+                (expected, "x".into()),
+                "{version}"
+            );
+        }
+        assert_eq!(
+            read_envelope(r#"{"version": 3.0, "encrypted": "x"}"#).unwrap_err(),
+            Error::UnsupportedVersion("3".into())
         );
         assert_eq!(
-            read_envelope(r#"{"version": 1.0, "encrypted": "x"}"#).unwrap(),
-            "x"
-        );
-        assert_eq!(
-            read_envelope(r#"{"version": 2.0, "encrypted": "x"}"#).unwrap_err(),
-            Error::UnsupportedVersion("2".into())
+            read_envelope(r#"{"version": 1.5, "encrypted": "x"}"#).unwrap_err(),
+            Error::UnsupportedVersion("1.5".into())
         );
         assert_eq!(
             read_envelope(r#"{"version": "1", "encrypted": "x"}"#).unwrap_err(),
