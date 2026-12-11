@@ -2,10 +2,8 @@
 //! keeper a ranked caller's request uses.
 //!
 //! - **Range learning** (`logRangeState`): per endpoint, a block-range cap
-//!   it refused, a span its upstream timed out on, and a cooldown after a
-//!   failure of its own.
-//! - **Blockscout's cooldowns**: the log index per chain, and a pair
-//!   endpoint that answered with a malformed entry.
+//!   it refused, a span its upstream timed out on, a cooldown after a
+//!   failure of its own, and the widest span it has answered.
 //! - **The error keeper** (`createErrorKeeper`): a ranked request keeps its
 //!   most useful failure.
 
@@ -81,6 +79,7 @@ impl CapReader {
 }
 
 const ENDPOINT: f64 = ErrorRank::Endpoint as u8 as f64;
+const HINT: f64 = ErrorRank::Hint as u8 as f64;
 const TIMEOUT: f64 = ErrorRank::Timeout as u8 as f64;
 const REQUEST: f64 = ErrorRank::Request as u8 as f64;
 
@@ -104,10 +103,25 @@ impl Keeper {
     /// Keeps `error` when it ranks higher than the kept one, or when both
     /// are timeouts (the later one ended the request).
     pub(crate) fn note(&mut self, error: &Thrown) {
+        self.keep(error, false);
+    }
+
+    /// The same for an endpoint's failed log scan. `endpoint_cap`: it taught
+    /// the endpoint's block-range cap ([`LogState::note_failure`]). That is
+    /// the endpoint's limit, not the request's: another may serve the span,
+    /// so it ranks at most a hint and ends nothing.
+    pub(crate) fn note_scan(&mut self, error: &Thrown, endpoint_cap: bool) {
+        self.keep(error, endpoint_cap);
+    }
+
+    fn keep(&mut self, error: &Thrown, endpoint_cap: bool) {
         let Some(ranker) = self.ranker else { return };
         let mut rank = ranker.rank(error);
         if !rank.is_finite() {
             rank = ENDPOINT;
+        }
+        if endpoint_cap {
+            rank = rank.min(HINT);
         }
         if rank > self.rank || (rank == self.rank && rank == TIMEOUT) {
             self.kept = Some(error.clone());
@@ -151,16 +165,15 @@ pub struct RangeEntry {
     pub slow_until: Ms,
     /// Left out of scans until then.
     pub cool_until: Ms,
+    /// The widest span it has answered (0 while none), lowered when it
+    /// names a smaller cap ([`LogState::quorum_serves`]).
+    pub served_span: u64,
 }
 
 /// The router's log tables, in insertion order (JavaScript `Map`s).
 #[derive(Debug, Default)]
 pub(crate) struct LogState {
     pub range: Vec<(String, RangeEntry)>,
-    /// `logIndexCoolUntil`: per chain.
-    pub index_cool_until: Vec<(u64, Ms)>,
-    /// `logIndexPairCoolUntil`: per `${chain}|${url}`.
-    pub pair_cool_until: Vec<(String, Ms)>,
     /// Endpoints no longer configured whose state is kept, oldest first
     /// (deviation `state-retention`).
     pub retired: VecDeque<String>,
@@ -169,11 +182,6 @@ pub(crate) struct LogState {
 /// `logRangeKey`.
 pub(crate) fn range_key(chain_id: u64, url: &str) -> String {
     format!("{chain_id} {url}")
-}
-
-/// `logIndexPairKey`.
-pub(crate) fn pair_key(chain_id: u64, url: &str) -> String {
-    format!("{chain_id}|{url}")
 }
 
 impl LogState {
@@ -224,14 +232,38 @@ impl LogState {
         spans.get((m - 1.0) as usize).copied().unwrap_or(f64::NAN)
     }
 
-    /// `noteLogRangeAnswer`: an answer ends a cooldown, and an answer at
-    /// or above a cap clears it.
+    /// `quorumServesLogSpan`: whether `m` endpoints have answered a span at
+    /// least `span` wide, and named no smaller cap since: a span a quorum is
+    /// known to verify. When its quorum fails anyway (members disagreeing,
+    /// down or hanging), one endpoint's word never settles it. Every member
+    /// that answered in the failed request counts, so two that disagree
+    /// always make the span one a quorum serves.
+    pub(crate) fn quorum_serves(&self, chain_id: u64, urls: &[String], m: f64, span: u64) -> bool {
+        let served = urls
+            .iter()
+            .filter(|url| {
+                self.entry(&range_key(chain_id, url))
+                    .is_some_and(|entry| entry.served_span >= span)
+            })
+            .count();
+        #[allow(clippy::cast_precision_loss)]
+        let served = served as f64;
+        served >= m
+    }
+
+    /// `widestLogSpan`: the widest span any one of `urls` can serve now,
+    /// which Direct can still answer; 0 when every one cools down.
+    pub(crate) fn widest(&self, chain_id: u64, urls: &[String], now: Ms) -> f64 {
+        urls.iter()
+            .map(|url| self.servable(chain_id, url, now))
+            .fold(0.0, f64::max)
+    }
+
+    /// `noteLogRangeAnswer`: an answer ends a cooldown, an answer at or
+    /// above a cap clears it, and the widest span answered is kept.
     pub(crate) fn note_answer(&mut self, chain_id: u64, url: &str, span: u64) {
         let key = range_key(chain_id, url);
-        let Some(at) = self.range.iter().position(|(k, _)| *k == key) else {
-            return;
-        };
-        let entry = &mut self.range[at].1;
+        let mut entry = self.entry(&key).copied().unwrap_or_default();
         entry.cool_until = 0;
         if entry.refused_from.is_some_and(|refused| span >= refused) {
             entry.refused_from = None;
@@ -239,12 +271,19 @@ impl LogState {
         if entry.slow_from.is_some_and(|slow| span >= slow) {
             entry.slow_from = None;
         }
-        if entry.refused_from.is_none() && entry.slow_from.is_none() {
-            self.range.remove(at);
+        entry.served_span = entry.served_span.max(span);
+        self.set(key, entry);
+    }
+
+    fn set(&mut self, key: String, entry: RangeEntry) {
+        match self.range.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = entry,
+            None => self.range.push((key, entry)),
         }
     }
 
-    /// `noteLogRangeFailure`.
+    /// `noteLogRangeFailure`: true when the reply taught the endpoint's
+    /// block-range cap.
     pub(crate) fn note_failure(
         &mut self,
         chain_id: u64,
@@ -253,9 +292,9 @@ impl LogState {
         error: &Thrown,
         range: &LogRange,
         now: Ms,
-    ) {
+    ) -> bool {
         if !range.learn {
-            return;
+            return false;
         }
         let key = range_key(chain_id, url);
         let mut entry = self.entry(&key).copied().unwrap_or_default();
@@ -268,6 +307,9 @@ impl LogState {
                 _ => cap + 1,
             });
             entry.cap_until = now + LOG_RANGE_CAP_TTL_MS;
+            // A provider that lowered its limit no longer serves what it
+            // once did.
+            entry.served_span = entry.served_span.min(cap);
         } else if !client_timeout && rank == TIMEOUT {
             entry.slow_from = Some(match entry.slow_from {
                 Some(slow) if entry.slow_until > now => slow.min(span),
@@ -277,47 +319,10 @@ impl LogState {
         } else if client_timeout || rank <= ENDPOINT || rank.is_nan() {
             entry.cool_until = now + LOG_SCAN_COOLDOWN_MS;
         } else {
-            return;
+            return false;
         }
-        match self.range.iter_mut().find(|(k, _)| *k == key) {
-            Some(slot) => slot.1 = entry,
-            None => self.range.push((key, entry)),
-        }
-    }
-
-    /// When Blockscout is left alone until, for a chain.
-    pub(crate) fn index_cool_until(&self, chain_id: u64) -> Ms {
-        self.index_cool_until
-            .iter()
-            .find(|(c, _)| *c == chain_id)
-            .map_or(0, |(_, t)| *t)
-    }
-
-    pub(crate) fn set_index_cool_until(&mut self, chain_id: u64, until: Ms) {
-        match self
-            .index_cool_until
-            .iter_mut()
-            .find(|(c, _)| *c == chain_id)
-        {
-            Some(slot) => slot.1 = until,
-            None => self.index_cool_until.push((chain_id, until)),
-        }
-    }
-
-    pub(crate) fn pair_cool_until(&self, chain_id: u64, url: &str) -> Ms {
-        let key = pair_key(chain_id, url);
-        self.pair_cool_until
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map_or(0, |(_, t)| *t)
-    }
-
-    pub(crate) fn set_pair_cool_until(&mut self, chain_id: u64, url: &str, until: Ms) {
-        let key = pair_key(chain_id, url);
-        match self.pair_cool_until.iter_mut().find(|(k, _)| *k == key) {
-            Some(slot) => slot.1 = until,
-            None => self.pair_cool_until.push((key, until)),
-        }
+        self.set(key, entry);
+        cap.is_some()
     }
 
     /// Deviation `state-retention`: endpoints that left every chain's
@@ -336,9 +341,7 @@ impl LogState {
             let Some(dropped) = self.retired.pop_front() else {
                 break;
             };
-            let pair = dropped.replacen(' ', "|", 1);
             self.range.retain(|(k, _)| *k != dropped);
-            self.pair_cool_until.retain(|(k, _)| *k != pair);
         }
     }
 }
@@ -377,6 +380,22 @@ mod tests {
         assert_eq!(state.servable(100, "c", 0), 3999.0);
         state.note_answer(100, "c", 4000);
         assert_eq!(state.servable(100, "c", 0), f64::INFINITY);
+        let urls = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        assert_eq!(state.widest(100, &urls[..2], 1), 50_000.0);
+        assert_eq!(state.widest(100, &urls[1..2], 1), 0.0);
+        // Only what endpoints have answered makes a quorum's span, and a cap
+        // named since takes it back.
+        assert!(state.quorum_serves(100, &urls, 1.0, 4000));
+        assert!(!state.quorum_serves(100, &urls, 2.0, 4000));
+        state.note_answer(100, "a", 5000);
+        assert!(state.quorum_serves(100, &urls, 2.0, 4000));
+        assert!(!state.quorum_serves(100, &urls, 2.0, 4001));
+        let lower = node(-32005, "query exceeds max block range 1000");
+        assert!(state.note_failure(100, "a", 5000, &lower, &range, 0));
+        assert!(!state.quorum_serves(100, &urls, 2.0, 4000));
+        assert!(state.quorum_serves(100, &urls, 2.0, 1000));
+        state.note_answer(100, "a", 100_000);
+        assert!(state.note_failure(100, "a", 100_000, &cap, &range, 0));
         assert_eq!(
             state.quorum_span(100, &["a".into(), "b".into(), "c".into()], 2.0, 1),
             50_000.0
@@ -401,7 +420,6 @@ mod tests {
         };
         for url in ["a", "b", "c"] {
             state.note_failure(1, url, 10, &Thrown::rpc_timeout(1.0), &range, 0);
-            state.pair_cool_until.push((format!("1|{url}"), 5));
         }
         let all: Vec<(u64, String)> = ["a", "b", "c"]
             .iter()
@@ -411,8 +429,6 @@ mod tests {
         // a and b retired; with room for one, a's state goes.
         assert_eq!(state.retired, ["1 b"]);
         assert!(state.range.iter().all(|(k, _)| k != "1 a"));
-        assert!(state.pair_cool_until.iter().all(|(k, _)| k != "1|a"));
-        assert!(state.pair_cool_until.iter().any(|(k, _)| k == "1|b"));
         // Re-added, b is no longer retired and keeps its state.
         state.retire(&all[2..], &all[1..], 1);
         assert!(state.retired.is_empty());
@@ -430,6 +446,13 @@ mod tests {
         assert!(keeper.is_final());
         keeper.note(&Thrown::rpc_timeout(5000.0));
         assert_eq!(keeper.error().and_then(Thrown::code), Some("-32005"));
+        // One endpoint's cap is a hint: it ends nothing, and any timeout
+        // replaces it.
+        let mut capped = Keeper::new(Some(Ranker::Ant));
+        capped.note_scan(&node(-32005, "query exceeds max block range 50000"), true);
+        assert!(capped.error().is_some() && !capped.is_final());
+        capped.note(&Thrown::rpc_timeout(5000.0));
+        assert_eq!(capped.error().and_then(Thrown::code), None);
         let mut none = Keeper::new(None);
         none.note(&node(-32005, "query exceeds max block range 50000"));
         assert!(none.error().is_none() && !none.is_final());

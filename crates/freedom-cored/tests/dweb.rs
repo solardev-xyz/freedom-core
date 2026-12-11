@@ -566,7 +566,6 @@ fn chain_snapshot(read: &[&str], rpc: &[&str]) -> Value {
         "rpc": rpc.iter().map(|e| json!({ "endpoint": e, "user_configured": false })).collect::<Vec<_>>(),
         "prover": null,
         "myotis": false,
-        "blockscout": null,
     })
 }
 

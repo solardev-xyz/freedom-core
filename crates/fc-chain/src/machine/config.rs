@@ -52,13 +52,11 @@ pub struct ChainConfig {
     pub prover: Option<Prover>,
     /// Myotis serves this chain.
     pub myotis: bool,
-    /// The Ant profile's log index.
-    pub blockscout: Option<Endpoint>,
 }
 
 /// The sources the router knows. Anything else is dropped from an order
 /// (deviation `order-validation`), and a request can't exclude it.
-pub const SOURCES: [&str; 5] = ["myotis", "colibri", "quorum", "direct", "blockscout"];
+pub const SOURCES: [&str; 4] = ["myotis", "colibri", "quorum", "direct"];
 
 /// A chain as the machine runs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -78,7 +76,6 @@ pub(crate) struct Chain {
     pub rpc: Vec<RpcEndpoint>,
     pub prover: Option<Prover>,
     pub myotis: bool,
-    pub blockscout: Option<Endpoint>,
 }
 
 /// `Number(value)` for a JSON value's text; `None` is `undefined` (NaN).
@@ -171,7 +168,6 @@ impl Chain {
             rpc: distinct(&config.rpc, bounds.endpoints),
             prover: config.prover.clone(),
             myotis: config.myotis,
-            blockscout: config.blockscout.clone(),
         }
     }
 
@@ -249,7 +245,6 @@ mod tests {
             rpc: Vec::new(),
             prover: None,
             myotis: true,
-            blockscout: None,
         };
         Chain::new(&config, &Bounds::default())
     }
@@ -292,7 +287,6 @@ mod tests {
                 rpc: Vec::new(),
                 prover: None,
                 myotis: false,
-                blockscout: None,
             }
         };
         let c = Chain::new(&endpoints, &Bounds::default());
@@ -325,7 +319,6 @@ mod tests {
             ],
             prover: None,
             myotis: false,
-            blockscout: None,
         };
         let c = Chain::new(&config, &Bounds::default());
         assert_eq!(c.urls(), ["a", "b", "c"]);

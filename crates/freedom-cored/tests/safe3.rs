@@ -183,7 +183,7 @@ fn start(safe3: bool, gnosis: Gnosis, marked: bool) -> (tempfile::TempDir, Core,
         "chain_id": 100, "display_name": "Gnosis Chain",
         "read_order": read_order, "broadcast_order": ["direct"],
         "quorum": { "k": 2, "m": 2, "timeout_ms": 5000 },
-        "rpc": rpc, "prover": null, "myotis": false, "blockscout": null,
+        "rpc": rpc, "prover": null, "myotis": false,
     });
     let configured = shell(
         &mut core,

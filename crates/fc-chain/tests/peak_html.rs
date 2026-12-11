@@ -37,7 +37,6 @@ fn an_8_mib_document_costs_one_buffer() {
         }],
         prover: None,
         myotis: false,
-        blockscout: None,
     };
     let mut machine = Machine::new(0, Bounds::default());
     machine.configure(&[config]);

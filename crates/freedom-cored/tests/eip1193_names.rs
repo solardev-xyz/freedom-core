@@ -192,7 +192,7 @@ impl Main {
             "read_order": ["direct"], "broadcast_order": ["direct"],
             "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },
             "rpc": [{ "endpoint": "e100", "user_configured": false }],
-            "prover": null, "myotis": false, "blockscout": null,
+            "prover": null, "myotis": false,
         });
         let ethereum = json!({
             "chain_id": 1, "display_name": "Ethereum",
@@ -200,7 +200,7 @@ impl Main {
             "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },
             "rpc": [{ "endpoint": "e1", "user_configured": false },
                 { "endpoint": "e1b", "user_configured": false }],
-            "prover": null, "myotis": false, "blockscout": null,
+            "prover": null, "myotis": false,
         });
         let reply = core.call(4, "chain.configure", json!({ "chains": [chain, ethereum] }));
         assert!(reply["result"]["generations"].is_object(), "{reply}");

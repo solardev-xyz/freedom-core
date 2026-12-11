@@ -1,7 +1,7 @@
 'use strict';
 
 // Chain-data codec vectors (design 0005, step 1): the reference's own
-// chain-data-router.js, blockscout-logs.js and the Ant bridge
+// chain-data-router.js and the Ant bridge
 // (swarm/ant-chain-bridge.js) produce every expected output, except the
 // broadcast refusals and B's fee combinations, which are the design's own
 // (see there). Their internal
@@ -18,7 +18,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const { loadWithInternals } = require('./naming');
-const { routerPatch, patchedSource } = require('./chain-replay');
+const { routerPatch, bridgePatch, patchedSource } = require('./chain-replay');
 
 const SILENT_LOG = { verbose() {}, info() {}, warn() {}, error() {}, debug() {}, log() {} };
 const ELECTRON = {
@@ -119,7 +119,7 @@ function loadRouter(checkout, world, patches = []) {
     ['normalizeParams', 'stableValue', 'safeErrorMessage', 'feeQuote',
       'requestMyotis', 'requestViaMyotis', 'MYOTIS_CAPABILITY_REFUSAL', 'MAX_MYOTIS_REFUSAL_MESSAGE',
       'MYOTIS_BLOB_FIELDS', 'READ_METHODS', 'SINGLE_NODE_METHODS', 'logRangeRefusal',
-      'LOG_SCAN_QUORUM_ROUNDS', 'LOG_INDEX_ABORT_COOLDOWN_MS'], {
+      patches.includes('direct-scans') ? 'LOG_SCAN_QUORUM_BUDGETS' : 'LOG_SCAN_QUORUM_ROUNDS'], {
       electron: ELECTRON,
       '../logger': SILENT_LOG,
       './network-registry': registry,
@@ -551,7 +551,7 @@ function feeInputs() {
     ['eip1559-myotis-decimal', 'myotis', '"30000000000"', '"1000000000"'],
     ['eip1559-colibri', 'colibri', '"0x10"', '"0x1"'],
     ['eip1559-direct', 'direct', '"0x10"', '"0x1"'],
-    ['eip1559-other-source', 'blockscout', '"0x10"', '"0x1"'],
+    ['eip1559-other-source', 'other', '"0x10"', '"0x1"'],
     ['priority-equal', 'quorum', '"0x10"', '"0x10"'],
     ['priority-over', 'quorum', '"0x10"', '"0x11"'],
     ['priority-zero', 'quorum', '"0x10"', '"0x0"'],
@@ -1095,11 +1095,14 @@ const METHOD_PROBES = [
 // change names them, with the pinned router's list as `unpatched`.
 async function buildMethods(router, bound) {
   const { READ_METHODS, SINGLE_NODE_METHODS } = router.__internals;
-  const capabilities = Object.entries(bound.SOURCE_CAPABILITIES).map(([source, capability]) => {
+  // Blockscout, the pin's opt-in source, isn't the core's: main dropped it
+  // in #1148 (`direct-scans`).
+  const sources = Object.entries(bound.SOURCE_CAPABILITIES).filter(([, capability]) => capability.optIn !== true);
+  const capabilities = sources.map(([source, capability]) => {
     const unsupported = [...capability.unsupported];
     const pinned = [...router.SOURCE_CAPABILITIES[source].unsupported];
     return {
-      source, unsupported, opt_in: capability.optIn === true,
+      source, unsupported,
       ...(JSON.stringify(pinned) === JSON.stringify(unsupported) ? {} : { patches: ['colibri-unproven', 'colibri-bound'], unpatched: pinned }),
     };
   });
@@ -1127,15 +1130,14 @@ async function buildMethods(router, bound) {
 
 const ADDRESS = '0x' + '11'.repeat(20);
 const WALLET = '0x' + 'ab'.repeat(20);
-const COUNTERPARTY = '0x' + 'cd'.repeat(20);
+const TOKEN = '0xdbf3ea6f5bee45c02255b2c26a16f300502f68da';
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const addressTopic = (address) => '0x' + '0'.repeat(24) + address.slice(2);
 
 // Requests whose sources all fail without I/O (no endpoints, no prover,
 // Myotis not ready), or that have no source left at all.
-function sourceOrderScenarios(blockscout) {
-  const token = blockscout.LOG_INDEX_TOKENS[100];
-  const transfer = blockscout.ERC20_TRANSFER_TOPIC;
-  const scan = (fields) => jsonText([{ address: token, topics: [transfer, addressTopic(WALLET)], fromBlock: '0x1', toBlock: '0x186a0', ...fields }]);
+function sourceOrderScenarios() {
+  const scan = (fields) => jsonText([{ address: TOKEN, topics: [TRANSFER, addressTopic(WALLET)], fromBlock: '0x1', toBlock: '0x186a0', ...fields }]);
   const call = jsonText([{ to: ADDRESS }]);
   // A read every source serves: Colibri serves no call since main's #1046
   // (`colibri-unproven`), which these cases, the pinned router's, don't
@@ -1152,36 +1154,29 @@ function sourceOrderScenarios(blockscout) {
     { id: 'unknown-excluded', method: 'eth_call', params: call, readOrder: ['foo', 'colibri'], exclude: ['foo', 'colibri'] },
     { id: 'logs-without-colibri', method: 'eth_getLogs', params: scan({}), readOrder: ['colibri', 'myotis'], exclude: ['myotis'] },
     { id: 'chain-100', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: ['colibri'] },
-    { id: 'blockscout-in-read-order', method: 'eth_blockNumber', params: '[]', readOrder: ['blockscout', 'quorum'], exclude: ['quorum'] },
-    // The Ant profile: Blockscout joins before the quorum, only for an
-    // eth_getLogs xBZZ Transfer scan over a numeric range on chain 100.
+    // The Ant profile, as main's #1148 has it (`direct-scans`): no Myotis,
+    // no Colibri.
     { id: 'ant-scan', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: all, profile: 'ant' },
-    { id: 'ant-scan-all-excluded', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: all, profile: 'ant', exclude: ['quorum', 'blockscout'] },
-    { id: 'ant-scan-quorum-twice', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: ['quorum', 'quorum'], profile: 'ant', exclude: ['quorum', 'blockscout'] },
+    { id: 'ant-scan-all-excluded', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: all, profile: 'ant', exclude: ['quorum', 'direct'] },
+    { id: 'ant-scan-quorum-twice', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: ['quorum', 'quorum'], profile: 'ant', exclude: ['quorum'] },
     { id: 'ant-scan-no-quorum', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: ['myotis', 'direct'], profile: 'ant' },
-    { id: 'ant-scan-include-twice', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: ['quorum'], profile: 'ant', include: ['blockscout', 'direct', 'blockscout'], exclude: ['quorum', 'blockscout'] },
-    { id: 'ant-scan-blockscout-in-order', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: ['blockscout', 'quorum'], profile: 'ant', exclude: ['quorum', 'blockscout'] },
     { id: 'ant-scan-latest', chainId: 100, method: 'eth_getLogs', params: scan({ toBlock: 'latest' }), readOrder: all, profile: 'ant', exclude: ['quorum'] },
-    { id: 'ant-scan-other-address', chainId: 100, method: 'eth_getLogs', params: scan({ address: ADDRESS }), readOrder: all, profile: 'ant', exclude: ['quorum'] },
     { id: 'ant-scan-chain-1', chainId: 1, method: 'eth_getLogs', params: scan({}), readOrder: all, profile: 'ant', exclude: ['quorum'] },
     { id: 'ant-other-method', chainId: 100, method: 'eth_blockNumber', params: '[]', readOrder: all, profile: 'ant', exclude: ['quorum'] },
-    { id: 'default-profile-include', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: all, include: ['blockscout'], exclude: ['myotis', 'colibri', 'quorum', 'direct'] },
+    { id: 'ant-scan-verified-only', chainId: 100, method: 'eth_getLogs', params: scan({}), readOrder: ['myotis', 'colibri'], profile: 'ant' },
   ];
 }
 
-async function buildSourceOrders(router, world, bridge, blockscout) {
+async function buildSourceOrders(router, world, bridge) {
   const out = [];
-  for (const scenario of sourceOrderScenarios(blockscout)) {
+  for (const scenario of sourceOrderScenarios()) {
     router.clearAdaptiveRoutingForTest();
     Object.assign(world, {
       network: { access: { readOrder: scenario.readOrder } },
       endpoints: {}, myotisReady: false, messages: {}, events: null,
     });
     const profile = scenario.profile || 'default';
-    const options = {
-      ...(profile === 'ant' ? bridge.LOG_SCAN_ROUTER_OPTIONS : {}),
-      ...(scenario.include ? { includeSources: scenario.include } : {}),
-    };
+    const options = profile === 'ant' ? bridge.LOG_SCAN_ROUTER_OPTIONS : {};
     const exclude = [...(options.excludeSources || []), ...(scenario.exclude || [])];
     const events = [];
     const restore = router.__observe(events, ['requestSource']);
@@ -1202,7 +1197,6 @@ async function buildSourceOrders(router, world, bridge, blockscout) {
       params: scenario.params,
       read_order: scenario.readOrder,
       exclude_sources: exclude,
-      include_sources: options.includeSources || [],
       profile,
       js: {
         tried: events.map((event) => ({ source: event.source, name: event.error.name, message_json: jsonText(event.error.message) })),
@@ -1557,11 +1551,13 @@ const describePattern = (pattern) => ({ source: pattern.source, flags: pattern.f
 // ---------------------------------------------------------------------------
 // The Ant profile: rankLogScanError, logScanRangeCap, and the range text
 
-function loadBridge(checkout) {
+function loadBridge(checkout, patches = []) {
   return loadWithInternals(checkout, 'src/main/swarm/ant-chain-bridge.js', [
     'TIMEOUT_TEXT', 'RANGE_SIZE_TEXT', 'REQUEST_LIMIT_TEXT', 'ENDPOINT_LIMIT_TEXT', 'ENDPOINT_STATE_TEXT',
     'BLOCK_RANGE_CAP_TEXT', 'RESULT_SIZE_TEXT', 'LOG_SCAN_QUORUM_TIMEOUT_MS',
-  ], {});
+  ], {}, '', patches.length === 0
+    ? null
+    : (source, filename) => patchedSource(source, bridgePatch(patches), filename));
 }
 
 // Error messages Ant's log scans meet: the wordings the bridge and the
@@ -1578,6 +1574,11 @@ const LOG_SCAN_MESSAGES = [
   'eth_getLogs is limited to a 10,000 blocks range',
   'query exceeds max block range 50000',
   'Block range 32059916 exceeds the maximum of 10000 blocks',
+  'Logs request reads 50001 blocks without the log index, over the maximum of 10000 per request. Use a narrower fromBlock/toBlock range or increase Receipt.MaxBlockDepth.',
+  'logs request READS 1,234,567 blocks without the log index, over the maximum of 10K per request',
+  'reads 50001 blocks without the log index, over the maximum of 10000 per requests',
+  'threads 50001 blocks without the log index, over the maximum of 10000 per request',
+  'reads 50001 blocks, over the maximum of 10000 per request',
   // Result-count and size limits.
   'query returned more than 10000 results',
   'Query returned more than 10,000 results. Try with this block range [0x1, 0x2].',
@@ -1597,6 +1598,12 @@ const LOG_SCAN_MESSAGES = [
   'credits exhausted for the max block range',
   'service over capacity, block range too large',
   'Throttled: requests per second limit',
+  // Ant v0.5.80's words for a throttle: it doesn't halve on them.
+  'block range too large: 5 calls per second',
+  'block range limit; RateLimit reached',
+  'response size exceeds the request limit',
+  'exceeds max block range, rate-limited',
+  'Requests per minute exceeded',
   'block range extends beyond current head block',
   'requested block range [1, 2] is beyond latest executed block 5 (node is still syncing)',
   'node not synced; block range limited',
@@ -1687,7 +1694,11 @@ const LOG_SCAN_ERRORS = [
 
 const CAP_SPANS = [null, 1, 2, 50000, 2 ** 53 - 1, 2 ** 53];
 
-function buildAntProfile(bridge, router) {
+// The profile is main's since #1148 (`direct-scans`): `bridge` and
+// `router` run patched, and `pinned` is the pinned bridge. An error they
+// read differently names the patch, with the pinned one's reading as
+// `unpatched`.
+function buildAntProfile(bridge, router, pinned) {
   const internals = bridge.__internals;
   const patterns = {};
   for (const name of ['TIMEOUT_TEXT', 'RANGE_SIZE_TEXT', 'REQUEST_LIMIT_TEXT', 'ENDPOINT_LIMIT_TEXT',
@@ -1701,27 +1712,33 @@ function buildAntProfile(bridge, router) {
     if (name) Object.defineProperty(error, 'name', { value: name });
     if (code !== undefined) error.code = JSON.parse(code);
     if (failureKind) error.failureKind = failureKind;
+    const read = (by) => ({
+      rank: by.rankLogScanError(error),
+      shrinks: by.antShrinksLogScanOn(message),
+      caps: CAP_SPANS.map((span) => by.logScanRangeCap(error, span)),
+    });
+    const [js, unpatched] = [read(bridge), read(pinned)];
     return {
       name: error.name,
       message_json: jsonText(message),
       code_json: code === undefined ? null : code,
       failure_kind: failureKind || null,
-      js: {
-        rank: bridge.rankLogScanError(error),
-        shrinks: bridge.antShrinksLogScanOn(message),
-        caps: CAP_SPANS.map((span) => bridge.logScanRangeCap(error, span)),
-      },
+      js,
+      ...(jsonText(js) === jsonText(unpatched) ? {} : { patches: ['direct-scans'], unpatched }),
     };
   });
+  assert.ok(errors.some((error) => error.patches), 'the patch changes no error');
   const { logRangeRefusal } = router.__internals;
   return {
     rank: bridge.LOG_SCAN_ERROR_RANK,
+    patches: ['direct-scans'],
     needles: bridge.ANT_LOG_SCAN_SHRINK_NEEDLES,
+    rate_limit_needles: bridge.ANT_LOG_SCAN_RATE_LIMIT_NEEDLES,
     patterns,
     router_options: {
       exclude_sources: bridge.LOG_SCAN_ROUTER_OPTIONS.excludeSources,
-      include_sources: bridge.LOG_SCAN_ROUTER_OPTIONS.includeSources,
       quorum_timeout_ms: bridge.LOG_SCAN_ROUTER_OPTIONS.quorumTimeoutMs,
+      direct_timeout_ms: bridge.LOG_SCAN_ROUTER_OPTIONS.directTimeoutMs,
     },
     cap_spans: CAP_SPANS,
     errors,
@@ -1729,402 +1746,10 @@ function buildAntProfile(bridge, router) {
     log_constants: {
       LOG_RANGE_CAP_TTL_MS: router.LOG_RANGE_CAP_TTL_MS,
       LOG_SCAN_COOLDOWN_MS: router.LOG_SCAN_COOLDOWN_MS,
-      LOG_SCAN_QUORUM_ROUNDS: router.__internals.LOG_SCAN_QUORUM_ROUNDS,
+      LOG_SCAN_QUORUM_BUDGETS: router.__internals.LOG_SCAN_QUORUM_BUDGETS,
       LOG_TRUNCATION_TAIL_BLOCKS: router.LOG_TRUNCATION_TAIL_BLOCKS,
       LOG_TRUNCATION_MIN_SPAN: router.LOG_TRUNCATION_MIN_SPAN,
     },
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Blockscout: blockscout-logs.js's filter, mappers, agreement, cooldowns and
-// paging, without its network policy (redirects and DNS stay in main)
-
-function loadBlockscout(checkout) {
-  return loadWithInternals(checkout, 'src/main/networks/blockscout-logs.js', [
-    'rpcTransferLogWellFormed', 'cooldownFrom', 'pageUrl', 'RATE_LIMIT_COOLDOWN_MS', 'MIN_COOLDOWN_MS',
-    'MAX_COOLDOWN_MS', 'MAX_RESPONSE_BYTES',
-  ], {});
-}
-
-const hash = (byte) => '0x' + byte.repeat(32);
-const word = (value) => '0x' + BigInt(value).toString(16).padStart(64, '0');
-
-/** One RPC eth_getLogs entry of an xBZZ Transfer, as nodes write it. */
-function rpcLog(blockscout, { block, index, from = WALLET, to = COUNTERPARTY, value = 1000, ...fields }) {
-  return {
-    address: blockscout.LOG_INDEX_TOKENS[100],
-    topics: [blockscout.ERC20_TRANSFER_TOPIC, addressTopic(from), addressTopic(to)],
-    data: word(value),
-    blockNumber: '0x' + block.toString(16),
-    blockHash: hash((block % 256).toString(16).padStart(2, '0')),
-    transactionHash: hash(((block + index) % 256).toString(16).padStart(2, '0')),
-    transactionIndex: '0x0',
-    logIndex: '0x' + index.toString(16),
-    removed: false,
-    ...fields,
-  };
-}
-
-/** The same transfer as an item of Blockscout's token-transfer list. */
-function blockscoutItem(blockscout, { block, index, from = WALLET, to = COUNTERPARTY, value = 1000, ...fields }) {
-  return {
-    block_number: block,
-    log_index: index,
-    block_hash: hash((block % 256).toString(16).padStart(2, '0')),
-    transaction_hash: hash(((block + index) % 256).toString(16).padStart(2, '0')),
-    token_type: 'ERC-20',
-    token: { address_hash: blockscout.LOG_INDEX_TOKENS[100].toUpperCase().replace('0X', '0x'), symbol: 'xBZZ', decimals: '16' },
-    from: { hash: from.toUpperCase().replace('0X', '0x') },
-    to: { hash: to },
-    total: { value: String(value), decimals: '16' },
-    type: 'token_transfer',
-    method: 'transfer',
-    timestamp: '2026-10-07T00:00:00.000000Z',
-    ...fields,
-  };
-}
-
-function filterInputs(blockscout) {
-  const token = blockscout.LOG_INDEX_TOKENS[100];
-  const transfer = blockscout.ERC20_TRANSFER_TOPIC;
-  const sender = addressTopic(WALLET);
-  const recipient = addressTopic(COUNTERPARTY);
-  const filter = (fields) => [{ address: token, topics: [transfer, sender], fromBlock: '0x1', toBlock: '0x186a0', ...fields }];
-  const without = (key) => {
-    const [value] = filter({});
-    delete value[key];
-    return [value];
-  };
-  return [
-    ['sender', 100, filter({})],
-    ['recipient', 100, filter({ topics: [transfer, null, recipient] })],
-    ['both', 100, filter({ topics: [transfer, sender, recipient] })],
-    ['sender-null-recipient', 100, filter({ topics: [transfer, sender, null] })],
-    ['neither', 100, filter({ topics: [transfer, null, null] })],
-    ['neither-short', 100, filter({ topics: [transfer, null] })],
-    ['upper-case', 100, filter({ address: token.toUpperCase().replace('0X', '0x'), topics: [transfer.toUpperCase(), sender.toUpperCase()] })],
-    ['upper-prefix', 100, filter({ topics: [transfer, sender.replace('0x', '0X')] })],
-    ['chain-1', 1, filter({})],
-    ['other-token', 100, filter({ address: ADDRESS })],
-    ['address-array', 100, filter({ address: [token] })],
-    ['other-topic', 100, filter({ topics: [hash('11'), sender] })],
-    ['one-topic', 100, filter({ topics: [transfer] })],
-    ['four-topics', 100, filter({ topics: [transfer, sender, recipient, null] })],
-    ['topic-array', 100, filter({ topics: [transfer, [sender]] })],
-    ['topic-not-address', 100, filter({ topics: [transfer, hash('ff')] })],
-    ['topic-short', 100, filter({ topics: [transfer, sender.slice(0, -2)] })],
-    ['extra-key', 100, filter({ blockHash: hash('00') })],
-    ['proto-key', 100, JSON.parse(`[{"address":"${token}","topics":["${transfer}","${sender}"],"fromBlock":"0x1","toBlock":"0x2","__proto__":{}}]`)],
-    ['no-from-block', 100, without('fromBlock')],
-    ['tag-to-block', 100, filter({ toBlock: 'latest' })],
-    ['reversed-range', 100, filter({ fromBlock: '0x10', toBlock: '0xf' })],
-    ['one-block', 100, filter({ fromBlock: '0x10', toBlock: '0x10' })],
-    ['zero-padded', 100, filter({ fromBlock: '0x0001', toBlock: '0X00ff' })],
-    ['unsafe-to-block', 100, filter({ toBlock: '0x20000000000000' })],
-    ['max-safe-to-block', 100, filter({ toBlock: '0x1fffffffffffff' })],
-    ['number-blocks', 100, filter({ fromBlock: 1, toBlock: 2 })],
-    ['two-params', 100, [...filter({}), 'latest']],
-    ['params-object', 100, { 0: filter({})[0] }],
-    ['filter-array', 100, [[filter({})[0]]]],
-    ['filter-null', 100, [null]],
-  ];
-}
-
-function canonicalInputs(blockscout) {
-  const entry = rpcLog(blockscout, { block: 100, index: 1 });
-  return [
-    ['transfer', entry],
-    ['upper-case', { ...entry, address: entry.address.toUpperCase().replace('0X', '0x'), data: entry.data.toUpperCase().replace('0X', '0x'), transactionHash: entry.transactionHash.replace('0x', '0X') }],
-    ['padded-quantities', { ...entry, blockNumber: '0x00064', logIndex: '0x0001', transactionIndex: '0x00' }],
-    ['wide-quantity', { ...entry, blockNumber: '0x' + '0'.repeat(10) + 'f'.repeat(80) }],
-    ['trailing-null-topics', { ...entry, topics: [...entry.topics, null, null] }],
-    ['inner-null-topic', { ...entry, topics: [entry.topics[0], null, entry.topics[2]] }],
-    ['no-topics', { ...entry, topics: [] }],
-    ['two-topics', { ...entry, topics: entry.topics.slice(0, 2) }],
-    ['other-event', { ...entry, topics: [hash('11'), ...entry.topics.slice(1)] }],
-    ['topics-object', { ...entry, topics: { 0: entry.topics[0] } }],
-    ['removed', { ...entry, removed: true }],
-    ['removed-string', { ...entry, removed: 'true' }],
-    ['removed-missing', (({ removed, ...rest }) => rest)(entry)],
-    ['no-block-hash', (({ blockHash, ...rest }) => rest)(entry)],
-    ['bad-block-hash', { ...entry, blockHash: '0x12' }],
-    ['empty-data', { ...entry, data: '0x' }],
-    ['odd-data', { ...entry, data: '0x123' }],
-    ['long-data', { ...entry, data: entry.data + '00' }],
-    ['number-block', { ...entry, blockNumber: 100 }],
-    ['empty-quantity', { ...entry, logIndex: '0x' }],
-    ['no-transaction-index', (({ transactionIndex, ...rest }) => rest)(entry)],
-    ['bad-address', { ...entry, address: '0x1234' }],
-    ['short-address-topic', { ...entry, topics: [entry.topics[0], '0x' + '00'.repeat(11) + 'ab'.repeat(21), entry.topics[2]] }],
-    ['dirty-address-topic', { ...entry, topics: [entry.topics[0], '0x01' + entry.topics[1].slice(4), entry.topics[2]] }],
-    ['unsafe-block', { ...entry, blockNumber: '0x20000000000000' }],
-    ['unsafe-log-index', { ...entry, logIndex: '0x' + 'f'.repeat(16) }],
-    ['max-value', { ...entry, data: '0x' + 'f'.repeat(64) }],
-    ['null', null],
-    ['string', 'x'],
-    ['array', [entry]],
-  ];
-}
-
-function itemInputs(blockscout) {
-  const item = blockscoutItem(blockscout, { block: 100, index: 1 });
-  return [
-    ['transfer', item],
-    ['zero-padded-value', { ...item, total: { value: '000123' } }],
-    ['value-78-digits', { ...item, total: { value: (2n ** 256n - 1n).toString().padStart(78, '0') } }],
-    ['value-max', { ...item, total: { value: (2n ** 256n - 1n).toString() } }],
-    ['value-over', { ...item, total: { value: (2n ** 256n).toString() } }],
-    ['value-79-digits', { ...item, total: { value: '0'.repeat(78) + '1' } }],
-    ['value-empty', { ...item, total: { value: '' } }],
-    ['value-number', { ...item, total: { value: 1000 } }],
-    ['value-negative', { ...item, total: { value: '-1' } }],
-    ['value-arabic-digits', { ...item, total: { value: '١' } }],
-    ['no-total', { ...item, total: null }],
-    ['other-type', { ...item, token_type: 'ERC-721' }],
-    ['no-type', (({ token_type, ...rest }) => rest)(item)],
-    ['block-negative-zero', jsonText(item).replace('"block_number":100', '"block_number":-0')],
-    ['block-zero', { ...item, block_number: 0 }],
-    ['block-string', { ...item, block_number: '100' }],
-    ['block-fraction', { ...item, block_number: 1.5 }],
-    ['block-negative', { ...item, block_number: -1 }],
-    ['block-unsafe', jsonText(item).replace('"block_number":100', '"block_number":9007199254740992')],
-    ['log-index-null', { ...item, log_index: null }],
-    ['bad-hash', { ...item, transaction_hash: '0x12' }],
-    ['upper-hashes', { ...item, block_hash: item.block_hash.toUpperCase().replace('0X', '0x'), transaction_hash: item.transaction_hash.replace('0x', '0X') }],
-    ['token-string', { ...item, token: blockscout.LOG_INDEX_TOKENS[100] }],
-    ['from-string', { ...item, from: WALLET }],
-    ['from-bad', { ...item, from: { hash: '0x12' } }],
-    ['null', null],
-    ['array', [item]],
-  ];
-}
-
-function cooldownInputs() {
-  // Header values as main reads them (Headers#get); undefined: absent.
-  return [
-    [undefined, undefined], ['120000', undefined], ['30000', undefined], ['60000', undefined], ['59999', undefined],
-    ['900000', undefined], ['900001', undefined], ['1e9', undefined], ['60000.5', undefined], ['0', '30'],
-    ['-5', '120'], ['abc', '120'], ['', '90'], [' 70000 ', undefined], ['0x1d4c0', undefined], ['0b1', '61'],
-    ['Infinity', '90'], ['1e400', '90'], ['NaN', '90'], ['1_000', '90'], [undefined, '30'], [undefined, '61.5'],
-    [undefined, '0'], [undefined, '-1'], [undefined, '1e3'], [undefined, '9999'], [undefined, 'Wed, 21 Oct 2026 07:28:00 GMT'],
-    ['5, 10', undefined], [undefined, '+90'], [undefined, '.5e3'], [undefined, '90.'], [undefined, '0o77'],
-    [undefined, '00090'], [undefined, ' 90'], [undefined, '0X5A'], [undefined, '-0x5A'], [undefined, '9'.repeat(400)],
-  ];
-}
-
-function buildCooldowns(blockscout) {
-  const { cooldownFrom } = blockscout.__internals;
-  return cooldownInputs().map(([reset, retryAfter]) => {
-    const headers = new Headers();
-    if (reset !== undefined) headers.append('x-ratelimit-reset', reset);
-    if (retryAfter !== undefined) headers.append('retry-after', retryAfter);
-    return {
-      x_ratelimit_reset: headers.get('x-ratelimit-reset'),
-      retry_after: headers.get('retry-after'),
-      js: { cool_ms: cooldownFrom(headers) },
-    };
-  });
-}
-
-// A page of Blockscout's list: its items newest first and the next
-// page's position (null on the last page).
-const page = (items, next = null) => ({ status: 200, body: jsonText({ items, next_page_params: next }) });
-const NEXT = { block_number: 1, index: 0, items_count: 50 };
-
-function scanScenarios(blockscout) {
-  const item = (block, index, fields = {}) => blockscoutItem(blockscout, { block, index, ...fields });
-  const sender = addressTopic(WALLET);
-  const recipient = addressTopic(COUNTERPARTY);
-  const token = blockscout.LOG_INDEX_TOKENS[100];
-  const transfer = blockscout.ERC20_TRANSFER_TOPIC;
-  const params = (topics, fromBlock = '0x64', toBlock = '0xc8') => jsonText([{ address: token, topics: [transfer, ...topics], fromBlock, toBlock }]);
-  const bySender = params([sender]);
-  const pages = (count, last) => Array.from({ length: count }, (_, i) => page([item(190 - i, 0)], i === count - 1 ? last : NEXT));
-  return [
-    { id: 'one-page', params: bySender, toBlock: 200, pages: [page([item(150, 3), item(150, 1), item(120, 0)])] },
-    { id: 'empty', params: bySender, toBlock: 200, pages: [page([])] },
-    { id: 'pair-to-below-to-block', params: bySender, toBlock: 160, pages: [page([item(150, 3)])] },
-    { id: 'two-pages', params: bySender, toBlock: 200, pages: [page([item(190, 2), item(180, 0)], NEXT), page([item(170, 5), item(99, 0), item(98, 0)])] },
-    { id: 'stops-at-from-block', params: bySender, toBlock: 200, pages: [page([item(101, 0), item(100, 0), item(99, 0)], NEXT)] },
-    { id: 'recipient', params: params([null, recipient]), toBlock: 200, pages: [page([item(150, 0)])] },
-    { id: 'sender-and-recipient', params: params([sender, recipient]), toBlock: 200, pages: [page([item(150, 2), item(150, 1, { to: ADDRESS }), item(140, 0)])] },
-    { id: 'other-token', params: bySender, toBlock: 200, pages: [page([item(150, 0, { token: { address_hash: ADDRESS } })])] },
-    { id: 'other-sender', params: bySender, toBlock: 200, pages: [page([item(150, 0, { from: ADDRESS })])] },
-    { id: 'malformed-item', params: bySender, toBlock: 200, pages: [page([item(150, 0, { token_type: 'ERC-721' })])] },
-    { id: 'out-of-order', params: bySender, toBlock: 200, pages: [page([item(150, 0), item(151, 0)])] },
-    { id: 'same-position', params: bySender, toBlock: 200, pages: [page([item(150, 1), item(150, 1)])] },
-    { id: 'at-cursor', params: bySender, toBlock: 200, pages: [page([item(201, 0)])] },
-    { id: 'before-cursor', params: bySender, toBlock: 200, pages: [page([item(200, 9)])] },
-    { id: 'empty-page-not-last', params: bySender, toBlock: 200, pages: [page([], NEXT)] },
-    { id: 'next-page-ignored', params: bySender, toBlock: 200, pages: [page([item(150, 0)], { block_number: 300, index: 0 }), page([item(140, 0)])] },
-    { id: 'forty-pages', params: bySender, toBlock: 200, pages: pages(40, null) },
-    { id: 'over-forty-pages', params: bySender, toBlock: 200, pages: pages(40, NEXT) },
-    { id: 'items-missing', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ next_page_params: null }) }] },
-    { id: 'items-object', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ items: {}, next_page_params: null }) }] },
-    { id: 'next-missing', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ items: [] }) }] },
-    { id: 'next-array', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ items: [], next_page_params: [] }) }] },
-    { id: 'next-string', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ items: [], next_page_params: 'x' }) }] },
-    { id: 'message-throttled', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ message: 'Too Many Requests' }) }] },
-    { id: 'message-rate-limit', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ message: 'API RATE LIMIT reached', items: [] }) }] },
-    { id: 'message-rate-limit-spaced', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ message: 'rate limit' }) }] },
-    { id: 'message-other', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ message: 'Not found' }) }] },
-    { id: 'message-number', params: bySender, toBlock: 200, pages: [{ status: 200, body: jsonText({ message: 5 }) }] },
-    { id: 'body-null', params: bySender, toBlock: 200, pages: [{ status: 200, body: 'null' }] },
-    { id: 'body-array', params: bySender, toBlock: 200, pages: [{ status: 200, body: '[]' }] },
-    { id: 'body-string', params: bySender, toBlock: 200, pages: [{ status: 200, body: '"rate limit"' }] },
-    { id: 'not-json', params: bySender, toBlock: 200, pages: [{ status: 200, body: '<html>' }] },
-    { id: 'empty-body', params: bySender, toBlock: 200, pages: [{ status: 200, body: '' }] },
-    { id: 'bom', params: bySender, toBlock: 200, pages: [{ status: 200, body_hex: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf, 0xef, 0xbb, 0xbf]), Buffer.from(page([]).body)]).toString('hex') }] },
-    { id: 'status-299', params: bySender, toBlock: 200, pages: [{ ...page([]), status: 299 }] },
-    { id: 'status-300', params: bySender, toBlock: 200, pages: [{ ...page([]), status: 300 }] },
-    { id: 'status-404', params: bySender, toBlock: 200, pages: [{ ...page([]), status: 404 }] },
-    { id: 'status-500', params: bySender, toBlock: 200, pages: [{ status: 500, body: 'oops' }] },
-    { id: 'throttled-reset', params: bySender, toBlock: 200, pages: [{ status: 429, body: '', headers: { 'x-ratelimit-reset': '120000' } }] },
-    { id: 'throttled-retry-after', params: bySender, toBlock: 200, pages: [{ status: 429, body: '', headers: { 'retry-after': '600' } }] },
-    { id: 'throttled-unnamed', params: bySender, toBlock: 200, pages: [{ status: 429, body: '' }] },
-    { id: 'throttled-later-page', params: bySender, toBlock: 200, pages: [page([item(150, 0)], NEXT), { status: 429, body: '', headers: { 'x-ratelimit-reset': '1' } }] },
-    { id: 'content-length-over', params: bySender, toBlock: 200, pages: [{ ...page([]), headers: { 'content-length': '8388609' } }] },
-    { id: 'content-length-at-cap', params: bySender, toBlock: 200, pages: [{ ...page([]), headers: { 'content-length': '8388608' } }] },
-    { id: 'content-length-not-number', params: bySender, toBlock: 200, pages: [{ ...page([]), headers: { 'content-length': 'abc' } }] },
-    { id: 'content-length-hex', params: bySender, toBlock: 200, pages: [{ ...page([]), headers: { 'content-length': '0x800001' } }] },
-    // Text length is counted in UTF-16 code units, after decoding.
-    { id: 'text-at-cap', params: bySender, toBlock: 200, pages: [{ status: 200, body_repeat: { prefix: '"', unit: 'a', count: 8388606, suffix: '"' } }] },
-    { id: 'text-over-cap', params: bySender, toBlock: 200, pages: [{ status: 200, body_repeat: { prefix: '"', unit: 'a', count: 8388607, suffix: '"' } }] },
-    { id: 'text-multibyte-under-cap', params: bySender, toBlock: 200, deviation: 'blockscout-page-bytes', pages: [{ status: 200, body_repeat: { prefix: '"', unit: 'é', count: 4194304, suffix: '"' } }] },
-    // A valid page under 8 Mi UTF-16 units but over 8 MiB of bytes: the
-    // reference reads it; the core refuses it (deviation blockscout-page-bytes).
-    { id: 'page-multibyte-over-byte-cap', params: bySender, toBlock: 200, deviation: 'blockscout-page-bytes', pages: [{ status: 200, body_repeat: { prefix: '{"items":[],"next_page_params":null,"pad":"', unit: 'é', count: 4194304, suffix: '"}' } }] },
-    { id: 'no-log-index', filter: { chainId: 1, token, sender, recipient: null, fromBlock: 100, toBlock: 200 }, toBlock: 200, pages: [] },
-  ];
-}
-
-function pageBody(entry) {
-  if (entry.body_hex !== undefined) return Buffer.from(entry.body_hex, 'hex');
-  if (entry.body_repeat) {
-    const { prefix, unit, count, suffix } = entry.body_repeat;
-    return Buffer.from(prefix + unit.repeat(count) + suffix, 'utf8');
-  }
-  return Buffer.from(entry.body, 'utf8');
-}
-
-async function buildScans(blockscout) {
-  const out = [];
-  for (const scenario of scanScenarios(blockscout)) {
-    const filter = scenario.filter || blockscout.logIndexFilter(100, JSON.parse(scenario.params));
-    assert.ok(filter, scenario.id);
-    const pages = [...scenario.pages];
-    const urls = [];
-    const fetchImpl = async (url) => {
-      urls.push(url);
-      const entry = pages.shift();
-      assert.ok(entry, `${scenario.id}: more pages read than scripted`);
-      return new Response(entry.status === 204 ? null : pageBody(entry), { status: entry.status, headers: entry.headers || {} });
-    };
-    const lookup = async () => assert.fail(`${scenario.id}: no DNS lookup expected`);
-    let js;
-    try {
-      const transfers = await blockscout.fetchBlockscoutTransferLogs(filter, scenario.toBlock, { fetchImpl, lookup, timeoutMs: 60000 });
-      js = { transfers_json: jsonText(transfers) };
-    } catch (error) {
-      assert.equal(error.name, 'BlockscoutError', `${scenario.id}: ${error.stack}`);
-      js = { error: { message: error.message, cool_ms: error.coolMs } };
-    }
-    assert.equal(pages.length, 0, `${scenario.id}: pages left unread`);
-    out.push({
-      id: scenario.id,
-      ...(scenario.deviation ? { deviation: scenario.deviation } : {}),
-      ...(scenario.params ? { params: scenario.params } : { filter_json: jsonText(filter) }),
-      to_block: scenario.toBlock,
-      pages: scenario.pages.map((entry, index) => {
-        const response = new Response(null, { headers: entry.headers || {} });
-        return {
-          url: urls[index],
-          status: entry.status,
-          content_length: response.headers.get('content-length'),
-          x_ratelimit_reset: response.headers.get('x-ratelimit-reset'),
-          retry_after: response.headers.get('retry-after'),
-          ...(entry.body_repeat ? { body_repeat: entry.body_repeat } : { body_hex: pageBody(entry).toString('hex') }),
-        };
-      }),
-      js,
-    });
-  }
-  return out;
-}
-
-function buildBlockscout(blockscout, router) {
-  const internals = blockscout.__internals;
-  const filters = filterInputs(blockscout).map(([id, chainId, params]) => {
-    const filter = blockscout.logIndexFilter(chainId, params);
-    return { id, chain_id: Number(chainId), params: jsonText(params), js: { filter_json: filter === null ? null : jsonText(filter) } };
-  });
-  const logs = canonicalInputs(blockscout).map(([id, entry]) => ({
-    id,
-    entry_json: jsonText(entry),
-    js: {
-      canonical_json: jsonText(blockscout.canonicalLog(entry)),
-      well_formed: internals.rpcTransferLogWellFormed(entry),
-      transfer_json: jsonText(blockscout.rpcTransfer(entry)),
-    },
-  }));
-  // An item given as text keeps its spelling (-0).
-  const items = itemInputs(blockscout).map(([id, input]) => {
-    const text = typeof input === 'string' ? input : jsonText(input);
-    return { id, item_json: text, js: { transfer_json: jsonText(blockscout.blockscoutTransfer(JSON.parse(text))) } };
-  });
-  // Pairs: Blockscout's items and an RPC's answer for the same span.
-  const log = (block, index, fields) => rpcLog(blockscout, { block, index, ...fields });
-  const item = (block, index, fields) => blockscoutItem(blockscout, { block, index, ...fields });
-  const pairs = [
-    ['agree', [item(150, 1), item(120, 0)], [log(120, 0), log(150, 1)]],
-    ['agree-empty', [], []],
-    ['agree-spelling', [item(150, 1)], [log(150, 1, { blockNumber: '0x0096', logIndex: '0x01', address: blockscout.LOG_INDEX_TOKENS[100].toUpperCase().replace('0X', '0x'), transactionIndex: '0x7', extra: 'x' })]],
-    ['agree-upper-hashes', [item(150, 1)], [log(150, 1, { blockHash: hash('96').toUpperCase().replace('0X', '0x') })]],
-    ['length', [item(150, 1)], []],
-    ['missing', [item(150, 1), item(120, 0)], [log(150, 1), log(121, 0)]],
-    ['value', [item(150, 1)], [log(150, 1, { value: 1001 })]],
-    ['recipient', [item(150, 1)], [log(150, 1, { to: ADDRESS })]],
-    ['block-hash', [item(150, 1)], [log(150, 1, { blockHash: hash('00') })]],
-    ['transaction-hash', [item(150, 1)], [log(150, 1, { transactionHash: hash('00') })]],
-    ['duplicate-indexed', [item(150, 1), item(150, 1)], [log(150, 1), log(150, 1)]],
-    ['duplicate-rpc', [item(150, 1), item(120, 0)], [log(150, 1), log(150, 1)]],
-    ['rpc-removed', [item(150, 1)], [log(150, 1, { removed: true })]],
-    ['rpc-null-topic', [item(150, 1)], [log(150, 1, { topics: [blockscout.ERC20_TRANSFER_TOPIC, addressTopic(WALLET), addressTopic(COUNTERPARTY), null] })]],
-    ['rpc-other-event', [item(150, 1)], [log(150, 1, { topics: [hash('11'), addressTopic(WALLET), addressTopic(COUNTERPARTY)] })]],
-    ['rpc-two-topics', [item(150, 1)], [log(150, 1, { topics: [blockscout.ERC20_TRANSFER_TOPIC, addressTopic(WALLET)] })]],
-    ['rpc-unsafe-block', [item(150, 1)], [log(150, 1, { blockNumber: '0x20000000000000' })]],
-    ['rpc-not-array', [item(150, 1)], { 0: log(150, 1) }],
-  ].map(([id, indexed, rpc]) => {
-    const transfers = indexed.map((entry) => blockscout.blockscoutTransfer(entry));
-    assert.ok(transfers.every(Boolean), id);
-    const agree = blockscout.logsAgree(transfers, rpc);
-    return {
-      id, items_json: jsonText(indexed), rpc_json: jsonText(rpc),
-      js: { agree, ...(agree ? { agreed_json: jsonText(blockscout.agreedRpcLogs(rpc)) } : {}) },
-    };
-  });
-  return {
-    constants: {
-      log_index_url: blockscout.LOG_INDEX_URLS[100],
-      log_index_token: blockscout.LOG_INDEX_TOKENS[100],
-      log_index_chains: Object.keys(blockscout.LOG_INDEX_TOKENS).map(Number),
-      erc20_transfer_topic: blockscout.ERC20_TRANSFER_TOPIC,
-      max_pages: blockscout.BLOCKSCOUT_MAX_PAGES,
-      max_response_bytes: internals.MAX_RESPONSE_BYTES,
-      rate_limit_cooldown_ms: internals.RATE_LIMIT_COOLDOWN_MS,
-      min_cooldown_ms: internals.MIN_COOLDOWN_MS,
-      max_cooldown_ms: internals.MAX_COOLDOWN_MS,
-      tail_blocks: router.LOG_INDEX_TAIL_BLOCKS,
-      disagreement_cooldown_ms: router.LOG_INDEX_DISAGREEMENT_COOLDOWN_MS,
-      abort_cooldown_ms: router.__internals.LOG_INDEX_ABORT_COOLDOWN_MS,
-      pair_malformed_cooldown_ms: router.LOG_INDEX_PAIR_MALFORMED_COOLDOWN_MS,
-    },
-    filters,
-    logs,
-    items,
-    pairs,
-    cooldowns: buildCooldowns(blockscout),
   };
 }
 
@@ -2356,7 +1981,7 @@ async function buildBroadcastRefusals(router, signed) {
       ['accepted-upper', 200, jsonText({ result: '0x' + signed.hash.slice(2).toUpperCase() }), 'accepted'],
       ['accepted-upper-prefix', 200, jsonText({ result: '0X' + signed.hash.slice(2) }), 'accepted'],
       ['accepted-escaped', 200, `{"result":"${signed.hash.replace('0x', '0\\u0078')}"}`, 'accepted'],
-      ['other-hash', 200, jsonText({ result: hash('00') }), 'ambiguous'],
+      ['other-hash', 200, jsonText({ result: '0x' + '00'.repeat(32) }), 'ambiguous'],
       ['short-hash', 200, jsonText({ result: signed.hash.slice(0, -2) }), 'ambiguous'],
       ['no-prefix', 200, jsonText({ result: signed.hash.slice(2) }), 'ambiguous'],
       ['hash-with-space', 200, jsonText({ result: signed.hash + ' ' }), 'ambiguous'],
@@ -2408,6 +2033,8 @@ async function buildChain(checkout, ethers, privateKey, meta) {
   // same reason.
   const unproven = loadRouter(checkout, world, ['fee-headroom', 'colibri-unproven']);
   const bound = loadRouter(checkout, world, ['tx-lookups', 'colibri-unproven', 'colibri-bound']);
+  // And with main's #1148 (`direct-scans`), the Ant profile's constants.
+  const scans = loadRouter(checkout, world, ['direct-scans']);
   const router = loadRouter(checkout, world);
   assert.equal(router.__internals.stableValue({ b: 1, a: [2] }), '{"a":[2],"b":1}', 'STOP: stableValue sanity check failed');
   const normalization = buildNormalization(router);
@@ -2431,14 +2058,13 @@ async function buildChain(checkout, ethers, privateKey, meta) {
     },
     transaction_hashes: await buildTransactionHashes(ethers, privateKey),
   };
-  const bridge = loadBridge(checkout);
-  const blockscout = loadBlockscout(checkout);
+  const pinnedBridge = loadBridge(checkout);
+  const bridge = loadBridge(checkout, ['direct-scans']);
   Object.assign(chain, {
     methods: await buildMethods(router, bound),
-    source_orders: await buildSourceOrders(router, world, bridge, blockscout),
+    source_orders: await buildSourceOrders(router, world, bridge),
     myotis: await buildMyotis(router, world),
-    ant_profile: buildAntProfile(bridge, router),
-    blockscout: { ...buildBlockscout(blockscout, router), scans: await buildScans(blockscout) },
+    ant_profile: buildAntProfile(bridge, scans, pinnedBridge),
     broadcast_refusals: await buildBroadcastRefusals(router, {
       raw: chain.transaction_hashes[0].raw, hash: chain.transaction_hashes[0].js.hash,
     }),
