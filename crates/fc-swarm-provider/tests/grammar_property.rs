@@ -1831,6 +1831,7 @@ impl Main<'_> {
         match key {
             SignKey::BeeWallet => Some(&self.keys.bee),
             SignKey::Publisher(index) => self.keys.publishers.get(&u64::from(index)),
+            SignKey::SitePublisher(key) => Some(self.keys.site(key)),
         }
     }
 

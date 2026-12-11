@@ -214,6 +214,13 @@ impl VaultState {
         freedom::derive_publisher(&self.unlocked()?.prepared.seed, origin).map_err(Error::Keys)
     }
 
+    /// A site's Swarm publisher key number `index`
+    /// ([`freedom::site_publisher_path`]), derived now.
+    pub fn site_publisher(&self, site: &[u8; 32], index: u32) -> Result<Secp256k1Key, Error> {
+        freedom::derive_site_publisher(&self.unlocked()?.prepared.seed, site, index)
+            .map_err(Error::Keys)
+    }
+
     fn unlocked(&self) -> Result<&Unlocked, Error> {
         self.unlocked.as_ref().ok_or(Error::Locked)
     }

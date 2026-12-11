@@ -46,6 +46,7 @@ use fc_swarm_provider::machine::keeper::{HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::ops::{
     self, Call, Caller, Event, Fetch, Grants, Io, Need, Op, Outcome, Refused, Step, Stores, Waiting,
 };
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::Thrown;
 use fc_swarm_provider::stores::feeds::{self, FeedChange, FeedStore, LoadWrite, Owners, Source};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Legacy, LegacyFile, Row, Statement};
@@ -264,6 +265,7 @@ fn core_of(case: &JsValue) -> Option<&JsValue> {
 struct VaultKeys {
     bee: [u8; 20],
     publishers: BTreeMap<u32, [u8; 20]>,
+    sites: Vec<(SiteKey, [u8; 20])>,
 }
 
 fn hex20(text: &str) -> [u8; 20] {
@@ -296,7 +298,25 @@ fn vault_keys() -> VaultKeys {
             (*index as u32, hex20(str_of(field(k, "address"))))
         })
         .collect();
-    VaultKeys { bee, publishers }
+    let sites = field(vector, "sitePublisherKeys")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            let JsValue::Number(index) = field(k, "index") else {
+                panic!("an index");
+            };
+            (
+                SiteKey::publisher(str_of(field(k, "site")), *index),
+                hex20(str_of(field(k, "address"))),
+            )
+        })
+        .collect();
+    VaultKeys {
+        bee,
+        publishers,
+        sites,
+    }
 }
 
 /// The vault, as the swarm thread asks it: unlocked or locked; with the
@@ -320,6 +340,14 @@ impl Vault<'_> {
                 .get(&index)
                 .copied()
                 .unwrap_or([0xa0 ^ (index as u8); 20]),
+            SignKey::SitePublisher(key) => {
+                self.keys
+                    .sites
+                    .iter()
+                    .find(|(site, _)| *site == key)
+                    .unwrap_or_else(|| panic!("keys.json lacks {key:?}"))
+                    .1
+            }
         })
     }
 
@@ -343,6 +371,12 @@ impl Owners for Vault<'_> {
     fn publisher(&mut self, index: f64) -> Result<Option<String>, Thrown> {
         Ok(self
             .owner(SignKey::Publisher(index as u32))
+            .map(|a| fc_evm::checksum_address(&a)))
+    }
+
+    fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+        Ok(self
+            .owner(SignKey::SitePublisher(key))
             .map(|a| fc_evm::checksum_address(&a)))
     }
 
@@ -1188,6 +1222,7 @@ fn history_op(world: &mut World, op: &str, members: &[(&str, JsValue)]) -> Outco
     let vault_keys = VaultKeys {
         bee: [0; 20],
         publishers: BTreeMap::new(),
+        sites: Vec::new(),
     };
     let vault = Vault {
         keys: &vault_keys,

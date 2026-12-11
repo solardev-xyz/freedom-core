@@ -6,9 +6,10 @@
 
 use std::path::PathBuf;
 
-use fc_keys::freedom::{self, derive_publisher, derive_user_wallet};
+use fc_keys::freedom::{self, derive_publisher, derive_site_publisher, derive_user_wallet};
 use fc_keys::{Ed25519Key, Error, Mnemonic, Secp256k1Key, is_valid_mnemonic};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const INDICES: [u32; 5] = [0, 1, 2, 1000, 2_147_483_647];
 
@@ -80,6 +81,22 @@ fn keys_json() {
         for (expected, index) in publishers.iter().zip(INDICES) {
             check_secp(expected, &derive_publisher(&seed, index).unwrap());
             assert_eq!(expected["originIndex"], index, "{id} origin {index}");
+        }
+        // A site's own publisher keys: the site as the Swarm provider's
+        // recipe hashes it (fc-swarm-provider's `SiteKey`).
+        let sites = vector["sitePublisherKeys"].as_array().unwrap();
+        assert_eq!(sites.len(), 15, "{id}: site key count");
+        for expected in sites {
+            let site: [u8; 32] = Sha256::new()
+                .chain_update("swarm-provider/publisher-key/v1\n")
+                .chain_update(str_of(expected, "site"))
+                .finalize()
+                .into();
+            let index = u32::try_from(expected["index"].as_u64().unwrap()).unwrap();
+            check_secp(
+                expected,
+                &derive_site_publisher(&seed, &site, index).unwrap(),
+            );
         }
         let all = freedom::derive_all(&seed).unwrap();
         check_secp(&vector["beeWallet"], &all.bee_wallet);

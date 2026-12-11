@@ -73,6 +73,7 @@ pub use page::Failure;
 use crate::budgets::{self, ReadBudgets};
 use crate::errors::INVALID_PARAMS;
 use crate::methods;
+use crate::site_keys::SiteKey;
 use crate::stores::feeds::FeedChange;
 use crate::stores::history::Statement;
 pub use crate::stores::manifests::Capability;
@@ -317,7 +318,10 @@ impl SocKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignKey {
     BeeWallet,
+    /// The counter's publisher key at this index (`m/44'/73406'/{index}'/0/0`).
     Publisher(u32),
+    /// A site's own publisher key.
+    SitePublisher(SiteKey),
 }
 
 /// A store write. A write can't be called back: once asked it is made,

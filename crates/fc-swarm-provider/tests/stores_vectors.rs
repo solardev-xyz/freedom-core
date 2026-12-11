@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use fc_json::index::Index;
 use fc_json::{JsString, JsValue};
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::feeds::{self, FeedStore, LoadWrite, Owners, Source};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Legacy, LegacyFile, Statement};
 use fc_swarm_provider::stores::manifests::{
@@ -286,6 +287,7 @@ fn core_of(case: &JsValue) -> Option<&JsValue> {
 struct VaultKeys {
     bee: String,
     publishers: BTreeMap<u64, String>,
+    sites: Vec<(SiteKey, String)>,
 }
 
 fn feeds_keys() -> VaultKeys {
@@ -309,7 +311,25 @@ fn feeds_keys() -> VaultKeys {
             (*index as u64, str_of(field(k, "address")).to_owned())
         })
         .collect();
-    VaultKeys { bee, publishers }
+    let sites = field(vector, "sitePublisherKeys")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            let JsValue::Number(index) = field(k, "index") else {
+                panic!("an index");
+            };
+            (
+                SiteKey::publisher(str_of(field(k, "site")), *index),
+                str_of(field(k, "address")).to_owned(),
+            )
+        })
+        .collect();
+    VaultKeys {
+        bee,
+        publishers,
+        sites,
+    }
 }
 
 struct Vault<'k> {
@@ -330,6 +350,15 @@ impl Owners for Vault<'_> {
         Ok(Some(
             address.cloned().unwrap_or_else(|| panic!("no key {index}")),
         ))
+    }
+
+    fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+        if !self.unlocked {
+            return Ok(None);
+        }
+        let found = self.keys.sites.iter().find(|(site, _)| *site == key);
+        let (_, address) = found.unwrap_or_else(|| panic!("keys.json lacks {key:?}"));
+        Ok(Some(address.clone()))
     }
 
     fn wallets(&mut self) -> Result<Vec<JsValue>, Thrown> {

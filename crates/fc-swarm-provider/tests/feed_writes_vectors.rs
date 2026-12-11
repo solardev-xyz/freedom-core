@@ -215,6 +215,7 @@ impl Vault<'_> {
         match key {
             SignKey::BeeWallet => &self.keys.bee,
             SignKey::Publisher(index) => &self.keys.publishers[&u64::from(index)],
+            SignKey::SitePublisher(key) => self.keys.site(key),
         }
     }
 
@@ -1141,6 +1142,7 @@ fn check_signatures(
                 assert!(get(key, "kind").is_str("publisher"), "{id}");
                 assert_eq!(number(get(key, "origin_index")), f64::from(index), "{id}");
             }
+            SignKey::SitePublisher(_) => panic!("{id}: the case's identities are the counter's"),
         }
         assert!(
             get(*want, "identifier").is_str(&hex(&soc.identifier)),

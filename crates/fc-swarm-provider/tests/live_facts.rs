@@ -176,6 +176,7 @@ impl Main {
         match key {
             SignKey::BeeWallet => &self.keys.bee,
             SignKey::Publisher(index) => &self.keys.publishers[&u64::from(index)],
+            SignKey::SitePublisher(key) => self.keys.site(key),
         }
     }
 

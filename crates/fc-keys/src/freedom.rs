@@ -1,6 +1,6 @@
 //! Freedom's derivation paths, as in freedom-browser's
 //! `src/main/identity/derivation.js` (`PATHS`, `deriveAllKeys`,
-//! `deriveUserWallet`, `derivePublisherKey`).
+//! `deriveUserWallet`, `derivePublisherKey`, `deriveSitePublisherKey`).
 
 use crate::{
     ChildIndex, DerivationPath, Ed25519Key, Error, Secp256k1Key, Seed, derive_ed25519,
@@ -22,6 +22,34 @@ pub fn user_wallet_path(account: u32) -> Result<DerivationPath, Error> {
 /// `m/44'/73406'/{origin}'/0/0`: per-origin Swarm publisher keys.
 pub fn publisher_path(origin: u32) -> Result<DerivationPath, Error> {
     bip44(73406, origin)
+}
+
+/// `m/44'/73406'/{a}'/{b}'/{c}'/{index}'`: a site's Swarm publisher key
+/// number `index` (freedom-browser #1155), which the recovery phrase alone
+/// restores. `site` is the SHA-256 the Swarm provider SWIP
+/// (ethersphere/SWIPs#94) takes of the site's permission key under its own
+/// domain; `a`, `b` and `c` are its first three big-endian 32-bit words,
+/// each with its top bit cleared. The recipe can never change: it names the
+/// owner of every feed these keys sign.
+pub fn site_publisher_path(site: &[u8; 32], index: u32) -> Result<DerivationPath, Error> {
+    let [a, b, c] = site_words(site);
+    Ok([
+        ChildIndex::hardened(44)?,
+        ChildIndex::hardened(73406)?,
+        ChildIndex::hardened(a)?,
+        ChildIndex::hardened(b)?,
+        ChildIndex::hardened(c)?,
+        ChildIndex::hardened(index)?,
+    ]
+    .into_iter()
+    .collect())
+}
+
+fn site_words(site: &[u8; 32]) -> [u32; 3] {
+    let word = |at: usize| {
+        u32::from_be_bytes([site[at], site[at + 1], site[at + 2], site[at + 3]]) & 0x7fff_ffff
+    };
+    [word(0), word(4), word(8)]
 }
 
 fn bip44(coin_type: u32, account: u32) -> Result<DerivationPath, Error> {
@@ -62,9 +90,31 @@ pub fn derive_publisher(seed: &Seed, origin: u32) -> Result<Secp256k1Key, Error>
     derive_secp256k1(seed, &publisher_path(origin)?)
 }
 
+pub fn derive_site_publisher(
+    seed: &Seed,
+    site: &[u8; 32],
+    index: u32,
+) -> Result<Secp256k1Key, Error> {
+    derive_secp256k1(seed, &site_publisher_path(site, index)?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_paths() {
+        let mut site = [0xff; 32];
+        site[..12].copy_from_slice(&[0x80, 0, 0, 1, 0x7f, 0xff, 0xff, 0xff, 0, 0, 0, 2]);
+        assert_eq!(
+            site_publisher_path(&site, 5).unwrap().to_string(),
+            "m/44'/73406'/1'/2147483647'/2'/5'"
+        );
+        assert_eq!(
+            site_publisher_path(&site, 1 << 31).unwrap_err(),
+            Error::IndexOutOfRange(1 << 31)
+        );
+    }
 
     #[test]
     fn paths() {

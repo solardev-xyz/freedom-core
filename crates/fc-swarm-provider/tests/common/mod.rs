@@ -31,6 +31,7 @@ use fc_swarm_provider::machine::{
     Abort, Ask, AskId, Call, Effect, Event, Failed, Failure, Form, Head, Live, Need, NodeCall,
     Outcome, Reads, ReadyCheck, Reply, Request, TagOwners, World, whole_charge,
 };
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::stores::manifests::Capability;
 use fc_swarm_provider::value::{Bytes, BytesKind, Source, Value};
@@ -659,6 +660,7 @@ pub struct Node {
 pub struct Keys {
     pub bee: k256::ecdsa::SigningKey,
     pub publishers: BTreeMap<u64, k256::ecdsa::SigningKey>,
+    sites: Vec<(SiteKey, k256::ecdsa::SigningKey)>,
 }
 
 impl Keys {
@@ -668,6 +670,12 @@ impl Keys {
         }
         let index: u64 = name.strip_prefix("publisher:").unwrap().parse().unwrap();
         &self.publishers[&index]
+    }
+
+    /// A site's own publisher key, of the sites keys.json lists.
+    pub fn site(&self, key: SiteKey) -> &k256::ecdsa::SigningKey {
+        let found = self.sites.iter().find(|(site, _)| *site == key);
+        &found.unwrap_or_else(|| panic!("keys.json lacks {key:?}")).1
     }
 }
 
@@ -684,6 +692,13 @@ pub fn keys(index: &Index<'_>) -> Keys {
         publishers: get(vector, "publisherKeys")
             .children()
             .map(|k| (number(get(k, "originIndex")) as u64, key(k)))
+            .collect(),
+        sites: get(vector, "sitePublisherKeys")
+            .children()
+            .map(|k| {
+                let site = string(get(k, "site"));
+                (SiteKey::publisher(&site, number(get(k, "index"))), key(k))
+            })
             .collect(),
     }
 }

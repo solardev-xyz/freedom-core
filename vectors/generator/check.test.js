@@ -25,7 +25,7 @@ const SAFE_PHONE_REFERENCE = process.env.FREEDOM_BROWSER_SAFE_PHONE_CHECKOUT || 
 const CHECK_TIMEOUT = 180000;
 const FILES = ['keys.json', 'mnemonic-validation.json', 'identity-formats.json', 'signing.json', 'naming.json', 'naming-replay.json',
   'chain.json', 'chain-replay.json', 'fixtures/vaults.json', 'fixtures/bee-keystores.json', 'fixtures/radicle-openssh.json',
-  'generator/generate.js', 'generator/signing.js', 'generator/naming.js', 'generator/naming-replay.js', 'generator/chain.js',
+  'generator/generate.js', 'generator/site-keys.js', 'generator/signing.js', 'generator/naming.js', 'generator/naming-replay.js', 'generator/chain.js',
   'generator/chain-replay.js'];
 
 FILES.push('dweb.json', 'dweb-verify-plans.json', 'generator/dweb.js');
