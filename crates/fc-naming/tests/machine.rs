@@ -204,3 +204,28 @@ fn the_ens_quorum_counts_providers_not_endpoints() {
         "one endpoint's single-source read: {asked:?}"
     );
 }
+
+/// A provider regrouping is an ENS change: the generation advances and a
+/// running lookup ends (freedom-core #665's review).
+#[test]
+fn a_provider_regrouping_ends_the_running_lookup() {
+    let rpc = [("a", 0), ("b", 1), ("c", 2)];
+    let config = |rpc: &[(&str, u32)]| {
+        let mut config = machine_config();
+        config.rpc = rpc.iter().map(|(e, _)| (*e).to_owned()).collect();
+        config.providers = rpc.iter().map(|(e, p)| ((*e).to_owned(), *p)).collect();
+        config
+    };
+    let mut machine = Machine::new(0, config(&rpc), Box::new(Mulberry32::new(7)));
+    let before = machine.generations();
+    let caller = machine.resolve_content("vitalik.eth");
+    assert!(!rpc_endpoints(&mut machine).is_empty());
+    let after = machine.configure(config(&[("a", 0), ("b", 0), ("c", 2)]), false);
+    assert_ne!(after, before);
+    let replies = machine.take_replies();
+    let reply = replies
+        .iter()
+        .find(|r| r.caller == caller)
+        .expect("the lookup ended");
+    assert!(reply.outcome.is_err(), "{reply:?}");
+}

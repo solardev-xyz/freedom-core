@@ -2104,9 +2104,11 @@ struct ProverParam {
 }
 
 /// `chain.configure`'s snapshot as the machine takes it; `None` when it is
-/// invalid: a chain ID JavaScript can't represent, one given twice, or more
-/// than 64 endpoints. Orders keep unknown and repeated names, which the
-/// machine drops (deviation `order-validation`); quorum values stay raw.
+/// invalid: a chain ID JavaScript can't represent, one given twice, more
+/// than 64 endpoints, or a provider named for some of a chain's endpoints
+/// and not the others (#1097: one left out would count as a provider of its
+/// own). Orders keep unknown and repeated names, which the machine drops
+/// (deviation `order-validation`); quorum values stay raw.
 fn configure_params(params: &str) -> Option<Vec<ChainConfig>> {
     let snapshot: ConfigureParams = parse(params)?;
     let mut seen = BTreeSet::new();
@@ -2117,6 +2119,10 @@ fn configure_params(params: &str) -> Option<Vec<ChainConfig>> {
             || !seen.insert(chain.chain_id)
             || chain.rpc.len() > MAX_RPC_ENDPOINTS
         {
+            return None;
+        }
+        let named = chain.rpc.iter().filter(|e| e.provider.is_some()).count();
+        if named != 0 && named != chain.rpc.len() {
             return None;
         }
         let raw = |value: Option<&RawValue>| value.map(|v| v.get().to_owned());
