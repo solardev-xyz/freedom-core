@@ -29,7 +29,8 @@ use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::node::WINDOW;
 use fc_swarm_provider::machine::{
     Abort, Ask, AskId, Call, Effect, Event, Failed, Failure, Form, Head, Live, Need, NodeCall,
-    OpenFailed, Outcome, Reads, ReadyCheck, Reply, Request, TagOwners, World, whole_charge,
+    OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request, TagOwners, World,
+    whole_charge,
 };
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::stores::manifests::Capability;
@@ -1270,6 +1271,57 @@ pub fn mailbox(case: V<'_, '_>) -> (bool, bool) {
         Some("other") => (false, false),
         Some("starting") => (true, false),
         other => panic!("{other:?}"),
+    }
+}
+
+/// The vault's answer about `owner` (identity-manager.js's
+/// `getFreedomSigningAddresses`) in the case's world: the Bee wallet's
+/// address while the vault is unlocked; with no `vault_meta`, a vault
+/// whose accounts aren't known; else its `addresses`, and the `accounts`
+/// `accounts.list` gives (or `throws`).
+pub fn ownership(case: V<'_, '_>, keys: &Keys, owner: &[u8; 20]) -> Ownership {
+    let unlocked = !case.get("vault").is_some_and(|v| v.is_str("locked"));
+    let mut held = BTreeSet::new();
+    let add = |held: &mut BTreeSet<String>, address: Option<V<'_, '_>>| {
+        if let Some(text) = address.filter(|a| a.kind() == Kind::String).map(string)
+            && !text.is_empty()
+        {
+            let bare = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+            held.insert(bare.unwrap_or(&text).to_lowercase());
+        }
+    };
+    if unlocked {
+        held.insert(hex(&fc_evm::address_of(&keys.bee)));
+    }
+    let mut complete = false;
+    if let Some(meta) = case.get("vault_meta") {
+        complete = true;
+        let addresses = meta.get("addresses");
+        let bee = addresses.and_then(|a| a.get("beeWallet"));
+        add(&mut held, bee);
+        add(&mut held, addresses.and_then(|a| a.get("userWallet")));
+        if !unlocked && !bee.is_some_and(|b| b.truthy()) {
+            complete = false;
+        }
+        match case.get("accounts") {
+            Some(accounts) if accounts.is_str("throws") => return Ownership::Unread,
+            Some(accounts) => {
+                for wallet in accounts.children() {
+                    match wallet.get("address") {
+                        Some(address) if address.truthy() => add(&mut held, Some(address)),
+                        _ => complete = false,
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    if held.contains(&hex(owner)) {
+        Ownership::Freedom
+    } else if !complete {
+        Ownership::Unknown
+    } else {
+        Ownership::Other
     }
 }
 

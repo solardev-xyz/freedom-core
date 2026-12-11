@@ -5,11 +5,13 @@
 //! thread's requests from the case ([`swarm_world`]).
 //!
 //! **What is played:** every `methods` case of the Publish methods
-//! (`publishData`, `publishFiles`, `publishChunk`, and `getUploadStatus`
-//! with the uploads before it) and of the Feeds and SOC methods
-//! (`createFeed`, `updateFeed`, `writeFeedEntry`, `writeSingleOwnerChunk`,
-//! `getSigningIdentity`), but `write-soc-no-page`, which no
-//! `swarm.request` reaches. Main's writes before a step's hand-over (a feed
+//! (`publishData`, `publishFiles`, `publishChunk`,
+//! `publishSingleOwnerChunk`, and `getUploadStatus` with the uploads
+//! before it) and of the Feeds and SOC methods (`createFeed`,
+//! `updateFeed`, `writeFeedEntry`, `writeSingleOwnerChunk`,
+//! `getSigningIdentity`), but those [`LEFT_OUT`] names. A page-signed
+//! SOC's owner is checked by the core's vault against the case's
+//! `vault-meta.json`, written as the case has it. Main's writes before a step's hand-over (a feed
 //! prompt's pick of identity and the feed grant, an unlock) are made as
 //! `swarm.identities` will make them, through the core's keeper
 //! (`test.swarm_feed_change`); a case's `at_execute` locks the vault, or
@@ -45,10 +47,11 @@ use swarm_world::logic::write_node::WriteNode;
 use swarm_world::logic::{self, Want, get, number, string};
 use swarm_world::{Main, Script, grants_json, page, wire_typed};
 
-const PUBLISH: [&str; 4] = [
+const PUBLISH: [&str; 5] = [
     "swarm_publishData",
     "swarm_publishFiles",
     "swarm_publishChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_getUploadStatus",
 ];
 
@@ -60,12 +63,18 @@ const FEEDS: [&str; 5] = [
     "swarm_getSigningIdentity",
 ];
 
-/// Cases of the feed and SOC writes not played, each with why (none of the
-/// uploads').
-const LEFT_OUT: &[(&str, &str)] = &[(
-    "write-soc-no-page",
-    "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
-)];
+/// Cases not played, each with why.
+const LEFT_OUT: &[(&str, &str)] = &[
+    (
+        "write-soc-no-page",
+        "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
+    ),
+    (
+        "publish-soc-accounts-unreadable",
+        "a vault-meta.json the OS fails to read, which the test's files can't make on every \
+         platform; accounts.rs's signing addresses tests fail the read",
+    ),
+];
 
 /// The row a step's request plays, as swarm-grammar.json names it.
 fn row_of(method: &str) -> &'static str {
@@ -73,6 +82,7 @@ fn row_of(method: &str) -> &'static str {
         "swarm_publishData" => "publishData",
         "swarm_publishFiles" => "publishFiles",
         "swarm_publishChunk" => "publishChunk",
+        "swarm_publishSingleOwnerChunk" => "publishSingleOwnerChunk",
         "swarm_getUploadStatus" => "getUploadStatus",
         "swarm_createFeed" => "createFeed",
         "swarm_updateFeed" => "updateFeed",
@@ -385,6 +395,13 @@ fn expected_feed_history(case: V<'_, '_>, want: Want) -> String {
 /// error, the row ends `failed` with the core's text and nothing the upload
 /// gave.
 fn expected_publish_history(case: V<'_, '_>, want: Want) -> String {
+    // The core refuses a high `s` before the row.
+    if case
+        .get("deviation")
+        .is_some_and(|d| d.is_str("signed-soc-low-s"))
+    {
+        return String::from("[]");
+    }
     let rows =
         fc_json::parse(&get(get(case, "after"), "history").stringify(KeyOrder::Property)).unwrap();
     let message = match (want, case.get("core").and_then(|c| c.get("error"))) {
@@ -460,6 +477,14 @@ fn set_up(
         world["feeds"] = json!(string(feeds));
     }
     main.world(world);
+    // vault-meta.json, main's (not moved): the case's, or none.
+    let meta = main.data_dir().join(fc_wallet_state::vault_meta::FILE_NAME);
+    match case.get("vault_meta") {
+        Some(file) => std::fs::write(&meta, file.stringify(KeyOrder::Property)).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(&meta);
+        }
+    }
     vault.set(main, get(case, "vault").is_str("unlocked"));
     script
 }
@@ -503,8 +528,10 @@ fn play_group(main: &mut Main, marker: &Path, group: &[&str]) -> Counts {
     let mut counts = Counts::default();
     let mut scenarios_used = BTreeSet::new();
     let mut left_out_seen = BTreeSet::new();
+    let mut ids = BTreeSet::new();
     for case in get(index.root(), "methods").children() {
         let id = string(get(case, "id"));
+        ids.insert(id.clone());
         let steps: Vec<_> = get(case, "steps").children().collect();
         let methods: Vec<Option<String>> =
             steps.iter().map(|s| s.get("method").map(string)).collect();
@@ -640,12 +667,9 @@ fn play_group(main: &mut Main, marker: &Path, group: &[&str]) -> Counts {
         };
         assert_eq!(history_of(&root), expected, "{id}: the history");
     }
-    let left_out: BTreeSet<String> = if group == FEEDS {
-        LEFT_OUT.iter().map(|(id, _)| (*id).to_owned()).collect()
-    } else {
-        BTreeSet::new()
-    };
-    assert_eq!(left_out_seen, left_out, "every case left out exists");
+    let left_out: BTreeSet<String> = LEFT_OUT.iter().map(|(id, _)| (*id).to_owned()).collect();
+    assert!(left_out.is_subset(&ids), "every case left out exists");
+    assert!(left_out_seen.is_subset(&left_out));
     // Every honest scenario of the group's rows is one a step played.
     for (sid, scenario) in &scenarios {
         let from = string(get(*scenario, "from"));
@@ -678,10 +702,10 @@ fn every_publish_case_plays_through_the_pipe() {
     assert_eq!(
         counts,
         Counts {
-            cases: 178,
-            played: 177,
-            main_answered: 10,
-            scenarios: 86,
+            cases: 243,
+            played: 240,
+            main_answered: 12,
+            scenarios: 101,
         }
     );
     assert_eq!(lines(&marker), 0, "an upload signs nothing");

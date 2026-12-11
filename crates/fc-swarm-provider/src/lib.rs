@@ -53,6 +53,10 @@
 //!   or streamed from its part, page-upload.js's tar, a chunk), the node's
 //!   answer as the reference reads it, the chunk's reference checked
 //!   (deviation `reference-check`), the tag's owner and the row's update.
+//! - **`publishSingleOwnerChunk`** ([`methods::soc_publish`], main's
+//!   #1181): a SOC the page signed itself, its owner asked of the vault
+//!   against Freedom's own addresses, its signature checked before the row
+//!   (deviation `signed-soc-low-s`), then uploaded as the others are.
 //! - **`getUploadStatus`** ([`methods::upload_status`]): the tag's owner,
 //!   and `normalizeTag`'s object through a typed reader ([`replies`]).
 //! - **The framework's upload asks** ([`machine`]): a streaming upload's

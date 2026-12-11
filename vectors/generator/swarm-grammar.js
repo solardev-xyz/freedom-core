@@ -21,7 +21,8 @@ const OCTET = 'application/octet-stream';
  * The forms (design 0015, `shell.swarm_api`). `path` names its values;
  * `headers` are `[name, value or pattern, when]`: `when` is `row` (the row
  * says whether), `publish` (under `swarm.publish` only), `soc-raw`
- * (writeSingleOwnerChunk only) or absent (always).
+ * (writeSingleOwnerChunk and publishSingleOwnerChunk only) or absent
+ * (always).
  */
 const FORMS = {
   chunk: { method: 'GET', path: '/chunks/<a>', query: [], headers: [], body: null, reply: { whole: 4201 }, annotations: ['feed', 'tree'] },
@@ -114,6 +115,8 @@ const ROWS = {
     binds: 'the body = span ‖ the data' }] },
   writeSingleOwnerChunk: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['soc_up'], count: [1, 1],
     binds: '<id> = params.identifier; the body = span ‖ the data' }] },
+  publishSingleOwnerChunk: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['soc_up'], count: [1, 1],
+    binds: '<o> = params.owner, <id> = params.identifier, sig = params.signature, each lowercased and without 0x; the body = span ‖ the data' }] },
   createFeed: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['feed_manifest'], count: [1, 1],
     binds: '<t> = keccak256(utf8(key + "/" + params.name))' }] },
   updateFeed: { ready: 'publish', calls: [
@@ -161,7 +164,12 @@ const DEVIATION_REQUESTS = {
   'index-probe': 'the whole GET /feeds/<o>/<t> download of an index lookup (the core asks feed_head, swarm-only-root-chunk: true)',
   'feed-wrap-root': 'GET /chunks/<root> after a feed entry\'s POST /bytes (the core wraps its own root)',
   'read-data-verified': 'readData\'s whole, unranged GET /bytes/<reference> (the core walks the tree and streams the leaves ranged)',
+  'signed-soc-low-s': 'publishSingleOwnerChunk\'s GET /stamps and POST /soc for a signature whose s is high (the core refuses it before the node)',
 };
+
+// secp256k1's order: a signature's s past half of it is high.
+const ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+const highS = (signature) => BigInt(`0x${String(signature).replace(/^0x/, '').slice(64, 128)}`) > ORDER / 2n;
 
 // ---------------------------------------------------------------------------
 // The checker.
@@ -401,7 +409,12 @@ function checkStep(ctx, requests) {
       break;
     }
     case 'writeSingleOwnerChunk':
+    case 'publishSingleOwnerChunk':
     case 'sendGsoc': {
+      if (ctx.row === 'publishSingleOwnerChunk' && highS(params.signature)) {
+        while (peek()) take({ deviation: 'signed-soc-low-s' });
+        break;
+      }
       if (!stamps() || !peek()) break;
       const r = peek();
       assertForm(ctx, r, 'soc_up');
@@ -410,8 +423,13 @@ function checkStep(ctx, requests) {
       if (id !== expectId) fail(ctx, r, 'another <id> than the row binds');
       checkQuery(ctx, r, ['sig']);
       if (!/^[0-9a-f]{130}$/.test(pairs(r.query).get('sig'))) fail(ctx, r, 'sig is not 130 hex');
+      if (ctx.row === 'publishSingleOwnerChunk') {
+        const bare = (hex) => lower(hex).replace(/^0x/, '');
+        if (ownerHex !== bare(params.owner)) fail(ctx, r, 'another <o> than the row binds');
+        if (pairs(r.query).get('sig') !== bare(params.signature)) fail(ctx, r, 'another sig than the row binds');
+      }
       const allowed = [['content-type', OCTET], ['swarm-postage-batch-id', new RegExp(`^${HEX64}$`)]];
-      if (ctx.row === 'writeSingleOwnerChunk') allowed.push(['swarm-pin', 'true'], ['swarm-deferred-upload', 'false']);
+      if (ctx.row !== 'sendGsoc') allowed.push(['swarm-pin', 'true'], ['swarm-deferred-upload', 'false']);
       checkHeaders(ctx, r, allowed);
       const data = dataBytes(params.data);
       const span = Buffer.alloc(8);

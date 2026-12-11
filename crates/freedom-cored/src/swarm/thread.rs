@@ -721,7 +721,8 @@ impl Thread {
         {
             use fc_swarm_provider::machine::Event;
             let kind = match &answer {
-                VaultAnswer::Event(Event::Owner(_)) | VaultAnswer::Accounts(_) => "owner",
+                VaultAnswer::Event(Event::Owner(_) | Event::Ownership(_))
+                | VaultAnswer::Accounts(_) => "owner",
                 VaultAnswer::Event(_) => "sign",
             };
             if !self.parked.is_empty() || crate::testhooks::swarm_hold_parks(kind) {
