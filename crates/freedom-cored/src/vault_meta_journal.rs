@@ -533,7 +533,7 @@ fn rename(dir: &Path, look: Look, (name, staged): (&str, &str), step: &str) -> s
         ));
     }
     drop(file);
-    std::fs::rename(&staged, &target)?;
+    fsx::rename(&staged, &target)?;
     if fails(&format!("{step}-flush")) {
         return Err(hook_error(&format!("the {step}'s flush")));
     }

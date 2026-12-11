@@ -405,7 +405,7 @@ fn install(dir: &Path, plan: &Plan) -> std::io::Result<Installed> {
             ));
         }
         drop(file);
-        std::fs::rename(&staged, &target)?;
+        fsx::rename(&staged, &target)?;
         fsx::sync_rename(dir, &target)?;
     }
     crate::testhooks::secrets_step("after-delete-secrets");

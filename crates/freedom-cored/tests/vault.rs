@@ -1827,6 +1827,9 @@ fn delete_removes_leftover_copies_of_the_vault() {
     // this one appears after it).
     let left = data.join(".identity-vault.json.4242.0.tmp");
     std::fs::copy(data.join(VAULT), &left).unwrap();
+    // And as the JS vault's write left it, in a build before the core.
+    let js = data.join("identity-vault.json.4242.0a1b2c3d4e5f.tmp");
+    std::fs::copy(data.join(VAULT), &js).unwrap();
     let unrelated = data.join("vault-meta.json");
     std::fs::write(&unrelated, b"{}").unwrap();
     let deleted = core.call(
@@ -1836,7 +1839,7 @@ fn delete_removes_leftover_copies_of_the_vault() {
     );
     assert_eq!(deleted["result"], json!({}), "{deleted}");
     assert!(!data.join(VAULT).exists());
-    assert!(!left.exists());
+    assert!(!left.exists() && !js.exists());
     assert!(unrelated.exists());
 }
 
@@ -1861,6 +1864,11 @@ fn a_vault_swapped_for_a_fifo_or_symlink_is_refused_without_blocking() {
     std::os::unix::fs::symlink(&real, data.join(VAULT)).unwrap();
     let refused = core.call(4, "vault.verify_password", unlock.clone());
     assert_eq!(refused["error"]["data"]["kind"], "not_regular", "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "The vault file is not a regular file. Freedom only opens the vault as a regular file: \
+         if it is a link, replace the link with the file it points to."
+    );
     std::fs::remove_file(data.join(VAULT)).unwrap();
     std::fs::rename(&real, data.join(VAULT)).unwrap();
     let verified = core.call(5, "vault.verify_password", unlock);
