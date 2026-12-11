@@ -356,6 +356,7 @@ impl Store {
         let meta = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
             Read::Missing | Read::Unreadable => VaultMeta::none(),
+            Read::Failed(_) => return Some(Records::Pending),
         };
         Some(Records::Read(meta))
     }
@@ -364,11 +365,13 @@ impl Store {
     /// or not, for the swarm thread's store ops (design 0015, D7): its
     /// mnemonic accounts' addresses derived against `state` (the stored
     /// ones while locked), the first list's default answered, not written.
-    /// A file that can't be read lists none, as before the move.
+    /// A damaged file lists none, as before the move; a read the OS failed
+    /// is `storage`.
     pub fn listed(&self, state: &VaultState) -> Result<Vec<JsValue>, ErrorBody> {
         let meta = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
             Read::Missing | Read::Unreadable => VaultMeta::none(),
+            Read::Failed(kind) => return Err(storage(crate::secrets::io_kind(&kind.into()))),
         };
         meta.listed(|indices| derive_all(state, indices))
     }
@@ -512,9 +515,10 @@ impl Store {
         self.dir.join(vault_meta::FILE_NAME)
     }
 
-    /// The file as it stands. An unreadable one reads as no file; once
-    /// moved it is renamed aside first, and a failed rename fails the
-    /// request.
+    /// The file as it stands. A damaged one reads as no file; once moved it
+    /// is renamed aside first, and a failed rename fails the request. So
+    /// does a read the OS failed: the file may be whole, so it stays, no
+    /// write replaces it, and the next request reads it again.
     fn load(&self) -> Result<VaultMeta, ErrorBody> {
         let reason = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Missing => return Ok(VaultMeta::none()),
@@ -523,6 +527,15 @@ impl Store {
                 Err(unreadable) => unreadable.reason(),
             },
             Read::Unreadable => "unreadable_file",
+            Read::Failed(_) if !self.moved => return Ok(VaultMeta::none()),
+            Read::Failed(kind) => {
+                let kind = crate::secrets::io_kind(&kind.into());
+                crate::log::warn(
+                    "vault-meta.json's read failed: left as it is",
+                    json!({ "kind": kind }),
+                );
+                return Err(storage(kind));
+            }
         };
         if !self.moved {
             return Ok(VaultMeta::none());
@@ -885,11 +898,12 @@ pub fn account_of(meta: &VaultMeta, index: u32) -> Account {
 /// each at a point where no vault job is running.
 #[derive(Debug, Clone)]
 pub enum Records {
-    /// A vault journal remained when it was taken: the files may be a
-    /// replaced vault's. Every check answers `storage`, as the vault's
-    /// reads do, until recovery finishes it and the next snapshot is taken.
+    /// A vault journal remained when it was taken (the files may be a
+    /// replaced vault's), or the OS failed the read. Every check answers
+    /// `storage`, as the vault's reads do, until the next snapshot taken
+    /// with recovery finished and the file read.
     Pending,
-    /// The file as it stood. An unreadable one reads as no file and stays
+    /// The file as it stood. A damaged one reads as no file and stays
     /// where it is: the store's next request sets it aside.
     Read(VaultMeta),
 }

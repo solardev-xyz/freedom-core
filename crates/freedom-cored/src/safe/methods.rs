@@ -1172,7 +1172,7 @@ impl Safes {
                 let safe = resolve(&records, index)?;
                 // `executeSafePending`'s order: the SafeTx named, one
                 // pending, the deployed mark, then the step's hold.
-                let entry = pending_entry(ctx.pending, &safe);
+                let entry = pending_entry(ctx.pending, &safe)?;
                 if let Some(named) = named
                     && entry.as_ref().map(|entry| entry.hash) != Some(named)
                 {
@@ -1255,7 +1255,7 @@ impl Safes {
                 // One pending SafeTx per Safe: another proposal holding it,
                 // or an entry that reads (one the codec sets aside gives
                 // way, as the board shows none).
-                if self.holds(index) || pending_entry(ctx.pending, &safe).is_some() {
+                if self.holds(index) || pending_entry(ctx.pending, &safe)?.is_some() {
                     return Err(refused("SAFE_PENDING_EXISTS", PENDING_EXISTS_TEXT));
                 }
                 // A message's step holds it: the one step per Safe.
@@ -2017,6 +2017,7 @@ impl Safes {
         let current = ctx
             .pending
             .entry(safe.index)
+            .map_err(Failure::error)?
             .filter(|current| {
                 entry::read(current, &safe.address, safe.setup.owners())
                     .is_ok_and(|read| read.hash == entry.hash)
@@ -2579,7 +2580,7 @@ fn pending_states(
     safe3: bool,
 ) -> Result<Vec<JsValue>, ErrorBody> {
     let mut states = Vec::new();
-    for (index, value) in pending.entries() {
+    for (index, value) in pending.entries().map_err(Failure::error)? {
         let safe = match resolve(records, index) {
             Ok(safe) => safe,
             Err(error) if error.code == ErrorCode::Storage => return Err(error),
@@ -2645,15 +2646,19 @@ fn set_aside(reason: &str) {
 
 /// The Safe's pending entry, as the codec reads it for its record; none
 /// when there is none, or when the codec sets it aside (logged).
-fn pending_entry(pending: &SafePending, safe: &Safe) -> Option<entry::Entry> {
-    let value = pending.entry(safe.index)?;
-    match entry::read(&value, &safe.address, safe.setup.owners()) {
-        Ok(read) => Some(read),
-        Err(why) => {
-            set_aside(why.reason());
-            None
-        }
-    }
+fn pending_entry(pending: &SafePending, safe: &Safe) -> Result<Option<entry::Entry>, ErrorBody> {
+    let Some(value) = pending.entry(safe.index).map_err(Failure::error)? else {
+        return Ok(None);
+    };
+    Ok(
+        match entry::read(&value, &safe.address, safe.setup.owners()) {
+            Ok(read) => Some(read),
+            Err(why) => {
+                set_aside(why.reason());
+                None
+            }
+        },
+    )
 }
 
 /// The Safe's record as it stands now, still the one the reads checked,
@@ -2669,7 +2674,7 @@ fn still(checked: &Safe, hash: &[u8; 32], ctx: &Ctx) -> Result<(Safe, entry::Ent
             safe.index
         )));
     }
-    let entry = pending_entry(ctx.pending, &safe)
+    let entry = pending_entry(ctx.pending, &safe)?
         .filter(|entry| entry.hash == *hash)
         .ok_or_else(|| refused("SAFE_DISCARDED", DISCARDED_TEXT))?;
     Ok((safe, entry))
@@ -2687,7 +2692,7 @@ fn executed(
     index: u64,
     named: &[u8; 32],
 ) -> Result<Value, ErrorBody> {
-    let Some(entry) = ctx.pending.entry(index) else {
+    let Some(entry) = ctx.pending.entry(index).map_err(Failure::error)? else {
         return Ok(json!({}));
     };
     let same = |entry: &JsValue| {
@@ -2920,7 +2925,7 @@ fn discard(
     named: Option<&str>,
 ) -> Result<Value, ErrorBody> {
     ctx.pending.check_moved()?;
-    let entry = ctx.pending.entry(index);
+    let entry = ctx.pending.entry(index).map_err(Failure::error)?;
     if let Some(named) = named {
         let hash = entry
             .as_ref()

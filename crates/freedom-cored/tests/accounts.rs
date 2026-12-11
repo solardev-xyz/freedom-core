@@ -566,6 +566,59 @@ fn callers_and_not_moved() {
     );
 }
 
+/// A file the OS won't let the core read is no empty account list: every
+/// request answers `storage`, a read's and a write's, the file stays as it
+/// was, and the accounts are there again once it can be read.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_read_fails_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, _) = start(root.path(), &["vault_meta"], &[], &[]);
+    let mut id = 1;
+    import(root.path(), &mut core, &mut id);
+    // The first list's default, written over a file with no accounts.
+    write_meta(root.path(), "{\n  \"userKnowsPassword\": true\n}");
+    call_as(&mut core, &mut id, &shell(), "accounts.list", json!({}));
+    let before = read_meta(root.path()).unwrap();
+    let path = meta_path(root.path());
+    let mode = |mode| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    if std::fs::read(&path).is_ok() {
+        // Root reads it all the same.
+        return;
+    }
+    for (method, params) in [
+        ("accounts.list", json!({})),
+        ("accounts.meta", json!({})),
+        ("accounts.active", json!({})),
+        ("accounts.add_mnemonic", json!({ "name": "B" })),
+        ("accounts.rename", json!({ "index": 0, "name": "B" })),
+        ("accounts.set_active", json!({ "index": 0 })),
+    ] {
+        let reply = call_as(&mut core, &mut id, &shell(), method, params);
+        assert_eq!(code(&reply), "storage", "{method}: {reply}");
+        assert_eq!(
+            reply["error"]["data"],
+            json!({ "kind": "permission", "file": "vault_meta" }),
+            "{method}"
+        );
+    }
+    mode(0o600);
+    assert_eq!(read_meta(root.path()).unwrap(), before);
+    assert!(
+        !root
+            .path()
+            .join("identity")
+            .join("vault-meta.json.unreadable")
+            .exists()
+    );
+    let listed = call_as(&mut core, &mut id, &shell(), "accounts.list", json!({}));
+    assert_eq!(result(&listed)["wallets"].as_array().unwrap().len(), 1);
+}
+
 /// A write that fails at its temp file's write, its fsync or the rename
 /// answers `storage` and leaves the file as it was, with no temp file; a
 /// failed flush after the rename answers the change with `durable: false`.
