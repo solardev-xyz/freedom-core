@@ -36,7 +36,9 @@ function hunksOf(text, name) {
     const hunk = { file, from: '', to: '' };
     while (before > 0 || after > 0) {
       i += 1;
-      const [kind, line] = [lines[i]?.[0], `${lines[i]?.slice(1)}\n`];
+      // An empty line is a blank context line, its space stripped as an
+      // editor strips trailing whitespace.
+      const [kind, line] = lines[i] === '' ? [' ', '\n'] : [lines[i]?.[0], `${lines[i]?.slice(1)}\n`];
       assert.ok([' ', '-', '+'].includes(kind), `${name}: a hunk cut short: ${lines[i]}`);
       if (kind !== '+') {
         hunk.from += line;

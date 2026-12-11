@@ -1,11 +1,14 @@
 freedom-browser main's #1162 (c0748890a): swarm_unsubscribe is idempotent, and
-swarm_subscribe takes `history`, Ant's PSS mailbox. main's own diff of these
-three files, with five places written by hand, where integration's code is
-its own: subscribe()'s signature in subscription-registry.js, and in
+swarm_subscribe takes `history`, Ant's PSS mailbox. main's own diff of three
+files, with five places written by hand, where integration's code is its
+own: subscribe()'s signature in subscription-registry.js, and in
 swarm-provider-ipc.js the capabilities' `pssHistory` (without main's other
 extensions), `history` handed on to subscribeForPage, which checks the node
 and opens the socket there, and the unsubscribe's answer for a document's
-own. The node's kind (ant-manager.js) is the world's (swarm-world.js).
+own. And by hand in page-swarm.js, which holds the prompt main's renderer
+holds: main's renderer's refusals before any prompt (a `history` that isn't
+a boolean; a PSS mailbox where getCapabilities' `pssHistory` is false). The
+node's kind (ant-manager.js) is the world's (swarm-world.js).
 
 diff --git a/src/main/swarm/messaging-service.js b/src/main/swarm/messaging-service.js
 index 42d5b9c..694c9d4 100644
@@ -33,7 +36,7 @@ index 42d5b9c..694c9d4 100644
 +    ? `/gsoc/subscribe/${key}`
 +    : `/pss/subscribe/${key}${history ? '?history=true' : ''}`;
    const url = `${wsBaseUrl()}${path}`;
- 
+
    let cancelled = false;
 diff --git a/src/main/swarm/subscription-registry.js b/src/main/swarm/subscription-registry.js
 index 04c8218..5678a9e 100644
@@ -64,7 +67,7 @@ index 04c8218..5678a9e 100644
 +// ordinary deliveries after establishment. Bounded like the node's own
 +// per-subscriber buffer is.
 +const MAX_HELD_HISTORY_MESSAGES = 256;
- 
+
  // id → { id, origin, document, deliverTo, kind, key, socketKey, pending }
  //
 @@ -84,7 +98,10 @@ function fanOut(socketKey, payload) {
@@ -78,7 +81,7 @@ index 04c8218..5678a9e 100644
 +    else if (sub.held && sub.held.length < MAX_HELD_HISTORY_MESSAGES) sub.held.push(payload);
    }
  }
- 
+
 @@ -127,7 +144,7 @@ function withEstablishTimeout(established) {
   * @throws {Error} reason 'too_many_subscriptions' | 'node_subscription_limit'
   *   | 'establish_timeout' | 'subscription_cancelled' | socket errors
@@ -91,7 +94,7 @@ index 04c8218..5678a9e 100644
 @@ -135,15 +152,17 @@ async function subscribe({ origin, document, deliverTo, kind, key }) {
      );
    }
- 
+
 -  const socketKey = `${kind}:${key}`;
 +  const subscriptionId = crypto.randomBytes(16).toString('hex');
 +  const withHistory = history === true && kind === 'pss';
@@ -104,7 +107,7 @@ index 04c8218..5678a9e 100644
      socket = { handle, subIds: new Set() };
      sockets.set(socketKey, socket);
    }
- 
+
 -  const subscriptionId = crypto.randomBytes(16).toString('hex');
    const subscription = {
      id: subscriptionId,
@@ -119,7 +122,7 @@ index 04c8218..5678a9e 100644
    socket.subIds.add(subscriptionId);
 @@ -172,6 +192,11 @@ async function subscribe({ origin, document, deliverTo, kind, key }) {
    }
- 
+
    subscription.pending = false;
 +  // Release what a history subscription held while it established; a failed
 +  // or cancelled one was removed above, and its held messages with it.
@@ -128,7 +131,7 @@ index 04c8218..5678a9e 100644
 +  for (const payload of held) deliver(subscription, payload);
    return { subscriptionId };
  }
- 
+
 diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
 index 5e41b79..2bb724f 100644
 --- a/src/main/swarm/swarm-provider-ipc.js
@@ -150,7 +153,7 @@ index 5e41b79..2bb724f 100644
 @@ -2228,6 +2235,23 @@ async function handleSubscribe(params, origin, meta) {
      return invalidParams('kind must be "gsoc" or "pss"', 'invalid_kind');
    }
- 
+
 +  // `history` asks for the PSS mailbox: messages sent to the node on this
 +  // topic while nobody listened (#1157). GSOC has no backlog, so the SWIP
 +  // ignores the field there.
@@ -170,7 +173,7 @@ index 5e41b79..2bb724f 100644
 +
    const hasTopic = params.topic !== undefined && params.topic !== null;
    const hasAddress = params.address !== undefined && params.address !== null;
- 
+
 @@ -2260,7 +2284,7 @@ async function handleSubscribe(params, origin, meta) {
    if (!meta?.page) {
      return invalidParams('subscribe requires a document target', 'invalid_params');
@@ -178,7 +181,7 @@ index 5e41b79..2bb724f 100644
 -  return subscribeForPage({ kind, key, topic: params.topic }, origin, meta);
 +  return subscribeForPage({ kind, key, topic: params.topic, history }, origin, meta);
  }
- 
+
  // The errors a subscription that didn't open answers.
 @@ -2310,7 +2334,7 @@ function subscribeError(err, origin, kind, key) {
   * checks the name and the document again before the registry holds a slot
@@ -196,7 +199,7 @@ index 5e41b79..2bb724f 100644
 +  if (history && !nodeHasMailbox()) {
 +    return historyUnsupported();
 +  }
- 
+
    let key = givenKey;
    if (!key) {
 @@ -2346,6 +2373,7 @@ async function subscribeForPage({ kind, key: givenKey, topic }, origin, meta) {
@@ -210,7 +213,7 @@ index 5e41b79..2bb724f 100644
 @@ -2370,13 +2398,17 @@ function handleUnsubscribe(params, origin, meta) {
      return invalidParams('subscriptionId is required', 'invalid_params');
    }
- 
+
 +  // Idempotent (#1157): an id that is already closed, never existed or is
 +  // another origin's gets the same answer as a live one, so a page tearing
 +  // down needn't track what the provider already closed, and no origin can
@@ -229,7 +232,7 @@ index 5e41b79..2bb724f 100644
 @@ -2428,6 +2460,34 @@ async function checkSwarmPreFlight() {
    }
  }
- 
+
 +/**
 + * The node is Freedom's own antd, so it has the PSS mailbox. False while Ant
 + * is still deciding (launch, a start in flight), when it may yet reuse a Bee
@@ -261,3 +264,61 @@ index 5e41b79..2bb724f 100644
  /**
   * Wire the subscription registry to the node and to the grants. There is no
   * IPC handler: every window.swarm method comes through main's own page
+diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
+index 4b393f0..19c9921 100644
+--- a/src/main/page/page-swarm.js
++++ b/src/main/page/page-swarm.js
+@@ -258,12 +258,33 @@ const RULE_OFF = Object.freeze({
+   message: 'The origin is not authorized for this operation',
+   data: Object.freeze({ reason: 'not_auto_approved' }),
+ });
++// swarm_subscribe's `history` (#1157), refused before any prompt with the
++// answers main's service gives: one that isn't a boolean, and a PSS mailbox
++// on a node known to have none.
++const HISTORY_NOT_BOOLEAN = Object.freeze({
++  code: -32602,
++  message: 'history must be a boolean',
++  data: Object.freeze({ reason: 'invalid_params' }),
++});
++const HISTORY_UNAVAILABLE = Object.freeze({
++  code: -32602,
++  message: 'history is not available on this node',
++  data: Object.freeze({ reason: 'unsupported_option', option: 'history' }),
++});
+ const INTERNAL_ERROR_CODE = -32603;
+ // The key a keyless document's permission-free reads are rated on.
+ const KEYLESS_BUCKET = '';
+
+ const error = (base) => ({ error: { ...base, ...(base.data ? { data: { ...base.data } } : {}) } });
+
++// Whether the node may have Ant's PSS mailbox, as swarm_getCapabilities'
++// `pssHistory` says: Freedom's own antd, or, while the node is still
++// starting, one Ant may yet spawn.
++function pssHistoryPossible() {
++  const ant = require('../ant-manager');
++  return ant.isNodeSettled() ? ant.isBundledAntNode() === true : ant.isManagedAntNode() === true;
++}
++
+ function failure(err, fallback) {
+   const message = typeof err?.message === 'string' && err.message ? err.message : fallback;
+   return { code: INTERNAL_ERROR_CODE, message };
+@@ -725,6 +746,19 @@ function createSwarmDispatchers(deps = {}) {
+     const { requester, method, params } = context;
+     const key = requester.key;
+     if (!key) return error(NO_ADDRESS);
++    // A malformed `history`, or a PSS mailbox on a node without one, is
++    // refused before the manifest check and any prompt, so it can't leave a
++    // grant behind (#1157); the service refuses both too. Only a valid kind
++    // is refused for `history`, since the service checks `kind` first. A
++    // node still starting may turn out to have the mailbox: the request goes
++    // on, and the service decides once it has settled.
++    if (method === 'swarm_subscribe' && params && typeof params === 'object') {
++      const { kind, history } = params;
++      if ((kind === 'pss' || kind === 'gsoc') && history !== undefined && typeof history !== 'boolean') {
++        return error(HISTORY_NOT_BOOLEAN);
++      }
++      if (kind === 'pss' && history === true && !pssHistoryPossible()) return error(HISTORY_UNAVAILABLE);
++    }
+     const keyless = { keyless: error(NO_ADDRESS) };
+     // A send that went out after a passing check answers as sent, even if
+     // the name moves afterwards: the message is on the network for the

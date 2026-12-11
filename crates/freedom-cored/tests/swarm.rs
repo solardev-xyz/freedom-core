@@ -39,7 +39,9 @@ use std::time::Duration;
 use fc_json::index::{Index, Kind};
 use serde_json::json;
 use swarm_world::logic::{self, Want};
-use swarm_world::{Main, Name, Naming, Script, grants_json, named_page, page, wire_typed};
+use swarm_world::{
+    Main, Name, Naming, SUBSCRIPTION_ID, Script, grants_json, named_page, page, wire_typed,
+};
 
 /// The methods whose cases this step plays.
 const PLAYED: [&str; 12] = [
@@ -62,10 +64,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     (
         "subscribe-no-page",
         "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
-    ),
-    (
-        "subscribe-pss-history-other-node",
-        "a node main knows to be another's: main refuses its `history` itself, before any prompt",
     ),
     (
         "send-pss-targets-megabyte",
@@ -228,6 +226,7 @@ fn every_served_case_plays() {
             readiness: logic::publish_readiness(case),
             subscribe_check,
             mailbox: logic::mailbox(case),
+            subscription_id: SUBSCRIPTION_ID.to_owned(),
             key: origin.clone(),
             naming: None,
             parts: std::collections::BTreeMap::new(),
@@ -285,6 +284,11 @@ fn every_served_case_plays() {
             }
             main.world(json!({ "grants": grants_json(&script.world) }));
             script.key = handoff.key.clone();
+            // Main opens the step's subscription under the id the
+            // reference's registry gave it.
+            if let Some(opened) = step.get("result").and_then(|r| r.get("subscriptionId")) {
+                script.subscription_id = logic::string(opened);
+            }
             let method = match step.get("method") {
                 Some(m) => format!(r#"{{"string":{}}}"#, m.raw()),
                 None => wire_typed(logic::get(*step, "method_typed")),
@@ -325,10 +329,20 @@ fn every_served_case_plays() {
                 let result = logic::get(*step, "result");
                 assert!(logic::get(result, "kind").is_str(ran.opened[0].kind.as_str()));
                 assert!(logic::get(result, "key").is_str(&logic::hex(&ran.opened[0].key)));
-                let mailbox = logic::get(case, "websockets")
-                    .children()
-                    .any(|url| logic::string(url).ends_with("?history=true"));
-                assert_eq!(ran.opened[0].history, mailbox, "{sid}: its mailbox");
+                // Its socket, with the mailbox or without, among those the
+                // case's main opened.
+                let opened = &ran.opened[0];
+                let socket = format!(
+                    "/{}/subscribe/{}{}",
+                    opened.kind.as_str(),
+                    logic::hex(&opened.key),
+                    if opened.history { "?history=true" } else { "" }
+                );
+                let sockets = logic::get(case, "websockets").children().map(logic::string);
+                assert!(
+                    sockets.into_iter().any(|url| url.ends_with(&socket)),
+                    "{sid}: its socket and mailbox"
+                );
             } else {
                 assert_eq!(ran.closed.len(), ran.opened.len(), "{sid}: closed");
             }
@@ -389,10 +403,10 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (709, 16, 7, 0),
+        (712, 22, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 184);
+    assert_eq!(scenarios_used.len(), 190);
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.
@@ -663,6 +677,7 @@ fn a_failed_name_ends_the_binding_for_swarm_and_ethereum() {
         readiness: Ok(()),
         subscribe_check: None,
         mailbox: (true, true),
+        subscription_id: SUBSCRIPTION_ID.to_owned(),
         key: fc_json::JsString::from(swarm_world::NAME),
         naming: Some(Naming::new()),
         parts: std::collections::BTreeMap::new(),

@@ -57,18 +57,12 @@ const FOUR: [&str; 4] = [
 
 /// Cases of the four methods this test doesn't play, each with why. The
 /// test fails on any case of the four it neither plays nor names here.
-const LEFT_OUT: &[(&str, &str)] = &[
-    (
-        "subscribe-no-page",
-        "`executeSwarmMethod` called with no page (`page: false`) refuses a subscription with no \
+const LEFT_OUT: &[(&str, &str)] = &[(
+    "subscribe-no-page",
+    "`executeSwarmMethod` called with no page (`page: false`) refuses a subscription with no \
          document target; the core's `swarm.request` is always a page's (0011), and main binds \
          the socket it opens to the requesting document",
-    ),
-    (
-        "subscribe-pss-history-other-node",
-        "a node main knows to be another's: main refuses its `history` itself, before any prompt",
-    ),
-];
+)];
 
 /// `swarm_unsubscribe` never reaches the core (design 0015, "Methods main
 /// calls"): its steps are main's, and a case of it alone isn't one of the
@@ -506,8 +500,8 @@ fn ready_checks(step: V<'_, '_>) -> usize {
 const SUBSCRIPTION_ID: &str = "59820d1a24fddf7bceaad40b518018f0";
 
 /// The subscription main opened against the reference's: its kind and key
-/// as the reference answered them, and the socket main opens among the
-/// case's `websockets`.
+/// as the reference answered them, and its socket among those the case's
+/// main opened (`websockets`).
 fn check_subscription(id: &str, case: V<'_, '_>, step: V<'_, '_>, got: &Subscription) {
     let result = get(step, "result");
     assert!(get(result, "kind").is_str(got.kind.as_str()), "{id}: kind");
@@ -527,7 +521,7 @@ fn check_subscription(id: &str, case: V<'_, '_>, step: V<'_, '_>, got: &Subscrip
         if got.history { "?history=true" } else { "" }
     );
     let sockets: Vec<String> = get(case, "websockets").children().map(string).collect();
-    assert_eq!(sockets, [url], "{id}: the socket main opens");
+    assert!(sockets.contains(&url), "{id}: the socket main opens");
 }
 
 struct Vectors {
@@ -627,6 +621,11 @@ fn messaging_methods() {
                 key: handoff.key.clone(),
                 approval: approval_of(&name, *step),
             };
+            // Main opens the step's subscription under the id the
+            // reference's registry gave it.
+            if let Some(opened) = step.get("result").and_then(|r| r.get("subscriptionId")) {
+                thread.subscription_id = js(opened);
+            }
             let outcome = thread.run(&call);
             played += 1;
 
@@ -745,11 +744,11 @@ fn messaging_methods() {
     assert!(mined > 0);
     assert_eq!(
         (played, main_answered, unsubscribe_steps),
-        (121, 8, 2),
+        (124, 14, 2),
         "steps played, main's own, unsubscribes"
     );
     // Every honest scenario of the four rows.
-    assert_eq!(scenarios_used.len(), 64);
+    assert_eq!(scenarios_used.len(), 70);
 }
 
 // ---------------------------------------------------------------------------
