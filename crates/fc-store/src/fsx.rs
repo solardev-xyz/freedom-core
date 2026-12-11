@@ -95,6 +95,32 @@ pub fn replace(
     replace_as(target, &format!(".{name}"), contents, check, commit, hooks)
 }
 
+/// [`replace`], asking `still` again before each further try at a rename
+/// Windows refused ([`rename_while`]): its no is [`WriteError::Abandoned`],
+/// as `commit`'s is.
+pub fn replace_while(
+    target: &Path,
+    contents: &[u8],
+    check: impl FnOnce(&File) -> Result<(), String>,
+    commit: impl FnOnce() -> bool,
+    still: impl FnMut() -> bool,
+    hooks: &dyn Hooks,
+) -> Result<Done, WriteError> {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    write_over(
+        target,
+        &format!(".{name}"),
+        contents,
+        check,
+        commit,
+        still,
+        hooks,
+    )
+}
+
 /// [`replace`], with temp files named `<stem>.<pid>.<n>.tmp`: the profile
 /// catalog's keep its name as their prefix, which every build's delete of
 /// the packaged default profile spares (design 0013, 5.1).
@@ -104,6 +130,18 @@ pub fn replace_as(
     contents: &[u8],
     check: impl FnOnce(&File) -> Result<(), String>,
     commit: impl FnOnce() -> bool,
+    hooks: &dyn Hooks,
+) -> Result<Done, WriteError> {
+    write_over(target, stem, contents, check, commit, || true, hooks)
+}
+
+fn write_over(
+    target: &Path,
+    stem: &str,
+    contents: &[u8],
+    check: impl FnOnce(&File) -> Result<(), String>,
+    commit: impl FnOnce() -> bool,
+    still: impl FnMut() -> bool,
     hooks: &dyn Hooks,
 ) -> Result<Done, WriteError> {
     use std::io::Seek;
@@ -143,7 +181,9 @@ pub fn replace_as(
             )));
         }
         drop(temp);
-        rename(&temp_path, target)?;
+        if !rename_while(&temp_path, target, still)? {
+            return Err(WriteError::Abandoned);
+        }
         Ok(())
     })();
     if let Err(error) = staged {
@@ -160,7 +200,6 @@ pub fn replace_as(
 
 /// How long a rename Windows refuses is tried again: 385 ms in all, since
 /// the event loop makes some of them.
-#[cfg(windows)]
 const HELD_RETRIES_MS: [u64; 5] = [10, 25, 50, 100, 200];
 
 /// `std::fs::rename`, over `to` if it exists. On Windows another program's
@@ -168,17 +207,37 @@ const HELD_RETRIES_MS: [u64; 5] = [10, 25, 50, 100, 200];
 /// it fail for a moment, so it is tried again for a while there, as main
 /// does (freedom-browser#939). Elsewhere a failure is final.
 pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(windows)]
+    rename_while(from, to, || true).map(|_| ())
+}
+
+/// [`rename`], asking `still` before each try after the first: what the
+/// caller checked of `to` may have changed during the wait, such as the
+/// vault a backup was just restored over. `Ok(false)`: it said no, and
+/// nothing was renamed.
+pub fn rename_while(from: &Path, to: &Path, still: impl FnMut() -> bool) -> std::io::Result<bool> {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+    let held = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33));
+    tried_again(|| std::fs::rename(from, to), held, still)
+}
+
+/// `rename` until it ends in something other than an error `held` names,
+/// [`HELD_RETRIES_MS`] apart.
+fn tried_again(
+    mut rename: impl FnMut() -> std::io::Result<()>,
+    held: impl Fn(&std::io::Error) -> bool,
+    mut still: impl FnMut() -> bool,
+) -> std::io::Result<bool> {
     for wait in HELD_RETRIES_MS {
-        match std::fs::rename(from, to) {
-            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION,
-            // ERROR_LOCK_VIOLATION.
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {}
-            done => return done,
+        match rename() {
+            Err(e) if held(&e) => {}
+            done => return done.map(|()| true),
         }
         std::thread::sleep(std::time::Duration::from_millis(wait));
+        if !still() {
+            return Ok(false);
+        }
     }
-    std::fs::rename(from, to)
+    rename().map(|()| true)
 }
 
 /// Makes a rename of `target` in `dir` durable, as far as the OS allows
@@ -676,6 +735,73 @@ mod tests {
         assert_eq!(remove(&target, || true).unwrap(), Some(Done::Durable));
         assert!(!target.exists());
         assert_eq!(remove(&target, || true).unwrap(), Some(Done::Durable));
+    }
+
+    /// What was checked before a rename is checked again before each retry:
+    /// the wait is long enough for a restore to put another file there.
+    #[test]
+    fn a_retried_rename_asks_again_first() {
+        let held = || std::io::Error::from_raw_os_error(32);
+        let is_held = |e: &std::io::Error| e.raw_os_error() == Some(32);
+        // Refused once, then a no: not tried a second time.
+        let mut tries = 0;
+        let mut asked = 0;
+        let done = tried_again(
+            || {
+                tries += 1;
+                Err(held())
+            },
+            is_held,
+            || {
+                asked += 1;
+                false
+            },
+        );
+        assert!(matches!(done, Ok(false)));
+        assert_eq!((tries, asked), (1, 1));
+        // Refused twice: asked before the second try and the third.
+        let (mut tries, mut asked) = (0, 0);
+        let done = tried_again(
+            || {
+                tries += 1;
+                if tries < 3 { Err(held()) } else { Ok(()) }
+            },
+            is_held,
+            || {
+                asked += 1;
+                true
+            },
+        );
+        assert!(matches!(done, Ok(true)));
+        assert_eq!((tries, asked), (3, 2));
+        // Another error is final, and the first try isn't asked about.
+        let done = tried_again(
+            || Err(std::io::Error::from_raw_os_error(2)),
+            is_held,
+            || panic!("asked"),
+        );
+        assert!(matches!(done, Err(e) if e.raw_os_error() == Some(2)));
+    }
+
+    /// The same of a whole write: a no at the retry leaves the target, and
+    /// no temp file.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_write_called_off_leaves_the_target_untouched() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("identity-vault.json");
+        std::fs::write(&target, b"old").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&target)
+            .unwrap();
+        let write = replace_while(&target, b"new", |_| Ok(()), || true, || false, &NoHooks);
+        drop(held);
+        assert!(matches!(write, Err(WriteError::Abandoned)));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(temp_files(dir.path()), Vec::<String>::new());
     }
 
     /// #939: a program that holds the target for a moment only delays a

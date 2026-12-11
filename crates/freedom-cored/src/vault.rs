@@ -4508,6 +4508,7 @@ struct VaultClaim<'a> {
     started_from: Option<&'a str>,
     deleting: bool,
     control: &'a JobControl,
+    claimed: std::cell::Cell<bool>,
     refused: std::cell::Cell<Option<OpError>>,
 }
 
@@ -4518,6 +4519,7 @@ impl<'a> VaultClaim<'a> {
             started_from,
             deleting: false,
             control,
+            claimed: std::cell::Cell::new(false),
             refused: std::cell::Cell::new(None),
         }
     }
@@ -4529,13 +4531,23 @@ impl<'a> VaultClaim<'a> {
         }
     }
 
-    /// The job's commit claim, right before its rename or unlink.
+    /// The job's commit claim, right before its rename or unlink. Asked
+    /// again before each retry of a rename Windows refused
+    /// ([`fsx::rename_while`]), it checks the vault again: the claim itself
+    /// is made once.
     fn claim(&self) -> bool {
         crate::testhooks::secrets_step("before-vault-claim");
         let refused = match vault_digest(self.dir) {
-            Ok(now) if now.as_deref() == self.started_from => return claim(self.control),
-            // Already gone: what a delete is for.
-            Ok(None) if self.deleting => return claim(self.control),
+            Ok(now)
+                if now.as_deref() == self.started_from
+                    // Already gone: what a delete is for.
+                    || (now.is_none() && self.deleting) =>
+            {
+                if !self.claimed.get() {
+                    self.claimed.set(claim(self.control));
+                }
+                return self.claimed.get();
+            }
             Ok(_) => OpError::VaultChanged {
                 deleting: self.deleting,
             },
@@ -4666,7 +4678,7 @@ fn install_vault(
     std::fs::create_dir_all(dir).map_err(|e| storage(&e))?;
     let claimed = std::cell::Cell::new(false);
     let gate = VaultClaim::saving(dir, started_from, control);
-    let written = fsx::replace(
+    let written = fsx::replace_while(
         &dir.join(VAULT_FILE),
         contents.as_bytes(),
         |staged| {
@@ -4693,6 +4705,10 @@ fn install_vault(
             }
             // As if the rename failed, after the claim.
             claimed.get() && !crate::testhooks::secrets_fails("vault-rename")
+        },
+        || {
+            claimed.set(gate.claim());
+            claimed.get()
         },
         &crate::testhooks::Swap,
     );

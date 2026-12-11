@@ -263,7 +263,8 @@ pub struct Pair<'a> {
 }
 
 /// The journaled write (see the module documentation). `claim` is the
-/// vault's commit claim. The caller has settled any earlier journal
+/// vault's commit claim, asked again before each retry of the journal's
+/// rename ([`fsx::rename_while`]). The caller has settled any earlier journal
 /// (reading the vault does).
 pub fn write(dir: &Path, pair: &Pair<'_>, claim: &dyn Fn() -> bool) -> Result<Written, Error> {
     let _held = lock()?;
@@ -299,7 +300,7 @@ pub fn write(dir: &Path, pair: &Pair<'_>, claim: &dyn Fn() -> bool) -> Result<Wr
     let text = serde_json::to_vec(&plan.journal())
         .map_err(|_| Error::Io(std::io::Error::other("the journal doesn't serialize")))?;
     let claimed = Cell::new(false);
-    let written = fsx::replace(
+    let written = fsx::replace_while(
         &dir.join(JOURNAL),
         &text,
         |file| match fsx::read_at_most(file, MAX_JOURNAL) {
@@ -312,6 +313,10 @@ pub fn write(dir: &Path, pair: &Pair<'_>, claim: &dyn Fn() -> bool) -> Result<Wr
                 crate::testhooks::secrets_step("before-meta-journal-rename");
             }
             claimed.get() && !crate::testhooks::secrets_fails("meta-journal")
+        },
+        || {
+            claimed.set(claim());
+            claimed.get()
         },
         &JournalHooks,
     );
@@ -475,19 +480,25 @@ fn look(
     max: u64,
 ) -> std::io::Result<Option<Look>> {
     let now = state_of(&dir.join(name), max)?;
-    let replaceable = match (&now, &t.before) {
-        (State::File(digest, _), _) if *digest == t.sha256 => return Ok(Some(Look::Done)),
-        (State::Missing, None) => true,
-        (State::File(digest, _), Some(before)) => digest == before,
-        _ => false,
-    };
-    if !replaceable {
+    if matches!(&now, State::File(digest, _) if *digest == t.sha256) {
+        return Ok(Some(Look::Done));
+    }
+    if !is_before(&now, t) {
         return Ok(None);
     }
     Ok(match state_of(&dir.join(staged), max)? {
         State::File(digest, file) if digest == t.sha256 => Some(Look::Install(file)),
         _ => None,
     })
+}
+
+/// Whether the file found is the one the write replaces.
+fn is_before(now: &State, t: &Target) -> bool {
+    match (now, &t.before) {
+        (State::Missing, None) => true,
+        (State::File(digest, _), Some(before)) => digest == before,
+        _ => false,
+    }
 }
 
 /// Step 3, for [`write`] and [`settle`] alike.
@@ -503,23 +514,38 @@ fn install(dir: &Path, plan: &Plan) -> std::io::Result<Installed> {
     {
         return Ok(Installed::NoCredential);
     }
-    rename(dir, vault, FILES[0], "vault")?;
+    let still = |name: &str, t: &Target, max| matches!(state_of(&dir.join(name), max), Ok(now) if is_before(&now, t));
+    let before = || still(VAULT_FILE, &plan.vault, MAX_VAULT_BYTES);
+    if !rename(dir, vault, FILES[0], "vault", before)? {
+        return Ok(Installed::Corrupt);
+    }
     crate::testhooks::secrets_step("after-meta-install-vault");
-    rename(dir, meta, FILES[1], "meta")?;
+    let before = || still(vault_meta::FILE_NAME, &plan.meta, META_MAX);
+    if !rename(dir, meta, FILES[1], "meta", before)? {
+        return Ok(Installed::Corrupt);
+    }
     crate::testhooks::secrets_step("after-meta-install-meta");
     Ok(Installed::Done)
 }
 
 /// Installs one file, then flushes the directory. A file already done is
 /// flushed again: an earlier rename whose flush failed is made durable
-/// before the journal goes.
-fn rename(dir: &Path, look: Look, (name, staged): (&str, &str), step: &str) -> std::io::Result<()> {
+/// before the journal goes. `before`: whether the target is still the file
+/// the write replaces, asked before a retry of the rename; `Ok(false)` when
+/// it isn't, with nothing renamed.
+fn rename(
+    dir: &Path,
+    look: Look,
+    (name, staged): (&str, &str),
+    step: &str,
+    before: impl Fn() -> bool,
+) -> std::io::Result<bool> {
     let (target, staged) = (dir.join(name), dir.join(staged));
     let Look::Install(file) = look else {
         if fails(&format!("{step}-flush")) {
             return Err(hook_error(&format!("the {step}'s flush")));
         }
-        return fsx::sync_dir(dir);
+        return fsx::sync_dir(dir).map(|()| true);
     };
     if fails(&format!("{step}-rename")) {
         return Err(hook_error(&format!("the {step}'s rename")));
@@ -533,11 +559,13 @@ fn rename(dir: &Path, look: Look, (name, staged): (&str, &str), step: &str) -> s
         ));
     }
     drop(file);
-    fsx::rename(&staged, &target)?;
+    if !fsx::rename_while(&staged, &target, before)? {
+        return Ok(false);
+    }
     if fails(&format!("{step}-flush")) {
         return Err(hook_error(&format!("the {step}'s flush")));
     }
-    fsx::sync_rename(dir, &target)
+    fsx::sync_rename(dir, &target).map(|()| true)
 }
 
 /// Step 4: the journal unlinked, then the directory flushed (0001's durable
