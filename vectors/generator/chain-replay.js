@@ -255,6 +255,17 @@ const BLOCKSCOUT_PAGES = `
 // verified. Its edits are #1048's lines; they apply after `tx-lookups` and
 // `fee-headroom` (a scenario names it last), whose functions three of them
 // touch. It moves to main's commit, or to a moved pin, once #1048 merges.
+//
+// `colibri-bound` is what #1048 took after that head, as it merged (main's
+// a21724f1, ce3b5ae8 and 41d41275): a transaction lookup's proven answer is
+// refused unless it names the requested transaction, since Colibri 3.0.3
+// proves the receipt at an index its prover names without comparing the
+// hash; its null or pending answer proves no absence, so it never replaces
+// a mined one in hand, and with none it is served unverified, without its
+// trust; eth_maxPriorityFeePerGas, a hard-coded 1 gwei, isn't served; and
+// eth_blockNumber is asked with no params alone, which the freshness gate
+// holds. It applies after `tx-lookups` and `colibri-unproven`, whose lines
+// its edits touch, so a scenario names all three, it last.
 const PATCHES = {
   'tx-lookups': {
     edits: [
@@ -793,6 +804,56 @@ function colibriRequestParams(method, params) {
   const block = params[index];
   if (typeof block !== 'string') return { refusal: COLIBRI_NOT_A_STRING };
   return block === 'latest' ? { params } : { refusal: \`at block "\${block}"\` };
+}`],
+  },
+  'colibri-bound': {
+    edits: [
+      ["      'eth_call',\n      'eth_estimateGas',\n    ]),\n", `      'eth_call',
+      'eth_estimateGas',
+      'eth_maxPriorityFeePerGas',
+    ]),
+`],
+      ['  const asked = colibriRequestParams(method, params);\n', `  const asked = method === 'eth_blockNumber'
+    ? colibriBlockNumberParams(params)
+    : colibriRequestParams(method, params);
+`],
+      ["  return withSourceDeadline(requestPromise, 'Colibri', budgetMs);\n}", `  const result = await withSourceDeadline(requestPromise, 'Colibri', budgetMs);
+  const unbound = colibriTxLookupUnbound(method, params, result);
+  if (unbound) throw new Error(unbound);
+  return result;
+}`],
+      ['      const result = includeTrust ? sourceResult.result : sourceResult;\n', `      const result = includeTrust ? sourceResult.result : sourceResult;
+      if (
+        source === 'colibri' && TX_LOOKUP_METHODS.has(method) &&
+        !txLookupNeedsProof(method, result)
+      ) {
+        if (txLookup.unverified) return txLookup.unverified;
+        return { result, source, verified: false };
+      }
+`],
+    ],
+    append: [`const TX_LOOKUP_HASH_FIELD = {
+  eth_getTransactionReceipt: 'transactionHash',
+  eth_getTransactionByHash: 'hash',
+};
+
+function colibriTxLookupUnbound(method, params, result) {
+  const field = TX_LOOKUP_HASH_FIELD[method];
+  if (!field || result === null || result === undefined) return null;
+  const requested = Array.isArray(params) ? params[0] : undefined;
+  const answered = typeof result === 'object' ? result[field] : undefined;
+  if (
+    typeof requested === 'string' && typeof answered === 'string' &&
+    requested.toLowerCase() === answered.toLowerCase()
+  ) {
+    return null;
+  }
+  return \`Colibri's proven \${method} answer is not for the requested transaction\`;
+}
+
+function colibriBlockNumberParams(params) {
+  if (params == null || (Array.isArray(params) && params.length === 0)) return { params };
+  return { refusal: 'with params' };
 }`],
   },
 };
@@ -3413,6 +3474,102 @@ function colibriUnprovenScenarios() {
   ];
 }
 
+/**
+ * What main's #1048 took after a515f9a7 (its a21724f1, ce3b5ae8 and
+ * 41d41275): its tests in chain-data-router.test.js's transaction lookups
+ * and "Colibri's unproven and unbound answers", run on the pinned router
+ * with the `colibri-bound` patch (PATCHES) after the two it builds on.
+ */
+function colibriBoundScenarios() {
+  const L = (commit) => `chain-data-router.test.js@${commit}`;
+  const BOUND = L('a21724f1');
+  const ABSENT = L('ce3b5ae8');
+  const FIXED = L('41d41275');
+  const order = (readOrder) => ({ access: { readOrder }, quorum: { k: 3, m: 2, timeoutMs: 1000 } });
+  const byMethod = (answers) => ({ rules: Object.entries(answers).map(([method, then]) => ({ when: { method }, then })) });
+  const RECEIPT = 'eth_getTransactionReceipt';
+  const BY_HASH = 'eth_getTransactionByHash';
+  const MINED_RECEIPT = { transactionHash: '0xmined', blockNumber: '0x10', blockHash: '0xb', status: '0x1' };
+  const MINED_TX = { hash: '0xmined', blockNumber: '0x10', blockHash: '0xb' };
+  const PENDING_TX = { hash: '0xmined', blockNumber: null, blockHash: null };
+  const { transactionHash: _hash, ...UNNAMED_RECEIPT } = MINED_RECEIPT;
+  const app = { origin: 'https://app.example' };
+  const mined = (extra) => routerWorld({
+    network: order(['colibri', 'direct']),
+    rpc: { [RPC]: byMethod({ [RECEIPT]: ok(MINED_RECEIPT), [BY_HASH]: ok(MINED_TX) }) },
+    ...extra,
+  });
+  const alone = (extra) => routerWorld({ network: order(['colibri']), ...extra });
+  const BLOCK_NUMBER_PARAMS = [
+    [], null, ['finalized'], ['safe'], ['earliest'], ['latest'], ['0x10'], [null],
+    [{ blockTag: 'finalized' }], 'finalized', {},
+  ];
+  return [
+    // Colibri's proven answer is another transaction's, or names none: the
+    // RPC's stands, labelled as its own.
+    scenario('colibri-bound-other-transaction', BOUND, mined({
+      colibri: [
+        ok({ ...MINED_RECEIPT, transactionHash: '0xother', status: '0x0' }),
+        ok(UNNAMED_RECEIPT),
+        ok({ ...MINED_RECEIPT, transactionHash: 16 }),
+        ok('0xmined'),
+        ok([MINED_RECEIPT]),
+        ok({ ...MINED_TX, hash: '0xother' }),
+      ],
+    }), ...[RECEIPT, RECEIPT, RECEIPT, RECEIPT, RECEIPT, BY_HASH].map((method) => req(1, method, ['0xmined'], { include_trust: true }))),
+    // The requested transaction's, whatever the case of its hash.
+    scenario('colibri-bound-hash-case', BOUND, mined({
+      rpc: { [RPC]: ok({ ...MINED_RECEIPT, transactionHash: '0xAB' }) },
+      colibri: [ok({ ...MINED_RECEIPT, transactionHash: '0xab', proven: true }), ok({ ...MINED_RECEIPT, transactionHash: '0xac', proven: true })],
+    }), req(1, RECEIPT, ['0xAb']), req(1, RECEIPT, ['0xAb'])),
+    // In a Colibri-only order another transaction's answer fails the read.
+    scenario('colibri-bound-colibri-only-other', BOUND, alone({
+      colibri: [ok({ ...MINED_RECEIPT, transactionHash: '0xother' }), ok({ ...MINED_TX, hash: '0xother' })],
+    }), req(1, RECEIPT, ['0xmined']), req(1, BY_HASH, ['0xmined'])),
+    // Colibri reports the mined transaction unknown or pending: the RPC's
+    // answer stands.
+    scenario('colibri-bound-absence-keeps-mined', BOUND, mined({
+      colibri: [ok(null), ok(null), ok(PENDING_TX)],
+    }), req(1, RECEIPT, ['0xmined']), req(1, BY_HASH, ['0xmined']), req(1, BY_HASH, ['0xmined'], { include_trust: true })),
+    // Nothing proves an absence: unverified, with no trust, in a
+    // Colibri-only order and once every later source failed.
+    scenario('colibri-bound-colibri-only-absence', ABSENT, alone({
+      colibri: [ok(null), ok(null), ok({ ...PENDING_TX, hash: '0xf7aa' })],
+    }), req(1, RECEIPT, ['0xf7aa'], { include_trust: true }), req(1, BY_HASH, ['0xf7aa'], { include_trust: true }), req(1, BY_HASH, ['0xf7aa'], { include_trust: true })),
+    scenario('colibri-bound-absence-later-sources-failed', ABSENT, mined({
+      rpc: { [RPC]: { fail: 'fetch failed' } },
+      colibri: [ok(null), ok({ ...PENDING_TX, hash: '0xf7aa' })],
+    }), req(1, RECEIPT, ['0xf7aa']), req(1, BY_HASH, ['0xf7aa'])),
+    // It is no Colibri failure: a page's next lookup still asks it.
+    scenario('colibri-bound-absence-no-failure', ABSENT, alone({
+      colibri: [ok(null), ok(MINED_RECEIPT)],
+    }), req(1, RECEIPT, ['0xmined'], app), req(1, RECEIPT, ['0xmined'], app)),
+    // eth_blockNumber: Colibri's with no params alone; Direct answers the
+    // rest, and a Colibri-only order refuses them.
+    scenario('colibri-bound-block-number', FIXED, routerWorld({
+      network: order(['colibri', 'direct']),
+      rpc: { [RPC]: ok('rpc:eth_blockNumber') },
+      colibri: ok('0x10'),
+    }), ...BLOCK_NUMBER_PARAMS.map((params) => req(1, 'eth_blockNumber', params))),
+    scenario('colibri-bound-block-number-colibri-only', FIXED, alone({ colibri: ok('0x10') }),
+      ...BLOCK_NUMBER_PARAMS.map((params) => req(1, 'eth_blockNumber', params))),
+    // The tip is never Colibri's.
+    scenario('colibri-bound-priority-fee', FIXED, routerWorld({
+      network: order(['colibri', 'direct']),
+      rpc: { [RPC]: ok('0x5f5e100') },
+      colibri: ok('0x3b9aca00'),
+    }), req(1, 'eth_maxPriorityFeePerGas', []), req(1, 'eth_maxPriorityFeePerGas', [], { include_trust: true })),
+    scenario('colibri-bound-priority-fee-colibri-only', FIXED, alone({ colibri: ok('0x3b9aca00') }),
+      req(1, 'eth_maxPriorityFeePerGas', [])),
+  ].map((s) => ({ ...s, patches: COLIBRI_BOUND }));
+}
+
+// `colibri-bound` after the two patches it builds on, and the two earlier
+// scenarios it changes, run with it. Every other scenario comes out the
+// same with it.
+const COLIBRI_BOUND = ['tx-lookups', 'colibri-unproven', 'colibri-bound'];
+const COLIBRI_BOUND_PATCHED = ['tx-lookup-colibri-only-order', 'colibri-unproven-off-position'];
+
 // Main's #1046 and #1060 (`colibri-unproven`): the scenarios of the pinned
 // router and of #749 it changes, run patched; each of the pinned ones
 // scripts the RPC it then asks (their worlds above). Every other scenario
@@ -3482,12 +3639,19 @@ function scenarioDefinitions(ethers, privateKey) {
   for (const id of COLIBRI_UNPROVEN_PATCHED) {
     if (!headroom.some((s) => s.id === id)) throw new Error(`colibri-unproven: no scenario ${id}`);
   }
-  const scenarios = [
-    // `colibri-unproven` is applied last (PATCHES).
+  const unproven = [
+    // `colibri-unproven` is applied after both (PATCHES).
     ...headroom.map((s) => (COLIBRI_UNPROVEN_PATCHED.includes(s.id)
       ? { ...s, patches: [...(s.patches ?? []), 'colibri-unproven'] }
       : s)),
     ...colibriUnprovenScenarios(),
+  ];
+  for (const id of COLIBRI_BOUND_PATCHED) {
+    if (!unproven.some((s) => s.id === id)) throw new Error(`colibri-bound: no scenario ${id}`);
+  }
+  const scenarios = [
+    ...unproven.map((s) => (COLIBRI_BOUND_PATCHED.includes(s.id) ? { ...s, patches: COLIBRI_BOUND } : s)),
+    ...colibriBoundScenarios(),
   ];
   const ids = new Set();
   for (const { id } of scenarios) {
@@ -3513,10 +3677,12 @@ async function buildChainReplay(checkout, ethers, privateKey, meta) {
       const plain = await runScenario(checkout, FakeTimers, { ...definition, patches: [] });
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       if (same(plain.steps, run.steps) && same(plain.io, run.io)) throw new Error(`patched scenario ${definition.id}: the patches change nothing`);
-      // `colibri-unproven` on its own too, with the patches before it.
-      if (definition.patches.includes('colibri-unproven') && definition.patches.length > 1) {
-        const before = await runScenario(checkout, FakeTimers, { ...definition, patches: definition.patches.filter((name) => name !== 'colibri-unproven') });
-        if (same(before.steps, run.steps) && same(before.io, run.io)) throw new Error(`patched scenario ${definition.id}: colibri-unproven changes nothing`);
+      // `colibri-unproven` and `colibri-bound`, the last of their
+      // scenarios' patches, on their own too, with the patches before them.
+      const last = definition.patches.at(-1);
+      if (['colibri-unproven', 'colibri-bound'].includes(last) && definition.patches.length > 1) {
+        const before = await runScenario(checkout, FakeTimers, { ...definition, patches: definition.patches.slice(0, -1) });
+        if (same(before.steps, run.steps) && same(before.io, run.io)) throw new Error(`patched scenario ${definition.id}: ${last} changes nothing`);
       }
       run.unpatched = plain.steps.map((step) => step.results);
     }

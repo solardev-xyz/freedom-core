@@ -94398,6 +94398,11 @@
     {
       "id": "tx-lookup-colibri-only-order",
       "from": "chain-data-router.test.js@94b0af4e:1890",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
       "world": {
         "chains": {
           "1": {
@@ -94482,7 +94487,7 @@
                 },
                 {
                   "key": "verified",
-                  "json": "true"
+                  "json": "false"
                 }
               ],
               "settled": 0
@@ -94508,6 +94513,27 @@
             "result_json": "null"
           }
         }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "null"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ]
       ]
     },
     {
@@ -118686,7 +118712,9 @@
       "id": "colibri-unproven-off-position",
       "from": "chain-data-router.test.js@a515f9a7:2787",
       "patches": [
-        "colibri-unproven"
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
       ],
       "world": {
         "chains": {
@@ -118893,20 +118921,12 @@
           ],
           "results": [
             {
-              "value": [
-                {
-                  "key": "result",
-                  "json": "\"colibri:proven\""
-                },
-                {
-                  "key": "source",
-                  "json": "\"colibri\""
-                },
-                {
-                  "key": "verified",
-                  "json": "true"
-                }
-              ],
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"Colibri's proven eth_getTransactionReceipt answer is not for the requested transaction\"",
+                "props": []
+              },
               "settled": 0
             }
           ],
@@ -118925,20 +118945,12 @@
           ],
           "results": [
             {
-              "value": [
-                {
-                  "key": "result",
-                  "json": "\"colibri:proven\""
-                },
-                {
-                  "key": "source",
-                  "json": "\"colibri\""
-                },
-                {
-                  "key": "verified",
-                  "json": "true"
-                }
-              ],
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
               "settled": 0
             }
           ],
@@ -119020,22 +119032,6 @@
           "op": "request",
           "chain": 1,
           "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"pending\"],\"deadline_ms\":1000}",
-          "end": 0,
-          "outcome": "answered",
-          "answer": {
-            "result_json": "\"colibri:proven\""
-          }
-        },
-        {
-          "id": 5,
-          "step": 5,
-          "call": 0,
-          "t": 0,
-          "kind": "verified-op",
-          "host": "colibri",
-          "op": "request",
-          "chain": 1,
-          "params_json": "{\"method\":\"eth_blockNumber\",\"params\":[\"earliest\"],\"deadline_ms\":1000}",
           "end": 0,
           "outcome": "answered",
           "answer": {
@@ -120196,6 +120192,4132 @@
               {
                 "key": "trust",
                 "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-other-transaction",
+      "from": "chain-data-router.test.js@a21724f1",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "rpc": {
+          "https://rpc.example": {
+            "rules": [
+              {
+                "when": {
+                  "method": "eth_getTransactionReceipt"
+                },
+                "then": {
+                  "result": {
+                    "transactionHash": "0xmined",
+                    "blockNumber": "0x10",
+                    "blockHash": "0xb",
+                    "status": "0x1"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "method": "eth_getTransactionByHash"
+                },
+                "then": {
+                  "result": {
+                    "hash": "0xmined",
+                    "blockNumber": "0x10",
+                    "blockHash": "0xb"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "colibri": [
+          {
+            "result": {
+              "transactionHash": "0xother",
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x0"
+            }
+          },
+          {
+            "result": {
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x1"
+            }
+          },
+          {
+            "result": {
+              "transactionHash": 16,
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x1"
+            }
+          },
+          {
+            "result": "0xmined"
+          },
+          {
+            "result": [
+              {
+                "transactionHash": "0xmined",
+                "blockNumber": "0x10",
+                "blockHash": "0xb",
+                "status": "0x1"
+              }
+            ]
+          },
+          {
+            "result": {
+              "hash": "0xother",
+              "blockNumber": "0x10",
+              "blockHash": "0xb"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionByHash",
+              "params_json": "[\"0xmined\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"hash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 1,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"transactionHash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x0\"}"
+          }
+        },
+        {
+          "id": 2,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 3,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+          }
+        },
+        {
+          "id": 4,
+          "step": 2,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 5,
+          "step": 2,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"transactionHash\":16,\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+          }
+        },
+        {
+          "id": 6,
+          "step": 3,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 7,
+          "step": 3,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "\"0xmined\""
+          }
+        },
+        {
+          "id": 8,
+          "step": 4,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 9,
+          "step": 4,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "[{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}]"
+          }
+        },
+        {
+          "id": 10,
+          "step": 5,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionByHash",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"hash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}}"
+          }
+        },
+        {
+          "id": 11,
+          "step": 5,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"hash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"transactionHash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x0\"}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"transactionHash\":16,\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0xmined\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "[{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}]"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"hash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-hash-case",
+      "from": "chain-data-router.test.js@a21724f1",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "rpc": {
+          "https://rpc.example": {
+            "result": {
+              "transactionHash": "0xAB",
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x1"
+            }
+          }
+        },
+        "colibri": [
+          {
+            "result": {
+              "transactionHash": "0xab",
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x1",
+              "proven": true
+            }
+          },
+          {
+            "result": {
+              "transactionHash": "0xac",
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x1",
+              "proven": true
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xAb\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xab\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\",\"proven\":true}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "true"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xAb\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xAB\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xAb\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xAB\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 1,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xAb\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"transactionHash\":\"0xab\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\",\"proven\":true}"
+          }
+        },
+        {
+          "id": 2,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xAb\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xAB\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 3,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xAb\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"transactionHash\":\"0xac\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\",\"proven\":true}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"transactionHash\":\"0xab\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\",\"proven\":true}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"transactionHash\":\"0xac\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\",\"proven\":true}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-colibri-only-other",
+      "from": "chain-data-router.test.js@a21724f1",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "colibri": [
+          {
+            "result": {
+              "transactionHash": "0xother",
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x1"
+            }
+          },
+          {
+            "result": {
+              "hash": "0xother",
+              "blockNumber": "0x10",
+              "blockHash": "0xb"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"Colibri's proven eth_getTransactionReceipt answer is not for the requested transaction\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionByHash",
+              "params_json": "[\"0xmined\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"Colibri's proven eth_getTransactionByHash answer is not for the requested transaction\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"transactionHash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+          }
+        },
+        {
+          "id": 1,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"hash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"transactionHash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"hash\":\"0xother\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-absence-keeps-mined",
+      "from": "chain-data-router.test.js@a21724f1",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "rpc": {
+          "https://rpc.example": {
+            "rules": [
+              {
+                "when": {
+                  "method": "eth_getTransactionReceipt"
+                },
+                "then": {
+                  "result": {
+                    "transactionHash": "0xmined",
+                    "blockNumber": "0x10",
+                    "blockHash": "0xb",
+                    "status": "0x1"
+                  }
+                }
+              },
+              {
+                "when": {
+                  "method": "eth_getTransactionByHash"
+                },
+                "then": {
+                  "result": {
+                    "hash": "0xmined",
+                    "blockNumber": "0x10",
+                    "blockHash": "0xb"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "colibri": [
+          {
+            "result": null
+          },
+          {
+            "result": null
+          },
+          {
+            "result": {
+              "hash": "0xmined",
+              "blockNumber": null,
+              "blockHash": null
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionByHash",
+              "params_json": "[\"0xmined\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"hash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionByHash",
+              "params_json": "[\"0xmined\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"hash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}}"
+          }
+        },
+        {
+          "id": 1,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "null"
+          }
+        },
+        {
+          "id": 2,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionByHash",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"hash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}}"
+          }
+        },
+        {
+          "id": 3,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "null"
+          }
+        },
+        {
+          "id": 4,
+          "step": 2,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionByHash",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xmined\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"hash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\"}}"
+          }
+        },
+        {
+          "id": 5,
+          "step": 2,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"hash\":\"0xmined\",\"blockNumber\":null,\"blockHash\":null}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "null"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "null"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"hash\":\"0xmined\",\"blockNumber\":null,\"blockHash\":null}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-colibri-only-absence",
+      "from": "chain-data-router.test.js@ce3b5ae8",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "colibri": [
+          {
+            "result": null
+          },
+          {
+            "result": null
+          },
+          {
+            "result": {
+              "hash": "0xf7aa",
+              "blockNumber": null,
+              "blockHash": null
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xf7aa\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "null"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionByHash",
+              "params_json": "[\"0xf7aa\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "null"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionByHash",
+              "params_json": "[\"0xf7aa\"]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"hash\":\"0xf7aa\",\"blockNumber\":null,\"blockHash\":null}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xf7aa\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "null"
+          }
+        },
+        {
+          "id": 1,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xf7aa\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "null"
+          }
+        },
+        {
+          "id": 2,
+          "step": 2,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xf7aa\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"hash\":\"0xf7aa\",\"blockNumber\":null,\"blockHash\":null}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "null"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "null"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"hash\":\"0xf7aa\",\"blockNumber\":null,\"blockHash\":null}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-absence-later-sources-failed",
+      "from": "chain-data-router.test.js@ce3b5ae8",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "rpc": {
+          "https://rpc.example": {
+            "fail": "fetch failed"
+          }
+        },
+        "colibri": [
+          {
+            "result": null
+          },
+          {
+            "result": {
+              "hash": "0xf7aa",
+              "blockNumber": null,
+              "blockHash": null
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xf7aa\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "null"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionByHash",
+              "params_json": "[\"0xf7aa\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"hash\":\"0xf7aa\",\"blockNumber\":null,\"blockHash\":null}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionReceipt",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xf7aa\"]}",
+          "end": 0,
+          "outcome": "failed",
+          "answer": {
+            "fail": "fetch failed"
+          }
+        },
+        {
+          "id": 1,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xf7aa\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "null"
+          }
+        },
+        {
+          "id": 2,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_getTransactionByHash",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xf7aa\"]}",
+          "end": 0,
+          "outcome": "failed",
+          "answer": {
+            "fail": "fetch failed"
+          }
+        },
+        {
+          "id": 3,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionByHash\",\"params\":[\"0xf7aa\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"hash\":\"0xf7aa\",\"blockNumber\":null,\"blockHash\":null}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "null"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"hash\":\"0xf7aa\",\"blockNumber\":null,\"blockHash\":null}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-absence-no-failure",
+      "from": "chain-data-router.test.js@ce3b5ae8",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "colibri": [
+          {
+            "result": null
+          },
+          {
+            "result": {
+              "transactionHash": "0xmined",
+              "blockNumber": "0x10",
+              "blockHash": "0xb",
+              "status": "0x1"
+            }
+          }
+        ]
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "origin": "https://app.example",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "null"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_getTransactionReceipt",
+              "params_json": "[\"0xmined\"]",
+              "origin": "https://app.example",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "true"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "null"
+          }
+        },
+        {
+          "id": 1,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_getTransactionReceipt\",\"params\":[\"0xmined\"],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "null"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "{\"transactionHash\":\"0xmined\",\"blockNumber\":\"0x10\",\"blockHash\":\"0xb\",\"status\":\"0x1\"}"
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-block-number",
+      "from": "chain-data-router.test.js@41d41275",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "rpc": {
+          "https://rpc.example": {
+            "result": "rpc:eth_blockNumber"
+          }
+        },
+        "colibri": {
+          "result": "0x10"
+        }
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"0x10\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "true"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "null",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"0x10\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "true"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"finalized\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"safe\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"earliest\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"latest\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"0x10\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[null]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[{\"blockTag\":\"finalized\"}]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "\"finalized\"",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "{}",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"rpc:eth_blockNumber\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_blockNumber\",\"params\":[],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "\"0x10\""
+          }
+        },
+        {
+          "id": 1,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_blockNumber\",\"params\":null,\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "\"0x10\""
+          }
+        },
+        {
+          "id": 2,
+          "step": 2,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":[\"finalized\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 3,
+          "step": 3,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":[\"safe\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 4,
+          "step": 4,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":[\"earliest\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 5,
+          "step": 5,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":[\"latest\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 6,
+          "step": 6,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":[\"0x10\"]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 7,
+          "step": 7,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":[null]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 8,
+          "step": 8,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":[{\"blockTag\":\"finalized\"}]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 9,
+          "step": 9,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":\"finalized\"}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        },
+        {
+          "id": 10,
+          "step": 10,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_blockNumber",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_blockNumber\",\"params\":{}}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"rpc:eth_blockNumber\"}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-block-number-colibri-only",
+      "from": "chain-data-router.test.js@41d41275",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "colibri": {
+          "result": "0x10"
+        }
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"0x10\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "true"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "null",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"0x10\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"colibri\""
+                },
+                {
+                  "key": "verified",
+                  "json": "true"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"finalized\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"safe\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"earliest\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"latest\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[\"0x10\"]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[null]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "[{\"blockTag\":\"finalized\"}]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "\"finalized\"",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_blockNumber",
+              "params_json": "{}",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"All chain sources failed for eth_blockNumber (colibri: Colibri cannot prove eth_blockNumber with params)\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_blockNumber\",\"params\":[],\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "\"0x10\""
+          }
+        },
+        {
+          "id": 1,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "verified-op",
+          "host": "colibri",
+          "op": "request",
+          "chain": 1,
+          "params_json": "{\"method\":\"eth_blockNumber\",\"params\":null,\"deadline_ms\":1000}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "result_json": "\"0x10\""
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x10\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-priority-fee",
+      "from": "chain-data-router.test.js@41d41275",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri",
+                  "direct"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "rpc": {
+          "https://rpc.example": {
+            "result": "0x5f5e100"
+          }
+        },
+        "colibri": {
+          "result": "0x3b9aca00"
+        }
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_maxPriorityFeePerGas",
+              "params_json": "[]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"0x5f5e100\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        },
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_maxPriorityFeePerGas",
+              "params_json": "[]",
+              "include_trust": true,
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "value": [
+                {
+                  "key": "result",
+                  "json": "\"0x5f5e100\""
+                },
+                {
+                  "key": "source",
+                  "json": "\"direct\""
+                },
+                {
+                  "key": "verified",
+                  "json": "false"
+                },
+                {
+                  "key": "trust",
+                  "json": "{\"level\":\"unverified\",\"method\":\"direct\",\"block\":null,\"agreed\":[\"rpc.example\"],\"dissented\":[],\"queried\":[\"rpc.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":false}}"
+                }
+              ],
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [
+        {
+          "id": 0,
+          "step": 0,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_maxPriorityFeePerGas",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x5f5e100\"}"
+          }
+        },
+        {
+          "id": 1,
+          "step": 1,
+          "call": 0,
+          "t": 0,
+          "kind": "rpc",
+          "url": "https://rpc.example",
+          "method": "eth_maxPriorityFeePerGas",
+          "body": "{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"eth_maxPriorityFeePerGas\",\"params\":[]}",
+          "end": 0,
+          "outcome": "answered",
+          "answer": {
+            "status": 200,
+            "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x5f5e100\"}"
+          }
+        }
+      ],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x3b9aca00\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              }
+            ],
+            "settled": 0
+          }
+        ],
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x3b9aca00\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
+              },
+              {
+                "key": "trust",
+                "json": "{\"level\":\"verified\",\"method\":\"colibri\",\"prover\":\"prover.example\",\"proof\":\"ZK sync-committee proof\",\"block\":null,\"agreed\":[\"prover.example\"],\"dissented\":[],\"queried\":[\"prover.example\"],\"quorum\":{\"k\":1,\"m\":1,\"achieved\":true}}"
+              }
+            ],
+            "settled": 0
+          }
+        ]
+      ]
+    },
+    {
+      "id": "colibri-bound-priority-fee-colibri-only",
+      "from": "chain-data-router.test.js@41d41275",
+      "patches": [
+        "tx-lookups",
+        "colibri-unproven",
+        "colibri-bound"
+      ],
+      "world": {
+        "chains": {
+          "1": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          },
+          "100": {
+            "network": {
+              "access": {
+                "readOrder": [
+                  "colibri"
+                ]
+              },
+              "quorum": {
+                "k": 3,
+                "m": 2,
+                "timeoutMs": 1000
+              }
+            },
+            "rpc": [
+              "https://rpc.example"
+            ],
+            "prover": [
+              "https://prover.example"
+            ]
+          }
+        },
+        "myotis": {
+          "1": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          },
+          "100": {
+            "ready": true,
+            "status": {
+              "optimisticBlockNumber": 25684159
+            },
+            "ops": {}
+          }
+        },
+        "colibri": {
+          "result": "0x3b9aca00"
+        }
+      },
+      "steps": [
+        {
+          "at": 0,
+          "calls": [
+            {
+              "fn": "request",
+              "chain": 1,
+              "method": "eth_maxPriorityFeePerGas",
+              "params_json": "[]",
+              "started": 0
+            }
+          ],
+          "results": [
+            {
+              "thrown": {
+                "class": "Error",
+                "name": "Error",
+                "message_json": "\"No chain source left for eth_maxPriorityFeePerGas on chain 1: read order [colibri], excluded for this request: colibri\"",
+                "props": []
+              },
+              "settled": 0
+            }
+          ],
+          "state": {}
+        }
+      ],
+      "io": [],
+      "unpatched": [
+        [
+          {
+            "value": [
+              {
+                "key": "result",
+                "json": "\"0x3b9aca00\""
+              },
+              {
+                "key": "source",
+                "json": "\"colibri\""
+              },
+              {
+                "key": "verified",
+                "json": "true"
               }
             ],
             "settled": 0

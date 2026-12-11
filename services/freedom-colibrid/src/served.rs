@@ -17,7 +17,7 @@ pub struct Refusal(pub String);
 /// - a method outside the list gets the C core's own text, `Method <m> is
 ///   not supported` (deviations `colibri-unproofable` and
 ///   `colibri-no-calls`);
-/// - a block form outside #279's gets #279's text, `Colibri cannot prove
+/// - a form outside `fc-colibri`'s rule gets its text, `Colibri cannot prove
 ///   <method> <why>`. An account read without its block counts as params
 ///   too short: the router appends `latest` before Colibri is asked, and the
 ///   service never changes params.
@@ -86,6 +86,7 @@ mod tests {
             "eth_feeHistory",
             "eth_call",
             "eth_estimateGas",
+            "eth_maxPriorityFeePerGas",
             "eth_getLogs",
             "eth_sendRawTransaction",
             "eth_chainId",
@@ -138,6 +139,11 @@ mod tests {
         );
         // No block, `null`: Colibri's `latest`.
         assert_eq!(check("eth_getBlockByNumber", "null"), Ok(()));
+        assert_eq!(check("eth_blockNumber", "null"), Ok(()));
+        assert_eq!(
+            check("eth_blockNumber", r#"["finalized"]"#),
+            refused("Colibri cannot prove eth_blockNumber with params")
+        );
         assert_eq!(check("eth_getBlockByNumber", "[]"), Ok(()));
     }
 }

@@ -194,11 +194,16 @@ mod tests {
                 "eth_gasPrice",
                 "eth_feeHistory",
                 "eth_call",
-                "eth_estimateGas"
+                "eth_estimateGas",
+                "eth_maxPriorityFeePerGas"
             ]
         );
-        assert!(source_serves_method("colibri", "eth_maxPriorityFeePerGas"));
-        for method in ["eth_gasPrice", "eth_call", "eth_estimateGas"] {
+        for method in [
+            "eth_gasPrice",
+            "eth_call",
+            "eth_estimateGas",
+            "eth_maxPriorityFeePerGas",
+        ] {
             let order = source_order(&["colibri", "direct"], &[], &[], method, false);
             assert_eq!(order.order, ["direct"], "{method}");
             assert_eq!(order.dropped, ["colibri"], "{method}");

@@ -5679,11 +5679,13 @@
           "eth_gasPrice",
           "eth_feeHistory",
           "eth_call",
-          "eth_estimateGas"
+          "eth_estimateGas",
+          "eth_maxPriorityFeePerGas"
         ],
         "opt_in": false,
         "patches": [
-          "colibri-unproven"
+          "colibri-unproven",
+          "colibri-bound"
         ],
         "unpatched": [
           "eth_getFilterChanges",
