@@ -82,7 +82,7 @@ function honestFromMethods(env, methods, nodeBodies) {
           calls.push(coreForm);
           return;
         }
-        if (r.deviation === 'stamps-one-read' || r.deviation === 'feed-wrap-root') return;
+        if (r.deviation === 'stamps-one-read' || r.deviation === 'feed-wrap-root' || r.deviation === 'signed-soc-low-s') return;
         if (r.deviation === 'index-probe') {
           const reply = lookupReply(r.status, nodeBodies.get(`${c.id}/${k}/${j}/headers`));
           calls.push(call('feed_head', 'GET', r.path, { headers: mainHeaders([['swarm-only-root-chunk', 'true']]), reply }));
@@ -784,6 +784,15 @@ function forbiddenFrom(honest, env) {
   add('writeSingleOwnerChunk-other-id', 'write-soc-one-byte', 'value', 'a soc_up with another <id>', (calls) => {
     last(calls).path = last(calls).path.replace(/[0-9a-f]{64}$/, 'ab'.repeat(32));
   });
+  add('publishSingleOwnerChunk-other-owner', 'publish-soc-one-byte', 'value', 'a soc_up under another <o> than the page\'s', (calls) => {
+    last(calls).path = last(calls).path.replace(/^\/soc\/[0-9a-f]{40}\//, `/soc/${'ab'.repeat(20)}/`);
+  });
+  add('publishSingleOwnerChunk-other-signature', 'publish-soc-one-byte', 'value', 'a soc_up with another sig than the page\'s', (calls) => {
+    last(calls).query = [['sig', `${'ab'.repeat(64)}1b`]];
+  });
+  add('publishSingleOwnerChunk-other-id', 'publish-soc-one-byte', 'value', 'a soc_up with another <id>', (calls) => {
+    last(calls).path = last(calls).path.replace(/[0-9a-f]{64}$/, 'ab'.repeat(32));
+  });
   add('getUploadStatus-other-tag', 'upload-status-in-progress/1', 'value', 'another tag than the page\'s', (calls) => { last(calls).path = '/tags/102'; });
   add('writeFeedEntry-soc-before-lookup', 'write-feed-string', 'order', 'a feed write\'s soc_up before its index lookup', (calls) => [calls[0], last(calls)]);
   add('writeFeedEntry-bytes-up-for-one-chunk', 'write-feed-4096', 'order', 'a bytes_up for a feed entry of 4,096 bytes or less', (calls) => [...calls.slice(0, -1),
@@ -923,7 +932,7 @@ async function buildGrammar(env, methods, nodeBodies, dwebVerify, meta) {
 
 const GRAMMAR_FORMATS = {
   forms: 'design 0015\'s shell.swarm_api forms: method, path (its values named as in `values`), query names in order, request headers '
-    + '[name, value, when] (when: row, the row says whether; publish, under swarm.publish only; soc-raw, writeSingleOwnerChunk only), the body\'s kinds '
+    + '[name, value, when] (when: row, the row says whether; publish, under swarm.publish only; soc-raw, writeSingleOwnerChunk and publishSingleOwnerChunk only), the body\'s kinds '
     + '(base64 at most 64 KiB, or stream) and byte bounds, and the reply (whole with its cap, or a stream under max_bytes). Main adds main_headers to every call.',
   rows: 'each parent\'s ready check and calls in order: forms, count [min, max], when, and the values the row binds (the design\'s text). '
     + 'readFeedEntry_index and readFeedEntry_latest are readFeedEntry with and without params.index.',

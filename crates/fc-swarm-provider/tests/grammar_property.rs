@@ -32,7 +32,8 @@
 //! - the form (from the grammar file): method, path and its values'
 //!   syntax, query names in order and their values, the headers (only the
 //!   form's, each once, at their values, a `publish` header never, a
-//!   `soc-raw` one exactly under `writeSingleOwnerChunk`), the body's kind
+//!   `soc-raw` one exactly under `writeSingleOwnerChunk` and
+//!   `publishSingleOwnerChunk`), the body's kind
 //!   and bounds, `max_bytes`, and `feed` and `tree` only where they may be;
 //! - the row: its ready check once and first, its forms in order within
 //!   their counts (common's `check_row_shape`), one call open at a time
@@ -70,7 +71,8 @@ use fc_swarm_provider::machine::node::{BodyOut, WINDOW};
 use fc_swarm_provider::machine::shell::{Shell, ShellCall, ShellMethod, ShellOutcome};
 use fc_swarm_provider::machine::{
     Abort, Approval, Ask, AskId, Body, Call, Effect, ErrorCode, Event, Failed, Form, Head, MineJob,
-    Mined, Need, NodeCall, Outcome, ReadyCheck, Reply, Request, Rule, SignKey, Signed, StoreWrite,
+    Mined, Need, NodeCall, Outcome, Ownership, ReadyCheck, Reply, Request, Rule, SignKey, Signed,
+    StoreWrite,
 };
 use fc_swarm_provider::methods::feed_index::{round_trip, wrapping_index};
 use fc_swarm_provider::stores::feeds::{FeedChange, Source};
@@ -78,6 +80,8 @@ use fc_swarm_provider::value::{Bytes, Source as DataSource, Value};
 
 /// `B`: the larger read budget's `maxBytes`.
 const B: u64 = 5 * 1024 * 1024;
+/// The rows whose SOC upload is pinned and not deferred (`soc-raw`).
+const RAW_SOC_ROWS: [&str; 2] = ["writeSingleOwnerChunk", "publishSingleOwnerChunk"];
 
 // ---------------------------------------------------------------------------
 // A seeded generator (SplitMix64), the test's own.
@@ -250,11 +254,11 @@ fn check_form(call: &NodeCall, form: &FormSpec, row: &str) -> Result<(), String>
     for spec in &form.headers {
         let required = match spec.when.as_deref() {
             None => true,
-            Some("soc-raw") => row == "writeSingleOwnerChunk",
+            Some("soc-raw") => RAW_SOC_ROWS.contains(&row),
             _ => false,
         };
         let allowed = match spec.when.as_deref() {
-            Some("soc-raw") => row == "writeSingleOwnerChunk",
+            Some("soc-raw") => RAW_SOC_ROWS.contains(&row),
             Some("publish") => row.starts_with("swarm.publish"),
             _ => true,
         };
@@ -751,12 +755,22 @@ impl<'a> Checker<'a> {
                     return Err("the body isn't span ‖ the data".to_owned());
                 }
             }
-            ("writeSingleOwnerChunk", Form::SocUp) => {
+            ("writeSingleOwnerChunk" | "publishSingleOwnerChunk", Form::SocUp) => {
                 let id = lower(&param_str(self.params, "identifier").unwrap_or_default());
                 let data = data_bytes(self.params.get("data"), self.parts).unwrap_or_default();
                 let body = body.unwrap_or_default();
                 if segments[3] != id {
                     return Err("<id> isn't params.identifier".to_owned());
+                }
+                if self.row == "publishSingleOwnerChunk" {
+                    let bare =
+                        |name| lower(strip_0x(&param_str(self.params, name).unwrap_or_default()));
+                    if segments[2] != bare("owner") {
+                        return Err("<o> isn't params.owner".to_owned());
+                    }
+                    if call.query != [("sig".to_owned(), bare("signature"))] {
+                        return Err("sig isn't params.signature".to_owned());
+                    }
                 }
                 if body.len() != 8 + data.len() || body[8..] != data[..] {
                     return Err("the body isn't span ‖ the data".to_owned());
@@ -1992,6 +2006,15 @@ impl Main<'_> {
                 };
                 self.give(request, checker, id, Event::Owner(answer));
             }
+            Need::Ownership(_) => {
+                let answer = match self.rng.below(10) {
+                    0 => Ownership::Freedom,
+                    1 => Ownership::Unknown,
+                    2 => Ownership::Unread,
+                    _ => Ownership::Other,
+                };
+                self.give(request, checker, id, Event::Ownership(answer));
+            }
             Need::Sign(soc) => {
                 let answer = match (self.rng.below(10), self.signing_key(soc.key)) {
                     (0, _) | (_, None) => Err(JsString::from("Vault is locked")),
@@ -2146,6 +2169,7 @@ fn row_of(method: &str, calls: &[(NodeCall, Option<Answered>)]) -> Option<&'stat
         "swarm_publishData" => "publishData",
         "swarm_publishFiles" => "publishFiles",
         "swarm_publishChunk" => "publishChunk",
+        "swarm_publishSingleOwnerChunk" => "publishSingleOwnerChunk",
         "swarm_getUploadStatus" => "getUploadStatus",
         "swarm_createFeed" => "createFeed",
         "swarm_updateFeed" => "updateFeed",
@@ -2493,6 +2517,7 @@ fn every_call_matches_its_row() {
             "publishData",
             "publishFiles",
             "publishChunk",
+            "publishSingleOwnerChunk",
             "writeSingleOwnerChunk",
             "createFeed",
             "updateFeed",

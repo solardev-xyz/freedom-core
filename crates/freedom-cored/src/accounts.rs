@@ -368,12 +368,18 @@ impl Store {
     /// A damaged file lists none, as before the move; a read the OS failed
     /// is `storage`.
     pub fn listed(&self, state: &VaultState) -> Result<Vec<JsValue>, ErrorBody> {
-        let meta = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
+        self.meta()?.listed(|indices| derive_all(state, indices))
+    }
+
+    /// The file as it stands whether moved or not, read and never written,
+    /// for the swarm thread: a damaged one reads as none, as before the
+    /// move; a read the OS failed is `storage`.
+    pub fn meta(&self) -> Result<VaultMeta, ErrorBody> {
+        Ok(match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
             Read::Missing | Read::Unreadable => VaultMeta::none(),
             Read::Failed(kind) => return Err(storage(crate::secrets::io_kind(&kind.into()))),
-        };
-        meta.listed(|indices| derive_all(state, indices))
+        })
     }
 
     /// `afterUnlock`'s migration, once moved: a file without `addresses`
@@ -952,6 +958,15 @@ impl Records {
         (listed, Some(JsValue::Number(meta.active_index())))
     }
 
+    /// The file as the snapshot holds it: `storage` while a vault journal
+    /// holds it back or its read failed.
+    pub fn meta(&self) -> Result<&VaultMeta, ErrorBody> {
+        match self {
+            Records::Pending | Records::Unread => Err(storage("other")),
+            Records::Read(meta) => Ok(meta),
+        }
+    }
+
     /// The Ledger records discovery's check reads (design 0016, D1):
     /// `storage` while a vault journal holds the records back.
     pub fn ledger_checks(&self) -> Result<Vec<LedgerCheck>, ErrorBody> {
@@ -980,6 +995,82 @@ impl Records {
                 .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
         }
     }
+}
+
+/// The addresses Freedom's own keys sign as, as identity-manager.js's
+/// `getFreedomSigningAddresses` lists them (freedom-browser #1181): each
+/// lowercased, without `0x`; and whether the list is complete.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SigningAddresses {
+    addresses: Vec<String>,
+    pub complete: bool,
+}
+
+impl SigningAddresses {
+    /// `add(address)`, for a value that names an address: 40 hex digits,
+    /// with or without `0x`, in any case. Whether it did: a value that
+    /// names none, malformed or not a string, adds nothing, and its caller
+    /// counts the list incomplete rather than read it as someone else's
+    /// (freedom-core #666's review).
+    fn add(&mut self, address: Option<&JsValue>) -> bool {
+        let Some(text) = address.and_then(JsValue::as_str) else {
+            return false;
+        };
+        let bare = text
+            .strip_prefix("0x")
+            .or_else(|| text.strip_prefix("0X"))
+            .unwrap_or(text);
+        if bare.len() != 40 || !bare.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        self.addresses.push(bare.to_lowercase());
+        true
+    }
+
+    /// Whether `owner` is one of them.
+    pub fn holds(&self, owner: &[u8; 20]) -> bool {
+        let owner = fc_evm::to_hex(owner);
+        let owner = owner.strip_prefix("0x").unwrap_or(&owner);
+        self.addresses.iter().any(|address| address == owner)
+    }
+}
+
+/// `getFreedomSigningAddresses`: the Bee wallet's address (`bee_wallet`,
+/// the vault's while it is unlocked); with no `vault-meta.json`, a list
+/// that is complete only if there is no vault (`has_vault`); else the
+/// file's `addresses.beeWallet` and `addresses.userWallet`, and every
+/// account's address `accounts.list` gives of it against `state` (the
+/// stored ones while locked). The list isn't complete if neither gave the
+/// Bee wallet's, if the stored user wallet's is there but names no
+/// address, or if an account has none, or one that names no address.
+pub fn signing_addresses(
+    meta: &VaultMeta,
+    state: &VaultState,
+    bee_wallet: Option<[u8; 20]>,
+    has_vault: impl FnOnce() -> Result<bool, ErrorBody>,
+) -> Result<SigningAddresses, ErrorBody> {
+    let mut out = SigningAddresses::default();
+    let bee = bee_wallet.map(|address| JsValue::string(fc_evm::to_hex(&address)));
+    let bee_known = out.add(bee.as_ref());
+    let Some(file) = meta.value() else {
+        // No vault holds no identity. A vault whose meta is missing or
+        // unreadable lists accounts nowhere else.
+        out.complete = !has_vault()?;
+        return Ok(out);
+    };
+    out.complete = true;
+    let addresses = file.get("addresses");
+    let stored_bee_known = out.add(addresses.and_then(|a| a.get("beeWallet")));
+    let user = addresses.and_then(|a| a.get("userWallet"));
+    if !(bee_known || stored_bee_known) || (user.is_some_and(JsValue::truthy) && !out.add(user)) {
+        out.complete = false;
+    }
+    for wallet in meta.listed(|indices| derive_all(state, indices))? {
+        if !out.add(wallet.get("address")) {
+            out.complete = false;
+        }
+    }
+    Ok(out)
 }
 
 /// A Ledger key's refusal: account `index` has no Ledger record.
@@ -1109,6 +1200,92 @@ fn derive_one(state: &VaultState, index: f64) -> Result<Option<String>, ErrorBod
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `getFreedomSigningAddresses` over a locked vault's `meta`.
+    fn signers(meta: serde_json::Value, bee: Option<[u8; 20]>) -> SigningAddresses {
+        let meta = VaultMeta::load(meta.to_string().as_bytes()).unwrap();
+        signing_addresses(&meta, &VaultState::new(), bee, || Ok(true)).unwrap()
+    }
+
+    #[test]
+    fn freedom_signs_as_its_bee_wallet_and_every_account() {
+        let [bee, user, device, other] = [[0xb1; 20], [0xc2; 20], [0xd3; 20], [0xe4; 20]];
+        let hex = |a: &[u8; 20]| fc_evm::to_hex(a);
+        let all = signers(
+            json!({
+                "addresses": { "beeWallet": hex(&bee).to_uppercase(), "userWallet": hex(&user) },
+                "derivedWallets": [
+                    { "index": 0, "name": "Main", "address": hex(&user) },
+                    { "index": 1_000_000, "name": "Ledger", "address": hex(&device)[2..].to_owned(), "type": "ledger" },
+                ],
+            }),
+            None,
+        );
+        assert!(all.complete);
+        assert!(all.holds(&bee) && all.holds(&user) && all.holds(&device));
+        assert!(!all.holds(&other));
+        // An account whose address isn't stored, while the vault is locked.
+        let unknown = signers(
+            json!({
+                "addresses": { "beeWallet": hex(&bee), "userWallet": hex(&user) },
+                "derivedWallets": [{ "index": 0, "name": "Main" }, { "index": 1, "name": "Second" }],
+            }),
+            None,
+        );
+        assert!(!unknown.complete && unknown.holds(&user));
+        // The Bee wallet's: stored, or the unlocked vault's.
+        let no_bee = json!({ "addresses": { "userWallet": hex(&user) } });
+        assert!(!signers(no_bee.clone(), None).complete);
+        let unlocked = signers(no_bee, Some(bee));
+        assert!(unlocked.complete && unlocked.holds(&bee));
+        // A value that names no address is no address: the list isn't
+        // complete, so an owner it misses isn't read as someone else's
+        // (#666's review).
+        for bad in [
+            json!("0x12"),
+            json!(1),
+            json!({}),
+            json!(true),
+            json!(format!("{}zz", &hex(&device)[..40])),
+        ] {
+            let account = signers(
+                json!({
+                    "addresses": { "beeWallet": hex(&bee), "userWallet": hex(&user) },
+                    "derivedWallets": [{ "index": 1_000_000, "name": "Ledger", "type": "ledger", "address": bad }],
+                }),
+                None,
+            );
+            assert!(!account.complete, "{bad}");
+            let stored_user = signers(
+                json!({ "addresses": { "beeWallet": hex(&bee), "userWallet": bad } }),
+                None,
+            );
+            assert!(!stored_user.complete, "{bad}");
+            let stored_bee = signers(json!({ "addresses": { "beeWallet": bad } }), None);
+            assert!(!stored_bee.complete, "{bad}");
+            // The unlocked vault's Bee wallet stands for a damaged stored one.
+            let damaged = json!({ "addresses": { "beeWallet": bad, "userWallet": hex(&user) } });
+            assert!(signers(damaged, Some(bee)).complete, "{bad}");
+        }
+    }
+
+    #[test]
+    fn with_no_vault_meta_only_no_vault_is_complete() {
+        let none = VaultMeta::none();
+        let state = VaultState::new();
+        let bee = Some([0xb1; 20]);
+        let vault = signing_addresses(&none, &state, bee, || Ok(true)).unwrap();
+        assert!(!vault.complete && vault.holds(&[0xb1; 20]));
+        assert!(
+            signing_addresses(&none, &state, None, || Ok(false))
+                .unwrap()
+                .complete
+        );
+        let unread = || Err(storage("other"));
+        assert!(signing_addresses(&none, &state, None, unread).is_err());
+        // Records a journal holds back are no list at all.
+        assert!(Records::Pending.meta().is_err() && Records::Unread.meta().is_err());
+    }
 
     #[test]
     fn an_index_is_an_account_only_when_it_fits() {

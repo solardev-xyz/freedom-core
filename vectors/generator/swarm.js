@@ -229,6 +229,8 @@ function inputOf(spec, env) {
   if (spec.at_execute) input.at_execute = spec.at_execute;
   input.readiness = spec.readiness ?? { ok: true };
   if (spec.ant) input.ant = spec.ant;
+  if (spec.vault_meta) input.vault_meta = spec.vault_meta;
+  if (spec.accounts) input.accounts = spec.accounts;
   if (spec.document_gone_after !== undefined) input.document_gone_after = spec.document_gone_after;
   input.custody = spec.custody === true;
   if (spec.prompts) input.prompts = spec.prompts;
@@ -341,7 +343,7 @@ const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'refer
   'index-probe', 'index-allocation', 'stamps-one-read', 'deadlines', 'busy', 'reply-bounds', 'reply-syntax', 'batch-depth', 'error-body-bound', 'session-transport',
   'transport-error-text', 'subscribe-proxy', 'history-bound', 'history-blobs', 'store-shapes', 'store-refusal', 'store-error-text', 'own-keys',
   'history-retry', 'legacy-dates', 'identity-references-bound', 'collation', 'owner-read-order', 'detach-timing', 'grant-check-order',
-  'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner'];
+  'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner', 'signed-soc-low-s'];
 
 function deviationsOf(swarm) {
   const where = Object.fromEntries(DEVIATION_IDS.map((id) => [id, []]));
@@ -385,7 +387,9 @@ const SWARM_FORMATS = {
     + 'name: moved; messaging, connection or feed_access: revoked, the user\'s Settings meanwhile); readiness, getPublishReadiness()\'s answer or '
     + '"throws"; ant, whose node it is where it isn\'t Freedom\'s own antd, the one node known to have Ant\'s PSS mailbox: other, another\'s '
     + '(no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is '
-    + 'another\'s); document_gone_after, how many messages the document takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
+    + 'another\'s); vault_meta, the vault\'s vault-meta.json (identity-manager.js\'s getVaultMeta), none where absent; accounts, '
+    + 'accounts.list\'s wallets as the core answers them, none where absent, or "throws"; document_gone_after, how many messages the document '
+    + 'takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
     + 'choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt\'s active identity, or its new one '
     + 'where the prompt doesn\'t offer the active one; "always allow" off); keyless, a document with no key; identity_wallet: false, the '
     + 'Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document\'s '

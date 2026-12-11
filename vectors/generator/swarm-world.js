@@ -59,7 +59,9 @@ function testKeys(keysJson) {
   const vector = keysJson.vectors.find((v) => v.id === 'abandon-12');
   assert.ok(vector, 'keys.json lacks abandon-12');
   const publishers = new Map(vector.publisherKeys.map((k) => [k.originIndex, k]));
-  return { bee: vector.beeWallet, publishers };
+  // The user wallets' accounts, by index: the addresses a wallet list holds.
+  const users = new Map(vector.userWallets.map((k) => [k.accountIndex, k]));
+  return { bee: vector.beeWallet, publishers, users };
 }
 
 // Whose node it is (a world's `ant`), as ant-manager.js tells it: Freedom's
@@ -167,8 +169,14 @@ function loadReference(checkout, world) {
         radicle: null,
       };
     },
-    // The user's accounts (`accounts.list`): none, or the world's.
-    accounts: { list: async () => structuredClone(world.accounts ?? []) },
+    // The user's accounts (`accounts.list`): none, or the world's; a world's
+    // `throws`, a list the core fails.
+    accounts: {
+      list: async () => {
+        if (world.accounts === 'throws') throw Object.assign(new Error('The accounts could not be read'), { code: 'storage' });
+        return structuredClone(world.accounts ?? []);
+      },
+    },
     sign: { soc: signSoc },
     touch: inert,
   };

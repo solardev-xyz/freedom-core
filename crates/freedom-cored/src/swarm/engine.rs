@@ -376,6 +376,9 @@ pub enum VaultAsk {
     /// so no page decision), signed only with the Bee wallet key (SW-1:
     /// `swarm.feed` takes only that key). Answered [`Event::Signed`].
     OwnSign(Box<OwnSignAsk>),
+    /// [`Need::Ownership`]: whether one of Freedom's keys signs as the
+    /// address, answered [`Event::Ownership`].
+    Ownership([u8; 20]),
     /// A store op's [`ops::Need::Accounts`]: the user's accounts as
     /// `accounts.list` reads them for main (`getDerivedWallets`), answered
     /// [`VaultAnswer::Accounts`].
@@ -586,7 +589,7 @@ impl World for StepWorld<'_> {
 /// The methods that read or write the stores (D3): `not_moved` until main
 /// hands them over. `readFeedEntry` reads a feed by its name from the feed
 /// store.
-pub const STORE_METHODS: [&str; 10] = [
+pub const STORE_METHODS: [&str; 11] = [
     "swarm_listFeeds",
     "swarm_readFeedEntry",
     "swarm_publishData",
@@ -596,6 +599,7 @@ pub const STORE_METHODS: [&str; 10] = [
     "swarm_updateFeed",
     "swarm_writeFeedEntry",
     "swarm_writeSingleOwnerChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_getSigningIdentity",
 ];
 
@@ -2167,6 +2171,13 @@ impl Engine {
                 self.next_vault += 1;
                 let tag = self.next_vault;
                 io.vault(tag, VaultAsk::Owner(*key));
+                self.vaults.insert(tag, (id, ask_id));
+                Stage::Vault(tag)
+            }
+            Need::Ownership(owner) => {
+                self.next_vault += 1;
+                let tag = self.next_vault;
+                io.vault(tag, VaultAsk::Ownership(*owner));
                 self.vaults.insert(tag, (id, ask_id));
                 Stage::Vault(tag)
             }

@@ -78,6 +78,8 @@ fn capabilities(can_publish: bool, reason: Value, pss_history: bool) -> Value {
             "extensions",
             Value::object([
                 ("publisherSigning", Value::Bool(true)),
+                // swarm_publishSingleOwnerChunk: a SOC the page signed.
+                ("pageSignedSingleOwnerChunks", Value::Bool(true)),
                 ("pssHistory", Value::Bool(pss_history)),
             ]),
         ),

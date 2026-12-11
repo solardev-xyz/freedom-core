@@ -14,7 +14,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const PATCHES = ['1056-empty-feed-write.diff', '1170-latest-feed-entry.diff', '1162-pss-history.diff'];
+const PATCHES = ['1056-empty-feed-write.diff', '1170-latest-feed-entry.diff', '1162-pss-history.diff', '1181-signed-soc.diff'];
 
 const read = (name) => fs.readFileSync(path.join(__dirname, 'swarm-patches', name), 'utf8');
 

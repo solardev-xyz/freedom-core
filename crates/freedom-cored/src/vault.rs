@@ -1519,8 +1519,8 @@ impl Vault {
 
     /// The swarm thread's ask of the vault (design 0015, SWM-4; D15), on
     /// this thread, which holds it: [`Vault::swarm_owner`],
-    /// [`Vault::swarm_sign`], [`Vault::swarm_own_sign`] or
-    /// [`Vault::swarm_accounts`].
+    /// [`Vault::swarm_ownership`], [`Vault::swarm_sign`],
+    /// [`Vault::swarm_own_sign`] or [`Vault::swarm_accounts`].
     pub fn swarm_vault(
         &mut self,
         ask: &crate::swarm::engine::VaultAsk,
@@ -1529,6 +1529,9 @@ impl Vault {
         use fc_swarm_provider::machine::Event;
         match ask {
             VaultAsk::Owner(key) => VaultAnswer::Event(Event::Owner(self.swarm_owner(*key))),
+            VaultAsk::Ownership(owner) => {
+                VaultAnswer::Event(Event::Ownership(self.swarm_ownership(owner)))
+            }
             VaultAsk::Sign(sign) => VaultAnswer::Event(Event::Signed(self.swarm_sign(sign))),
             VaultAsk::OwnSign(own) => VaultAnswer::Event(Event::Signed(self.swarm_own_sign(own))),
             VaultAsk::Accounts => VaultAnswer::Accounts(self.swarm_accounts()),
@@ -1616,6 +1619,44 @@ impl Vault {
             Ok(owner) => Ok(Some(owner)),
             Err(body) if body.code == ErrorCode::VaultLocked => Ok(None),
             Err(body) => Err(fc_json::JsString::from(body.message.as_str())),
+        }
+    }
+
+    /// Whether one of Freedom's own keys signs as `owner`, for a page's
+    /// own SOC (`publishSingleOwnerChunk`'s check: freedom-browser #1181,
+    /// [`crate::accounts::signing_addresses`]): the Bee wallet's address
+    /// derived while the vault is unlocked, and `vault-meta.json` as the
+    /// account store reads it for the swarm thread (the core's own records
+    /// once moved, a journal holding them back failing the check, else
+    /// main's file as it stands). A list that fails is `Unread`, never an
+    /// empty one.
+    pub fn swarm_ownership(&self, owner: &[u8; 20]) -> fc_swarm_provider::machine::Ownership {
+        use fc_swarm_provider::machine::{Ownership, SignKey};
+        let signers = || {
+            let bee = self
+                .swarm_owner(SignKey::BeeWallet)
+                .map_err(|text| ErrorBody::new(ErrorCode::Internal, text.as_str()))?;
+            let read;
+            let meta = match self.approvals.account_records() {
+                Some(records) => records.meta()?,
+                None => {
+                    read = self.accounts.meta()?;
+                    &read
+                }
+            };
+            crate::accounts::signing_addresses(meta, &self.state, bee, || self.vault_exists())
+        };
+        match signers() {
+            Ok(signers) if signers.holds(owner) => Ownership::Freedom,
+            Ok(signers) if !signers.complete => Ownership::Unknown,
+            Ok(_) => Ownership::Other,
+            Err(body) => {
+                crate::log::warn(
+                    "swarm: Freedom's signing addresses couldn't be read",
+                    serde_json::json!({ "error": body.message }),
+                );
+                Ownership::Unread
+            }
         }
     }
 

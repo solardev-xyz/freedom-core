@@ -82,7 +82,7 @@ use crate::stores::origin::normalize_origin;
 use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
-pub const KNOWN_METHODS: [&str; 21] = [
+pub const KNOWN_METHODS: [&str; 22] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -97,6 +97,7 @@ pub const KNOWN_METHODS: [&str; 21] = [
     "swarm_readChunk",
     "swarm_readData",
     "swarm_writeSingleOwnerChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_readSingleOwnerChunk",
     "swarm_getSigningIdentity",
     "swarm_getMessagingIdentity",
@@ -244,6 +245,10 @@ pub enum Need {
     /// `resolveSwarmSigner`), which needs the unlocked vault. Answered
     /// [`Event::Owner`].
     Owner(SignKey),
+    /// The vault: whether one of Freedom's own keys signs as this address
+    /// (identity-manager.js's `getFreedomSigningAddresses`), which needs no
+    /// unlocked vault. Answered [`Event::Ownership`].
+    Ownership([u8; 20]),
     /// Writes to one topic go one at a time (feed-service.js's
     /// `withWriteLock`): answered [`Event::Locked`] once no other request
     /// holds `topic`, which this request then holds until it ends.
@@ -425,6 +430,8 @@ pub enum Event {
     /// The vault's answer to [`Need::Owner`]: the owner, `None` while the
     /// vault is locked, or the vault's failure.
     Owner(Result<Option<[u8; 20]>, JsString>),
+    /// The vault's answer to [`Need::Ownership`].
+    Ownership(Ownership),
     /// The topic is this request's ([`Need::Lock`]).
     Locked,
     /// The live facts ([`Need::Live`]).
@@ -435,6 +442,24 @@ pub enum Event {
     Opened(Result<JsString, OpenFailed>),
     /// Main's answer to [`Need::Unsubscribe`]: closed, or already gone.
     Closed,
+}
+
+/// Whose key signs as an address, as `getFreedomSigningAddresses` tells
+/// it: its Bee wallet's (the core's while the vault is unlocked, else
+/// `vault-meta.json`'s), `vault-meta.json`'s user wallet's, and every
+/// account's that `accounts.list` gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ownership {
+    /// One of Freedom's own.
+    Freedom,
+    /// None that is known, but not every address is (`complete: false`:
+    /// the vault is locked and an account's or the Bee wallet's isn't
+    /// stored, or the vault has no `vault-meta.json`).
+    Unknown,
+    /// None of Freedom's.
+    Other,
+    /// The list couldn't be read (it threw).
+    Unread,
 }
 
 /// Why main's subscription didn't open (subscription-registry.js's
@@ -623,6 +648,7 @@ enum Kind {
     Reserve,
     Mine,
     Owner,
+    Ownership,
     Lock,
     Live,
     Subscribe,
@@ -675,6 +701,7 @@ impl Asks {
             Need::Reserve => Kind::Reserve,
             Need::Mine(_) => Kind::Mine,
             Need::Owner(_) => Kind::Owner,
+            Need::Ownership(_) => Kind::Ownership,
             Need::Lock(_) => Kind::Lock,
             Need::Live => Kind::Live,
             Need::Subscribe(_) => Kind::Subscribe,
@@ -840,6 +867,7 @@ impl Asks {
             | (Kind::Reserve, Event::Reserved)
             | (Kind::Mine, Event::Mined(_))
             | (Kind::Owner, Event::Owner(_))
+            | (Kind::Ownership, Event::Ownership(_))
             | (Kind::Lock, Event::Locked)
             | (Kind::Live, Event::Live(_))
             | (Kind::Subscribe, Event::Opened(_))
@@ -1025,6 +1053,11 @@ impl<W: World> Cx<'_, W> {
         self.asks.push(Need::Owner(key), 0)
     }
 
+    /// The vault: whether one of Freedom's keys signs as `owner`.
+    pub fn ownership(&mut self, owner: [u8; 20]) -> AskId {
+        self.asks.push(Need::Ownership(owner), 0)
+    }
+
     /// The topic's turn among the writes to it.
     pub fn lock(&mut self, topic: [u8; 32]) -> AskId {
         self.asks.push(Need::Lock(topic), 0)
@@ -1059,6 +1092,7 @@ enum Running {
     CreateFeed(methods::create_feed::CreateFeed),
     FeedWrite(Box<methods::feed_write::FeedWrite>),
     SocWrite(methods::soc_write::SocWrite),
+    SocPublish(methods::soc_publish::SocPublish),
     Identity(methods::messaging::Identity),
     Pss(methods::messaging::SendPss),
     Gsoc(methods::messaging::SendGsoc),
@@ -1088,6 +1122,7 @@ impl Running {
             Running::CreateFeed(m) => m.closing(outcome),
             Running::FeedWrite(m) => m.closing(outcome),
             Running::SocWrite(m) => m.closing(outcome),
+            Running::SocPublish(m) => m.closing(outcome),
             Running::Subscribe(m) => m.closing(),
             _ => None,
         }
@@ -1268,7 +1303,7 @@ impl Request {
         };
         let params = &call.params;
         use methods::{access, chunk_reads, feed_read, publish, read_data, upload_status};
-        use methods::{create_feed, feed_write, messaging, signing, soc_write};
+        use methods::{create_feed, feed_write, messaging, signing, soc_publish, soc_write};
         let started = match method.as_str() {
             "swarm_requestAccess" => Err(access::request_access(&mut cx)),
             "swarm_getCapabilities" => {
@@ -1303,6 +1338,10 @@ impl Request {
                 .map(|m| Running::FeedWrite(Box::new(m))),
             "swarm_writeSingleOwnerChunk" => {
                 soc_write::SocWrite::start(&mut cx, params, call.approval).map(Running::SocWrite)
+            }
+            "swarm_publishSingleOwnerChunk" => {
+                soc_publish::SocPublish::start(&mut cx, params, call.approval)
+                    .map(Running::SocPublish)
             }
             "swarm_getMessagingIdentity" => {
                 messaging::Identity::start(&mut cx).map(Running::Identity)
@@ -1377,6 +1416,7 @@ impl Request {
             Running::CreateFeed(m) => m.on(&mut cx, id, event),
             Running::FeedWrite(m) => m.on(&mut cx, id, event),
             Running::SocWrite(m) => m.on(&mut cx, id, event),
+            Running::SocPublish(m) => m.on(&mut cx, id, event),
             Running::Identity(m) => m.on(&mut cx, id, event),
             Running::Pss(m) => m.on(&mut cx, id, event),
             Running::Gsoc(m) => m.on(&mut cx, id, event),
