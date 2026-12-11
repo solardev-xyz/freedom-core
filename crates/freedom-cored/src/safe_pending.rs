@@ -5,7 +5,7 @@
 //! [`safe_pending`](fc_wallet_state::safe_pending) is the codec.
 //!
 //! - **Methods:** `safe_pending.get { index } → { entry }` (the entry, or
-//!   `null`), `.list {} → { indices }`, `.set { index, entry } → { durable
+//!   `null`), `.list {} → { indices, set_aside? }`, `.set { index, entry } → { durable
 //!   }` and `.clear { index } → { cleared, durable }` (`cleared`: the
 //!   index had an entry), main's alone. `index` is a
 //!   wallet index, an integer from 0 to `Number.MAX_SAFE_INTEGER`; `entry`
@@ -27,7 +27,10 @@
 //! - **An unreadable file** (not a regular file the user owns, over 1 MiB,
 //!   or outside the codec's shape) is renamed to
 //!   `safe-pending.json.unreadable` once moved, and logged
-//!   (`safe-pending-unreadable`): the store reads as empty. If the rename
+//!   (`safe-pending-unreadable`): the store reads as empty, and `list`
+//!   answers `set_aside` with the name it has now from then on, for the
+//!   rest of the process, so main can tell the user where it went
+//!   (freedom-browser #1086). If the rename
 //!   fails, the reads answer empty and nothing writes the file (`storage`).
 //! - **A failed write** (the temp file's write, its fsync, the rename) is
 //!   reported, `storage`, with the file as it was
@@ -45,7 +48,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use fc_json::JsValue;
 use fc_protocol::error::{ErrorBody, ErrorCode};
-use fc_store::file::{Read, read_file, set_aside, write_file};
+use fc_store::file::{Read, read_file, set_aside_as, write_file};
 use fc_store::fsx::{self, Done};
 use fc_wallet_state::safe_pending::{
     FILE_NAME, MAX_FILE_BYTES, MAX_INDEX, SafePending as Store, Unreadable,
@@ -132,6 +135,9 @@ struct Place {
 #[derive(Default)]
 pub struct SafePending {
     place: Mutex<Option<Place>>,
+    /// The name a damaged file was renamed aside to in this process, the
+    /// latest.
+    set_aside: Mutex<Option<String>>,
 }
 
 impl SafePending {
@@ -171,7 +177,11 @@ impl SafePending {
             }
             "safe_pending.list" => {
                 let indices = self.read(|store| store.list()).map_err(Failure::error)?;
-                serde_json::json!({ "indices": indices }).to_string()
+                let mut answer = serde_json::json!({ "indices": indices });
+                if let Some(name) = self.set_aside() {
+                    answer["set_aside"] = serde_json::Value::String(name);
+                }
+                answer.to_string()
             }
             "safe_pending.set" => {
                 self.check_moved()?;
@@ -193,6 +203,16 @@ impl SafePending {
     }
 
     /// `not_moved` for a write before the name, whatever its parameters.
+    /// The name the latest damaged file was set aside to in this process,
+    /// if one was: what `safe_pending.list` and `safe.pending` tell main
+    /// (freedom-browser #1086).
+    pub fn set_aside(&self) -> Option<String> {
+        self.set_aside
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     pub fn check_moved(&self) -> Result<(), ErrorBody> {
         match &*self.lock() {
             Some(place) if place.moved => Ok(()),
@@ -223,7 +243,7 @@ impl SafePending {
     fn read<T>(&self, answer: impl FnOnce(&Store) -> T) -> Result<T, Failure> {
         let place = self.lock();
         let store = match place.as_ref() {
-            Some(place) => found(place)?,
+            Some(place) => found(place, &self.set_aside)?,
             None => Store::empty(),
         };
         Ok(answer(&store))
@@ -307,7 +327,7 @@ impl SafePending {
         let Some(place) = place.as_ref().filter(|place| place.moved) else {
             return Err(Failure::NotMoved);
         };
-        let mut store = found(place)?;
+        let mut store = found(place, &self.set_aside)?;
         if !change(&mut store).map_err(Failure::Bound)? {
             return Ok((false, true));
         }
@@ -328,7 +348,7 @@ impl SafePending {
 /// The file as a request finds it: a damaged one set aside once moved, and
 /// the store empty. [`Failure::Unread`] where the OS failed the read, or
 /// the set-aside: the next request tries again.
-fn found(place: &Place) -> Result<Store, Failure> {
+fn found(place: &Place, noted: &Mutex<Option<String>>) -> Result<Store, Failure> {
     let reason = match read_file(&place.root.join(FILE_NAME), MAX_FILE_BYTES) {
         Read::Missing => return Ok(Store::empty()),
         Read::Bytes(bytes) => match Store::load(&bytes) {
@@ -348,13 +368,18 @@ fn found(place: &Place) -> Result<Store, Failure> {
         // Main's file: only its writer sets it aside.
         return Ok(Store::empty());
     }
-    let renamed = set_aside(&place.root, FILE_NAME);
+    let renamed = set_aside_as(&place.root, FILE_NAME);
     crate::log::warn(
         "the pending Safe transactions can't be read: renamed aside, the store starts empty",
         serde_json::json!({ "reason": reason, "renamed": renamed.is_ok() }),
     );
     match renamed {
-        Ok(_) => Ok(Store::empty()),
+        Ok((_, name)) => {
+            *noted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(name);
+            Ok(Store::empty())
+        }
         Err(_) => Err(Failure::Unread),
     }
 }

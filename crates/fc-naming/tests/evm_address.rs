@@ -26,6 +26,7 @@ fn machine() -> Machine {
         direct: None,
         order: vec!["myotis".into()],
         prefer_verified: false,
+        providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: true,
         prover: None,
@@ -296,6 +297,7 @@ fn quorum_machine() -> Machine {
         direct: None,
         order: vec!["quorum".into()],
         prefer_verified: false,
+        providers: Default::default(),
         quorum: JsValue::Object(vec![
             ("k".into(), number(3.0)),
             ("m".into(), number(2.0)),

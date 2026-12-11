@@ -222,6 +222,7 @@ fn configs(world: &Json) -> Vec<ChainConfig> {
                 .into_iter()
                 .map(|url| RpcEndpoint {
                     user_configured: user_configured(world, entry, id, &url),
+                    provider: None,
                     endpoint: url,
                 })
                 .collect();

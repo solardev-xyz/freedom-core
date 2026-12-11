@@ -148,6 +148,11 @@ const MAX_ASIDE: u32 = 9;
 /// `-9`, which the next replaces. An error: the rename failed, and nothing
 /// moved.
 pub fn set_aside(dir: &Path, name: &str) -> io::Result<Done> {
+    set_aside_as(dir, name).map(|(done, _)| done)
+}
+
+/// [`set_aside`], and the name the file has now.
+pub fn set_aside_as(dir: &Path, name: &str) -> io::Result<(Done, String)> {
     let first = format!("{name}.unreadable");
     // A name whose state can't be told counts as free: the rename decides.
     let kept = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
@@ -159,7 +164,12 @@ pub fn set_aside(dir: &Path, name: &str) -> io::Result<Done> {
         aside = dir.join(format!("{first}-{n}"));
     }
     std::fs::rename(dir.join(name), &aside)?;
-    Ok(fsx::flushed(fsx::sync_rename(dir, &aside)))
+    let done = fsx::flushed(fsx::sync_rename(dir, &aside));
+    let named = aside
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok((done, named))
 }
 
 #[cfg(test)]

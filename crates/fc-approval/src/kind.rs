@@ -15,6 +15,9 @@ pub enum Kind {
     IntentClose,
     ExecutorSend,
     X402Payment,
+    /// Signing in to the site a tab loaded, with an ERC-4361 message
+    /// (freedom-browser #1152).
+    SignIn,
 }
 
 /// Whether a kind's token is for a page: minted with the request's
@@ -41,7 +44,7 @@ pub enum Scope {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 12] = [
         Kind::WalletSend,
         Kind::DappSend,
         Kind::SignMessage,
@@ -53,6 +56,7 @@ impl Kind {
         Kind::IntentClose,
         Kind::ExecutorSend,
         Kind::X402Payment,
+        Kind::SignIn,
     ];
 
     pub fn name(self) -> &'static str {
@@ -68,6 +72,7 @@ impl Kind {
             Kind::IntentClose => "intent-close",
             Kind::ExecutorSend => "executor-send",
             Kind::X402Payment => "x402-payment",
+            Kind::SignIn => "sign-in",
         }
     }
 
@@ -86,7 +91,8 @@ impl Kind {
             | Kind::IntentReplace
             | Kind::IntentClose
             | Kind::ExecutorSend
-            | Kind::X402Payment => PageRule::Forbidden,
+            | Kind::X402Payment
+            | Kind::SignIn => PageRule::Forbidden,
         }
     }
 

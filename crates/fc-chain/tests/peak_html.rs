@@ -34,6 +34,7 @@ fn an_8_mib_document_costs_one_buffer() {
         rpc: vec![RpcEndpoint {
             endpoint: "a".into(),
             user_configured: false,
+            provider: None,
         }],
         prover: None,
         myotis: false,

@@ -439,8 +439,9 @@ fn safe_needs_approval() -> ErrorBody {
 
 /// A 32-byte message under `shell` (APR-4d): the form of a Safe owner's
 /// eth_sign approval of a SafeTx's or SafeMessage's hash. No authorization
-/// admits one there, as no token kind is spent on a message under `shell`
-/// and no Safe approval names a hash: it signs only for a page, under its
+/// admits one there, as the one token kind spent on a message under `shell`
+/// binds a sign-in message (ERC-4361), which is longer, and no Safe
+/// approval names a hash: it signs only for a page, under its
 /// `sign-message` token.
 fn hash_needs_page() -> ErrorBody {
     not_authorized(
@@ -1459,14 +1460,20 @@ impl Approvals {
                 let payload = json!({ "message": message });
                 self.tokens
                     .spend_with(minter, token, clocks.vault_ms, |kind| {
-                        (kind == Kind::SignMessage && under_page).then_some(Request {
+                        // A page's message, or main's sign-in to a site.
+                        let spends = match kind {
+                            Kind::SignMessage => under_page,
+                            Kind::SignIn => !under_page,
+                            _ => false,
+                        };
+                        spends.then_some(Request {
                             kind,
                             account: Some(&account),
                             payload: &payload,
                             page,
                         })
                     })
-                    .map(|_| (After::Nothing, Kind::SignMessage.name()))
+                    .map(|spent| (After::Nothing, spent.kind.name()))
                     .map_err(refusal)
             }
             Signed::TypedData {

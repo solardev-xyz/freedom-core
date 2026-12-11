@@ -179,6 +179,7 @@ fn empty_config() -> Config {
         direct: None,
         order: Vec::new(),
         prefer_verified: false,
+        providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
         prover: None,
@@ -1317,6 +1318,10 @@ struct Snapshot {
 #[derive(Deserialize)]
 struct EndpointParam {
     endpoint: String,
+    /// The provider main finds it reaches (freedom-browser #1097), a number
+    /// of main's choosing; absent: one of its own.
+    #[serde(default)]
+    provider: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -1345,6 +1350,12 @@ impl Snapshot {
         if self.rpc.len() > MAX_RPC_ENDPOINTS {
             return None;
         }
+        // Every entry names its provider, or none does (an older main): one
+        // left out would count as a provider of its own (#1097).
+        let named = self.rpc.iter().filter(|e| e.provider.is_some()).count();
+        if named != 0 && named != self.rpc.len() {
+            return None;
+        }
         // `network.quorum`, with today's names for the keys.
         let quorum = match &self.quorum {
             None => JsValue::Null,
@@ -1365,6 +1376,14 @@ impl Snapshot {
         };
         Some(Config {
             rpc: self.rpc.iter().map(|e| e.endpoint.clone()).collect(),
+            // A repeated endpoint keeps its first entry's provider, as it
+            // keeps its first place.
+            providers: self
+                .rpc
+                .iter()
+                .rev()
+                .filter_map(|e| e.provider.map(|p| (e.endpoint.clone(), p)))
+                .collect(),
             direct: self.direct.as_ref().map(|d| Direct {
                 endpoint: d.endpoint.clone(),
                 user_configured: d.user_configured,
@@ -1393,6 +1412,42 @@ mod tests {
             out.extend(serde_json::from_slice(&frame[5..]).ok());
         }
         out
+    }
+
+    /// A repeated RPC endpoint keeps its first entry's provider, as it
+    /// keeps its first place (freedom-core #665's review); every entry
+    /// names one, or none does.
+    #[test]
+    fn a_repeated_endpoint_keeps_its_first_provider() {
+        let snapshot = |rpc: serde_json::Value| -> Snapshot {
+            serde_json::from_value(serde_json::json!({
+                "rpc": rpc,
+                "direct": null,
+                "prover": null,
+                "policy": { "order": ["quorum"], "prefer_verified": false },
+                "quorum": null,
+                "myotis_enabled": false,
+                "tezos": [],
+            }))
+            .unwrap()
+        };
+        let config = snapshot(serde_json::json!([
+            { "endpoint": "a", "provider": 7 },
+            { "endpoint": "b", "provider": 7 },
+            { "endpoint": "a", "provider": 8 },
+            { "endpoint": "c", "provider": 9 },
+        ]))
+        .config()
+        .unwrap();
+        assert_eq!(config.providers.get("a"), Some(&7));
+        assert_eq!(config.providers.get("b"), Some(&7));
+        let some = snapshot(serde_json::json!([
+            { "endpoint": "a", "provider": 7 },
+            { "endpoint": "b" },
+        ]));
+        assert!(some.config().is_none());
+        let none = snapshot(serde_json::json!([{ "endpoint": "a" }, { "endpoint": "b" }]));
+        assert!(none.config().unwrap().providers.is_empty());
     }
 
     fn naming(max_outstanding: usize, writer_bytes: usize) -> (Naming, mpsc::Receiver<Out>) {
