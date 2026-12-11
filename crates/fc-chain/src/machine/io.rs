@@ -28,15 +28,6 @@ pub enum Request {
     /// `shell.verified`: a whole verifier operation through today's
     /// adapter.
     Verified(VerifiedOp),
-    /// `shell.blockscout`: one page of Blockscout's log index, through
-    /// `blockscout-logs.js`'s redirect and address policy.
-    Blockscout {
-        endpoint: Endpoint,
-        /// The page's path and query.
-        query: String,
-        max_bytes: usize,
-        deadline_ms: Ms,
-    },
 }
 
 /// A verifier operation (design 0005, Verified operations).
@@ -205,12 +196,6 @@ pub enum Answer {
         status: u16,
         body: Vec<u8>,
     },
-    /// A Blockscout page's last hop.
-    Blockscout {
-        status: u16,
-        headers: Vec<(String, String)>,
-        body: Vec<u8>,
-    },
     /// Main performed nothing: a stale generation, a cancel before the
     /// exchange started, or an endpoint refused before connecting. No byte
     /// of the request left main.
@@ -226,17 +211,6 @@ impl Answer {
     pub fn bytes(&self) -> usize {
         match self {
             Self::Rpc { body, .. } => body.capacity(),
-            // The vector's places too, which it keeps whoever fills them.
-            Self::Blockscout { headers, body, .. } => headers
-                .iter()
-                .map(|(k, v)| k.capacity() + v.capacity())
-                .sum::<usize>()
-                .saturating_add(
-                    headers
-                        .capacity()
-                        .saturating_mul(std::mem::size_of::<(String, String)>()),
-                )
-                .saturating_add(body.capacity()),
             Self::NotSent | Self::Failed(_) => 0,
             Self::Myotis(reply) => match reply {
                 MyotisReply::Read {
@@ -297,9 +271,6 @@ impl Request {
     pub(crate) fn bytes(&self) -> usize {
         match self {
             Self::Rpc { endpoint, body, .. } => endpoint.capacity() + body.capacity(),
-            Self::Blockscout {
-                endpoint, query, ..
-            } => endpoint.capacity() + query.capacity(),
             Self::Verified(VerifiedOp::MyotisRead { operation, .. }) => match operation {
                 MyotisOperation::Account { address } | MyotisOperation::Code { address } => {
                     address.as_ref().map_or(0, String::capacity)
@@ -329,8 +300,7 @@ impl Request {
         match self {
             Self::Rpc { body, .. } => rpc_method_is(body, "eth_sendRawTransaction"),
             Self::Verified(VerifiedOp::MyotisBroadcast { .. }) => true,
-            Self::Verified(VerifiedOp::MyotisRead { .. } | VerifiedOp::Colibri { .. })
-            | Self::Blockscout { .. } => false,
+            Self::Verified(VerifiedOp::MyotisRead { .. } | VerifiedOp::Colibri { .. }) => false,
         }
     }
 }
@@ -399,19 +369,6 @@ mod tests {
             })
             .sends_transaction()
         );
-    }
-
-    #[test]
-    fn a_pages_answer_counts_its_headers_places() {
-        let mut headers = Vec::with_capacity(8);
-        headers.push(("retry-after".to_owned(), "3".to_owned()));
-        let answer = Answer::Blockscout {
-            status: 429,
-            headers,
-            body: Vec::new(),
-        };
-        let strings = "retry-after".len() + "3".len();
-        assert!(answer.bytes() >= strings + 8 * std::mem::size_of::<(String, String)>());
     }
 
     #[test]

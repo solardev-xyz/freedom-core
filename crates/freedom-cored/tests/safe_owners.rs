@@ -265,7 +265,7 @@ fn gnosis(core: &mut Core, id: u64) {
                 { "endpoint": "https://a.example", "user_configured": false },
                 { "endpoint": "https://b.example", "user_configured": false },
             ],
-            "prover": null, "myotis": false, "blockscout": null,
+            "prover": null, "myotis": false,
         }] }),
     );
 }

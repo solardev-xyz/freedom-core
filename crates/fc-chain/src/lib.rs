@@ -21,8 +21,6 @@
 //! - The Ant profile's error ranking and range caps:
 //!   [`rank_log_scan_error`], [`log_scan_range_cap`], with
 //!   [`log_query_span`] and the range refusal ([`log_range_refusal_text`]).
-//! - Blockscout's log index: [`log_index_filter`], the transfer mappers,
-//!   [`logs_agree`], [`cooldown_from`] and the paged [`TransferScan`].
 //! - A broadcast's hash and attempts: [`transaction_hash`],
 //!   [`broadcast_refusal`], [`classify_broadcast_answer`]. The refusal
 //!   predicates are the design's own (deviation `broadcast-outcome`).
@@ -38,7 +36,6 @@
 mod answer;
 mod ant;
 mod bigint;
-mod blockscout;
 mod broadcast;
 mod fee;
 mod js;
@@ -56,20 +53,11 @@ pub use answer::{
     Answer, AnswerError, JSON_DEPTH_FAILURE, JSON_PARSE_FAILURE, NodeError, Outcome, decode_answer,
 };
 pub use ant::{
-    ANT_EXCLUDE_SOURCES, ANT_INCLUDE_SOURCES, ANT_LOG_SCAN_SHRINK_NEEDLES, ErrorRank,
+    ANT_EXCLUDE_SOURCES, ANT_LOG_SCAN_RATE_LIMIT_NEEDLES, ANT_LOG_SCAN_SHRINK_NEEDLES, ErrorRank,
     LOG_SCAN_QUORUM_TIMEOUT_MS, ReceivedError, ant_shrinks_log_scan_on, log_scan_range_cap,
     rank_log_scan_error,
 };
 pub use bigint::MAX_DECIMAL_BITS;
-pub use blockscout::{
-    BLOCKSCOUT_MAX_PAGES, BlockscoutError, CanonicalLog, ERC20_TRANSFER_TOPIC,
-    LOG_INDEX_ABORT_COOLDOWN_MS, LOG_INDEX_CHAIN_ID, LOG_INDEX_DISAGREEMENT_COOLDOWN_MS,
-    LOG_INDEX_PAIR_MALFORMED_COOLDOWN_MS, LOG_INDEX_TAIL_BLOCKS, LOG_INDEX_TOKEN, LogIndexFilter,
-    MAX_COOLDOWN_MS, MAX_PAGE_SIZE, MIN_COOLDOWN_MS, PageReply, Party, RATE_LIMIT_COOLDOWN_MS,
-    ScanStep, Transfer, TransferScan, agreed_rpc_logs, blockscout_transfer, canonical_log,
-    cooldown_from, log_index_filter, logs_agree, page_text, rpc_transfer,
-    rpc_transfer_log_well_formed, rpc_transfer_logs_well_formed, transfers_json,
-};
 pub use broadcast::{AttemptClass, RefusalReason, broadcast_refusal, classify_broadcast_answer};
 pub use fee::{
     FeeBlock, FeeOutcome, FeeQuote, LastResort, MIN_PRIORITY_FEE_WEI, QuoteValues,
@@ -78,14 +66,14 @@ pub use fee::{
 };
 pub use js::{JsError, JsString, is_js_whitespace};
 pub use logs::{
-    LOG_RANGE_CAP_TTL_MS, LOG_RANGE_REFUSAL_CODE, LOG_SCAN_COOLDOWN_MS, LOG_SCAN_QUORUM_ROUNDS,
+    LOG_RANGE_CAP_TTL_MS, LOG_RANGE_REFUSAL_CODE, LOG_SCAN_COOLDOWN_MS, LOG_SCAN_QUORUM_BUDGETS,
     LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, log_query_span, log_range_refusal_text,
 };
 pub use methods::{
-    BLOCKSCOUT, COLIBRI_BLOCK_PARAM, COLIBRI_LATEST_ONLY, COLIBRI_NOT_A_STRING,
-    COLIBRI_SERVED_METHODS, COLIBRI_UNPROVEN_METHODS, ColibriParams, LATEST_APPENDED, READ_METHODS,
-    SINGLE_NODE_METHODS, SourceOrder, colibri_latest_appended, colibri_request_params,
-    is_read_method, source_order, source_serves_method,
+    COLIBRI_BLOCK_PARAM, COLIBRI_LATEST_ONLY, COLIBRI_NOT_A_STRING, COLIBRI_SERVED_METHODS,
+    COLIBRI_UNPROVEN_METHODS, ColibriParams, LATEST_APPENDED, READ_METHODS, SINGLE_NODE_METHODS,
+    SourceOrder, colibri_latest_appended, colibri_request_params, is_read_method, source_order,
+    source_serves_method,
 };
 pub use myotis::{
     MAX_MYOTIS_REFUSAL_MESSAGE, MYOTIS_BLOB_FIELDS, MYOTIS_NOT_READY, MYOTIS_PROOF, MyotisFailure,

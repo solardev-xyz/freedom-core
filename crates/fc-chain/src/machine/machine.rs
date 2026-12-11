@@ -90,7 +90,6 @@ impl Call {
                     + options
                         .exclude_sources
                         .iter()
-                        .chain(&options.include_sources)
                         .map(String::capacity)
                         .sum::<usize>()
             }
@@ -172,8 +171,6 @@ pub struct StateTables {
     pub colibri_in_flight: usize,
     pub colibri_routes: Vec<(String, usize)>,
     pub log_range: Vec<(String, RangeEntry)>,
-    pub log_index_cool_until: Vec<(u64, Ms)>,
-    pub log_index_pair_cool_until: Vec<(String, Ms)>,
     /// Colibri's verifier-fault records by `"<chain> <method>"`, in
     /// insertion order (design 0005, Colibri).
     pub colibri_faults: Vec<(String, FaultRecord)>,
@@ -1049,8 +1046,6 @@ impl Machine {
             colibri_in_flight: state.colibri.in_flight,
             colibri_routes: state.colibri.routes.clone(),
             log_range: state.logs.range.clone(),
-            log_index_cool_until: state.logs.index_cool_until.clone(),
-            log_index_pair_cool_until: state.logs.pair_cool_until.clone(),
             colibri_faults: state.colibri_faults.table(),
         }
     }

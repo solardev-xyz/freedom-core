@@ -1,14 +1,13 @@
 'use strict';
 
 // Replay vectors for design 0005: the pinned chain-data router
-// (src/main/networks/chain-data-router.js), with the real blockscout-logs.js
-// and the Ant bridge's real router options, run whole in scripted worlds.
-// Every scenario gets fresh modules (no adaptive, slot, log-range or
-// cooldown state survives), the reference's own fake timers, and a
-// declarative world: each chain's registry snapshot, Myotis' readiness,
-// status samples and outcomes per operation (its manager's thrown errors
-// included), Colibri's outcomes, every JSON-RPC endpoint, Blockscout's pages
-// and the DNS answers a redirect needs. Unscripted I/O fails the generation.
+// (src/main/networks/chain-data-router.js), with the Ant bridge's real
+// router options, run whole in scripted worlds. Every scenario gets fresh
+// modules (no adaptive, slot or log-range state survives), the reference's
+// own fake timers, and a declarative world: each chain's registry snapshot,
+// Myotis' readiness, status samples and outcomes per operation (its
+// manager's thrown errors included), Colibri's outcomes and every JSON-RPC
+// endpoint. Unscripted I/O fails the generation.
 // No reference code is copied: the harness stubs the router's modules and
 // global fetch, and only reads the router's state tables through accessors
 // appended to the original source.
@@ -16,10 +15,9 @@
 // Each scenario records its input (world, steps, calls) and, for every
 // call, its result or thrown error with its settlement time; for every
 // step, the router's state tables (adaptive routes, Myotis slots, Colibri's
-// in-flight work, log-range learning, Blockscout cooldowns); and every I/O
-// request: a JSON-RPC exchange (URL, body with its `id` normalized to 0),
-// a Blockscout page and each HTTP hop and DNS lookup inside it, a Myotis or
-// Colibri operation with its outcome, and Myotis' status samples. Each has
+// in-flight work, log-range learning); and every I/O request: a JSON-RPC
+// exchange (URL, body with its `id` normalized to 0), a Myotis or Colibri
+// operation with its outcome, and Myotis' status samples. Each has
 // its virtual start time, its end time and outcome (answered, failed,
 // aborted, or still open when the scenario ends), the call that made it,
 // and the answer it got, so a replay serves the recorded answer to the
@@ -27,8 +25,8 @@
 //
 // Scripted answers come at once unless they name a delay, as the suites'
 // mocks do. A ported call carries the settle time its test asserts
-// (`expect_settle_ms`, or a bound), and a fixture that drifts from it fails
-// the generation.
+// (`expect_settle_ms`), and a fixture that drifts from it fails the
+// generation.
 //
 // Encodings. Every value the reference produced or was given, and every
 // call's params, is JSON text in a string field (`*_json`), never a JSON
@@ -50,6 +48,7 @@ const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const DIRECT_SCANS = require('./chain-direct-scans');
 
 // Virtual time starts here; recorded times are milliseconds after it.
 const EPOCH = 1_760_000_000_000;
@@ -190,9 +189,8 @@ function plain(value, at = 'value', depth = 0) {
   throw new Error(`${at}: a ${typeof value} is not plain JSON`);
 }
 
-// Read-only accessors appended to the pinned sources (as chain.js's
-// observers are): the router's state tables, and Blockscout's page reads,
-// which the harness wraps to record each page as one operation.
+// Read-only accessors appended to the pinned source (as chain.js's
+// observers are): the router's state tables.
 const ROUTER_STATE = `
 ;module.exports.__state = () => ({
   adaptive: [...adaptiveSourceState].map(([key, value]) => [key, { ...value }]),
@@ -200,12 +198,7 @@ const ROUTER_STATE = `
   colibri_in_flight: colibriInFlight.size,
   colibri_routes: [...colibriInFlightByRoute],
   log_range: [...logRangeState].map(([key, value]) => [key, { ...value }]),
-  log_index_cool_until: [...logIndexCoolUntil],
-  log_index_pair_cool_until: [...logIndexPairCoolUntil],
 });
-`;
-const BLOCKSCOUT_PAGES = `
-;module.exports.__observePages = (wrap) => { fetchPage = wrap(fetchPage); };
 `;
 
 // Reference patches (design 0005, Replay): a rule freedom-browser's main
@@ -266,7 +259,13 @@ const BLOCKSCOUT_PAGES = `
 // eth_blockNumber is asked with no params alone, which the freshness gate
 // holds. It applies after `tx-lookups` and `colibri-unproven`, whose lines
 // its edits touch, so a scenario names all three, it last.
+//
+// `direct-scans` is main's #1148 (b0cd6012): the bundled Ant node's log
+// scans, a span no quorum is known to serve handed to Direct. It patches
+// the Ant bridge too (`bridge`); chain-direct-scans.js holds both and says
+// what they do.
 const PATCHES = {
+  'direct-scans': { ...DIRECT_SCANS.ROUTER, bridge: DIRECT_SCANS.BRIDGE },
   'tx-lookups': {
     edits: [
       ['const MAX_COLIBRI_IN_FLIGHT_PER_ROUTE = 2;\n', `const MAX_COLIBRI_IN_FLIGHT_PER_ROUTE = 2;
@@ -860,14 +859,22 @@ function colibriBlockNumberParams(params) {
 
 /** The router's source patch for these patch names (see PATCHES), or null. */
 function routerPatch(names) {
-  if (names.length === 0) return null;
+  return patchOf(names, (patch) => patch);
+}
+
+/** The Ant bridge's, or null. */
+function bridgePatch(names) {
+  return patchOf(names, (patch) => patch.bridge);
+}
+
+function patchOf(names, part) {
   const patch = { edits: [], append: [] };
   for (const name of names) {
     if (!Object.hasOwn(PATCHES, name)) throw new Error(`unknown reference patch ${name}`);
-    patch.edits.push(...PATCHES[name].edits);
-    patch.append.push(...PATCHES[name].append);
+    patch.edits.push(...part(PATCHES[name])?.edits ?? []);
+    patch.append.push(...part(PATCHES[name])?.append ?? []);
   }
-  return patch;
+  return patch.edits.length + patch.append.length > 0 ? patch : null;
 }
 
 /** A module's source with a patch's edits applied (see PATCHES). */
@@ -882,17 +889,15 @@ function patchedSource(source, patch, file) {
 }
 
 /**
- * Loads fresh copies of the router, blockscout-logs.js and the Ant bridge.
- * `stubs` stands in for the router's own requires; `dns` for
- * blockscout-logs.js's node:dns. `restore` removes the hook and evicts
+ * Loads fresh copies of the router and the Ant bridge. `stubs` stands in
+ * for the router's own requires. `restore` removes the hook and evicts
  * every checkout module under src/, so no state survives into the next
  * scenario; a failed load restores before throwing.
  */
-function loadReference(checkout, stubs, dns, patches = []) {
+function loadReference(checkout, stubs, patches = []) {
   const src = path.join(checkout, 'src');
   const main = path.join(src, 'main');
   const routerFile = path.join(main, 'networks', 'chain-data-router.js');
-  const blockscoutFile = path.join(main, 'networks', 'blockscout-logs.js');
   const bridgeFile = path.join(main, 'swarm', 'ant-chain-bridge.js');
   const evict = () => {
     for (const key of Object.keys(Module._cache)) if (key.startsWith(src + path.sep)) delete Module._cache[key];
@@ -904,7 +909,6 @@ function loadReference(checkout, stubs, dns, patches = []) {
   };
   Module._load = function load(request, parent, isMain) {
     if (parent?.filename === routerFile && Object.hasOwn(stubs, request)) return stubs[request];
-    if (parent?.filename === blockscoutFile && request === 'node:dns') return dns;
     if (request === 'electron' && parent?.filename?.startsWith(src + path.sep)) throw new Error('the replay loads no Electron module');
     return originalLoad.call(this, request, parent, isMain);
   };
@@ -920,11 +924,9 @@ function loadReference(checkout, stubs, dns, patches = []) {
   };
   try {
     evict();
-    // blockscout-logs.js first: the router's require finds this copy.
-    const blockscout = compile(blockscoutFile, BLOCKSCOUT_PAGES);
     const router = compile(routerFile, ROUTER_STATE, routerPatch(patches));
-    const bridge = compile(bridgeFile);
-    return { router, blockscout, bridge, restore };
+    const bridge = compile(bridgeFile, '', bridgePatch(patches));
+    return { router, bridge, restore };
   } catch (err) {
     restore();
     throw err;
@@ -976,15 +978,11 @@ async function runScenario(checkout, FakeTimers, scenario) {
   const violations = [];
   const expectations = [];
   const callStore = new AsyncLocalStorage();
-  // The innermost operation an I/O request belongs to: a Blockscout read
-  // holds its pages, a page its HTTP hops and DNS lookups.
-  const withinStore = new AsyncLocalStorage();
   let stepIndex = -1;
   let clock = null;
   const now = () => Date.now() - EPOCH;
   const record = (entry) => {
     const owner = callStore.getStore();
-    const within = withinStore.getStore();
     if (!owner && entry.kind !== 'event') violations.push(`${entry.kind} outside any call`);
     const item = {
       id: io.length,
@@ -992,7 +990,6 @@ async function runScenario(checkout, FakeTimers, scenario) {
       ...(owner ? { call: owner.call } : {}),
       t: now(),
       ...entry,
-      ...(within === undefined ? {} : { within }),
       end: null,
       outcome: 'open',
     };
@@ -1034,7 +1031,6 @@ async function runScenario(checkout, FakeTimers, scenario) {
     switch (key) {
       case 'method': return ctx.method === value;
       case 'spanOver': return ctx.span !== null && ctx.span > value;
-      case 'spanAtMost': return ctx.span !== null && ctx.span <= value;
       case 'toBlock': return ctx.to === value;
       default: throw new Error(`scenario ${scenario.id}: unknown rule condition ${key}`);
     }
@@ -1047,23 +1043,10 @@ async function runScenario(checkout, FakeTimers, scenario) {
     return (match[1] === 'from' ? ctx.from : ctx.to) + Number(match[2] ?? 0);
   };
   // An eth_getLogs answer built from the request's filter: `blocks` names
-  // each log's block; `inRange` takes world.logs within [from, to] (the
-  // newest `newest` blocks only, when set), then `set` and `omit` change
-  // every entry (or only the first, with `first`).
-  const logsFor = (spec, ctx) => {
-    if (spec.blocks) return spec.blocks.map((expression) => ({ blockNumber: hex(blockOf(expression, ctx)), ...(spec.logIndex ? { logIndex: spec.logIndex } : {}) }));
-    const from = spec.newest ? Math.max(ctx.from, ctx.to - spec.newest + 1) : ctx.from;
-    const logs = (world.logs ?? []).filter((log) => {
-      const block = parseInt(log.blockNumber, 16);
-      return block >= from && block <= ctx.to;
-    }).map((log) => ({ ...log }));
-    for (const [index, log] of logs.entries()) {
-      if (spec.first && index > 0) break;
-      Object.assign(log, spec.set ?? {});
-      for (const key of spec.omit ?? []) delete log[key];
-    }
-    return logs;
-  };
+  // each log's block.
+  const logsFor = (spec, ctx) => spec.blocks.map((expression) => ({
+    blockNumber: hex(blockOf(expression, ctx)), ...(spec.logIndex ? { logIndex: spec.logIndex } : {}),
+  }));
 
   // JSON-RPC endpoints: world.rpc[url] is a plan of answers. An answer is
   // { result } or { error } (a 200 JSON-RPC body), { result_repeat } (a
@@ -1137,109 +1120,10 @@ async function runScenario(checkout, FakeTimers, scenario) {
     });
   };
 
-  // Blockscout and the hosts its redirects reach: world.blockscout[host] is
-  // a plan of answers, each { transfers } (Blockscout's list for the
-  // queried address, served newest first, 50 to a page, before the page's
-  // block_number/index), { status, headers, page | text } (`page` a JSON
-  // value sent as the body), { redirect } (a `status` 3xx, 302 by default,
-  // to that location), { fail } or { hang }.
-  const blockscoutCalls = new Map();
-  const blockscoutPage = (transfers, url, pageSize = 50) => {
-    const query = new URL(url).searchParams;
-    const block = Number(query.get('block_number'));
-    const index = Number(query.get('index'));
-    const before = transfers
-      .filter((item) => item.block_number < block || (item.block_number === block && item.log_index < index))
-      .sort((x, y) => y.block_number - x.block_number || y.log_index - x.log_index);
-    const page = before.slice(0, pageSize);
-    const last = page.at(-1);
-    return {
-      items: page,
-      next_page_params: before.length > pageSize ? { block_number: last.block_number, index: last.log_index, items_count: pageSize } : null,
-    };
-  };
-  const blockscoutExchange = (url, init) => {
-    const host = new URL(url).host;
-    const item = record({ kind: 'blockscout', url });
-    const signal = init.signal;
-    if (signal?.aborted) {
-      close(item, 'aborted');
-      return Promise.reject(signal.reason);
-    }
-    const nth = blockscoutCalls.get(host) ?? 0;
-    blockscoutCalls.set(host, nth + 1);
-    if (!world.blockscout || !Object.hasOwn(world.blockscout, host)) violations.push(`undeclared Blockscout host ${host}`);
-    let answer = pick(world.blockscout?.[host], { nth });
-    if (!answer) {
-      violations.push(`unscripted Blockscout read at ${host}`);
-      answer = { status: 404, text: '' };
-    }
-    return new Promise((resolve, reject) => {
-      let cancel = () => {};
-      const onAbort = () => {
-        cancel();
-        close(item, 'aborted');
-        reject(signal.reason);
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-      if (answer.hang) return;
-      cancel = later(() => {
-        signal?.removeEventListener('abort', onAbort);
-        if (answer.fail) {
-          item.answer = { fail: answer.fail };
-          close(item, 'failed');
-          reject(new TypeError(answer.fail));
-          return;
-        }
-        let status = answer.status ?? 200;
-        const headers = { ...(answer.headers ?? {}) };
-        let body;
-        if (answer.redirect) {
-          status = answer.status ?? 302;
-          headers.location = answer.redirect;
-          body = '';
-        } else if (answer.transfers) {
-          body = JSON.stringify(blockscoutPage(answer.transfers, url, answer.pageSize));
-          headers['content-type'] = 'application/json';
-        } else if ('page' in answer) {
-          body = JSON.stringify(answer.page);
-          headers['content-type'] = 'application/json';
-        } else {
-          body = answer.text ?? '';
-        }
-        item.answer = { status, headers: plain(headers, 'headers'), ...textField('body', body) };
-        close(item, 'answered');
-        resolve(new Response([204, 205, 304].includes(status) ? null : body, { status, headers }));
-      }, delayOf(answer));
-    });
-  };
-  // JSON-RPC is POSTed (requestRpcUrl); Blockscout's pages are GETs.
-  const fakeFetch = (input, init = {}) => ((init.method ?? 'GET') === 'POST' ? rpcExchange(String(input), init) : blockscoutExchange(String(input), init));
-
-  // DNS for blockscout-logs.js's redirect check: world.dns[host] is
-  // { addresses: [{ address, family }] }, { fail: code } or { hang }.
-  const dns = {
-    promises: {
-      lookup: (host, options) => {
-        const item = record({ kind: 'dns', host, ...jsonField('options', options) });
-        if (!world.dns || !Object.hasOwn(world.dns, host)) violations.push(`undeclared DNS name ${host}`);
-        const answer = world.dns?.[host] ?? { fail: 'ENOTFOUND' };
-        return new Promise((resolve, reject) => {
-          if (answer.hang) return;
-          later(() => {
-            if (answer.fail) {
-              item.answer = { fail: answer.fail };
-              close(item, 'failed');
-              reject(Object.assign(new Error(`getaddrinfo ${answer.fail} ${host}`), { code: answer.fail }));
-              return;
-            }
-            item.answer = jsonField('addresses', answer.addresses);
-            close(item, 'answered');
-            resolve(structuredClone(answer.addresses));
-          }, delayOf(answer));
-        });
-      },
-    },
+  // JSON-RPC is POSTed (requestRpcUrl); the router fetches nothing else.
+  const fakeFetch = (input, init = {}) => {
+    if (init.method !== 'POST') violations.push(`unscripted fetch of ${input}`);
+    return rpcExchange(String(input), init);
   };
 
   // Myotis: world.myotis[chain] is { ready, status, ops: { [op]: plan } }.
@@ -1371,43 +1255,9 @@ async function runScenario(checkout, FakeTimers, scenario) {
       '../myotis/myotis-manager': MYOTIS,
       '../ens/colibri-resolver': COLIBRI,
       '../logger': { verbose() {}, info() {}, warn() {}, error() {}, debug() {} },
-    }, dns, scenario.patches ?? []);
+    }, scenario.patches ?? []);
     undo.push(loaded.restore);
-    const { router, blockscout, bridge } = loaded;
-    // A Blockscout read (fetchBlockscoutTransferLogs, as the router calls
-    // it through the module's exports) and each page it fetches.
-    const fetchTransfers = blockscout.fetchBlockscoutTransferLogs;
-    blockscout.fetchBlockscoutTransferLogs = function observedRead(filter, toBlock, options) {
-      const item = record({ kind: 'blockscout-read', ...jsonField('filter', filter), to_block: toBlock, timeout_ms: options?.timeoutMs });
-      return withinStore.run(item.id, () => fetchTransfers(filter, toBlock, options)).then(
-        (list) => {
-          item.answer = jsonField('transfers', list);
-          close(item, 'answered');
-          return list;
-        },
-        (error) => {
-          item.answer = { thrown: recordError(error) };
-          close(item, 'failed');
-          throw error;
-        }
-      );
-    };
-    blockscout.__observePages((fetchPage) => function observedPage(url, options) {
-      const item = record({ kind: 'blockscout-page', url, budget_ms: options.deadline - Date.now() });
-      return withinStore.run(item.id, () => fetchPage(url, options)).then(
-        (body) => {
-          // The page is the JSON of its last hop's body.
-          item.answer = { hop: io.filter((entry) => entry.kind === 'blockscout' && entry.within === item.id).at(-1).id };
-          close(item, 'answered');
-          return body;
-        },
-        (error) => {
-          item.answer = { thrown: recordError(error) };
-          close(item, 'failed');
-          throw error;
-        }
-      );
-    });
+    const { router, bridge } = loaded;
     const RANKERS = { request: () => router.ERROR_RANK.REQUEST, ant: bridge.rankLogScanError };
     const CAPS = { ant: bridge.logScanRangeCap };
 
@@ -1424,7 +1274,7 @@ async function runScenario(checkout, FakeTimers, scenario) {
       for (const [key, value] of Object.entries(call.options ?? {})) {
         if (key === 'rankError') options.rankError = RANKERS[value];
         else if (key === 'rangeCapOf') options.rangeCapOf = CAPS[value];
-        else if (['directTimeoutMs', 'quorumTimeoutMs', 'excludeSources', 'includeSources'].includes(key)) options[key] = structuredClone(value);
+        else if (['directTimeoutMs', 'quorumTimeoutMs', 'excludeSources'].includes(key)) options[key] = structuredClone(value);
         else throw new Error(`scenario ${scenario.id}: unknown option ${key}`);
       }
       if (signal) options.signal = signal;
@@ -1478,8 +1328,6 @@ async function runScenario(checkout, FakeTimers, scenario) {
         log_range: raw.log_range.map(([key, value]) => [key, {
           ...value, capUntil: at(value.capUntil), slowUntil: at(value.slowUntil), coolUntil: at(value.coolUntil),
         }]),
-        log_index_cool_until: raw.log_index_cool_until.map(([key, value]) => [key, at(value)]),
-        log_index_pair_cool_until: raw.log_index_pair_cool_until.map(([key, value]) => [key, at(value)]),
         // `tx-lookups` only (PATCHES).
         colibri_faults: (router.__colibriFaults?.() ?? []).map(([key, value]) => [key, {
           faults: value.faults.map(at), strikes: value.strikes, coolUntil: at(value.coolUntil),
@@ -1518,16 +1366,13 @@ async function runScenario(checkout, FakeTimers, scenario) {
           return call.at ? new Promise((resolve) => setTimeout(resolve, call.at)).then(() => start(call, owner)) : start(call, owner);
         }));
       }
-      // The settle times the ported test asserts (`expect_settle_ms`, or a
-      // bound, `expect_settle_max_ms`), after the call's start: a fixture
-      // that drifts from its source fails the generation.
+      // The settle times the ported test asserts (`expect_settle_ms`), after
+      // the call's start: a fixture that drifts from its source fails the
+      // generation.
       step.calls.forEach((call, i) => {
         const took = results[i].settled === undefined ? null : results[i].settled - call.started;
         if (call.expect_settle_ms !== undefined && took !== call.expect_settle_ms) {
           expectations.push(`step ${index} call ${i} settled after ${took} ms, not ${call.expect_settle_ms}`);
-        }
-        if (call.expect_settle_max_ms !== undefined && !(took !== null && took <= call.expect_settle_max_ms)) {
-          expectations.push(`step ${index} call ${i} settled after ${took} ms, over ${call.expect_settle_max_ms}`);
         }
       });
       steps.push({ at, ...recordStep(step), results, state: stateOf() });
@@ -1537,7 +1382,8 @@ async function runScenario(checkout, FakeTimers, scenario) {
     const limit = Date.now() + MAX_STEP_MS;
     while (clock.countTimers() > 0 && Date.now() < limit) await clock.nextAsync();
     if (violations.length > 0) throw new Error(`scenario ${scenario.id}: unscripted I/O: ${[...new Set(violations)].join('; ')}`);
-    if (expectations.length > 0) throw new Error(`scenario ${scenario.id}: ${expectations.join('; ')}`);
+    // The settle times are the patched reference's.
+    if (expectations.length > 0 && !scenario.unpatched) throw new Error(`scenario ${scenario.id}: ${expectations.join('; ')}`);
     return {
       id: scenario.id,
       from: scenario.from,
@@ -1556,18 +1402,15 @@ async function runScenario(checkout, FakeTimers, scenario) {
  * Ant's own scan loops, run over the bridge's replies (antErrorReply,
  * antShrinksLogScanOn): `halve` asks eth_getLogs over `span` blocks ending
  * at `head`, halving the span on a reply Ant shrinks on, until an answer or
- * another failure (ant-log-scan-routing.test.js's antScan); `wallet` scans
- * [from, to] in windows, halving on such a reply and doubling after an
- * answer (Ant v0.5.59's scan_logs_with, ant-log-index-routing.test.js's
- * antWalletScan).
+ * another failure (ant-log-scan-routing.test.js's antScan); `windows`
+ * scans [from, to] in windows, halving on such a reply and doubling after
+ * an answer (Ant's scan_logs_with, that test's antScanWindows), up to
+ * `maxRequests` of them.
  */
 async function drive(driver, run, bridge) {
   const calls = [];
   const results = [];
-  const ask = async (window) => {
-    // Ant's filter, its block range in place: { address, fromBlock, toBlock, topics }.
-    const { address, topics } = driver.filter ?? {};
-    const filter = { ...(address === undefined ? {} : { address }), ...window, ...(topics === undefined ? {} : { topics }) };
+  const ask = async (filter) => {
     const call = {
       fn: 'request', chain: 100, method: 'eth_getLogs', params: [filter], background: true, profile: 'ant_scan', signal: true,
       ...(driver.expect_settle_ms === undefined ? {} : { expect_settle_ms: driver.expect_settle_ms }),
@@ -1584,7 +1427,7 @@ async function drive(driver, run, bridge) {
       const got = await ask({ fromBlock: hex(driver.head - span + 1), toBlock: hex(driver.head) });
       if (got.answered || !got.shrinks) break;
     }
-  } else if (driver.kind === 'wallet') {
+  } else if (driver.kind === 'windows') {
     let start = driver.from;
     let chunk = Math.min(driver.chunk, driver.to - driver.from + 1);
     while (start <= driver.to && calls.length < driver.maxRequests) {
@@ -2129,6 +1972,9 @@ const ANT_REPLIES = {
   rangesOver: rpcError(-32000, 'ranges over 10000 blocks are not supported'),
   nethermindCap: rpcError(-32602, 'Block range 50000 exceeds the maximum of 10000 blocks per logs request. Use a narrower fromBlock/toBlock range or increase Receipt.MaxBlockDepth.'),
   publicnodeCap: rpcError(-32701, 'exceed maximum block range: 50000'),
+  // Measured for #596 (2026-11-09).
+  nethermindNoIndex: rpcError(-32602, 'Logs request reads 50001 blocks without the log index, over the maximum of 10000 per request. Use a narrower fromBlock/toBlock range or increase Receipt.MaxBlockDepth.'),
+  drpcFreePlan: { status: 400, text: JSON.stringify({ error: { code: 35, message: 'ranges over 10000 blocks are not supported on free plan' } }) },
   429: { status: 429, text: '{}' },
   down: { fail: 'fetch failed' },
   success: ok(['LOGS']),
@@ -2147,8 +1993,18 @@ const antLogs = (params = [{}], extra = {}) => req(100, 'eth_getLogs', params, {
 const PUBLICNODE = { rules: [{ when: { spanOver: 50_000 }, then: ant('publicnodeCap') }, { when: { spanOver: 10_000 }, then: ant('nethermindCap') }], else: ant('success') };
 const DRPC = { rules: [{ when: { spanOver: 10_000 }, then: ant('rangesOver') }], else: ant('success') };
 const FULL = ant('success');
+// The same two since: publicnode's backend words its cap differently, and
+// dRPC refuses anything over about 100 blocks with HTTP 400.
+const PUBLICNODE_NOW = { rules: [{ when: { spanOver: 50_000 }, then: ant('publicnodeCap') }, { when: { spanOver: 10_000 }, then: ant('nethermindNoIndex') }], else: ant('success') };
+const DRPC_NOW = { rules: [{ when: { spanOver: 100 }, then: ant('drpcFreePlan') }], else: ant('success') };
+// The quorum on its own, in a read order without Direct, which keeps Ant's
+// scans verified; and Freedom's default, where a span no quorum can verify
+// goes on to Direct (#596).
+const QUORUM_ONLY = ['myotis', 'colibri', 'quorum'];
+const DEFAULT_ORDER = [...QUORUM_ONLY, 'direct'];
+const gnosis = (readOrder) => ({ access: { readOrder }, quorum: { k: 3, m: 2, timeoutMs: 5000 } });
 /** The bridge's world: endpoint name -> plan; Myotis ready and Colibri answering, neither asked. */
-const antWorld = (rpcs, network = { access: { readOrder: ['myotis', 'colibri', 'quorum', 'direct'] }, quorum: { k: 3, m: 2, timeoutMs: 5000 } }) => ({
+const antWorld = (rpcs, network = gnosis(QUORUM_ONLY)) => ({
   chains: { 100: chainEntry(network, Object.keys(rpcs).map(url), [PROVER]) },
   myotis: myotisOn(100),
   colibri: ok(['LOGS']),
@@ -2251,248 +2107,91 @@ function antScanScenarios() {
   ];
 }
 
-// ant-log-index-routing.test.js: Ant's first wallet scan, with Blockscout's
-// log index paired with a full-history RPC (#529). The wallet's xBZZ
-// transfers on chain (world.logs) as eth_getLogs entries, and Blockscout's
-// token-transfer items for them.
-const XBZZ = '0xdBF3Ea6F5beE45c02255B2c26a16F300502F68da';
-const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const DEPLOY_BLOCK = 16_514_506;
-const INDEX_HEAD = 48_607_023;
-const WALLET = '0x000000000000000000000000971f31aaeac713b47aa55e50c06409afc1de46b9';
-const POSTAGE = '0x00000000000000000000000045a1502382541cd610cc9068e88727426b696293';
-const BLOCKSCOUT = 'gnosis.blockscout.com';
-const transferLog = (block, logIndex, to = POSTAGE, from = WALLET) => ({
-  address: XBZZ.toLowerCase(),
-  topics: [TRANSFER, from, to],
-  data: `0x${(block % 997).toString(16).padStart(64, '0')}`,
-  blockNumber: hex(block),
-  transactionHash: `0x${block.toString(16).padStart(56, '0')}${logIndex.toString(16).padStart(8, '0')}`,
-  transactionIndex: hex(logIndex % 7),
-  blockHash: `0x${block.toString(16).padStart(64, 'b')}`,
-  logIndex: hex(logIndex),
-  removed: false,
-});
-const WALLET_LOGS = [
-  transferLog(20_000_000, 3),
-  transferLog(33_623_226, 1),
-  transferLog(36_258_280, 9),
-  transferLog(40_000_000, 2),
-  transferLog(45_768_216, 4),
-  transferLog(48_202_680, 0),
-  transferLog(INDEX_HEAD - 10, 5),
-];
-const blockscoutItem = (log) => ({
-  block_hash: log.blockHash,
-  block_number: parseInt(log.blockNumber, 16),
-  from: { hash: `0x${log.topics[1].slice(26)}` },
-  log_index: parseInt(log.logIndex, 16),
-  to: { hash: `0x${log.topics[2].slice(26)}` },
-  token: { address_hash: XBZZ },
-  token_type: 'ERC-20',
-  total: { decimals: '16', value: BigInt(log.data).toString() },
-  transaction_hash: log.transactionHash,
-  type: 'token_transfer',
-});
-const transfers = (logs, extra = {}) => ({ transfers: logs.map(blockscoutItem), delay: 0, ...extra });
-const walletFilter = (from, to) => [{ address: XBZZ, fromBlock: hex(from), toBlock: hex(to), topics: [TRANSFER, WALLET] }];
-const walletLogs = (from = DEPLOY_BLOCK, to = INDEX_HEAD, extra = {}) => antLogs(walletFilter(from, to), extra);
-const IN_RANGE = { logs: { inRange: true }, delay: 0 };
-const CAP_10K = { ...rpcError(-32701, 'exceed maximum block range: 10000'), delay: 0 };
-const CAPPED = { rules: [{ when: { spanOver: 10_000 }, then: CAP_10K }], else: IN_RANGE };
-const INDEX_DEFAULTS = { gnosischain: IN_RANGE, publicnode: CAPPED, drpc: CAPPED };
-/** The wallet-scan world: endpoint name -> plan, Blockscout's answers. */
-const indexWorld = (rpcs = INDEX_DEFAULTS, blockscout = transfers(WALLET_LOGS), extra = {}) => ({
-  chains: { 100: chainEntry({ access: { readOrder: ['myotis', 'colibri', 'quorum', 'direct'] }, quorum: { k: 3, m: 2, timeoutMs: 5000 } }, Object.keys(rpcs).map(url), [PROVER]) },
-  rpc: Object.fromEntries(Object.entries(rpcs).map(([name, plan]) => [url(name), plan])),
-  logs: WALLET_LOGS,
-  blockscout: { [BLOCKSCOUT]: blockscout },
-  ...extra,
-});
-const walletScan = (from = DEPLOY_BLOCK, to = INDEX_HEAD) => ({
-  driver: { kind: 'wallet', from, to, chunk: 50_000_000, maxRequests: 20_000, filter: { address: XBZZ, topics: [TRANSFER, WALLET] } },
-});
-const X = (line) => `ant-log-index-routing.test.js:${line}`;
+// The same test at main's #1148 (`direct-scans`, PATCHES).
+const DIRECT_SCANS_AT = 'b0cd6012';
 
-function antIndexScenarios() {
-  const hangOver = (capped) => ({
-    rules: [
-      ...(capped ? [{ when: { spanOver: 10_000 }, then: CAP_10K }] : []),
-      { when: { spanAtMost: 1000 }, then: { hang: true } },
-    ],
-    else: IN_RANGE,
-  });
-  const spoilFirst = (change) => ({ rules: [{ when: { spanOver: 10_000 }, then: { logs: { inRange: true, first: true, ...change }, delay: 0 } }], else: IN_RANGE });
-  const first = WALLET_LOGS[0];
-  const spoils = {
-    'no-block-hash': { omit: ['blockHash'] },
-    'short-block-hash': { set: { blockHash: first.blockHash.slice(0, 40) } },
-    'two-word-value': { set: { data: `${first.data}${'0'.repeat(64)}` } },
-    'recipient-not-address': { set: { topics: [first.topics[0], first.topics[1], `0x${'f'.repeat(64)}`] } },
-    'sender-not-address': { set: { topics: [first.topics[0], `0x01${first.topics[1].slice(4)}`, first.topics[2]] } },
-    removed: { set: { removed: true } },
+/** Ant's scans where Direct may follow the quorum, every one patched. */
+function antDirectScenarios() {
+  const N = (line) => `ant-log-scan-routing.test.js@${DIRECT_SCANS_AT}:${line}`;
+  const LOGS = 'design 0005: Logs';
+  const halve = (span = ANT_FULL_HISTORY, extra = {}) => ({ driver: { kind: 'halve', head: ANT_HEAD, span, ...extra } });
+  const over = (span, extra = settles(0)) => antLogs(logsOver(span), extra);
+  const trusted = (span) => antLogs(logsOver(span), { include_trust: true });
+  const world = (rpcs, order = DEFAULT_ORDER) => antWorld(rpcs, gnosis(order));
+  // A wallet's endpoints as measured on 2026-11-09.
+  const MEASURED = { a: FULL, b: PUBLICNODE_NOW, c: DRPC_NOW };
+  const answer = (logs, delay = 0) => ok(logs, delay);
+  const orders = [['default-order', DEFAULT_ORDER], ['quorum-only', QUORUM_ONLY]];
+  const dense = {
+    rules: [{ when: { spanOver: 400_000 }, then: { logs: { blocks: ['to-473', 'to-2'] }, delay: 0 } }],
+    else: { logs: { blocks: ['from', 'to'] }, delay: 0 },
   };
-  // 101 transfers, three pages: the test's 500 read the same way (the
-  // budget runs out on the third page).
-  const MANY = Array.from({ length: 101 }, (_, i) => transferLog(DEPLOY_BLOCK + 1000 * i, 1));
-  const TOO_MANY = { status: 429, headers: { 'x-ratelimit-reset': '344628' }, text: '{"message":"Too many requests"}', delay: 0 };
-  // The suite's bound on a scan that gives Blockscout up: the scan budget
-  // (the widened quorum timeout) plus its 100 ms polling step.
-  const WITHIN_BUDGET = { expect_settle_max_ms: 30_100 };
   return [
-    scenario('ant-index-first-wallet-scan', X(286), indexWorld(), walletScan()),
-    scenario('ant-index-blockscout-down-window-by-window', X(302), indexWorld(INDEX_DEFAULTS, { fail: 'fetch failed', delay: 0 }), walletScan(INDEX_HEAD - 200_000)),
-    scenario('ant-index-pairs-leading-part', X(314), indexWorld(), walletLogs(), walletLogs()),
-    scenario('ant-index-only-compared-fields', X(352), indexWorld({
-      ...INDEX_DEFAULTS, gnosischain: { logs: { inRange: true, set: { transactionIndex: '0x3e7', blockTimestamp: '0x1' } }, delay: 0 },
-    }), walletLogs(), walletLogs()),
-    ...[['down', { fail: 'fetch failed', delay: 0 }], ['429', TOO_MANY], ['missing-old-log', transfers(WALLET_LOGS.filter((log) => log !== WALLET_LOGS[1]))]]
-      .map(([label, blockscout]) => scenario(`ant-index-blockscout-${label}-falls-back`, X(388), indexWorld(INDEX_DEFAULTS, blockscout),
-        walletLogs(), walletLogs(), walletLogs(DEPLOY_BLOCK, INDEX_HEAD - 1))),
-    scenario('ant-index-429-named-reset', X(408), indexWorld(INDEX_DEFAULTS, TOO_MANY),
-      walletLogs(), walletLogs(), { after: 344_000, calls: [walletLogs()] }, { after: 1_000, calls: [walletLogs()] }),
-    scenario('ant-index-blockscout-hung', X(421), indexWorld(INDEX_DEFAULTS, { hang: true }), walletLogs(), walletLogs(DEPLOY_BLOCK, INDEX_HEAD, WITHIN_BUDGET)),
-    scenario('ant-index-slow-multipage-budget', X(433), indexWorld(INDEX_DEFAULTS, transfers(MANY, { delay: 12_000 })),
-      walletLogs(), walletLogs(DEPLOY_BLOCK, INDEX_HEAD, WITHIN_BUDGET), walletLogs(DEPLOY_BLOCK, INDEX_HEAD - 1)),
-    scenario('ant-index-late-blockscout-tail-budget', X(451), indexWorld(INDEX_DEFAULTS, transfers(WALLET_LOGS, { delay: 24_000 })),
-      walletLogs(),
-      { world: { rpc: indexWorld({ gnosischain: hangOver(false), publicnode: hangOver(true), drpc: hangOver(true) }).rpc }, calls: [walletLogs(DEPLOY_BLOCK, INDEX_HEAD, WITHIN_BUDGET)] }),
-    scenario('ant-index-tail-rounds-share-budget', X(475), indexWorld({ gnosischain: IN_RANGE, publicnode: CAPPED, drpc: CAPPED, fourth: CAPPED, fifth: CAPPED }),
-      walletLogs(),
-      { world: { rpc: indexWorld({ gnosischain: hangOver(false), publicnode: hangOver(true), drpc: hangOver(true), fourth: hangOver(true), fifth: hangOver(true) }).rpc }, calls: [walletLogs(DEPLOY_BLOCK, INDEX_HEAD, WITHIN_BUDGET)] }),
-    scenario('ant-index-blockscout-slower-than-budget', X(505), indexWorld(INDEX_DEFAULTS, transfers(WALLET_LOGS, { delay: 28_000 })), walletLogs(), walletLogs(DEPLOY_BLOCK, INDEX_HEAD, WITHIN_BUDGET)),
-    scenario('ant-index-caller-abort-cools-blockscout', X(515), indexWorld(INDEX_DEFAULTS, { hang: true }),
-      walletLogs(), walletLogs(DEPLOY_BLOCK, INDEX_HEAD, { abort_at: 3000 }), walletLogs(),
-      { after: 61_000, world: { blockscout: { [BLOCKSCOUT]: transfers(WALLET_LOGS) } }, calls: [walletLogs()] }),
-    scenario('ant-index-hung-pair-rpc', X(529), indexWorld({ ...INDEX_DEFAULTS, gnosischain: [IN_RANGE, { rules: [{ when: { spanOver: 10_000 }, then: { hang: true } }], else: IN_RANGE }] }),
-      walletLogs(), walletLogs(DEPLOY_BLOCK, INDEX_HEAD, WITHIN_BUDGET)),
-    scenario('ant-index-lagging-blockscout-agrees', X(542), indexWorld(INDEX_DEFAULTS, transfers(WALLET_LOGS.filter((log) => log !== WALLET_LOGS[6]))), walletScan()),
-    scenario('ant-index-truncated-rpc-never-accepted', X(551), indexWorld({ ...INDEX_DEFAULTS, gnosischain: { logs: { inRange: true, newest: 475 }, delay: 0 } }),
-      walletLogs(), walletLogs()),
-    ...Object.entries(spoils).map(([label, change]) => scenario(`ant-index-malformed-pair-entry-${label}`, X(565), indexWorld(),
-      walletLogs(),
-      { world: { rpc: indexWorld({ ...INDEX_DEFAULTS, gnosischain: spoilFirst(change) }).rpc }, calls: [walletLogs()] },
-      { world: { rpc: indexWorld().rpc }, calls: [walletLogs()] },
-      { after: 30 * 60_000 + 1, calls: [walletLogs()] },
-      walletLogs())),
-    scenario('ant-index-tail-quorum-malformed', X(613), indexWorld(Object.fromEntries(['gnosischain', 'publicnode', 'drpc'].map((name) => [name, {
-      rules: [
-        ...(name === 'gnosischain' ? [] : [{ when: { spanOver: 10_000 }, then: CAP_10K }]),
-        { when: { spanAtMost: 1000 }, then: { logs: { inRange: true, omit: ['blockHash'] }, delay: 0 } },
-      ],
-      else: IN_RANGE,
-    }]))), walletLogs(), walletLogs()),
-    scenario('ant-index-capped-blockscout-page-disagrees', X(631), indexWorld(INDEX_DEFAULTS, transfers(WALLET_LOGS.slice(-3, -1))), walletLogs(), walletLogs()),
-    scenario('ant-index-no-full-history-pair', X(640), indexWorld({ a: CAPPED, b: CAPPED, c: CAPPED }), walletLogs(), walletLogs(), walletLogs()),
-    scenario('ant-index-pair-rpc-fails-blockscout-not-cooled', X(655), indexWorld({ ...INDEX_DEFAULTS, gnosischain: [IN_RANGE, { fail: 'fetch failed', delay: 0 }, IN_RANGE] }),
-      walletLogs(), walletLogs(), { after: 31_000, calls: [walletLogs()] }),
-    scenario('ant-index-two-full-history-quorum', X(673), indexWorld({ a: IN_RANGE, b: IN_RANGE, c: CAPPED }), walletScan()),
-    scenario('ant-index-routine-tail-quorum', X(682), indexWorld(), walletLogs(), walletLogs(INDEX_HEAD - 999, INDEX_HEAD)),
-    scenario('ant-index-page-without-include-never-blockscout', X(690), indexWorld(),
-      ...[0, 1].map(() => req(100, 'eth_getLogs', walletFilter(DEPLOY_BLOCK, INDEX_HEAD), {
-        options: { excludeSources: ['myotis', 'colibri', 'direct'], quorumTimeoutMs: 30_000, rankError: 'ant', rangeCapOf: 'ant' },
-      }))),
-    scenario('ant-index-other-filters-never-blockscout', X(702), indexWorld(),
-      ...[0, 1].map(() => antLogs([{ ...walletFilter(DEPLOY_BLOCK, INDEX_HEAD)[0], topics: [`0x${'5'.repeat(64)}`] }]))),
-    scenario('ant-index-order-without-quorum', X(713), {
-      ...indexWorld(),
-      chains: { 100: chainEntry({ access: { readOrder: ['myotis', 'colibri', 'direct'] }, quorum: { k: 3, m: 2, timeoutMs: 5000 } }, ['gnosischain', 'publicnode', 'drpc'].map(url), [PROVER]) },
-    }, walletLogs()),
-  ];
+    // The quorum's rounds.
+    scenario('ant-direct-answered-not-asked-again', N(587), world({ a: 'success', b: 'limitExceeded', c: 'down', d: 'success' }, QUORUM_ONLY), over(5000)),
+    scenario('ant-direct-measured-caps-windows', N(785), world(MEASURED, QUORUM_ONLY),
+      { driver: { kind: 'windows', from: ANT_HEAD - ANT_FULL_HISTORY + 1, to: ANT_HEAD, chunk: 50_000_000, maxRequests: 24 } }),
+    ...orders.map(([label, order]) => scenario(`ant-direct-every-quorum-first-${label}`, N(911),
+      world({ a: FULL, b: PUBLICNODE_NOW, c: PUBLICNODE_NOW, d: PUBLICNODE_NOW, e: PUBLICNODE_NOW, f: FULL }, order), over(ANT_FULL_HISTORY))),
+    // Rounds go on past the second: only the third reaches g, which agrees
+    // with a's answer from the first.
+    scenario('ant-direct-third-round', LOGS,
+      world({ a: FULL, b: PUBLICNODE_NOW, c: PUBLICNODE_NOW, d: PUBLICNODE_NOW, e: PUBLICNODE_NOW, f: PUBLICNODE_NOW, g: FULL }), over(ANT_FULL_HISTORY)),
+    ...orders.map(([label, order]) => scenario(`ant-direct-later-agrees-with-earlier-${label}`, N(923),
+      world({ a: answer(['A']), b: answer(['B']), c: answer(['C']), d: answer(['B']) }, order), over(5000))),
+    scenario('ant-direct-evidence-across-rounds', N(942), world({ a: answer(['A']), b: answer(['B']), c: answer(['C']), d: answer(['B']) }), trusted(5000)),
+    // An agreement's answer is the earlier one's text, its key order
+    // included.
+    scenario('ant-direct-agreement-keeps-first-answer', LOGS,
+      world({ a: answer([{ x: '1', y: '2' }]), b: 'limitExceeded', c: 'down', d: answer([{ y: '2', x: '1' }]) }, QUORUM_ONLY), trusted(5000)),
+    // Two budgets together: a later round runs on what is left of them, and
+    // none does once they are used up.
+    scenario('ant-direct-round-after-hung-members', LOGS, world({ a: 'hang', b: 'hang', c: 'success', d: 'hang', e: 'success' }), over(5000, settles(30_000))),
+    scenario('ant-direct-round-on-what-is-left', LOGS, world({ a: 'down', b: 'success', c: ant('down', 29_000), d: ant('success', 1000) }), over(5000, settles(30_000))),
+    scenario('ant-direct-budgets-used-up', LOGS, world({ a: 'hang', b: 'hang', c: 'hang', d: 'hang', e: 'hang', f: 'hang', g: 'success' }), over(5000, settles(60_000))),
+    scenario('ant-direct-all-hung', LOGS, world({ a: 'hang', b: 'hang', c: 'hang', d: 'hang' }), over(5000, settles(60_000))),
+    // A span no quorum can verify goes on to Direct.
+    scenario('ant-direct-first-scan', N(892), world(MEASURED), halve(ANT_FULL_HISTORY, settles(0))),
+    scenario('ant-direct-caps-known', N(900), world(MEASURED), over(ANT_FULL_HISTORY), over(ANT_FULL_HISTORY)),
+    scenario('ant-direct-hand-off-evidence', N(964), world({ a: FULL, b: PUBLICNODE_NOW, c: PUBLICNODE_NOW, d: PUBLICNODE_NOW }), trusted(ANT_FULL_HISTORY)),
+    scenario('ant-direct-quorum-span-verified', N(984), world(MEASURED), over(5000)),
+    ...orders.map(([label, order]) => scenario(`ant-direct-disagreement-unsettled-${label}`, N(993), world({ a: answer([]), b: answer(['X']), c: 'down' }, order), over(5000))),
+    ...['down', 'hang'].map((kind) => scenario(`ant-direct-served-span-two-${kind}`, N(1005),
+      world({ a: 'success', b: [ant('success'), ant(kind)], c: [ant('success'), ant(kind)] }), over(5000), antLogs(logsOver(5000)))),
+    scenario('ant-direct-unserved-span-two-down', N(1026), world({ a: 'success', b: 'down', c: 'down' }), over(5000)),
+    scenario('ant-direct-lowered-cap', N(1034), world({ a: 'success', b: [ant('success'), ant('rangesOver')], c: 'down' }), over(20_000), over(20_000)),
+    scenario('ant-direct-full-history-down', N(1041), world({ a: 'down', b: PUBLICNODE_NOW, c: DRPC_NOW }), halve(ANT_FULL_HISTORY, settles(0))),
+    scenario('ant-direct-all-down', N(1050), world({ a: 'down', b: 'down', c: 'down' }), halve(ANT_FULL_HISTORY, settles(0)), over(ANT_FULL_HISTORY)),
+    scenario('ant-direct-cut-answer-caught', N(1056), world({ a: dense, b: PUBLICNODE_NOW, c: DRPC_NOW }), halve()),
+    // Direct asks only endpoints whose cap covers the span, and learns from
+    // the ones it asks.
+    scenario('ant-direct-learns-cap', LOGS, world({ a: 'down', b: 'down', c: 'down', d: DRPC }), over(20_000), over(20_000), over(5000)),
+    scenario('ant-direct-learns-answer', LOGS, world({ a: 'down', b: 'down', c: 'down', d: 'success' }), over(20_000), { after: 30_000, calls: [over(20_000)] }),
+    scenario('ant-direct-hung-endpoint', LOGS, world({ a: 'down', b: 'down', c: 'down', d: 'hang', e: 'success' }), over(20_000, settles(60_000)), over(20_000)),
+    scenario('ant-direct-only-hung-left', LOGS, world({ a: 'down', b: 'down', c: 'down', d: 'hang' }), over(20_000, settles(30_000))),
+    // A filter over no numeric range is capped nowhere.
+    scenario('ant-direct-unranged', LOGS, world({ a: 'success', b: 'down', c: 'down' }), antLogs(), antLogs([{ fromBlock: '0x1', toBlock: 'latest' }])),
+    // An order with Direct alone, and one whose Direct isn't next.
+    scenario('ant-direct-order-without-quorum', LOGS, world(MEASURED, ['myotis', 'colibri', 'direct']), over(ANT_FULL_HISTORY), over(20_000)),
+    scenario('ant-direct-order-direct-first', LOGS, world({ a: 'down', b: PUBLICNODE_NOW, c: DRPC_NOW }, ['direct', 'quorum']), over(20_000), over(5000)),
+    // Ant's own words for a throttle (v0.5.80).
+    scenario('ant-direct-throttle-ends-scan', LOGS, world({ a: 'throttle', b: 'throttle', c: 'throttle' }), halve(20_000, settles(0))),
+  ].map((s) => ({ ...s, patches: ['direct-scans'] }));
 }
 
 // ant-chain-bridge.router.test.js: the bridge's options over a 500 ms
 // configured quorum timeout.
 function bridgeRouterScenarios() {
-  const world = (rpcs) => antWorld(rpcs, { access: { readOrder: ['myotis', 'colibri', 'quorum', 'direct'] }, quorum: { k: 3, m: 2, timeoutMs: 500 } });
+  const world = (rpcs, readOrder = DEFAULT_ORDER) => antWorld(rpcs, { access: { readOrder }, quorum: { k: 3, m: 2, timeoutMs: 500 } });
   const R = (line) => `ant-chain-bridge.router.test.js:${line}`;
   const range = rpcError(-32005, 'query exceeds max block range 50000');
   return [
     scenario('bridge-router-range-limit-forwarded', R(69), world({ a: range, b: range, c: range }), antLogs()),
-    scenario('bridge-router-slow-members-agree', R(81), world({ a: ok([], 700), b: ok([], 700), c: ok([], 700) }), antLogs()),
-    scenario('bridge-router-single-answer-no-settle', R(97), world({ a: ok(['ok']), b: 'down', c: 'down', d: 'down' }), antLogs()),
+    scenario('bridge-router-slow-members-agree', R(81), world({ a: ok([], 700), b: ok([], 700), c: ok([], 700) }), antLogs([{ fromBlock: '0x1', toBlock: '0x2710' }])),
+    scenario('bridge-router-single-answer-no-settle', R(97), world({ a: ok(['ok']), b: 'down', c: 'down', d: 'down' }, QUORUM_ONLY), antLogs()),
+    scenario('bridge-router-single-answer-direct', `ant-chain-bridge.router.test.js@${DIRECT_SCANS_AT}:95`, world({ a: ok(['ok']), b: 'down', c: 'down', d: 'down' }), antLogs()),
     scenario('bridge-router-fourth-joins', R(110), world({ a: 'down', b: 'down', c: ok(['ok']), d: ok(['ok']) }), antLogs([{ fromBlock: '0x1', toBlock: '0x2710' }])),
     scenario('bridge-router-endpoint-error-two-agree', R(128), world({ a: ok([]), b: ok([]), c: rpcError(-32601, 'the method eth_getLogs does not exist') }), antLogs()),
-  ];
-}
-
-// blockscout-logs.test.js's paging, page checks, cooldowns, redirects and
-// DNS, through the router: each scenario first lets the quorum learn the
-// capped endpoints' caps, then asks a span only Blockscout can pair.
-function blockscoutScenarios() {
-  const L = (line) => `blockscout-logs.test.js:${line}`;
-  const PAIR_TO = INDEX_HEAD - 1000;
-  const query = `?type=ERC-20&filter=from&token=${XBZZ.toLowerCase()}&block_number=${PAIR_TO + 1}&index=0`;
-  const PAGE = `https://${BLOCKSCOUT}/api/v2/addresses/0x${WALLET.slice(26)}/token-transfers${query}`;
-  const two = (id, line, blockscout, extra = {}) => scenario(id, L(line), indexWorld(INDEX_DEFAULTS, blockscout, extra), walletLogs(), walletLogs());
-  const item = (block, change = {}) => ({ ...blockscoutItem(transferLog(block, 0)), ...change });
-  const OTHER = `0x${'1'.repeat(40)}`;
-  const pageOf = (value) => ({ page: value, delay: 0 });
-  const page = (items, more = false) => pageOf({ items, next_page_params: more ? { block_number: items.at(-1).block_number, index: items.at(-1).log_index, items_count: 50 } : null });
-  const PUBLIC = { addresses: [{ address: '104.18.12.34', family: 4 }], delay: 0 };
-  const redirect = (location, status = 302) => ({ redirect: location, status, delay: 0 });
-  const OTHER_PARTY = `0x${'0'.repeat(24)}${'7'.repeat(40)}`;
-  const ELSEWHERE = `0x${'0'.repeat(24)}${'2'.repeat(40)}`;
-  const INCOMING = [transferLog(21_000_000, 1, WALLET, OTHER_PARTY), transferLog(39_000_000, 4, WALLET, OTHER_PARTY), transferLog(INDEX_HEAD - 20, 2, WALLET, OTHER_PARTY)];
-  // 41 transfers in the paired span, one to a page.
-  const MANY = Array.from({ length: 41 }, (_, i) => transferLog(DEPLOY_BLOCK + 10_000 * (i + 1), 1));
-  return [
-    // A recipient scan reads the wallet's incoming transfers (filter=to); a
-    // scan by sender and recipient reads by sender and keeps that recipient.
-    scenario('blockscout-recipient-scan', L(322), {
-      ...indexWorld(INDEX_DEFAULTS, transfers(INCOMING)),
-      logs: INCOMING,
-    }, ...[0, 1].map(() => antLogs([{ address: XBZZ, fromBlock: hex(DEPLOY_BLOCK), toBlock: hex(INDEX_HEAD), topics: [TRANSFER, null, WALLET] }]))),
-    scenario('blockscout-sender-and-recipient-scan', L(336), indexWorld(INDEX_DEFAULTS, transfers([...WALLET_LOGS, transferLog(30_000_000, 7, ELSEWHERE)])),
-      ...[0, 1].map(() => antLogs([{ address: XBZZ, fromBlock: hex(DEPLOY_BLOCK), toBlock: hex(INDEX_HEAD), topics: [TRANSFER, WALLET, POSTAGE] }]))),
-    // Pages of three: two full ones, then one whose transfer is older than
-    // fromBlock, which ends the read.
-    two('blockscout-pages-until-from-block', 356, transfers([transferLog(DEPLOY_BLOCK - 5, 2), ...WALLET_LOGS], { pageSize: 3 })),
-    two('blockscout-empty-page-not-last', 373, pageOf({ items: [], next_page_params: { block_number: 1, index: 0 } })),
-    two('blockscout-over-40-pages', 379, transfers(MANY, { pageSize: 1 })),
-    two('blockscout-transfer-after-to-block', 390, page([item(PAIR_TO + 1)])),
-    two('blockscout-transfer-other-sender', 390, page([item(30_000_000, { from: { hash: OTHER } })])),
-    two('blockscout-transfer-other-token', 390, page([item(30_000_000, { token: { address_hash: OTHER } })])),
-    two('blockscout-transfer-malformed', 390, page([item(30_000_000, { transaction_hash: '0x12' })])),
-    two('blockscout-transfers-out-of-order', 390, page([item(20_000_000), item(30_000_000)])),
-    two('blockscout-same-transfer-twice', 390, page([item(20_000_000), item(20_000_000)])),
-    two('blockscout-page-repeats-last-transfer', 405, [page([item(30_000_000), item(20_000_000)], true), page([item(20_000_000)])]),
-    {
-      // A 429's named reset, clamped to 1-15 minutes, or 5 minutes when it
-      // names none: each read waits out the cooldown before.
-      ...scenario('blockscout-429-cooldown-bounds', L(413), indexWorld(INDEX_DEFAULTS, { status: 429, headers: { 'x-ratelimit-reset': '344628' }, text: '{"message":"Too many requests"}', delay: 0 })),
-      steps: [
-        { calls: [walletLogs()] },
-        { calls: [walletLogs()] },
-        { after: 344_628, world: { blockscout: { [BLOCKSCOUT]: { status: 429, headers: { 'x-ratelimit-reset': '10' }, text: '{}', delay: 0 } } }, calls: [walletLogs()] },
-        { after: 60_000, world: { blockscout: { [BLOCKSCOUT]: { status: 429, headers: { 'x-ratelimit-reset': String(10 * 3600_000) }, text: '{}', delay: 0 } } }, calls: [walletLogs()] },
-        { after: 15 * 60_000, world: { blockscout: { [BLOCKSCOUT]: { status: 429, headers: { 'retry-after': '90' }, text: '{}', delay: 0 } } }, calls: [walletLogs()] },
-        { after: 90_000, world: { blockscout: { [BLOCKSCOUT]: { status: 429, text: '{}', delay: 0 } } }, calls: [walletLogs()] },
-      ],
-    },
-    two('blockscout-http-500', 432, { status: 500, text: 'oops', delay: 0 }),
-    two('blockscout-not-json', 432, { text: '<html>', delay: 0 }),
-    two('blockscout-refusal', 432, pageOf({ message: 'Invalid address format' })),
-    two('blockscout-items-not-a-list', 432, pageOf({ items: {}, next_page_params: null })),
-    two('blockscout-no-next-page-params', 432, pageOf({ items: [] })),
-    two('blockscout-throttle-in-body', 432, pageOf({ message: 'Too many requests. Increase limits' })),
-    two('blockscout-redirect-off-https', 432, redirect(PAGE.replace('https:', 'http:'), 307)),
-    two('blockscout-redirect-without-location', 432, { status: 302, text: '', delay: 0 }),
-    two('blockscout-transport-failure', 432, { fail: 'fetch failed', delay: 0 }),
-    // A redirect off Blockscout's origin is resolved before it is followed.
-    two('blockscout-redirect-followed', 469, redirect(PAGE.replace(`https://${BLOCKSCOUT}`, 'https://gnosisscan.io'), 301), {
-      blockscout: { [BLOCKSCOUT]: redirect(PAGE.replace(`https://${BLOCKSCOUT}`, 'https://gnosisscan.io'), 301), 'gnosisscan.io': transfers(WALLET_LOGS) },
-      dns: { 'gnosisscan.io': PUBLIC },
-    }),
-    two('blockscout-redirect-loop', 502, redirect('/api?again=1')),
-    ...[['loopback', 'https://127.0.0.1/api'], ['mapped-private', 'https://[::ffff:10.0.0.1]/api'], ['localhost-name', 'https://wallet.localhost/api']]
-      .map(([label, location]) => two(`blockscout-redirect-local-host-${label}`, 511, redirect(location))),
-    two('blockscout-redirect-dns-local', 577, redirect('https://127.0.0.1.nip.io/api'), {
-      dns: { '127.0.0.1.nip.io': { addresses: [{ address: '104.18.12.34', family: 4 }, { address: '192.168.1.10', family: 4 }], delay: 0 } },
-    }),
-    two('blockscout-redirect-dns-fails', 598, redirect('https://nowhere.example/api'), { dns: { 'nowhere.example': { fail: 'ENOTFOUND', delay: 0 } } }),
-    two('blockscout-redirect-same-origin', 615, [redirect('/api?x=1'), page([])]),
-    two('blockscout-dns-hang', 625, redirect('https://slow.example/api'), { dns: { 'slow.example': { hang: true } } }),
   ];
 }
 
@@ -3615,15 +3314,47 @@ const FEE_HEADROOM_PATCHED = [
   'boundary-quorum-singleton-not-verified',
 ];
 
+// Main's #1148 (`direct-scans`): the pinned router's log scans it changes,
+// run patched. The others come out the same and stay unpatched: they scan
+// no numeric range, or in one round of the quorum alone.
+const DIRECT_SCANS_PATCHED = [
+  'ant-scan-caps-full-history-one-answer',
+  'ant-scan-caps-capped-endpoint-left-out',
+  'ant-scan-caps-fourth-endpoint-joins',
+  'ant-scan-caps-two-down-second-round',
+  'ant-scan-caps-widest-servable-span',
+  'ant-scan-caps-shrink-to-capped-windows',
+  'ant-scan-caps-full-history-endpoint-fails-later',
+  'ant-scan-caps-hung-endpoint-cools-down',
+  'ant-scan-caps-expire',
+  'ant-scan-caps-upstream-timeout-brief',
+  'ant-scan-caps-timed-out-span-holds',
+  'ant-scan-caps-result-count-not-learned',
+  'ant-scan-caps-all-down',
+  'ant-scan-truncation-halves-until-complete',
+  'ant-scan-truncation-narrow-window-checked',
+  'ant-scan-truncation-check-timeout-reply-leaves-no-cooldown',
+  'ant-scan-truncation-check-hang-leaves-no-cooldown',
+  'ant-scan-truncation-sparse-recent-accepted',
+  'bridge-router-slow-members-agree',
+  'bridge-router-single-answer-direct',
+  'bridge-router-fourth-joins',
+];
+
 function scenarioDefinitions(ethers, privateKey) {
   const tx = signedTransactions(ethers, privateKey);
+  const scans = [
+    ...antScanScenarios(),
+    ...bridgeRouterScenarios(),
+  ];
+  for (const id of DIRECT_SCANS_PATCHED) {
+    if (!scans.some((s) => s.id === id)) throw new Error(`direct-scans: no scenario ${id}`);
+  }
   const pinned = [
     ...routerScenarios(tx),
     ...cancellationScenarios(tx),
-    ...antScanScenarios(),
-    ...antIndexScenarios(),
-    ...bridgeRouterScenarios(),
-    ...blockscoutScenarios(),
+    ...scans.map((s) => (DIRECT_SCANS_PATCHED.includes(s.id) ? { ...s, patches: ['direct-scans'] } : s)),
+    ...antDirectScenarios(),
     ...boundaryScenarios(ethers, tx),
   ];
   for (const id of FEE_HEADROOM_PATCHED) {
@@ -3674,14 +3405,14 @@ async function buildChainReplay(checkout, ethers, privateKey, meta) {
     if (definition.patches?.length) {
       // The patch must show: the unpatched reference differs in its steps
       // (results and state) or its I/O.
-      const plain = await runScenario(checkout, FakeTimers, { ...definition, patches: [] });
+      const plain = await runScenario(checkout, FakeTimers, { ...definition, patches: [], unpatched: true });
       const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
       if (same(plain.steps, run.steps) && same(plain.io, run.io)) throw new Error(`patched scenario ${definition.id}: the patches change nothing`);
       // `colibri-unproven` and `colibri-bound`, the last of their
       // scenarios' patches, on their own too, with the patches before them.
       const last = definition.patches.at(-1);
       if (['colibri-unproven', 'colibri-bound'].includes(last) && definition.patches.length > 1) {
-        const before = await runScenario(checkout, FakeTimers, { ...definition, patches: definition.patches.slice(0, -1) });
+        const before = await runScenario(checkout, FakeTimers, { ...definition, patches: definition.patches.slice(0, -1), unpatched: true });
         if (same(before.steps, run.steps) && same(before.io, run.io)) throw new Error(`patched scenario ${definition.id}: ${last} changes nothing`);
       }
       run.unpatched = plain.steps.map((step) => step.results);
@@ -3698,7 +3429,7 @@ async function buildChainReplay(checkout, ethers, privateKey, meta) {
       plain: 'worlds, steps, state tables and the frames of the records are plain JSON the harness writes itself; a world\'s result_repeat is a repeat macro for a result string',
       times: `virtual milliseconds after the scenario's start (Date.now() ${EPOCH}); in state tables 0 stays 0, the reference's unset`,
       rpc_body: 'the request body as sent, with its id (Date.now()) replaced by 0',
-      expect_settle_ms: 'on a call: how long after its start the ported test says it settles (expect_settle_max_ms: at most); generation fails otherwise',
+      expect_settle_ms: 'on a call: how long after its start the ported test says it settles; generation fails otherwise',
     },
     scenarios,
   };
@@ -3706,6 +3437,6 @@ async function buildChainReplay(checkout, ethers, privateKey, meta) {
 
 module.exports = {
   buildChainReplay, runScenario, scenarioDefinitions, loadFakeTimers, signedTransactions,
-  routerPatch, patchedSource,
+  routerPatch, bridgePatch, patchedSource,
   jsonText, jsonField, entriesOf, recordError, recordValue, textField, plain, repeatOf, EPOCH,
 };

@@ -1,6 +1,6 @@
 //! `chain.*` end to end (design 0005): the real binary, with the test
-//! playing main. Main answers the core's `shell.rpc`, `shell.verified` and
-//! `shell.blockscout` requests from scripts.
+//! playing main. Main answers the core's `shell.rpc` and `shell.verified`
+//! requests from scripts.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -39,7 +39,6 @@ fn snapshot(read: &[&str], rpc: &[&str], timeout_ms: u64) -> Value {
         "rpc": rpc.iter().map(|e| json!({ "endpoint": e, "user_configured": false })).collect::<Vec<_>>(),
         "prover": null,
         "myotis": false,
-        "blockscout": null,
     })
 }
 
@@ -305,7 +304,7 @@ fn exclude_sources_names_known_sources_once() {
     }
     // Every known source, and none at all, are fine.
     let mut params = read("eth_blockNumber", json!([]));
-    params["exclude_sources"] = json!(["myotis", "colibri", "quorum", "blockscout"]);
+    params["exclude_sources"] = json!(["myotis", "colibri", "quorum"]);
     core.send(&request(9, "chain.request", params));
     let (reply, _) = serve(&mut core, 9, |_| Some(rpc_result(r#""0x10""#)));
     assert_eq!(reply["result"]["result"], "0x10", "{reply}");
@@ -1592,23 +1591,21 @@ fn shell_errors_outside_the_transport_set_end_the_connection() {
 }
 
 #[test]
-fn configure_requires_prover_and_blockscout_to_be_present() {
+fn configure_requires_the_prover_to_be_present() {
     // Daemon review MEDIUM 2: `null` when absent, but never missing.
     let (_root, mut core) = core();
-    for (id, member) in [(2, "prover"), (3, "blockscout")] {
-        let mut chain = snapshot(&["direct"], &["a"], 5000);
-        chain.as_object_mut().unwrap().remove(member);
-        let reply = call(
-            &mut core,
-            id,
-            "chain.configure",
-            json!({ "chains": [chain] }),
-        );
-        assert_eq!(reply["error"]["code"], "invalid_argument", "{member}");
-    }
+    let mut chain = snapshot(&["direct"], &["a"], 5000);
+    chain.as_object_mut().unwrap().remove("prover");
+    let reply = call(
+        &mut core,
+        2,
+        "chain.configure",
+        json!({ "chains": [chain] }),
+    );
+    assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
     let mut chain = snapshot(&["direct"], &["a"], 5000);
     chain["prover"] = json!({ "endpoint": "p1", "zk": false });
-    assert_eq!(configure(&mut core, 4, &[chain]), json!({ "1": 1 }));
+    assert_eq!(configure(&mut core, 3, &[chain]), json!({ "1": 1 }));
 }
 
 #[test]
@@ -2220,200 +2217,6 @@ fn a_shell_errors_message_counts_against_its_request() {
     }
 }
 
-/// Plays main for the replay's `ant-index-first-wallet-scan` (design 0005,
-/// Logs: Blockscout pairing), a core started with `env`: its recorded
-/// answers for every `shell.rpc` of its first call, and of its second up
-/// to its first `shell.blockscout`. Returns the core, that request, and
-/// the page main's recorded hop answered.
-fn blockscout_scan_to(env: &[(&str, &str)]) -> (tempfile::TempDir, Core, Value, Value) {
-    let text = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/chain-replay.json"
-    ))
-    .unwrap();
-    let vectors: Value = serde_json::from_str(&text).unwrap();
-    let scenario = vectors["scenarios"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["id"] == "ant-index-first-wallet-scan")
-        .unwrap()
-        .clone();
-    let records = scenario["io"].as_array().unwrap();
-    let hop = records.iter().find(|r| r["kind"] == "blockscout").unwrap()["answer"].clone();
-    let urls = [
-        "https://gnosischain.example",
-        "https://publicnode.example",
-        "https://drpc.example",
-    ];
-    let mut chain = snapshot(&["quorum", "direct"], &urls, 5000);
-    chain["chain_id"] = json!(100);
-    chain["display_name"] = json!("Gnosis");
-    chain["blockscout"] = json!({ "endpoint": "https://gnosis.blockscout.com/api" });
-    let (root, data, locks) = dirs();
-    let mut core = common::spawn_env("serve", &data, &locks, &[], env);
-    core.hello_fragments();
-    configure(&mut core, 2, &[chain]);
-    for index in 0..2u64 {
-        let call = &scenario["steps"][0]["calls"][index as usize];
-        let params: Value = serde_json::from_str(call["params_json"].as_str().unwrap()).unwrap();
-        let mut scan = read("eth_getLogs", params);
-        scan["chain_id"] = json!(100);
-        scan["background"] = json!(true);
-        scan["profile"] = json!("ant_scan");
-        let id = 3 + index;
-        core.send(&request(id, "chain.request", scan));
-        loop {
-            let message = core.recv();
-            if message["type"] == "response" && message["id"] == id {
-                break;
-            }
-            if message["type"] != "request" {
-                continue;
-            }
-            if message["method"] == "shell.blockscout" {
-                return (root, core, message, hop);
-            }
-            let sent = body(&message);
-            let record = records
-                .iter()
-                .find(|r| {
-                    r["kind"] == "rpc"
-                        && r["call"] == index
-                        && r["url"] == message["params"]["endpoint"]
-                        && serde_json::from_str::<Value>(r["body"].as_str().unwrap()).unwrap()
-                            ["params"]
-                            == sent["params"]
-                })
-                .unwrap();
-            let answer = &record["answer"];
-            reply(
-                &mut core,
-                &message,
-                json!({ "result": {
-                    "status": answer["status"],
-                    "body": base64::engine::general_purpose::STANDARD
-                        .encode(answer["body"].as_str().unwrap()),
-                } }),
-            );
-        }
-    }
-    panic!("the scan never reached Blockscout");
-}
-
-/// As [`blockscout_scan_to`], main answering the page with `page` (from
-/// the recorded hop) and the rest of the scan from the recordings: the
-/// core, and its reply to the scan's second call, `None` once a malformed
-/// page ended the connection.
-fn blockscout_scan(page: impl Fn(&Value) -> Value) -> (tempfile::TempDir, Core, Option<Value>) {
-    let (root, mut core, request, hop) = blockscout_scan_to(&[]);
-    let answer = page(&hop);
-    let malformed = answer["result"]["headers"]
-        .as_object()
-        .is_some_and(|h| h.len() > 8);
-    reply(&mut core, &request, answer);
-    if malformed {
-        return (root, core, None);
-    }
-    // The rest of the second call: its Direct and quorum reads of the
-    // newest blocks, from the recordings.
-    let text = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/chain-replay.json"
-    ))
-    .unwrap();
-    let vectors: Value = serde_json::from_str(&text).unwrap();
-    let records = vectors["scenarios"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["id"] == "ant-index-first-wallet-scan")
-        .unwrap()["io"]
-        .as_array()
-        .unwrap()
-        .clone();
-    loop {
-        let message = core.recv();
-        if message["type"] == "response" && message["id"] == 4 {
-            return (root, core, Some(message));
-        }
-        if message["type"] != "request" {
-            continue;
-        }
-        let sent = body(&message);
-        let record = records
-            .iter()
-            .find(|r| {
-                r["kind"] == "rpc"
-                    && r["call"] == 1
-                    && r["url"] == message["params"]["endpoint"]
-                    && serde_json::from_str::<Value>(r["body"].as_str().unwrap()).unwrap()["params"]
-                        == sent["params"]
-            })
-            .unwrap();
-        let answer = &record["answer"];
-        reply(
-            &mut core,
-            &message,
-            json!({ "result": {
-                "status": answer["status"],
-                "body": base64::engine::general_purpose::STANDARD
-                    .encode(answer["body"].as_str().unwrap()),
-            } }),
-        );
-    }
-}
-
-/// Main's reply to a Blockscout page: the recorded hop, with `headers`.
-fn page_with(hop: &Value, headers: Value) -> Value {
-    json!({ "result": {
-        "status": hop["status"],
-        "headers": headers,
-        "body": base64::engine::general_purpose::STANDARD.encode(hop["body"].as_str().unwrap()),
-    } })
-}
-
-#[test]
-fn a_blockscout_page_carries_a_few_headers() {
-    // R2-M3, through the replay's Ant scan: the recorded page, with the
-    // headers the core reads and a few it doesn't, is read and paired.
-    let (_root, _core, reply) = blockscout_scan(|hop| {
-        page_with(
-            hop,
-            json!({
-                "content-type": "application/json",
-                "Content-Length": "100000",
-                "x-ratelimit-reset": "1000",
-                "Retry-After": "1",
-                "date": "Tue, 13 Oct 2026 06:00:00 GMT",
-            }),
-        )
-    });
-    let reply = reply.unwrap();
-    assert!(reply["result"]["result"].is_array(), "{reply}");
-    // Many more headers than a page needs are a malformed reply, refused
-    // before anything of them is allocated: 200,000 empty ones (the
-    // reviewer's probe) as well as nine.
-    for count in [9usize, 200_000] {
-        let headers: serde_json::Map<String, Value> = (0..count)
-            .map(|i| (format!("x{i:06}"), json!("")))
-            .collect();
-        let headers = Value::Object(headers);
-        let (_root, mut core, reply) = blockscout_scan(|hop| page_with(hop, headers.clone()));
-        assert!(reply.is_none());
-        let rest = core.rest();
-        assert!(
-            !rest.iter().any(|m| m["type"] == "response" && m["id"] == 4),
-            "{count}"
-        );
-        assert_eq!(core.exit_code(Duration::from_secs(10)), 76);
-        assert!(
-            core.stderr()
-                .contains(r#""category":"malformed_shell_reply""#)
-        );
-    }
-}
-
 /// The core's next message that isn't a returned credit.
 #[cfg(target_os = "linux")]
 fn next_message(core: &mut Core) -> Value {
@@ -2428,32 +2231,46 @@ fn next_message(core: &mut Core) -> Value {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_page_is_checked_without_unescaping_anything_first() {
-    // Round 3, R3-M2: with the chain total at 4 MiB, the scan's page comes
-    // with one unknown header of 16 MiB of JSON: 8 Mi escaped backslashes,
-    // or (the control) 16 Mi letters. The reply is charged before any of
-    // it is parsed, and its check unescapes nothing: both end the scan with
+fn an_answer_is_checked_without_unescaping_anything_first() {
+    // Round 3, R3-M2: with the chain total at 4 MiB, a read's exchange fails
+    // with a message of 16 MiB of JSON: 8 Mi escaped backslashes, or (the
+    // control) 16 Mi letters. The reply is charged before any of it is
+    // parsed, and its check unescapes nothing: both end the read with
     // `budget`, and the escaped one costs the core no more than the plain
     // one (before the fix, serde_json's scratch took 8 MiB more).
     let mut grown = Vec::new();
     for escaped in [false, true] {
-        let (_root, mut core, page, _) =
-            blockscout_scan_to(&[("FREEDOM_CORED_TEST_CHAIN_TOTAL_BYTES", "4194304")]);
+        let (_root, data, locks) = dirs();
+        let mut core = common::spawn_env(
+            "serve",
+            &data,
+            &locks,
+            &[],
+            &[("FREEDOM_CORED_TEST_CHAIN_TOTAL_BYTES", "4194304")],
+        );
+        core.hello_fragments();
+        configure(&mut core, 2, &[snapshot(&["direct"], &["a"], 5000)]);
+        core.send(&request(
+            3,
+            "chain.request",
+            read("eth_blockNumber", json!([])),
+        ));
+        let sent = next_message(&mut core);
+        assert_eq!(sent["method"], "shell.rpc", "{sent}");
         let value = if escaped {
             "\\".repeat(8 * MIB)
         } else {
             "x".repeat(16 * MIB)
         };
-        let answer = json!({ "result": {
-            "status": 200,
-            "headers": { "x": value },
-            "body": "",
-        } });
         let (before, _) = memory(&core);
-        reply(&mut core, &page, answer);
+        reply(
+            &mut core,
+            &sent,
+            json!({ "error": { "code": "network", "message": value } }),
+        );
         let ended = loop {
             let message = next_message(&mut core);
-            if message["type"] == "response" && message["id"] == 4 {
+            if message["type"] == "response" && message["id"] == 3 {
                 break message;
             }
         };
@@ -2464,7 +2281,7 @@ fn a_page_is_checked_without_unescaping_anything_first() {
     let (plain, escaped) = (grown[0], grown[1]);
     assert!(
         escaped <= plain + 4,
-        "the escaped header cost {escaped} MiB, the plain one {plain} MiB"
+        "the escaped message cost {escaped} MiB, the plain one {plain} MiB"
     );
 }
 

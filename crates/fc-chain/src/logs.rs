@@ -13,8 +13,8 @@ pub const LOG_RANGE_CAP_TTL_MS: u64 = 30 * 60_000;
 /// and how long a span its upstream timed out on bounds it.
 pub const LOG_SCAN_COOLDOWN_MS: u64 = 30_000;
 
-/// Quorum rounds per range-capped scan.
-pub const LOG_SCAN_QUORUM_ROUNDS: u32 = 2;
+/// How many quorum budgets a range-capped scan's rounds get together.
+pub const LOG_SCAN_QUORUM_BUDGETS: u32 = 2;
 
 /// The truncation check's tail: an answer whose logs all fall in this many
 /// newest blocks of the range is suspect.

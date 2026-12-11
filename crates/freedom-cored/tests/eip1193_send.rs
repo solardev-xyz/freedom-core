@@ -93,7 +93,7 @@ fn core_env(
             "read_order": ["direct"], "broadcast_order": ["direct"],
             "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },
             "rpc": rpc.iter().map(|e| json!({ "endpoint": e, "user_configured": false })).collect::<Vec<_>>(),
-            "prover": null, "myotis": false, "blockscout": null,
+            "prover": null, "myotis": false,
         })
     };
     let chains = [

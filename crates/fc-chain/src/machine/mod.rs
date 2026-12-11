@@ -8,8 +8,7 @@
 //!   0006's `chain.html` ([`Machine::submit`]),
 //!   `cancel` ([`Machine::cancel`]), main's replies to the machine's I/O
 //!   ([`Machine::complete`]), and time ([`Machine::fire_next`]).
-//! - **Out:** `shell.rpc`, `shell.verified` and `shell.blockscout` requests
-//!   and their cancels ([`Machine::take_effects`]), and each request's
+//! - **Out:** `shell.rpc` and `shell.verified` requests and their cancels ([`Machine::take_effects`]), and each request's
 //!   one reply ([`Machine::take_replies`]).
 //!
 //! The machine reproduces the reference's requests, timings and results
@@ -23,7 +22,6 @@
 //! keeps no wall clock: every instant is the executor's monotonic
 //! milliseconds.
 
-mod blockscout;
 mod bounds;
 mod budget;
 mod config;

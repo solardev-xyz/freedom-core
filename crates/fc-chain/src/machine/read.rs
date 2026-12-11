@@ -1,5 +1,5 @@
 //! A chain read: the router's `request()`, the sources it tries
-//! (`requestSource`: Myotis, Colibri, the quorum, Direct, Blockscout) and
+//! (`requestSource`: Myotis, Colibri, the quorum, Direct) and
 //! the truncation check (design 0005, The router machine).
 
 use std::cell::RefCell;
@@ -18,11 +18,11 @@ use super::io::{
     Answer, ColibriClass, ColibriReply, Delivered, MyotisClass, MyotisReply, Request, VerifiedOp,
 };
 use super::logs::{CapReader, Keeper, LogRange, Ranker};
-use super::quorum::{QuorumOptions, request_quorum};
+use super::quorum::{QuorumOptions, range_refusal, request_quorum};
 use super::route::{colibri_key, request_target, route_key, routing_origin};
 use super::text::Retained;
 use super::trust::{colibri_trust, direct_trust};
-use crate::ant::{ANT_EXCLUDE_SOURCES, ANT_INCLUDE_SOURCES, LOG_SCAN_QUORUM_TIMEOUT_MS};
+use crate::ant::{ANT_EXCLUDE_SOURCES, LOG_SCAN_QUORUM_TIMEOUT_MS};
 use crate::js::{Element, JsString, element};
 use crate::logs::{
     LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_query_span,
@@ -56,7 +56,6 @@ pub struct ReadOptions {
     /// Never queue for Myotis.
     pub background: bool,
     pub exclude_sources: Vec<String>,
-    pub include_sources: Vec<String>,
     /// Widens Direct's per-endpoint budget; never narrows it.
     pub direct_timeout_ms: Option<f64>,
     /// Widens the quorum's budget; never narrows it.
@@ -75,12 +74,12 @@ impl ReadOptions {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
-            include_sources: ANT_INCLUDE_SOURCES
-                .iter()
-                .map(|s| (*s).to_owned())
-                .collect(),
             #[allow(clippy::cast_precision_loss)]
             quorum_timeout_ms: Some(LOG_SCAN_QUORUM_TIMEOUT_MS as f64),
+            // Direct, for a span no quorum can verify: the same wait for a
+            // full-history answer.
+            #[allow(clippy::cast_precision_loss)]
+            direct_timeout_ms: Some(LOG_SCAN_QUORUM_TIMEOUT_MS as f64),
             ranker: Some(Ranker::Ant),
             cap_reader: Some(CapReader::Ant),
             ..Self::default()
@@ -248,6 +247,15 @@ fn needs_proof(req: &Req, method: &str, result: &ResultText) -> Result<bool, Ove
     Ok(set("blockNumber") && set("blockHash"))
 }
 
+/// Why a source gave a read no answer.
+enum Missed {
+    Failed(Thrown),
+    /// Bypassed for this app's workload.
+    Bypassed,
+    /// A quorum verifies the log span, so Direct isn't asked for it.
+    NotAsked,
+}
+
 /// A source's answer, labelled as `request()` returns it.
 fn answered(
     req: &Req,
@@ -261,9 +269,7 @@ fn answered(
         verified: match source {
             "myotis" | "colibri" => true,
             // m = 1 is one endpoint's answer (deviation `singleton-quorum`).
-            // Blockscout's newest blocks are that quorum's, so its answer
-            // follows the same rule (#297, main's freedom-browser #1097).
-            "quorum" | "blockscout" => req.chain.quorum_verifies(),
+            "quorum" => req.chain.quorum_verifies(),
             _ => false,
         },
         trust: if include_trust { answer.trust } else { None },
@@ -323,27 +329,27 @@ pub(crate) async fn read(
             learn: true,
         })
     });
-    let eligible = log_range.is_some()
-        && crate::blockscout::log_index_filter(chain.chain_id, params).is_some();
-    let include: Vec<&str> = options.include_sources.iter().map(String::as_str).collect();
     let exclude: Vec<&str> = options.exclude_sources.iter().map(String::as_str).collect();
-    let order = source_order(&chain.read_order, &include, &exclude, method, eligible);
+    let order = source_order(&chain.read_order, &exclude, method);
     if order.order.is_empty() {
         return Err(Thrown::error(&crate::text::no_source_left_text(
             method,
             chain.chain_id,
-            &order.configured,
+            &chain.read_order,
             &order.dropped,
         )));
     }
     let origin = routing_origin(options.origin.as_deref());
     let interactive = origin.is_some();
     let target = request_target(method, params);
-    let mut failures: Vec<(String, Option<Thrown>)> = Vec::new();
+    let mut failures: Vec<(String, Missed)> = Vec::new();
     let mut last_rpc_error: Option<Thrown> = None;
     let mut fallback: Option<Rc<Fallback>> = None;
     let mut attempted: Vec<String> = Vec::new();
     let mut unanswered: Vec<String> = Vec::new();
+    // The quorum failed a log span it is known to serve: Direct is not asked
+    // to settle it.
+    let mut quorum_keeps_span = false;
     let keeper = RefCell::new(Keeper::new(options.ranker));
     let limit = req.ctx.bounds.adaptive_routes;
     // A transaction lookup's Colibri, once moved to the end, and the
@@ -357,11 +363,16 @@ pub(crate) async fn read(
     while i < sources.len() {
         let named = sources[i];
         // Every source left is one the router knows: the read order was
-        // cleaned, and the only opt-in source is Blockscout.
+        // cleaned.
         let Some(source) = super::config::SOURCES.iter().copied().find(|s| *s == named) else {
             i += 1;
             continue;
         };
+        if source == "direct" && quorum_keeps_span {
+            failures.push((source.to_owned(), Missed::NotAsked));
+            i += 1;
+            continue;
+        }
         let key = match (&origin, source) {
             (Some(origin), "myotis" | "colibri" | "quorum") => {
                 Some(route_key(source, chain.chain_id, origin, method, &target))
@@ -371,7 +382,7 @@ pub(crate) async fn read(
         if let Some(key) = &key
             && req.ctx.state.borrow().adaptive.unavailable(key, req.now())
         {
-            failures.push((source.to_owned(), None));
+            failures.push((source.to_owned(), Missed::Bypassed));
             i += 1;
             continue;
         }
@@ -408,7 +419,7 @@ pub(crate) async fn read(
             background: options.background,
             direct_timeout: options.direct_timeout_ms,
             quorum_timeout: options.quorum_timeout_ms,
-            log_range: if matches!(source, "quorum" | "blockscout") {
+            log_range: if matches!(source, "quorum" | "direct") {
                 log_range
             } else {
                 None
@@ -491,11 +502,15 @@ pub(crate) async fn read(
                 if source == "quorum"
                     && let Some(miss) = &error.quorum
                 {
-                    if let Some(found) = &miss.fallback {
-                        fallback = Some(Rc::clone(found));
+                    if miss.serves_span {
+                        quorum_keeps_span = true;
+                    } else {
+                        if let Some(found) = &miss.fallback {
+                            fallback = Some(Rc::clone(found));
+                        }
+                        attempted.clone_from(&miss.attempted);
+                        unanswered.clone_from(&miss.unanswered);
                     }
-                    attempted.clone_from(&miss.attempted);
-                    unanswered.clone_from(&miss.unanswered);
                 }
                 if let Some(key) = &key {
                     let now = req.now();
@@ -513,13 +528,15 @@ pub(crate) async fn read(
                 {
                     last_rpc_error = Some(error.clone());
                 }
-                if source != "quorum" && source != "blockscout" {
+                // The quorum and Direct report their endpoints' failures, and
+                // their own range refusals, themselves.
+                if source != "quorum" && source != "direct" {
                     keeper.borrow_mut().note(&error);
                 }
                 if error.class == ErrorClass::TruncatedLogs {
                     return Err(error);
                 }
-                failures.push((source.to_owned(), Some(error)));
+                failures.push((source.to_owned(), Missed::Failed(error)));
                 let reuse = fallback.is_some() && sources.get(i + 1) == Some(&"direct");
                 if keeper.borrow().is_final() && !reuse {
                     break;
@@ -541,12 +558,13 @@ pub(crate) async fn read(
     let parts: Vec<SourceFailure<'_>> = failures
         .iter()
         .map(|(source, error)| match error {
-            Some(error) => SourceFailure::Failed {
+            Missed::Failed(error) => SourceFailure::Failed {
                 source,
                 name: error.class.name(),
                 message: error.message.units(),
             },
-            None => SourceFailure::Bypassed { source },
+            Missed::Bypassed => SourceFailure::Bypassed { source },
+            Missed::NotAsked => SourceFailure::QuorumServes { source },
         })
         .collect();
     Err(Thrown::of_class(
@@ -596,12 +614,10 @@ pub(crate) async fn request_source(
                     keeper: options.keeper,
                     quorum_timeout: options.quorum_timeout,
                     log_range: options.log_range,
-                    ends_at: None,
                 },
             )
             .await
         }
-        "blockscout" => super::blockscout::log_index(req, method, params, options).await,
         "direct" => request_direct(req, method, params, options).await,
         _ => Err(Thrown::unavailable(
             format!("Unknown chain source: {source}").as_str(),
@@ -901,7 +917,10 @@ fn is_hex_data(data: &str) -> bool {
 }
 
 /// `requestDirect`: the quorum's reusable answer, or the endpoints the
-/// quorum didn't ask, one at a time; every error falls through.
+/// quorum didn't ask, one at a time; every error falls through. A
+/// range-capped log scan asks only the endpoints whose learned cap covers
+/// its span, and learns from each reply as the quorum does; when none
+/// answers, the caller is told the widest span one can.
 async fn request_direct(
     req: &Req,
     method: &str,
@@ -944,10 +963,26 @@ async fn request_direct(
     let retries = urls
         .iter()
         .filter(|url| options.attempted.contains(url) && retried.contains(url));
+    let chain_id = chain.chain_id;
+    let now = req.now();
+    let asked: Vec<&String> = untried
+        .chain(retries)
+        .filter(|url| {
+            #[allow(clippy::cast_precision_loss)]
+            options.log_range.as_ref().is_none_or(|range| {
+                let state = req.ctx.state.borrow();
+                state.logs.servable(chain_id, url, now) >= range.span as f64
+            })
+        })
+        .collect();
     let mut last: Option<Thrown> = None;
-    for url in untried.chain(retries) {
+    for url in asked {
         match exchange(req, url, method, params, timeout).await {
             Ok(result) => {
+                if let Some(range) = &options.log_range {
+                    let mut state = req.ctx.state.borrow_mut();
+                    state.logs.note_answer(chain_id, url, range.span);
+                }
                 set(url);
                 return Ok(SourceResult {
                     result,
@@ -957,7 +992,14 @@ async fn request_direct(
                 });
             }
             Err(error) => {
-                options.keeper.borrow_mut().note(&error);
+                let endpoint_cap = options.log_range.as_ref().is_some_and(|range| {
+                    let now = req.now();
+                    let mut state = req.ctx.state.borrow_mut();
+                    state
+                        .logs
+                        .note_failure(chain_id, url, range.span, &error, range, now)
+                });
+                options.keeper.borrow_mut().note_scan(&error, endpoint_cap);
                 let keeper = options.keeper.borrow();
                 if keeper.is_final()
                     && let Some(kept) = keeper.error()
@@ -966,6 +1008,18 @@ async fn request_direct(
                 }
                 last = Some(error);
             }
+        }
+    }
+    if let Some(range) = &options.log_range {
+        let widest = {
+            let state = req.ctx.state.borrow();
+            state.logs.widest(chain_id, &urls, req.now())
+        };
+        #[allow(clippy::cast_precision_loss)]
+        if widest > 0.0 && widest < range.span as f64 {
+            let refusal = range_refusal(widest);
+            options.keeper.borrow_mut().note(&refusal);
+            return Err(refusal);
         }
     }
     Err(last.unwrap_or_else(|| Thrown::unavailable("All RPC endpoints failed")))
@@ -1066,7 +1120,7 @@ fn probe_of(index: &Index<'_>, params: &str, full: u64) -> Option<Probe> {
         Some(block) => format!("\"0x{block:x}\""),
         None => "\"0x-1\"".to_owned(),
     };
-    let out = with_member(params, "toBlock", &to_block, true)?;
+    let out = with_member(params, "toBlock", &to_block)?;
     Some(Probe {
         params: out,
         span: oldest.saturating_sub(from),
@@ -1077,10 +1131,9 @@ fn probe_of(index: &Index<'_>, params: &str, full: u64) -> Option<Probe> {
     })
 }
 
-/// `[{ ...params[0], [key]: value }, ...params.slice(1)]` (the rest only
-/// with `rest`), as JSON: the filter's properties in order, `key` replaced
-/// in its place or appended.
-pub(crate) fn with_member(params: &str, key: &str, value: &str, rest: bool) -> Option<String> {
+/// `[{ ...params[0], [key]: value }, ...params.slice(1)]`, as JSON: the
+/// filter's properties in order, `key` replaced in its place or appended.
+fn with_member(params: &str, key: &str, value: &str) -> Option<String> {
     let index = Index::new(params).ok()?;
     let Some(Element::Value(filter)) = element(index.root(), 0) else {
         return None;
@@ -1113,11 +1166,9 @@ pub(crate) fn with_member(params: &str, key: &str, value: &str, rest: bool) -> O
     }
     first.push('}');
     let mut out = format!("[{first}");
-    if rest {
-        for item in index.root().children().skip(1) {
-            out.push(',');
-            out.push_str(&item.stringify(KeyOrder::Property));
-        }
+    for item in index.root().children().skip(1) {
+        out.push(',');
+        out.push_str(&item.stringify(KeyOrder::Property));
     }
     out.push(']');
     Some(out)
