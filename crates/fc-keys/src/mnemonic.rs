@@ -6,8 +6,8 @@
 //!   or repeated spaces, tabs and newlines are rejected;
 //! - 12, 15, 18, 21 or 24 words, each in the English list (case-sensitive);
 //! - the checksum must match;
-//! - the seed is PBKDF2-HMAC-SHA512 over the NFKD phrase, salt `"mnemonic"`,
-//!   2048 rounds. Freedom never uses a BIP-39 passphrase.
+//! - the seed is PBKDF2-HMAC-SHA512 over the NFKD phrase, salt `"mnemonic"`
+//!   followed by the NFKD passphrase (none by default), 2048 rounds.
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -21,6 +21,9 @@ use crate::Error;
 
 const ENGLISH: &str = include_str!("wordlist/english.txt");
 const VALID_WORD_COUNTS: [usize; 5] = [12, 15, 18, 21, 24];
+/// Its last letter is a starter, so the NFKD of it and a passphrase is it and
+/// the passphrase's NFKD.
+const SALT_PREFIX: &str = "mnemonic";
 const SEED_ROUNDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(2048).unwrap();
 
 fn wordlist() -> &'static [&'static str] {
@@ -51,11 +54,18 @@ impl WordCount {
     }
 }
 
-/// A validated mnemonic. Keeps the phrase exactly as given, because that is
-/// what freedom-browser stores in the vault and shows on export; derivation
-/// always uses its NFKD form.
+/// What keys come from: a validated mnemonic, and the BIP-39 passphrase when
+/// the seed has one. Keeps both exactly as given, because that is what
+/// freedom-browser stores in the vault and shows on export; derivation always
+/// uses their NFKD forms.
+///
+/// The passphrase lives here, not beside the words, because the words alone
+/// are a different wallet, and nothing says so: every passphrase is valid.
+/// What copies, compares or stores a mnemonic has both or neither.
 pub struct Mnemonic {
     phrase: Zeroizing<String>,
+    /// Empty: none.
+    passphrase: Zeroizing<String>,
 }
 
 /// A 64-byte BIP-39 seed.
@@ -66,9 +76,22 @@ impl Mnemonic {
     pub fn parse(input: &str) -> Result<Self, Error> {
         let normalized = nfkd(input);
         decode_entropy(&normalized)?;
-        Ok(Mnemonic {
-            phrase: Zeroizing::new(input.to_owned()),
-        })
+        Ok(Self::without_passphrase(Zeroizing::new(input.to_owned())))
+    }
+
+    fn without_passphrase(phrase: Zeroizing<String>) -> Self {
+        Mnemonic {
+            phrase,
+            passphrase: Zeroizing::default(),
+        }
+    }
+
+    /// The same words with `passphrase`, replacing any they had (`""`:
+    /// none). Used exactly as typed: it must not be trimmed or lowercased,
+    /// since any change is another wallet.
+    pub fn with_passphrase(mut self, passphrase: &str) -> Self {
+        self.passphrase = Zeroizing::new(passphrase.to_owned());
+        self
     }
 
     /// Builds the mnemonic for `entropy` (16, 20, 24, 28 or 32 bytes).
@@ -76,9 +99,7 @@ impl Mnemonic {
         if !matches!(entropy.len(), 16 | 20 | 24 | 28 | 32) {
             return Err(Error::InvalidEntropyLength(entropy.len()));
         }
-        Ok(Mnemonic {
-            phrase: encode_entropy(entropy),
-        })
+        Ok(Self::without_passphrase(encode_entropy(entropy)))
     }
 
     /// Generates a new mnemonic from `rng`, like `createMnemonic(strength)`.
@@ -89,9 +110,7 @@ impl Mnemonic {
         let mut entropy = Zeroizing::new([0u8; 32]);
         let entropy = &mut entropy[..words.entropy_len()];
         rng.try_fill_bytes(entropy).map_err(|_| Error::Randomness)?;
-        Ok(Mnemonic {
-            phrase: encode_entropy(entropy),
-        })
+        Ok(Self::without_passphrase(encode_entropy(entropy)))
     }
 
     /// The phrase exactly as given (or as generated). Only for storing in
@@ -100,14 +119,34 @@ impl Mnemonic {
         &self.phrase
     }
 
-    /// The BIP-39 seed (empty passphrase).
-    pub fn to_seed(&self) -> Seed {
-        self.to_seed_with_passphrase("")
+    /// The BIP-39 passphrase exactly as given, `""` when there is none. Only
+    /// for storing in the vault and for the user-requested export, always
+    /// with [`Mnemonic::phrase`].
+    pub fn passphrase(&self) -> &str {
+        &self.passphrase
     }
 
-    fn to_seed_with_passphrase(&self, passphrase: &str) -> Seed {
+    /// The same words and passphrase again, wiped on drop like these.
+    pub fn duplicate(&self) -> Self {
+        Mnemonic {
+            phrase: self.phrase.clone(),
+            passphrase: self.passphrase.clone(),
+        }
+    }
+
+    /// Whether `other` has these words and this passphrase, character for
+    /// character.
+    pub fn same_as(&self, other: &Mnemonic) -> bool {
+        self.phrase == other.phrase && self.passphrase == other.passphrase
+    }
+
+    /// The BIP-39 seed, passphrase included.
+    pub fn to_seed(&self) -> Seed {
         let normalized = nfkd(&self.phrase);
-        let salt = nfkd(&format!("mnemonic{passphrase}"));
+        let passphrase = nfkd(&self.passphrase);
+        let mut salt = Zeroizing::new(String::with_capacity(SALT_PREFIX.len() + passphrase.len()));
+        salt.push_str(SALT_PREFIX);
+        salt.push_str(&passphrase);
         Seed(crate::kdf::pbkdf2::<Sha512, 64>(
             normalized.as_bytes(),
             salt.as_bytes(),
@@ -247,9 +286,10 @@ mod tests {
         let m = Mnemonic::parse(
             "legal winner thank year wave sausage worth useful legal winner thank yellow",
         )
-        .unwrap();
+        .unwrap()
+        .with_passphrase("TREZOR");
         assert_eq!(
-            hex::encode(m.to_seed_with_passphrase("TREZOR").as_bytes()),
+            hex::encode(m.to_seed().as_bytes()),
             "2e8905819b8723fe2c1d161860e5ee1830318dbf49a83bd451cfb8440c28bd6fa457fe1296106559a3c80937a1c1069be3a3a5bd381ee6260e8d9739fce1f607"
         );
     }
@@ -380,9 +420,43 @@ mod tests {
         );
     }
 
+    /// Composed and decomposed spellings are one wallet, as in the JS;
+    /// spaces and case are kept, so each is another.
+    #[test]
+    fn a_passphrase_is_used_as_typed() {
+        let seed = |passphrase: &str| {
+            *Mnemonic::parse(ABANDON_12)
+                .unwrap()
+                .with_passphrase(passphrase)
+                .to_seed()
+                .as_bytes()
+        };
+        assert_eq!(seed("caf\u{e9}"), seed("cafe\u{301}"));
+        let distinct = ["", "Secret", "secret", " Secret", "Secret ", "\u{301}x"];
+        for (i, a) in distinct.iter().enumerate() {
+            for b in &distinct[i + 1..] {
+                assert_ne!(seed(a), seed(b), "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn copies_and_comparisons_include_the_passphrase() {
+        let plain = Mnemonic::parse(ABANDON_12).unwrap();
+        let with = plain.duplicate().with_passphrase("Secret ");
+        assert_eq!((plain.passphrase(), with.passphrase()), ("", "Secret "));
+        assert!(!plain.same_as(&with));
+        let copy = with.duplicate();
+        assert!(copy.same_as(&with));
+        assert_eq!(copy.to_seed().as_bytes(), with.to_seed().as_bytes());
+        assert!(copy.with_passphrase("").same_as(&plain));
+    }
+
     #[test]
     fn debug_is_redacted() {
-        let m = Mnemonic::parse(ABANDON_12).unwrap();
+        let m = Mnemonic::parse(ABANDON_12)
+            .unwrap()
+            .with_passphrase("Secret");
         assert_eq!(format!("{m:?}"), "Mnemonic(<redacted>)");
         assert_eq!(format!("{:?}", m.to_seed()), "Seed(<redacted>)");
     }

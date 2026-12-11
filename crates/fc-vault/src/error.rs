@@ -4,13 +4,18 @@ pub enum Error {
     /// The file or payload isn't the expected JSON or encoding.
     #[error("corrupt vault: {0}")]
     Corrupt(&'static str),
-    /// `version` isn't 1. Holds the value as JS would print it.
+    /// `version` is neither 1 nor 2. Holds the value as JS would print it.
     #[error("Unsupported vault version: {0}")]
     UnsupportedVersion(String),
     /// AES-GCM authentication failed, which passworder reports for a wrong
     /// password and for any tampering alike.
     #[error("Incorrect password")]
     IncorrectPassword,
+    /// The vault decrypted, but holds a BIP-39 passphrase its version says
+    /// it doesn't have, or the reverse. Opened anyway, it could be another
+    /// wallet.
+    #[error("Vault version {0} does not match its contents")]
+    VersionMismatch(u8),
     /// The vault decrypted, but the phrase inside isn't a valid mnemonic.
     #[error("Decrypted data is not a valid mnemonic")]
     InvalidDecryptedMnemonic,

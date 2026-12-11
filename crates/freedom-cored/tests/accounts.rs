@@ -566,6 +566,66 @@ fn callers_and_not_moved() {
     );
 }
 
+/// A file the OS won't let the core read is no empty account list: every
+/// request answers `storage`, a read's and a write's, the file stays as it
+/// was, and the accounts are there again once it can be read.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_read_fails_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, _) = start(root.path(), &["vault_meta"], &[], &[]);
+    let mut id = 1;
+    import(root.path(), &mut core, &mut id);
+    // The first list's default, written over a file with no accounts.
+    write_meta(root.path(), "{\n  \"userKnowsPassword\": true\n}");
+    call_as(&mut core, &mut id, &shell(), "accounts.list", json!({}));
+    let before = read_meta(root.path()).unwrap();
+    let path = meta_path(root.path());
+    let mode = |mode| {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    if std::fs::read(&path).is_ok() {
+        // Root reads it all the same.
+        return;
+    }
+    for (method, params) in [
+        ("accounts.list", json!({})),
+        ("accounts.meta", json!({})),
+        ("accounts.active", json!({})),
+        ("accounts.add_mnemonic", json!({ "name": "B" })),
+        ("accounts.rename", json!({ "index": 0, "name": "B" })),
+        ("accounts.set_active", json!({ "index": 0 })),
+    ] {
+        let reply = call_as(&mut core, &mut id, &shell(), method, params);
+        assert_eq!(code(&reply), "storage", "{method}: {reply}");
+        assert_eq!(
+            reply["error"]["data"],
+            json!({ "kind": "permission", "file": "vault_meta" }),
+            "{method}"
+        );
+    }
+    // The core's own checks have no records to answer from either.
+    let sign = json!({ "key": { "kind": "account", "index": 0 }, "message": "0x68656c6c6f" });
+    let reply = call_as(&mut core, &mut id, &shell(), "sign.message", sign.clone());
+    assert_eq!(code(&reply), "storage", "{reply}");
+    mode(0o600);
+    // The next request reads the file again, whichever it is.
+    let reply = call_as(&mut core, &mut id, &shell(), "sign.message", sign);
+    assert!(result(&reply)["signature"].is_string(), "{reply}");
+    assert_eq!(read_meta(root.path()).unwrap(), before);
+    assert!(
+        !root
+            .path()
+            .join("identity")
+            .join("vault-meta.json.unreadable")
+            .exists()
+    );
+    let listed = call_as(&mut core, &mut id, &shell(), "accounts.list", json!({}));
+    assert_eq!(result(&listed)["wallets"].as_array().unwrap().len(), 1);
+}
+
 /// A write that fails at its temp file's write, its fsync or the rename
 /// answers `storage` and leaves the file as it was, with no temp file; a
 /// failed flush after the rename answers the change with `durable: false`.
@@ -1048,6 +1108,63 @@ fn read_pending(grant_root: &Path) -> Value {
 
 fn pending_bytes(grant_root: &Path) -> Vec<u8> {
     std::fs::read(grant_root.join("safe-pending.json")).unwrap()
+}
+
+/// An import with a BIP-39 passphrase (freedom-browser #1107) writes the
+/// vault and its metadata as one: the metadata's addresses are the
+/// passphrase's wallet's, and so are the accounts added to it after a
+/// restart. The addresses are ethers 6.17.0's.
+#[test]
+fn an_import_with_a_passphrase_writes_its_accounts() {
+    const MAIN: &str = "0x9d26A9f30d258ce9B9084aDa8030522D8C830342";
+    const BEE: &str = "0x40427DB5948869C3C6D6c7643Fc2d1dC80ED21C0";
+    const SECOND: &str = "0x2331bD02FD6cb6130dC5c21B6123Ce6680d5550b";
+    let root = tempfile::tempdir().unwrap();
+    let mut id = 1;
+    let (mut core, _) = start(root.path(), &["vault_meta"], &["dapp"], &[]);
+    let imported = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "vault.import",
+        json!({
+            "password_b64": STANDARD.encode(PASSWORD), "mnemonic_b64": STANDARD.encode(ABANDON),
+            "passphrase_b64": STANDARD.encode(" Secret "), "user_knows_password": true,
+        }),
+    );
+    assert_eq!(
+        result(&imported)["addresses"]["user_wallet"],
+        MAIN,
+        "{imported}"
+    );
+    assert!(imported["result"].get("durable").is_none(), "{imported}");
+    let meta = read_meta(root.path()).unwrap();
+    assert!(!meta.contains("Secret"), "{meta}");
+    let meta: Value = serde_json::from_str(&meta).unwrap();
+    assert_eq!(
+        meta["addresses"],
+        json!({ "userWallet": MAIN, "beeWallet": BEE })
+    );
+    drop(core);
+
+    let mut id = 1;
+    let (mut core, _) = start(root.path(), &["vault_meta"], &["dapp"], &[]);
+    let unlocked = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode(PASSWORD) }),
+    );
+    assert_eq!(result(&unlocked)["addresses"]["user_wallet"], MAIN);
+    let added = call_as(
+        &mut core,
+        &mut id,
+        &chrome(),
+        "accounts.add_mnemonic",
+        json!({ "name": "Second" }),
+    );
+    assert_eq!(result(&added)["wallet"]["address"], SECOND, "{added}");
 }
 
 /// Design 0013, "`accounts.remove`": once `safe_pending` is moved, a

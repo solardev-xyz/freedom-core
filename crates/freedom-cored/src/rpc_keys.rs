@@ -542,8 +542,8 @@ pub enum Failure {
     /// The secrets file or the key store; `Abandoned`: the job was
     /// abandoned before its commit, and nothing it would answer changed.
     Secrets(secrets::Error),
-    /// `rpc-api-keys.json` couldn't be written, or set aside (a storage
-    /// error's kind).
+    /// `rpc-api-keys.json` couldn't be read, written, or set aside (a
+    /// storage error's kind).
     File(&'static str),
     /// A set whose entry's write isn't durable, over a key the file counts
     /// for the provider: the file is left as it was, so the file's key is
@@ -687,14 +687,16 @@ impl RpcKeys {
         Ok(migrated)
     }
 
-    /// The file as it stands (`None` when there is none). An unreadable one
-    /// is renamed aside first, unless the job was abandoned, and reads as
-    /// none.
+    /// The file as it stands (`None` when there is none). A damaged one is
+    /// renamed aside first, unless the job was abandoned, and reads as
+    /// none. A read the OS failed is the request's failure: the file may be
+    /// whole, so it stays, and the next request reads it again.
     fn load(&self, commit: &Commit<'_>) -> Result<Option<KeysFile>, Failure> {
         let parsed = match read_secret_file(&self.path(), MAX_FILE_BYTES) {
             SecretRead::Missing => return Ok(None),
             SecretRead::Bytes(bytes) => KeysFile::parse(&bytes),
             SecretRead::Unreadable => None,
+            SecretRead::Failed(kind) => return Err(Failure::File(io_kind(&kind.into()))),
         };
         if parsed.is_some() {
             return Ok(parsed);

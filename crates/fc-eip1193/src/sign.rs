@@ -65,6 +65,7 @@ const UNTICKED_CHOICES: &str = r#"{"alwaysAllow":[false]}"#;
 pub(crate) const UNLOCK_CHOICES: &str = "{}";
 
 const INTERNAL_ERROR_CODE: i64 = -32603;
+const INVALID_PARAMS: i64 = -32602;
 const NOT_CONNECTED: (i64, &str) = (4100, "Not connected. Call eth_requestAccounts first.");
 const USER_REJECTED: (i64, &str) = (4001, "User rejected the request");
 const BUSY: (i64, &str) = (-32002, "Another wallet request is already pending");
@@ -574,7 +575,17 @@ enum Unshowable {
     Text(&'static str),
     Js(JsString),
     Core(String),
+    /// A message nothing is signed for: the caller's input, `-32602`.
+    Message(&'static str),
 }
+
+/// A `personal_sign` that isn't the bytes its text says
+/// (`assertSignableMessage`, freedom-browser#1408).
+const INVALID_HEX: &str =
+    "Invalid hex message: expected 0x followed by an even number of hex digits";
+
+/// A `personal_sign` of nothing: its signature is the same for every site.
+pub const EMPTY_MESSAGE: &str = "Empty messages cannot be signed";
 
 #[allow(clippy::cast_possible_truncation)]
 /// `normalizeMessage`'s bytes: 0x hex decoded, strictly, or the text as
@@ -585,14 +596,14 @@ fn message_bytes(text: &JsString) -> Result<Vec<u8>, &'static str> {
         return Ok(text.as_str().as_bytes().to_vec());
     };
     if digits.len() % 2 != 0 {
-        return Err("Invalid hex message");
+        return Err(INVALID_HEX);
     }
     let nibble = |unit: u16| char::from_u32(u32::from(unit)).and_then(|c| c.to_digit(16));
     digits
         .chunks(2)
         .map(|pair| match (nibble(pair[0]), nibble(pair[1])) {
             (Some(high), Some(low)) => Ok((high * 16 + low) as u8),
-            _ => Err("Invalid hex message"),
+            _ => Err(INVALID_HEX),
         })
         .collect()
 }
@@ -722,6 +733,7 @@ impl Sign {
                 Unshowable::Core(message) => failure(&message, fallback),
                 Unshowable::Js(message) if message.utf16_len() == 0 => failure(fallback, fallback),
                 Unshowable::Js(message) => Answer::error_js(INTERNAL_ERROR_CODE, &message),
+                Unshowable::Message(message) => Answer::error(INVALID_PARAMS, message),
             }
         })?;
         // A warned request always shows its prompt, rule or not (#88). The
@@ -811,7 +823,10 @@ impl Sign {
                         "The message to sign must be text or 0x-prefixed hex",
                     ));
                 };
-                let bytes = message_bytes(text).map_err(Unshowable::Text)?;
+                let bytes = message_bytes(text).map_err(Unshowable::Message)?;
+                if bytes.is_empty() {
+                    return Err(Unshowable::Message(EMPTY_MESSAGE));
+                }
                 let hex = lower_hex(&bytes);
                 let raw_hash = bytes.len() == RAW_HASH_LENGTH;
                 let shown = vec![prop(
@@ -1376,8 +1391,8 @@ mod tests {
         assert_eq!(bytes("0x68656C6c6f").unwrap(), b"hello");
         assert_eq!(bytes("hello").unwrap(), b"hello");
         assert_eq!(bytes("0x"), Ok(Vec::new()));
-        assert_eq!(bytes("0x6"), Err("Invalid hex message"));
-        assert_eq!(bytes("0xzz"), Err("Invalid hex message"));
+        assert_eq!(bytes("0x6"), Err(INVALID_HEX));
+        assert_eq!(bytes("0xzz"), Err(INVALID_HEX));
         // A lone surrogate's text is U+FFFD's three bytes.
         assert_eq!(
             message_bytes(&JsString::from_units(&[0x61, 0xd800])).unwrap(),
@@ -1509,6 +1524,64 @@ mod tests {
                 ask.decide(approve(r#"{"alwaysAllow":true}"#), grant),
                 Err(Crossed)
             );
+        }
+    }
+
+    /// freedom-browser#1408: an empty message, or hex that isn't whole
+    /// bytes, is `-32602` before any prompt or rule, for every kind of
+    /// account and whoever holds the tab. Anything but text keeps the
+    /// answer it had.
+    #[test]
+    fn a_message_that_signs_nothing_is_refused_first() {
+        let ask = |kind: &str, params: &str, agent| {
+            let text = format!(
+                r#"{{"method":"personal_sign","params":{params},"world":{{"enabled":true,"window_chain":100,"wallets":[{{"index":0,"address":"0x4444444444444444444444444444444444444444","type":"{kind}"}}],"networks":{{}}}}}}"#
+            );
+            let request = Request::parse(&text).unwrap();
+            let crate::Step::Sign(sign) = crate::start(&request, Some("k"), |_| None) else {
+                panic!("{kind} {params}")
+            };
+            sign.ask(
+                agent,
+                |_| fc_json::parse(r#"{"walletIndex":0}"#).ok(),
+                |_| RuleNow::Covered,
+                |_| Err(String::new()),
+            )
+        };
+        for kind in ["mnemonic", "ledger", "remote", "safe"] {
+            for agent in [Some(true), None, Some(false)] {
+                for empty in [r#"[""]"#, r#"["0x"]"#] {
+                    assert_eq!(
+                        ask(kind, empty, agent).unwrap_err(),
+                        Answer::error(-32602, "Empty messages cannot be signed"),
+                        "{kind} {empty}"
+                    );
+                }
+                for bad in [r#"["0x6"]"#, r#"["0xzz"]"#, r#"["0x 6"]"#, r#"["0x68 "]"#] {
+                    assert_eq!(
+                        ask(kind, bad, agent).unwrap_err(),
+                        Answer::error(
+                            -32602,
+                            "Invalid hex message: expected 0x followed by an even number of hex digits"
+                        ),
+                        "{kind} {bad}"
+                    );
+                }
+                for other in ["[]", "[null]", "[7]"] {
+                    assert_eq!(
+                        ask(kind, other, agent).unwrap_err(),
+                        Answer::error(
+                            -32603,
+                            "The message to sign must be text or 0x-prefixed hex"
+                        ),
+                        "{kind} {other}"
+                    );
+                }
+                // Text that only looks like hex is text.
+                for text in [r#"[" "]"#, r#"["0X"]"#, r#"["0x00"]"#] {
+                    assert!(ask(kind, text, agent).is_ok(), "{kind} {text}");
+                }
+            }
         }
     }
 

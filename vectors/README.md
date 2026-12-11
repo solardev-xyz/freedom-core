@@ -96,6 +96,17 @@ The core reads both as migration input (PRF-7h's `nodes.adopt_bee_password`), an
 its seals bind to those keystores: a damaged keystore fails as the fixture's. The commands
 below regenerate and check it; it adds no checkout or install.
 
+`wallet-seed.json` (BIP-39 passphrases, freedom-browser #1107) has its own reference,
+freedom-browser's `main` at commit `893566f6cdee14fcec8c959ac768ccb50d8176d3`
+(`WALLET_REFERENCE_COMMIT` in `generator/wallet-reference.js`): the others predate
+passphrases. Its generator runs by itself, not under `generate.js`, and loads that
+checkout's `src/main/identity/derivation.js` and `vault.js` unpatched. The packages are the
+main reference's, at the same versions and integrity in both lockfiles, so CI links
+`wallet-reference/node_modules` to that install. Like the Radicle reference, it moves on its
+own. The vaults in it are random, and stay as they were first made. Two of its cases
+deviate: a vault whose passphrase isn't text, which no writer makes, unlocks in the
+reference and then gives no key, where the core refuses it (`passphrase-not-text`).
+
 `colibri.json` (design 0014, COL-1) has a fifth reference: freedom-browser's
 `integration/rust-core` at commit `7cf6a0c299b50b64944d5d246a911bdb25dc5c82`
 (`COLIBRI_REFERENCE_COMMIT` in `generate.js`), which has #1081 (a failed remote proof is
@@ -290,6 +301,7 @@ reference's install as well, and `phoneOwners.meta` names its commit and package
 | `safe.json` | Design 0016's Safe (SAFE-1), from the Safe reference's `src/main/wallet/safe/` (`generator/safe.js`) over the browser's own test chain, `keys.json`'s accounts as the owners (A, B and C abandon-12's accounts 0 to 2, D a Ledger and E a phone, legal-12's accounts 0 and 1; `owners`). `constants`: the pinned Safe 1.4.1 deployment on Gnosis, checked against safe-deployments' files and the factory's code. `addresses`, `created`: predicted addresses and deployments for owner orders and salts, refusals with the core's error kind, and Safes created with drawn salts. `safes`: the Safes the cases use (`S2` 1 of A and B, `S3` 2 of A, B and C, `S4` 2 of D, A and E). `safeTxs`: SafeTxs built for calls and nonces, with their typed data and hash, or the refusal. `executions`: `execTransaction` with the owners' signatures in each order. `ownerSignatures`: one owner's signature in many forms through `signEntryOwner`, what the reference keeps and the core's answer (deviation `owner-signatures`). `flows`: a SafeTx's whole course through `safe-transactions.js` (start, sign, execute, superseded, nonce behind), each step's state, send and pending entry. `messages`: page Safe messages through `safe-messages.js`, the digest, typed data, hash, signatures and the joined signature. `phoneOwners` (C2), from the Safe phone reference, over a scripted phone, safe.json's phone owner E (`phone`): `flows`, a 2-of-3 SafeTx (`S4`) the phone owner signs through `signSafePending` (`two-of-three-phone-owner`), and the phone answering `v` 0 or 1, which the reference keeps and the core writes as 27 or 28 (`phone-owner-v-0`, `-v-1`, deviation `owner-signatures`, `core.v`); `messages`, a page's SafeMessage the phone owner signs through `signSafeMessage` (`S4-phone-owner`). Each phone step records `phone`: the typed data the reference handed the phone's signer (`asked`), its hash, the payload ethers' `getPayload` writes for it, which a Safe owner's job relays as the core's view (design 0002, #88), and the phone's answer. It has its own `meta`. |
 | `ledger-devices/` | Design 0016's device recordings (LDG-3, C1), not generated: one file per Ledger model, `ledger-devices-<model>.json`, exactly as freedom-browser's `scripts/ledger-record.js` writes it in the user's device session with the public test phrase on the device (its `formats` says the form), each the whole session the recorder plays for its model (`meta.complete`, every step done as it asks). Nothing else goes in the directory. `crates/fc-ledger/tests/device_recordings.rs` reads each strictly and replays its core-stream cases against the core's Ledger machine. Until the session the directory is missing or empty, and that test replays the synthetic recordings in `crates/fc-ledger/tests/data/ledger-devices-synthetic/` (the same recorder against the fake node-hid, marked `meta.synthetic`; not device evidence). |
 | `fixtures/colibri/` | `colibri.json`'s worlds, captured once from the live servers by `generator/colibri-capture.js` on 2026-11-22: `sessions.json` (each session's chain, capture time, the parameters it found, such as the block and transaction it read, every case's clock, and each exchange: URL, verb, headers, body, any redirect, and the answer's status, content type, length and SHA-256) and `bodies/` (each answer's bytes, named by their SHA-256: 84 files, 5.0 MB in all; the largest is mainnet's 1.8 MB transaction index). `bodies/` also holds copies of freedom-browser's checkpoint captures' proofs (`checkpoint_proofs`, 0.5 MB of the 5.0), which the generator checks against the reference's own files, so a replay outside the browser has them. `check` fails on a body whose digest differs and on an exchange no case reads. |
+| `wallet-seed.json` | Seventeen passphrases over `abandon-12`, and three over two more mnemonics: the seed and the user, Bee, publisher, Radicle and IPFS keys. The passphrases the reference refuses. Vaults with and without one, each with what `unlockVault` and `verifyPassword` answer as written, with another password and with another version; and vaults around given plaintexts. |
 | `fixtures/vaults.json` | Exact vault file contents from real `importVault`, including timestamps and the embedded encrypted JSON string. Five password/mnemonic cases, parsed payloads, successful unlocks, exact failing files/passwords/outcomes, plus one explicitly synthetic positive legacy vault. |
 | `fixtures/bee-keystores.json` | Two actual `createBeeKeystore` outputs, passwords, expected keys/addresses, parsed JSON, KDF parameters and the Unicode password normalization check. |
 | `fixtures/radicle-openssh.json` | Twelve actual `createRadicleIdentity` results (six mnemonics, two comments), extracted check integers and padding; checked by parsing and replaying the same check integer through the reference JS. |
@@ -342,6 +354,8 @@ reference's install as well, and `phoneOwners.meta` names its commit and package
 | `generator/ledger-cases.js` | The Ledger cases: their requests, records, scripted devices and the marks their streams can't show. |
 | `generator/ledger-grammar.js` | Design 0016's grammar as an encoder: paths, pieces, typed data, the hash-only form and the bounds, with a mode that applies F-2's faults. |
 | `generator/ledger-grammar-file.js` | `ledger-grammar.json`: the check of every recorded APDU, the honest streams, and the forbidden APDUs and changes. |
+| `generator/wallet-reference.js` | The wallet vectors' reference: its commit, its loader, and the `generate` and `check` commands. |
+| `generator/wallet-seed.js` | `wallet-seed.json`: seeds and keys with a passphrase, and the vaults that hold one. |
 | `generator/check.test.js` | Integration tests that damage copies of the oracle outputs and require `check` to fail. |
 | `generator/interop.test.js` | Design 0013's interop harness: the profiles reference's `createProfile` and `renameProfile` against `freedom-cored`'s catalog subcommands on one app root, and the catalog's write lock held both ways; the JSON Lines journal read both ways (`test-journal`); and `payment-history.sqlite` read both ways, the stores reference's `payment-history.js` against `test-payments`, which runs the `payments.*` methods and the `x402-receipts.json` import. Needs `FREEDOM_CORED`, a `testhooks` build. |
 | `generator/interop-actor.js` | The harness's reference processes: a writer loop, and a holder of the write lock. |
@@ -407,6 +421,7 @@ node vectors/generator/generate.js check --freedom-browser /root/herdr/freedom-b
   --colibri-browser /root/herdr/freedom-browser-wt/colibri-reference \
   --swarm-browser /root/herdr/freedom-browser-wt/swarm-reference \
   --safe-phone-browser /root/herdr/freedom-browser-wt/safe-phone-reference
+node vectors/generator/wallet-seed.js check --freedom-browser /root/herdr/freedom-browser-wt/wallet-reference
 node --test vectors/generator/check.test.js
 node --test vectors/generator/colibri-contract.test.js
 cargo build -p freedom-cored --features testhooks

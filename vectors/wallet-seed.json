@@ -1,0 +1,2092 @@
+{
+  "meta": {
+    "freedomBrowserCommit": "893566f6cdee14fcec8c959ac768ccb50d8176d3",
+    "packages": {
+      "ethers": "6.17.0",
+      "@scure/bip39": "2.4.0",
+      "@scure/base": "1.2.6",
+      "micro-key-producer": "0.10.2",
+      "@metamask/browser-passworder": "6.0.0"
+    },
+    "nodeVersion": "v24.15.0",
+    "generator": "vectors/generator/wallet-seed.js"
+  },
+  "seeds": [
+    {
+      "id": "abandon-12/none",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "seed": "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc19a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4",
+      "userWallets": [
+        {
+          "privateKey": "0x1ab42cc412b618bdea3a599e3c9bae199ebf030895b039e9db1e30dafb12b727",
+          "publicKey": "0x0237b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x318470c858f622e48a80120a1fc3c8460d67a7bf31b3273a6d27d4c013f2f8d3",
+          "publicKey": "0x038ccc8186e5933e845afd096cc6d3f2fdb25fbe4db4864b944619afa8e4e8bd5e",
+          "address": "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xd76126ef2b31279357dec5008a05da4308da61546dffa1cb75ce633bae940252",
+          "publicKey": "0x03df990d1aaa28747028fca874ffa86c0e2da38c67e5df330ada1462a885c19957",
+          "address": "0x12DcC9F4feEa216Da086A8afaFCDd4438Bf7E751",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x9a983cb3d832fbde5ab49d692b7a8bf5b5d232479c99333d0fc8e1d21f1b55b6",
+        "publicKey": "0x039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+        "address": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xdf966bcf0abf71a56bb1230058c13ce73a0e127f093ff77594de6a964ea521ad",
+          "publicKey": "0x024c4b61dbfccb71a33552305e499764f1e2602c50acbbcf4cbe76c560e6fdd883",
+          "address": "0xA274614c1D3425568Fd100B30322287c86085220",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x5e272147094036eff6973d92a305be21cd0125866c2c1def8cb4cbdf1b836e37",
+          "publicKey": "0x03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e",
+          "address": "0xd2e7208e8026bf96945d56CBCae2f509cC6e4748",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xf956f78cb812c824f3bfdae04dfd16813fad5dd54e2ed103a00c108ccb929d6b",
+          "publicKey": "0x02dc280b844d579c91e945c0960a707380c477f6ad701a59e449a620b9b9e18e4f",
+          "address": "0x8C0B78068F053FcE274F20cF960cc86154e123E3",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "b262e62fc6a558fd045ca68dd7000e30a135f678bc0816935e13ebe6a97e14bd",
+        "publicKey": "1fbc19d1e386f9969c5e7925d71ce5b332b399ee632b17f4743a3248823e248b"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "6d7c32198dff963096b93296acb383c9b4f2bd85a4e52c123bfee1e5cd00c749",
+        "publicKey": "91237ad5959a25e025487deebe7bbae444e5ac2dfcd6fd10442d43dd87ef5647"
+      }
+    },
+    {
+      "id": "abandon-12/trezor",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "seed": "c55257c360c07c72029aebc1b53c05ed0362ada38ead3e3e9efa3708e53495531f09a6987599d18264c1e1c92f2cf141630c7a3c4ab7c81b2f001698e7463b04",
+      "userWallets": [
+        {
+          "privateKey": "0x62f1d86b246c81bdd8f6c166d56896a4a5e1eddbcaebe06480e5c0bc74c28224",
+          "publicKey": "0x03986dee3b8afe24cb8ccb2ac23dac3f8c43d22850d14b809b26d6b8aa5a1f4778",
+          "address": "0x9c32F71D4DB8Fb9e1A58B0a80dF79935e7256FA6",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xee873d097bf01cddb64d88df8f41713d53d651563403ac8a2d57b52839a561b7",
+          "publicKey": "0x03dfa14749f6e34b712c3433902e0b04580ab3fdb8c51e638bb400a068d065a13e",
+          "address": "0x16F92C9Ac08F4A3f7CB3D4C889B954d390572F65",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x0cd99b75f60c03f084b360ae0ea7a468a3811d6417af649c62209a1dd15ce6db",
+          "publicKey": "0x03f45a680ea9f9781caabb3383259f066164c7c93eed36f41e7ce93e22a2dfdb24",
+          "address": "0x0E9cc7eFbD34c0dD76bC360bc2C94105E8c490Ff",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x49ee230b1605382ac1c40079191bca937fc30e8c2fa845b7de27a96ffcc4ddbf",
+        "publicKey": "0x03462e7b95dab24fe8a57ac897d9026545ec4327c9c5e4a772e5d14cc5422f9489",
+        "address": "0x7AF7283bd1462C3b957e8FAc28Dc19cBbF2FAdfe",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x19fb429b23484084d5890ce2a58cdfb1cad70154e62cb92ad1282ac1129334ed",
+          "publicKey": "0x02a98c281010f3790b59720fda336c0c4234f2a7d3ed9c2b37c8b05ab74c34f17a",
+          "address": "0x9b58bd8C937591367dDd8ad650117fe229c53f35",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xb137b8c0e0f825e95ac6977ab7ee9c50bae2d89a9b4c4dcf34734ef844fda860",
+          "publicKey": "0x0258e7fb521e6b309849fc9e51e1f0ffa44b6de21134b724c2a637d1680b865419",
+          "address": "0x7e713F733f663db4eb8B2f0F101e0Eb00692de7a",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xc1c420ffed88d73f69cb60618e872a82d4755720f1dd15e4eff0028a07a86081",
+          "publicKey": "0x03e2527c1698f0a302265bce5a6bb2d1b6275af6279ec282e7e30a6395a2345cc5",
+          "address": "0xd7aBf45A87f2fc3518B80A63c7Da8FE83F365f3a",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "b20bca49294fa5e09722db5f7ba0515cdec805e3d54d620c63ca5f0914c73ae0",
+        "publicKey": "405b3149f26671dd9527fe89553f2bccab3d2bc9c1de022360f9a21d36f5dcb5"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "0d4f0b62576503bdff17add00b07cd95c5103ef137e585670325fbc763380830",
+        "publicKey": "d7f2af18a6739e63af1d17ba8e8c75613879f847be3e2bae3b20b039636f2dd5"
+      }
+    },
+    {
+      "id": "abandon-12/spaces",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": " Secret ",
+      "seed": "5f21d415dedd33d50ab415308daf27d25ec9c341da45e1f05afe16517b878a38b87cf67f725b9416f979e06465deaf1690a7c0e15adda4cc81b5bb31355bef1a",
+      "userWallets": [
+        {
+          "privateKey": "0xd33bcb3e25000842c8b95c05287640df3b80f13a70b69da1a8a2c1667f9088fc",
+          "publicKey": "0x03a86a3dc6d5fba5c7dc5360ad444b14a9eef6504815f4f4159742526743f65050",
+          "address": "0x9d26A9f30d258ce9B9084aDa8030522D8C830342",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xfe8f1651b31d3ef681de7488c78d416380edab7799f69bb8d6dda8c00f0508dc",
+          "publicKey": "0x03a040558490fd95ad8cb6f7b80a2089170b63ea34819bb39eccf62f097f474b44",
+          "address": "0x2331bD02FD6cb6130dC5c21B6123Ce6680d5550b",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x79dca0375123f66dce09f3669b268e9e620251109dfd082afab57cfd037d977b",
+          "publicKey": "0x03d756fe7de3efbc668792405d53645a25210a970723d654be88782ffc23c1b2e0",
+          "address": "0x42Af5b539D29731cf85059855692d49c8A89e914",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xecbd97fd2f7ea51b9b87fef1bc02f5f74f96b9d0e0b327e2b21732e1be58a183",
+        "publicKey": "0x0294c741f45e4f5740bf50ed23a2ff3d183ef0a94eecab014a4af64ebd81b6160e",
+        "address": "0x40427DB5948869C3C6D6c7643Fc2d1dC80ED21C0",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x39f0f257f5213b2513a82052554cde33dfd1be9ea89d1bd8d65a1438a5718295",
+          "publicKey": "0x02f77b9a4bc58b18bd1c802739a5765468034b95e50932133bd9521ff93cec9e44",
+          "address": "0xa355f99AB2FC74Ebd01E308A28dC52B2395B7a88",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x865d870a1a77c8db9a432e315400532a5a48f701fbbe5a33b0f23b29f900fdd2",
+          "publicKey": "0x034fa1b576cd3b4df005e20f3d29148c8d8ee342843f3ff5bf91c9358f43b54862",
+          "address": "0x8841C799221E28AF184574E1b49d44Fab5D34584",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x1f1ee503ef04195f6605cc38a5ced4df1576bb36c6bccb104e6a5e88e78e04b6",
+          "publicKey": "0x024c6f72571bd6aa8d8b37a633c69e0670a9ae177ddd8108cf32e819a9445d7bb8",
+          "address": "0x3B77E1b725e69Ffe4b4d679658840b178F0821b7",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "5786c07c9f39712a9a68f4aea76797dcc9d76b7fba171ecc16ab737bea12e8a7",
+        "publicKey": "d54dc30bf1bdf0b9b83becc56695dc72cb3fbcf3d4ca5347a2ac4b33d9574940"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "e11ee866874c13885eb33d1379170cca8b589a732039c21557ec7088cbf53200",
+        "publicKey": "d7af0f9de1477b60894e8ec80ec55437aaaf2aa348e195f54655a871e61442f3"
+      }
+    },
+    {
+      "id": "abandon-12/trimmed",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "Secret",
+      "seed": "2dd78baa8fc0ad63a1f67e678b8f56ca5a1cd5e22b45609faf162afe34239b6dc746f7923a31a164c39743c36b00ec8227eabd3b0850f25df0c9b49f3f11d67c",
+      "userWallets": [
+        {
+          "privateKey": "0xfcd8e9b43ede5cfb84f26a754abfdd0ac6c757cae8da19ebe519824aa3a43a86",
+          "publicKey": "0x02a6a242fc7f54b412864df58d3c42cd0e05dbb87ab3b71f0174b6e1f499301913",
+          "address": "0xa77fb7bAD55ee013D5dE8f0cE3C0c66b638DB183",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x493baee18d9faf39dd0b28d6f7d7f978878d5bd43656e5385409ee3fd881d360",
+          "publicKey": "0x03f455219ea88ebe028c2abb95b90ac492dafee20c98d00126632cc4d1ce1e8c91",
+          "address": "0x47Ee83C3fde9ed406FbFf427Af506779DD644058",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xfc6eb31ffea088ba3cad74c06cda9cabeec8e4cf819210667129fb96ae922708",
+          "publicKey": "0x03880eb02920323311f43efd86c0f8ece403f4bc7c802a42db05ab66543b44da88",
+          "address": "0xB6f01d1AB228cA983062cf06a777E3acE73cACA2",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x9b2ccba3f8cd0c5f060564e0d065582116ef73da8fab69b6205220e720ed0400",
+        "publicKey": "0x03879cc9886baed25748bcd828d79f425f83c614b0a60e10237cf33f085b3d080f",
+        "address": "0x724BF8973C7408A581B96E76909bB646D11E6916",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xd91b206926c4edca070e744fabf10f54daf3d9adc42427896fa9303d8ce6dcff",
+          "publicKey": "0x0272682e10c24ecb3481336b493a17fdc22f37d613f28c635dc6c974ff2f5b9fe3",
+          "address": "0xA3139756D4D1a373a3135db87D1AFa9B983D21bA",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x466aebe256e1e4ed0fd8c1bef1ce4ac174083022adf80fd59caa03387a0d62bc",
+          "publicKey": "0x02b97d7adcdafdafd5c5646e6da5c69a5e4de4178c270d147c60b6cfa3e99d9464",
+          "address": "0xa2Fe92052a999d20fdc4e5D9C1E2fC1A48282309",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x9c3c68caf6aa8b02fd0266aa1bfb73e6d448e983ec2f40279dec9a7e42e31e30",
+          "publicKey": "0x0318d707bf20e46b76bb2bfddbf9a7f7e13f18f217d91bcb93862f685775d3c09e",
+          "address": "0x2c530e18a3e472676597D45013181ea1C28A800E",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "344858ae0b5771fc8c4d1c2a7559629cace8175f1ac00f20a555eb79a17b10c1",
+        "publicKey": "2583b8afc372425ea8c0d21f632d8654c96a6ed726134bb86c043cd793218cce"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "06f24cddbbbea50a9903642fb797dc3ed8fe9d8daec1083d71666d768c45e67e",
+        "publicKey": "d8eb7c270d2df2e563aa57f908bc34c202f8acb02c8a7186bf3e4034a6fe83c2"
+      }
+    },
+    {
+      "id": "abandon-12/lowercase",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "secret",
+      "seed": "bda9b8a8d2400e8dff57a378fb3d43e2ca05543b1db0e7e1638bb39f1f91ef81c41b26484d353b7b0590a5ee631453eda6fdb0ebadebd1deb98a443bd73b961b",
+      "userWallets": [
+        {
+          "privateKey": "0x6011e604b59d8d4c939a19f2495cd8ca13baa6cb464836f7d99d7a423b4aa8a5",
+          "publicKey": "0x03805447f454549a99f237f14f230224f3f90c93d65f59a4c400f574dccb061fef",
+          "address": "0x1a843510F6a64D0b68764bb4fB2aa93aa1Bcec72",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xf890d1ccb23c56104c2ae31407e0313c15f2c3b56381671bab2729d9bdfc4b0e",
+          "publicKey": "0x0240a369724c8dad5bf069c4dc268fec9265482b409ec353667be5029028b6d090",
+          "address": "0xC74Eba8E9D29CAC79584654b07FbBc028dfE316D",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xfe96d20132b7fddde5f00ef1d46d7493ee744c529560a381a3e6e91503d4b617",
+          "publicKey": "0x02b6e2fadd31f2613a0444672ad40c7950d86138bb684433993ef03b8d4475b5ef",
+          "address": "0x89d914F9928Fb4DEc09530f0151d8Ed3fe885FEC",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xf2c60b52c7c37dd3dfde8c454e8d081c2620eba34a9100bc9572e064495ad8b8",
+        "publicKey": "0x03fedcb203e44f8b912141656a5fdbc3df5fb26f96ea9f6467e86575e86ca0d92c",
+        "address": "0x0a23eB3D84250FFC2DBbedD717851D7983B69736",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x0e6174938393308486492fbdf65559e938d907c5c2144456f24fcd49d89331fe",
+          "publicKey": "0x0235cb24d31eefdd2fdc81e6284aa1f27ff564cde93709f59cc12b1f9492e9a079",
+          "address": "0xF772f77fe37Bb66d5C2e070F0eE24A73FCB31358",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xf1380b5dcb85aeb865e25ef5dae04e915f2d2c946ce8694b608e0d0305b491bb",
+          "publicKey": "0x027b4e3b3c2001b7c7307fc3d52435becc2d47062df93f14c6c911b514d4ebba11",
+          "address": "0x29bb07Bd9947bac6405e8F7839416bCd8B9CA379",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x6177f889977eb9929ecb7c768ad15ce30dc2ea2d668a04b479867a4c94ab0d3e",
+          "publicKey": "0x02bd81beadef7931bf194cc7441fc80af999cfd57b106debe2445c7e75e99eb6dd",
+          "address": "0x0aaC98ce99Aac2aFD1D0Dc8ccA3751f14A70c23b",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "e1cf09ae367bfe392c0516e63c986327409650bb0bfbb06debe69b203d9592ae",
+        "publicKey": "7f584623ee09e36dd4f70ef8c9064ab48e97df17777984622887113ba8f2e631"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "967761ed34dca8f9bfcada293a34e8775fff7dcf0eb18bad0a6bf398ed365cef",
+        "publicKey": "a7129ffbaa21bcc5dc4a43be957ce9b3ae7f47467cf9a2915202f8ecd5267455"
+      }
+    },
+    {
+      "id": "abandon-12/sentence",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "correct horse battery staple",
+      "seed": "af1c9b2fb5ae8365dc09b9abfd57c2319bf328aee47fad36e1b06c5c115f20285dd3b29aa5a84bbc8167237869e80a0556581cecfab3f2363f844f082bc87837",
+      "userWallets": [
+        {
+          "privateKey": "0x2a25b45d839844483dbed833bce88041cfcf01f146f2f06579f5cf10942b3a3f",
+          "publicKey": "0x02cb199c5696417b653b837442f66b0c9fd99aa8f6b9e2b9d5fd71ad0adcb8fd34",
+          "address": "0xD305a5c0aBA71767d69b6b316b1FeD12207De5d1",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xa8a1d8304527c82bbf2bf67e162015cb3f2c0f6e6183ff3810710599e3bc6918",
+          "publicKey": "0x0273558fb4c6e4c387e8385a8d4e5f8dab94898b1c6eb7473a65ef7804c887daff",
+          "address": "0x163c38456557c603F4f5E9d69e2fd465fcDE1781",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x8f4fdb08dd8eeca9420cf79d4f0f1fec7cc9b2d2921ef6a0fdd76e4a26c8c2e5",
+          "publicKey": "0x02334fd2fe310cc635e968c5096b6f06fbc209e4da41ee86324b4ab432f8f6e758",
+          "address": "0x4824Bf70cE49d14Ee516f8Ea69bb3edA6026b94d",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x8840fbc3080f2ec71a5f65c87c3550a2e3af8abd0ccad4b39f2ed9cb0b45b470",
+        "publicKey": "0x028977337d003bd772917e1aba8b0f344c03cdb8a778920168d57019005cfa84c6",
+        "address": "0x564919D80849a5c6602927965a3e794d6135F469",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xd8d1865af20dbe036dec8e8c4eaa2487191478d13f0a52673e1ecef4fe7ad8a6",
+          "publicKey": "0x03ca897e7368b3fe958ea1dfa25b817f7ac175dfaf8e82e4091cbf79bcdf00e2f1",
+          "address": "0x00C32Cb0025F7997eC9b3D05Dc133Fa90bF431cD",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x7765ad459639b8ceee47910790183121c6a04663cca53cf4c0786f19a8bf64ed",
+          "publicKey": "0x02f251a627e476df34c4b0a7a8891e2fe077848b67ca7ce7c572883f8302499d3c",
+          "address": "0xC933b75f1a41364746D975a072d2F80650057a9c",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xc11ab6d1e626c2eb6e07fc3f8a6e2d4ce806877000bab0153097f9e2841c6cce",
+          "publicKey": "0x03a9a5fed3cfe8cfb39e9f87c895b96a0bd249fdf8c05c3bf13b2437fede9f3aa2",
+          "address": "0xB83B1dADA1b682A02EfBF38bB3167a46EDe919bC",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "595ae57ffbfd2bc0eab79b16e5d4a584f21a27f7a0dc7dbd5b3b25faf279c624",
+        "publicKey": "c1faaaffc06385774f08e566e1e4e3e0dbd313df4e8f30099888d07fc3146f29"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "b303fb51180c98bca5108e2385426d7c8745b8a6e297793ed2ee49e75f6f2d03",
+        "publicKey": "630adb28fa1c7b9834b517f400b6f3648b8f41fd7050f0452916d45dbeee5e67"
+      }
+    },
+    {
+      "id": "abandon-12/accent-composed",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "café",
+      "seed": "af8bbd2566df7b69d926f2b09dfdbd75db6c994a3399b2cc65f928d63e3fd4e61218ee0d15f8c810be4d45e66d47b43c15a5cc753976b1666912377ff7ae9818",
+      "userWallets": [
+        {
+          "privateKey": "0x71928a931f39ab663bf6ca9650c3152cda1ae605872b2a50053174b7449460de",
+          "publicKey": "0x03e95d2f9be83697d6539799618140e556439d9a2c1ee2891f09749c459569d6c7",
+          "address": "0xB4abD8d6C5Bd80A793e994CCa981F8493d135Ed8",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xb6c9593c723ca6b155a8d981cb03ebac74314272e980536f58be97084eda500a",
+          "publicKey": "0x0309df9d41c55ada881885acb5d5c2e5919469be6687b73045dd4406c35dac65cb",
+          "address": "0x932117e50A514638801Fea450900E27B28d9611F",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x942fa54fb8e35b7d0fa68aa4f8a330aa9fb8343729f3c5f218259e589cac6dd9",
+          "publicKey": "0x03f348200f152a0ff441fb29fe636fb6d4f7f32bc7b83f77a137e2343c184a7cdd",
+          "address": "0xae0A5857f5045447d6529C501a3C83493AEb0dEd",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x80600383a4b3a13f66152b2dcea4b9b4ea28ff691a08d3c08936b5760d367cb5",
+        "publicKey": "0x034797a225f180fefeb0854ea0371e6d2ef3fc329d91b62c1c82468fac9e0914e8",
+        "address": "0x4591aBE470BC4031b5Dd0C7FE0c6621A8d99c8eB",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x4a967bb794e7113116e46f63e60c71973042ecfb85e40e2757756db4e0160469",
+          "publicKey": "0x02727866781c63f15078f0de3b5c9f07ee916922e6e0fe2f9c3d26fc3d8dee9bb5",
+          "address": "0x667114ed7Ecb977DC28f673A25F35C88CF3B28a6",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x8038bb2472509d945a8b022df9972a77cf972c36a690039a8f8972970b1b5474",
+          "publicKey": "0x03072d17e873db9859b1fa72cee548c05df323be7751d79c75afddbe37dba318d7",
+          "address": "0xd9076d560219FD269858658412FBCa5D25864158",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x71f95b1661c55a9a07d100bc642f33efbe563536b6715af4650812951ab3fc5a",
+          "publicKey": "0x0262dfbff31671cce3f2ffdfa630594d16c97abd0d7f1e53709df36a311de409cd",
+          "address": "0x25c797CCd8b3d9f1CE78EC66141090E69356f083",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "edad3d0373cc89728e9de01a5494e0726633339bdd86a31533e457dc10167049",
+        "publicKey": "6bc777a14005c297e42ec8307adbaeb766bf5625a5845c4122cc519c314fa50e"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "5c0d44cbf301c90b05a516f3ca8f8eb33abc78f6c0733b26bd4f1aa7008bc528",
+        "publicKey": "c3e7488f092ed96173582f12e7aecc51567b173982069734839811fd335a4e2b"
+      }
+    },
+    {
+      "id": "abandon-12/accent-decomposed",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "café",
+      "seed": "af8bbd2566df7b69d926f2b09dfdbd75db6c994a3399b2cc65f928d63e3fd4e61218ee0d15f8c810be4d45e66d47b43c15a5cc753976b1666912377ff7ae9818",
+      "userWallets": [
+        {
+          "privateKey": "0x71928a931f39ab663bf6ca9650c3152cda1ae605872b2a50053174b7449460de",
+          "publicKey": "0x03e95d2f9be83697d6539799618140e556439d9a2c1ee2891f09749c459569d6c7",
+          "address": "0xB4abD8d6C5Bd80A793e994CCa981F8493d135Ed8",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xb6c9593c723ca6b155a8d981cb03ebac74314272e980536f58be97084eda500a",
+          "publicKey": "0x0309df9d41c55ada881885acb5d5c2e5919469be6687b73045dd4406c35dac65cb",
+          "address": "0x932117e50A514638801Fea450900E27B28d9611F",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x942fa54fb8e35b7d0fa68aa4f8a330aa9fb8343729f3c5f218259e589cac6dd9",
+          "publicKey": "0x03f348200f152a0ff441fb29fe636fb6d4f7f32bc7b83f77a137e2343c184a7cdd",
+          "address": "0xae0A5857f5045447d6529C501a3C83493AEb0dEd",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x80600383a4b3a13f66152b2dcea4b9b4ea28ff691a08d3c08936b5760d367cb5",
+        "publicKey": "0x034797a225f180fefeb0854ea0371e6d2ef3fc329d91b62c1c82468fac9e0914e8",
+        "address": "0x4591aBE470BC4031b5Dd0C7FE0c6621A8d99c8eB",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x4a967bb794e7113116e46f63e60c71973042ecfb85e40e2757756db4e0160469",
+          "publicKey": "0x02727866781c63f15078f0de3b5c9f07ee916922e6e0fe2f9c3d26fc3d8dee9bb5",
+          "address": "0x667114ed7Ecb977DC28f673A25F35C88CF3B28a6",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x8038bb2472509d945a8b022df9972a77cf972c36a690039a8f8972970b1b5474",
+          "publicKey": "0x03072d17e873db9859b1fa72cee548c05df323be7751d79c75afddbe37dba318d7",
+          "address": "0xd9076d560219FD269858658412FBCa5D25864158",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x71f95b1661c55a9a07d100bc642f33efbe563536b6715af4650812951ab3fc5a",
+          "publicKey": "0x0262dfbff31671cce3f2ffdfa630594d16c97abd0d7f1e53709df36a311de409cd",
+          "address": "0x25c797CCd8b3d9f1CE78EC66141090E69356f083",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "edad3d0373cc89728e9de01a5494e0726633339bdd86a31533e457dc10167049",
+        "publicKey": "6bc777a14005c297e42ec8307adbaeb766bf5625a5845c4122cc519c314fa50e"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "5c0d44cbf301c90b05a516f3ca8f8eb33abc78f6c0733b26bd4f1aa7008bc528",
+        "publicKey": "c3e7488f092ed96173582f12e7aecc51567b173982069734839811fd335a4e2b"
+      }
+    },
+    {
+      "id": "abandon-12/leading-mark",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "́x",
+      "seed": "f2e3f9df6855ae7e38718c373f8c8b9b526d0fbd7683acc4e20a348ba6c2e1366787a76747a4572102cc9adedfdc3c6a8df02e4043c67cc1256e75763c1416f1",
+      "userWallets": [
+        {
+          "privateKey": "0xde004e5e281c985264090f4861679c3ae2d0055584c86f4dadbecb9888d45fc9",
+          "publicKey": "0x02fa7a7113a00912d290c398c0657fff82a54e3ee0f31380efb2c1b27977ba7ef6",
+          "address": "0xA031bfD7F5Bc6cfC985bCAE49F8ce32B652d92b2",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xbb9302f3d641945a67153ee55f861cada1791c4e9f29badd7f29b1eccc1a7d2f",
+          "publicKey": "0x03edb4684e1d770e407853bf26f963ce838004d2472cbdb23f2406dc5730dda933",
+          "address": "0xD4f9Fd71B7871F53bFe443A03647fB1f7F638CF7",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x85876765e0ca3fd84530cfc3c09e1e16c0a89e4c0fdc84411f10d5189385d575",
+          "publicKey": "0x02ce0c817faa3f174bc0825ff56a5bc8562eab731ba5cf3c8c5b187ad24c57b18d",
+          "address": "0x5eB82b128b91835bC1e6E214158FE17556C62A07",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x12e9373bbef1f40bb49edac798646af7dac51b44a2c01e15759b1b8cbf03fc31",
+        "publicKey": "0x03d1f2c0ae7c41881b4d9922b09a4708071803ceb5f7f789ea963965fa25fc47de",
+        "address": "0xa2d3fFD12ca14E89511F598A112fc176CE70d365",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xd4bdce6b2cbb41ce6f897e4d4297870a4168a94ddf7ca39534822812311941a7",
+          "publicKey": "0x026a0cc3a0016babb63e64e97f161eaf22eb3d77e8f2118321c5999aafa68024bf",
+          "address": "0x40f8F565320B370E20d2FB3Bb861BF08F34608b0",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xc53ad6aeeba533453271f000f8ee068ff3460e7de4a1471e76116599e72553e7",
+          "publicKey": "0x0384ff48fd9bd73cfdb6d1b0102657e7b68630b8b3856ce71c241fcbf1ab2201de",
+          "address": "0x39b016b9B3846827D4dCA5d7dD692fF85541d1A2",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xd060a9ea5ae32671a77d377b4bfb83ff47db26a19e9b2ce6981e175f3f6bdc08",
+          "publicKey": "0x02e93b5fe95f42ec51e73fc118231f8a49a92808842df8f2dbce8104cc8082279f",
+          "address": "0x908B80d95B3e595101DB1341356D01A39995aD49",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "dfc24cca16f6115f0b5bbe31f5e455c198e0d264851babbda09bc308bbdf5340",
+        "publicKey": "a13aae95b21e4ba3dab151edacea56c7a1b6a7fb29ea08dbc64cbed819f7f48b"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "7432cd6c6a852a81c0f4113e33422e2c0df6d53ad92607777516415b230ddbf7",
+        "publicKey": "a2b2a516061d5bee00d0401b155805d9ec0a1bd7e81899af26332c065bfe08a0"
+      }
+    },
+    {
+      "id": "abandon-12/marks-in-order",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "q̣̇",
+      "seed": "2397e801c9298dc47814b62fa339975d52b813969dce07a0786969a2999c4736cf4f488936383ab4dcc0847e52a7f461e76ec60512c7b3fca62901eff40afc0d",
+      "userWallets": [
+        {
+          "privateKey": "0x6e7f158154351df807befce073809f6a65dae52e06338dee21a211c401693422",
+          "publicKey": "0x035616d37532f6d33b415fe337fedb16c18c26be0eb7f1d9f5ec76cd51824c5bac",
+          "address": "0x7f8024b543Ee70a434f059618f2723Ba11E09EE0",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xe38ea03675748136e6996676688ae1af4331b727a0362fa9f5356d3d924249a3",
+          "publicKey": "0x035d6f4010d2bddf1d3226b28de61b5afc3057fdc823772a21d44914dba04e9fd9",
+          "address": "0x8a8cAEA2879e7Af81389f15D7dd6b3B4B1B5a7d2",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x2b8f4fc7a8694d7685963944b15a9ba0f518a641b481fc7fcc6a2d4fec98245c",
+          "publicKey": "0x0329805a2b173d002d43679cb098e322d1edb21989c5f8dc57e0f33757a5aae7c4",
+          "address": "0x8239AF8B5BA6de6f16D90542bF4b72a1625BfC25",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xb70fdab5e685827bdc55247d4bc55cfa40078bfd8d1d337953466055376cd42e",
+        "publicKey": "0x0385d95fa7bbf4d7a3c7ac8909721f9692089250c8fd4abc2a49839e95a03e4f4e",
+        "address": "0x4c06Fed0A721F457FD3c321505Dc7fEE7728C1bE",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x7cb48f255c9bee58ba99892fec71d644c0f12b4ff3639a5f67846cf24880814c",
+          "publicKey": "0x022fb4925d7d45419002148bc8fcebcfbb27ec13c83c6a4a77aa1abb29dd9022b4",
+          "address": "0xaB133c4977e21a510E792CB9baFBd2E7A6076Ad8",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xf7844be1e79725211bc1c82d50618f0adff5bca15801a996b53de969168da26b",
+          "publicKey": "0x023b6501ed0e67ef9add1b4a581e73d29aca92fc1fe5d0967c678525a30edc44c8",
+          "address": "0x0126002DDDE477a94241bCbf8D9Cf1D40cC71Dd6",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xb3b5fdcb3353b82e7d14310ed8e2eaa88b220f1258a0699a18862c8311d2d9e4",
+          "publicKey": "0x032f90233dd322aeeab70400ce0d5530ba23f4860a5ed3059cf162cd022d353ac9",
+          "address": "0x98088b781a6914c578E044bCEad85d8f55e219b8",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "89991b1099c4e012a9729795eecd98e1c2a2e882131ae899acb0c17975e40f3d",
+        "publicKey": "0cd2ad3c83c80acf8bf40a2ad7b62e0d56a883b1b285b76cb6078e0d905e5062"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "40b06eb4c63bc194c558f0fb86df1ae60a4b022e7461f2a0999ddd403cb32153",
+        "publicKey": "4b892a38ecc160758359a6828ebefe85c2bbfebb7008e8d7d9d04053faab574a"
+      }
+    },
+    {
+      "id": "abandon-12/marks-out-of-order",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "q̣̇",
+      "seed": "2397e801c9298dc47814b62fa339975d52b813969dce07a0786969a2999c4736cf4f488936383ab4dcc0847e52a7f461e76ec60512c7b3fca62901eff40afc0d",
+      "userWallets": [
+        {
+          "privateKey": "0x6e7f158154351df807befce073809f6a65dae52e06338dee21a211c401693422",
+          "publicKey": "0x035616d37532f6d33b415fe337fedb16c18c26be0eb7f1d9f5ec76cd51824c5bac",
+          "address": "0x7f8024b543Ee70a434f059618f2723Ba11E09EE0",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xe38ea03675748136e6996676688ae1af4331b727a0362fa9f5356d3d924249a3",
+          "publicKey": "0x035d6f4010d2bddf1d3226b28de61b5afc3057fdc823772a21d44914dba04e9fd9",
+          "address": "0x8a8cAEA2879e7Af81389f15D7dd6b3B4B1B5a7d2",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x2b8f4fc7a8694d7685963944b15a9ba0f518a641b481fc7fcc6a2d4fec98245c",
+          "publicKey": "0x0329805a2b173d002d43679cb098e322d1edb21989c5f8dc57e0f33757a5aae7c4",
+          "address": "0x8239AF8B5BA6de6f16D90542bF4b72a1625BfC25",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xb70fdab5e685827bdc55247d4bc55cfa40078bfd8d1d337953466055376cd42e",
+        "publicKey": "0x0385d95fa7bbf4d7a3c7ac8909721f9692089250c8fd4abc2a49839e95a03e4f4e",
+        "address": "0x4c06Fed0A721F457FD3c321505Dc7fEE7728C1bE",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x7cb48f255c9bee58ba99892fec71d644c0f12b4ff3639a5f67846cf24880814c",
+          "publicKey": "0x022fb4925d7d45419002148bc8fcebcfbb27ec13c83c6a4a77aa1abb29dd9022b4",
+          "address": "0xaB133c4977e21a510E792CB9baFBd2E7A6076Ad8",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xf7844be1e79725211bc1c82d50618f0adff5bca15801a996b53de969168da26b",
+          "publicKey": "0x023b6501ed0e67ef9add1b4a581e73d29aca92fc1fe5d0967c678525a30edc44c8",
+          "address": "0x0126002DDDE477a94241bCbf8D9Cf1D40cC71Dd6",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xb3b5fdcb3353b82e7d14310ed8e2eaa88b220f1258a0699a18862c8311d2d9e4",
+          "publicKey": "0x032f90233dd322aeeab70400ce0d5530ba23f4860a5ed3059cf162cd022d353ac9",
+          "address": "0x98088b781a6914c578E044bCEad85d8f55e219b8",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "89991b1099c4e012a9729795eecd98e1c2a2e882131ae899acb0c17975e40f3d",
+        "publicKey": "0cd2ad3c83c80acf8bf40a2ad7b62e0d56a883b1b285b76cb6078e0d905e5062"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "40b06eb4c63bc194c558f0fb86df1ae60a4b022e7461f2a0999ddd403cb32153",
+        "publicKey": "4b892a38ecc160758359a6828ebefe85c2bbfebb7008e8d7d9d04053faab574a"
+      }
+    },
+    {
+      "id": "abandon-12/compatibility",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "ﬁＡ①㎥",
+      "seed": "8f4f488ff553315954e4c82ce33653e5dd79acd3264a0f5683b6b9613af7527bc1ba02eb29cf92810ca2bc4626c5028365ebfa0610e47abeb18531a8a0e0aeca",
+      "userWallets": [
+        {
+          "privateKey": "0x86e8b4f594f98fb8542e7dcc7406d7a45d749cf19372f529d7621df6f65e7c84",
+          "publicKey": "0x03091c655e94ed09c3d8a3a88d6f8c48b3f9fbf9920349b2ede808e25bf3b4c5eb",
+          "address": "0x25D40A6052191d7Ea4499a38349a9cfd5b533F88",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xaa8f300f331641f6f03f5c2e12cd8613e87a5231fc0e9ca6d397c06ff71d1883",
+          "publicKey": "0x02b1b9425439efd188693335550cb001ac10f25d9a7eaa1f0e7115669a247ad44a",
+          "address": "0xb95aCe59A77368d63e0d774dA8B154e4442e6082",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xf388a948e7846916f3b0c27d8030e73693f4983dae05415ec43b7eb5c94109fe",
+          "publicKey": "0x0375a640da0720bce508d6d90f05af9ec90f4afe1149958c625b80d432b34f07c2",
+          "address": "0x5b1C6aA2c600dF8c1b667874112a6C6Dfc19EDb4",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x0db66992c5e5dff70e5bcec2427acd4f0f349d9d721af8841ee381fea4e41def",
+        "publicKey": "0x0382c85d059f8e8dd6d41f609c99c265f32a59e0e83c4f84066f7478c03d5c9523",
+        "address": "0x9F1d7d4f90f6Cd5ff43695B29666E20d14A29095",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x24d8664cab8194b6d50c0a28f09837ca478724a47499c53b9f3f09156701a17a",
+          "publicKey": "0x0340c14bdf92cc005e91d357503772fdd932ace7b72b7163fae667cd57a6896779",
+          "address": "0x98afBCD3435f5C9Af3a16AAD1A7762B6B525a228",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x4ef570ff0254761b487e8b34e5947cf0f398a668de357b1188ab7f8fe3c6c5a9",
+          "publicKey": "0x03f217874bd6ce67f3c0ad1fec2ca137d96926114894e7a798cfd300ab02ca2124",
+          "address": "0x45f98151eB0383A1538AE07759D44Ef7b39c433a",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x1d2b6e665ed68e1ecc1b1971dfb5935416bec96a79afca80dd2275ee9ce9f298",
+          "publicKey": "0x03f4f8ad44b461a75b7daa99a8f1806e113e354d60dea47d949d7237ddde0eb0ba",
+          "address": "0x032CAEf856E96270Ae5f6e73034b9C2b80413dC3",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "fe81f2d989de7319b55b69be9debbcbc65e41772ff3ce096f5a7b7eafebb25e5",
+        "publicKey": "08836fef060d43ef8f543e0aa4dd0ac1a4307cb06e14f8d58fb813f13c89228c"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "aff1c81a9c2c45af2de60ad0977b4eb2f62b46b4fcfb539841a3b46c9e24f9e8",
+        "publicKey": "7fce6fe0601573a664f5556cbd58cacdb98589b50fdda8911ec8c30cb8dea647"
+      }
+    },
+    {
+      "id": "abandon-12/hangul",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "한글",
+      "seed": "1185f534d9a4a5e201b0e2f4dd1c9965374ef327f576c71e0f3c17cf36658f2926b3b6fe3dec4274c1b3f424b854052e3e9b1da46a4b3447e124b5665f355969",
+      "userWallets": [
+        {
+          "privateKey": "0x3568b466137fd82ea4a5fcfbfdc863cfc7d26ff4a04d6c2eeebdc4b33d746432",
+          "publicKey": "0x03a521b4172983a06f7ab7dbdd1a20c3366127f5e05352e3b4b39b63f225bd6f67",
+          "address": "0xb167F2c27Ba92602db5CE61F2E10Bc4455De595e",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x4f3e9ab5bb7ff6a3798a556123e5e4a06f26068ef168395e2e0279b29de81638",
+          "publicKey": "0x03f87aec5740636329f0735ee6f8534590bdbed1f3c12fd4ae1dd6e6afcd9e57b8",
+          "address": "0x98f2BC25A68d57EdBE7dbF49bd7EE23090557858",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x3084abdb8b7bb39bd7169b4771c3bd97f0383916c1694afc6360aed069d82cfc",
+          "publicKey": "0x0291d553f114b57ccda4055d89656c38ca264004e50092d4ca0735f7af77ec4b58",
+          "address": "0x689277F53BFdF1bd7872890Bb28a29b088FBCaE5",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xd792e42d76e0df917f6ccc8dcb6c676cd183c251e1b7ba683ebc3d6135d171b4",
+        "publicKey": "0x026fae950aafd206eaf652b387c1653816bedcca3e0634c15bd2c8eae78c7ed748",
+        "address": "0xf01E2eF12537bC2FF373D783A5266777A5a2A5B2",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x804443caed318927df37acdb84d7862a2e45788710eeae4a3b1e3611e3461a11",
+          "publicKey": "0x02b74e15e4888d94f16aa12102dc763a0ea1a971f6ed80f894f4ae172928dd9fec",
+          "address": "0x5F29a28BB9390743EC2C6BA77E6710E2463B69B9",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xc0aee122722187feb74c637cbe09b7fa87d595289214cc6653c9c54aac39e820",
+          "publicKey": "0x0231cc476c83cc4353d5e8ed369f620413e43a0edc57e6843022fced1a4d77ab66",
+          "address": "0x72b95595De5a8dd0ef21C549F73FD8e76841BE69",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x2747ebecbf2f01c79261774fce159e28d3986149508bd5ff68866be7fb22bc14",
+          "publicKey": "0x039c977ccf0baf15bac39121f832debd05274e4d8b5f0ab6bb84d1e0477644489b",
+          "address": "0x420cDBd7eD619c9D4291C24fE85DBDf7684B6177",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "6d96e3972b35d4b204b55b350bfc17d2880dca9aa5ee555e2432628fbe965394",
+        "publicKey": "89b8899007526261efbcd4823c3be7a8acd2d3fd6812d5a7302334b21924e673"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "7e2bd42463e8b96d48b341330d17485aff1f71644bcb30f1b89a1f2ccff22aef",
+        "publicKey": "704ad593c45cde880118659d0fc3ef926866403b8d23e39ca60fa97c59158ce7"
+      }
+    },
+    {
+      "id": "abandon-12/emoji",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "🔐",
+      "seed": "8d7333dc47370498a1f90c24d3067c74f9eb548c9d36a1d8654caf1a337852674d157afc9f6130f8899259253db2c691914dfe32c1b70eff357b1d30ca091982",
+      "userWallets": [
+        {
+          "privateKey": "0x5740bcaf30cdb8b84dc10d4c527ca25fd9a1871160b96e7126664aae283e9916",
+          "publicKey": "0x0240480c8685011103c2f2af03ac7fe0a38c9c3e98c13a2a9df5def2e0e62ea9e8",
+          "address": "0x89374545Cc328Fe9479d55255261f10BD00f3142",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x89c63fa2bfbd42c09c6131bdc19bd211ec7fee1bafe04ef8aa0d1b5559cd2fd8",
+          "publicKey": "0x02d88a988b5c7581d6b1c2e86695ca263fbb10d740918aa55162ed91d677fd4571",
+          "address": "0x943d94D2a8f7C2fD3FC02216E46BF65FFF6d6D5f",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xd0be67858946275ed3ff9492d9e4278c643c9e416b15025b9330887b6eeb406b",
+          "publicKey": "0x0291a1e4ced3835f5715873132759fa9ab85d5ee4a50d745a64749e831bbdf4f3d",
+          "address": "0x068D3635847C6819D9E74f9A95255916622977c0",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x9578728467477cd346b7f62a6bae1970082b89800a32b9b0e38e6df23a7868d9",
+        "publicKey": "0x03678b58718c29e18a0e00929eb708d0cefd1d310322852b7945eb9e8d2db210b4",
+        "address": "0x73DE05f93ADBDa6Beb9700d453Ec0CEC773798d6",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x03fefcb14218480cff9ac4f4da1722a5321d0e070c26e77f484856cb832b8147",
+          "publicKey": "0x03359dd845d32cc900d2f84508102903d2f1caec8f11798e72dc89e1507eeab792",
+          "address": "0x981F1194d9F2ec10444a75049E9E45B9c683AB41",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x15720b3453fd616eee975ad4488a8b63a1e24a609f75bcb6f1f1d6f87d099559",
+          "publicKey": "0x0305700313710ec3c1f962b4ad25a283c62f4e71f575a165e60f4cd521a657795b",
+          "address": "0xd98221e960CB0Abc5eEF2F40727984D708389DB9",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x5ad67942106b19f05547ee212bad9e29bc636b80318b7ed01c9beef15083aded",
+          "publicKey": "0x02031b4d686c359411856ab20dc8d5a9a4a0cf48d4e0c13b0b52421ce1839abab0",
+          "address": "0x982E509047A042Ddf8DBa3AE5D5Fbd626BC9dC9b",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "40c04a6715c295b3dfc608b698b5d54ff1a3216349dc21b8588bd2e341d45677",
+        "publicKey": "28d3411053ca81ce4a142a83485fa134b9f804d924fbfcd64944d1bfde697d04"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "7765b25f1c166389de3fa9696ade7f663eb5ab2732c1181e83825540aae66e9d",
+        "publicKey": "426f306e45ff0d8bdce0420e875e1f5294058555940269e24b6487ec17ec9994"
+      }
+    },
+    {
+      "id": "abandon-12/controls",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "a\u0000b\t\n",
+      "seed": "aec728c6feaa918ee05e2f5ef3a9da6cd529f9bc0e6ae97432219541817135bdd37941f11a578d477a951c14c550afb36f183892b6b91614866f6ef2e00acdec",
+      "userWallets": [
+        {
+          "privateKey": "0xf3a170d8370e2d74b815a9b7fc04566f4d3eb7ec05839e0efbb23b5ae241c425",
+          "publicKey": "0x02041e9918bdd0f05a91e253411f35b9f9bb8e7a6cb227b43180cd912754856c12",
+          "address": "0x1C433F8cc9d7Cd382Cd9Dd4633CBEa85A3C40A37",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x7539db02a7389c8e1fad7f765bb6270cea14618c817d360aa91cba891880bf18",
+          "publicKey": "0x032daff10af1504768c36fcc38d01d69f657c436cb4f44e27b59f4aac45abcfa3d",
+          "address": "0x9b2993a8725dbC7273342a780B0d4EB4ef18D5CD",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x9f0f32c69b0b97a642de154db6a9abcb3ae1305886f39348a86ef6a638f6f0c0",
+          "publicKey": "0x03048105c69d872fc2a926e8a84992a5404255e64c2f2124722d4bdb21bc7cf9c8",
+          "address": "0x699c762B34f36C2690Db0ac9064E20B03bb9c717",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xfa3c468745b8a0387ee70e7cde8b7693ea565d3b4f708bb3df6152edbb1c9437",
+        "publicKey": "0x0226662415755da56039b5d956b2b648b6940c04923449d4b0bd1b4ee2a740d0b0",
+        "address": "0x9cE030931B5EbF2eFa1B8596bE07D51D38d33FB7",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x5c86293f76459a76b84790f67f8c1e2f32a3572ad6584463a0ace87e72a016f9",
+          "publicKey": "0x0271ce63c740a9d988c5cd921a6c3f2819270f073907ebffeef460dc1797c04dd3",
+          "address": "0xF0B25E0e234c0aF492A6fEadbA9171b55219E2d2",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xaaef7260e6489601307e330524bda9ce43961cd8f9db7b0ed89389f53fd1352c",
+          "publicKey": "0x02ace964cb27540bb9081750f0607668d6b5e8cd2c51c48f8a752f55563472db9b",
+          "address": "0xEB159Ced173677bdD1ca16dACc657686230e30f8",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xda39cf3ab77a9609dd79f5f902cab6395af8541e9afd9cbdf39c548853fd0505",
+          "publicKey": "0x0278cc37dae657c8fc6614fcd3c72db2fd8a717132bfea098bd6f0fe70771a3473",
+          "address": "0x3522dFE44f428f8BF42c30CEb7d2d1c91C28A57c",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "6999614ce91f806f05f213b991a2641f1c8c15063d64746ca325256fbd153767",
+        "publicKey": "334c6e63faf9ee3981aa48a769c3995ed6067b1ea90ef35f85f5b26bafb72ad2"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "b49b0c0753312a4919d846f0f32601803d4081d8fe8248ccb6905bfda7947a2d",
+        "publicKey": "742faa8b4fe8588b29a62d7220ad29bf0d0732efa6b9d89936acc04cc57e7cfc"
+      }
+    },
+    {
+      "id": "abandon-12/json",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "\"\\/ </script>",
+      "seed": "43c05fc0e89d15c27ef62448505d32a896e511d25cdce94e8600cc164ed8fa8b205fbb1a1813f8629496cbf59d6ddda1507e6b9e73ee2c9c8c428fc11a20c20c",
+      "userWallets": [
+        {
+          "privateKey": "0x35910c7f045e3f178cccff7d7ac7f4134c8b0d3b9e8292f2e075390f12496369",
+          "publicKey": "0x034111dea38c636ae7e318c25e2dc2481cecb0b35363447e789eedc2164674430e",
+          "address": "0x24011FaAb440FcB9935c1ab88c32Da64F44f4d9b",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x8ad11b8df6de30f45640635bd12f3b5187c5371fa0ad5fd1b51848eaa42a233b",
+          "publicKey": "0x02b9e2a8575974ead120b716986129dba2568ca2f1dc512effe2e0ffe2a25995cf",
+          "address": "0x0B14c27859554ce17Df7AfAE4f4878da978a34a4",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xfb9fdeb58e5a9b63df349e6e787928a35b03e86e04ab980abeed89c7e02b269e",
+          "publicKey": "0x02c0b69de0af362c27399b605e278f622d4eee2e8ff91a7546793fcc025e887c7c",
+          "address": "0xb8595c5B64ea8944309a2EcDAB16175aD76018D8",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xcca7a0b354349120a1942bf4b85b46b7c1513277a03e38de83ddd710e1e8a866",
+        "publicKey": "0x03a3edb6f92d4f2f98a40911af986814a52809cb2270bcd257eb5bb1542b22c7bd",
+        "address": "0x32760D493D00d4172f2E792cd43548698EE4C80A",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xc35574f78f9a6b24ec64c107346d0a483dbebba59b1822643b2c5b6e4b557288",
+          "publicKey": "0x033ef2a5e1d5c4833f713e7c68b23d89040531b5357ab3a985a8fdb63296699573",
+          "address": "0xB8E5f2483c332CB6288015B11D5a4F8834952ec5",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x57408d32cd924c1fc0c9af9cbf3aa005db96f851c1f59bb2828151cc7d0a3de5",
+          "publicKey": "0x034469538fa4dae5317ad9c083d3223eb24f4fa584cfa12abe03e4bc80820ca2e7",
+          "address": "0x6D79467AcdBd3731C0406d182c59CDa0cF755879",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xaf31a43aea1c586011e77ac72f5db64d27f9165a7c6475b871ac0321a5370a6e",
+          "publicKey": "0x02583185a78516420933390bad21bf84af9d13a6c107c5d52d08f36c4172301446",
+          "address": "0x091B7F0C09E79d64a7D2e75B7b6A6281F6a1165A",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "d3718bbbfbea7f91deb325021e8b49fdbe88a38f2ad3ef288ba78c6a3465cabd",
+        "publicKey": "3b9d41fe54bc9c54f8f996df6e1b3658eb7280dd4af985c33ba0293ea7a5846a"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "0bff0ab2f995f238618a8d011f5767e8e2b2ea1ffbd3dbb479a3586db2401dab",
+        "publicKey": "03dde8d16c95ccdfc5eddf490c868953c7fa058442888cbf25a2468a17d387b5"
+      }
+    },
+    {
+      "id": "abandon-12/long",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase long passphrase ",
+      "seed": "317a8f222a96148425449df14b518b4b0b0d55752374f504d984529a0a2a285da10fc4b4a6f1448c1201655f3def7bf52907b867be303a47c3845e4afa1b218f",
+      "userWallets": [
+        {
+          "privateKey": "0x5b5b3c9fd892b1688470520d7a1f41d3f0614d279c2c0c2b57e63c64d209978a",
+          "publicKey": "0x0350b067e294ed9a7511c7fa10be2ebf7c796aa14261a98c9518bbcd05c09a3489",
+          "address": "0x91dA7ca9902aAf309Fd294c769A3d6Bf40aDA3C2",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x9e39b66e11f36d97d295a092e1deaa3ae9a3c49253f511514dbc1ba2900b7411",
+          "publicKey": "0x035f5a25ad38f44494818b0dd206b82bd0fdd8c91b08d4313fd35f5694f54d8b72",
+          "address": "0x6918a52b5338082e250139552287a52fA92aab20",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x165d1848c2adadf13b4b2aa3281628168202999a1e094390817fae6e5767ad4e",
+          "publicKey": "0x0276b7755398203b20abf39821b10d6193f08fb1f0c72d8358824a11a38062c38a",
+          "address": "0xb4834f228dd1986AEAA8211Cb7D970EaA091F1A4",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x000dfe6ccdccd7beea1f7df34429d0ab5b5b414ac29f5ebf3d9096e4ed0a6771",
+        "publicKey": "0x03cc4abd66914ce22fdadf56096d91ded2c0a7e994143936933aa42d7622cdd4f7",
+        "address": "0xb615928502C8BB57C6c32992EC95F0fB584BCCfF",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x3f181bd62a8654c13432cac44448fdbea2bf352d811dc0f4c3d688599ec7a52a",
+          "publicKey": "0x0350fb31ff9c8690f8b7d3c289762739a32ccecf4a62006da561446c2addd96582",
+          "address": "0xdAB80da3C4B599E5de78A684eD0721A7bE8ec29c",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xc59f5bb5d6fa799d3dc496acafada166453a36c38ca4e18e5b35a5fdebd5de37",
+          "publicKey": "0x02e533f852826d0da0e7e839fcc18d9f94e73f2b732cd12159ec4c8c521c1b3e3f",
+          "address": "0xa16AA15446213FA2d6812251fAA96a9439D5EDFF",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xf05c98fdf2a75582e898412c39e49eebab8df6e6c284e50d8e0f8ddf14f4e7d1",
+          "publicKey": "0x03619d7f37e885f3595eebbd708047e922089f8af67b7326902b13602fdb493306",
+          "address": "0xbb70f92eAF338A753e8d48Fa6f49ceB17BbaA6b7",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "563fc0f881d21898935a80fc94675f3178d23da9c34947efcdbc227c70306a52",
+        "publicKey": "90461bef1d65c7b0a3192fb2cea2dc048e3b458824c455a73b9dfb33355a01e5"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "de8892cd4ce966fa4f8f1d092c78b83b92b4b081a2b773c306de4f1165ba5190",
+        "publicKey": "e0b28ecd988cda313067e2865c15ad44e248ac3bc06c851577609466e2c627d8"
+      }
+    },
+    {
+      "id": "abandon-24/trezor",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "TREZOR",
+      "seed": "bda85446c68413707090a52022edd26a1c9462295029f2e60cd7c4f2bbd3097170af7a4d73245cafa9c3cca8d561a7c3de6f5d4a10be8ed2a5e608d68f92fcc8",
+      "userWallets": [
+        {
+          "privateKey": "0xf9399e5d4ddb63856a95268e2806def3ea55c1fcac22f90a5de3a72667a9408c",
+          "publicKey": "0x02b8ca5af35a62ce521035e9f9bf43a4f703f7637c2f63cd42eee43b5ea1682cfe",
+          "address": "0x2b5D7A0E9d3EC34D629D07c6bDE5c41fb613c655",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xf3a3bce4f51ab8e15fada84764849c9f828edc91359591138300387004d81605",
+          "publicKey": "0x035db9a16e09935346ea0cdab1fede86b150381ddb443a85891118e66f9f066068",
+          "address": "0x7aBb15A014B82491c56E7fA27C88314Fc303B471",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x01cf143c917cf6a3f5dd54d6e1272e5f634095052d0926ddeee2af0ad623c27e",
+          "publicKey": "0x02f18fb4521a792b8b92e9cf571533042c9c9adc9932d8cacb6878e4b04c44d764",
+          "address": "0xf3182Df8eB93589AEc081Dba6054C138dDa866E0",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x4e61ff25c4706399652fd6a8d0ee9be25db68cbd652d977e4d0b78eea5f78058",
+        "publicKey": "0x037649b83451489013129dd72bacb31538663719d8ccb98479ef66896de4c66675",
+        "address": "0xAbc76C2f6D144fA6Fe17bb6CA0e6D81a38Daa353",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x523038c2888d6cae5c60347001c143fece54817b61095efa527884f557283e02",
+          "publicKey": "0x03dabc7d7d754aeb6f890cd4959ce7bdd3689b861b5453b96119b94af2e74c01ef",
+          "address": "0x04aFa8663BFd4b3829B4Aec2933D679619619c19",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xc51b0e849483900224f9446fd149dee3c883188d340d0ab427ebd575de7529ac",
+          "publicKey": "0x038c2c7bc60148d1390a872b156977b694fafdf7c4897930051142d79548610c7a",
+          "address": "0x9dC66E5874aa2AF13E101AEDcBF9b0db3a7D9370",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xb0ca2d48c3363a0194dfffbbfed7a5187f99ed3bb7890c13c4e9baa482f40d1e",
+          "publicKey": "0x024ae9a1633161f7c1abd02535564b601cf738a6bf7cdccadfeaa862e6c5b42c94",
+          "address": "0xaeBc12d01CEF8cC7e6cA86D4bCE0C88535fe11eb",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "2c7c5d6ea40446888e96fdde7f6ba3a39d9e603dc727d6d0255ccf440d844cff",
+        "publicKey": "ef2839b943400450252d72580f2a7d883915ff84522ec0bbcf0d67f7ccbef74f"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "82c1747f4b79c0151abec5611b84175e5e2e4cea0f7fbd8fc31d0a4b50e87f1a",
+        "publicKey": "33298f43d3c560eaa0469c052513ce4e174dec7204d80a64bc5b29621ec5904f"
+      }
+    },
+    {
+      "id": "legal-12/trezor",
+      "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "passphrase": "TREZOR",
+      "seed": "2e8905819b8723fe2c1d161860e5ee1830318dbf49a83bd451cfb8440c28bd6fa457fe1296106559a3c80937a1c1069be3a3a5bd381ee6260e8d9739fce1f607",
+      "userWallets": [
+        {
+          "privateKey": "0x9f20bfeef91877e3c5f50fc0557a80d25f77a650c83d47601a8193bccb0e678a",
+          "publicKey": "0x035422486d29f5189ce7e606252d96d81fa446dc8bb5a6221c307e061c20e3089a",
+          "address": "0x6006ef1944FB519A746d00cDAf715Cbd27a5a008",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x3f7afc39d52e77209d7aeb2aec8f2923f1ae3294706abc6a33d9d7c096509919",
+          "publicKey": "0x0306a445d6b5738ce7b5f3c6526c420d7b313ca154af061046a3b207316795f980",
+          "address": "0xC31586D2dFcf058dC45fE44563cf106e78abEdfC",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x54a26a9cff81b4bc7aa83294f0cb55fb807f3db4b458549f28e2e5b05eb873c4",
+          "publicKey": "0x0366961b30e36d65030a11b661686ef2f778cb1463be859a2b5cb65a8210dc67b4",
+          "address": "0x5E4097EF62B6d85AC3FdcB4e5e2Bf703736F9984",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x84ca2976ffb4a13ace73127577d82aba99ee58c8b5eb59acea74d4a05beef97c",
+        "publicKey": "0x02e5ee8903ddfc552c92ea484378fc860b39917639ab2af4e901e3e8e24471eca6",
+        "address": "0xA5Cd5A7a353DAD72643512f25F395eC1857Bc1CA",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xb392b3c529252e841f8eaca1e342fed1aa8244cf5eb6e5a0549c4faea0a7457e",
+          "publicKey": "0x02dadb6064857c77e25ee8f647282cb1a0b08b5f90571379882cab093b5e79ad19",
+          "address": "0x5d8D6487d5B6e231aa2E61036cAc7186b39F990F",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x13bf4efaee69fa7dfe3f1d3c0bce017094f958436885f2a38391a5c123fec9dd",
+          "publicKey": "0x0327f29177aa1cbd89729a3ad67b279a902aad27df82f30963b0b78ae05712d4a4",
+          "address": "0xe7E29c3cf832175AECE31b141bAF98CA5Ad93D9b",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xf58dd7c6653f85a9b60c871e9607dbfae08ac442a571ff194e7f71d2d2c60ff4",
+          "publicKey": "0x02dc542f99e501da16956bd97acea9a22fa44556b959ce60949cf9eb7a9996606b",
+          "address": "0xDb7011e8Fca8d701e4A2396dD4a2A057DA0e54Cc",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "f37b4df81ba626d39d6f402e4df1123f85f94228acf6bd7968e14e5173d59b0c",
+        "publicKey": "dc36df317f13a448d1dc498b5758791e6ade668500c509d6d1349811357051e6"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "315ed632dbe377736bb164b00a6f57923c93d64f075f9510a455cd91e600f8cf",
+        "publicKey": "b882fe6ee96158869a1d711a3013c29daf4a18698eadeb8b3da25fb209616f7a"
+      }
+    },
+    {
+      "id": "abandon-24/spaces",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": " Secret ",
+      "seed": "5b1946c61685ede591787b58acb878cddecd2d74758f87d48ee270726ace4200f20e241161c616a2c724bcf6c23f4d1101a6001b85f7ffab886f5b71a76a01db",
+      "userWallets": [
+        {
+          "privateKey": "0x6a9e8d5515bf12aab5ae02140ce3945fd357ae55d2fc7de7c9949db2bf8035e5",
+          "publicKey": "0x022b62c3af60bed98eec4c0fe54cf585adff9520a9f89448cb6ac8952bf096b1b6",
+          "address": "0x5d12E85ab9d61546eb926C0a9e02d1CE99FC9318",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xd83dac16e4885a5983786f317436a7c31354cb3dbb3bcd8c4b49722d17e8eda0",
+          "publicKey": "0x023cf97cfc8f3273ab1472317bbc5821ffdeff46e83813f930f8086bcd604cdde7",
+          "address": "0xe4C8B5A5a300aE3E82e028E5CE407Ac626752271",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xc415914d3b98fd90e75077758dbc90eb27371f6051497efc8a61049881a1f169",
+          "publicKey": "0x031159df35ba7ce4125dc9ab015f1bd5b62a3f76565c81844f5c3ca85166fe25ef",
+          "address": "0xccAb1e3a334fd7B56292Aa776389C7B2e5a8A2A2",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xa3891ed9adeb045b85e29d4c6c32b0c2ce91e870557f03c519d611fb8ceceabb",
+        "publicKey": "0x02c3918e9c8d9644a6535f1a7358b3fe6d0b4c569440446c4f1ec95fdeabdb56ea",
+        "address": "0x5429Ed89b8Bc6b57E12a93f66588A37926648977",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xe3fb0d500a807ba01cb4c70fa9824e995b2a3ecb0b174b0e9ba4ec3bc7172e75",
+          "publicKey": "0x021e3fa95494166ec21c68b9d843aa6ac743b75a2e2b085b8d003d580af92c2fbe",
+          "address": "0xbd093f4cE48fC7FB5cEF771435E755303a615f71",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x2bc1f744b7c2d0a621deaac683b0f55f39d79aec4707c441f08e7d57cd89fa65",
+          "publicKey": "0x033713a81ad67ca6fe8db0a1808c39023066837e1867609e08b61b7f4849259c8e",
+          "address": "0xbf5714C020A80790ee6B126d5fA92Deb13A8A59b",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xc5775ab60a7a46957d32f281943608c66b2385304aaa961bafe49628c18d057a",
+          "publicKey": "0x032f72dc409db192d83178c4466dbf210dc5a6a7bad088aea8f6f90b0f21adcfcc",
+          "address": "0xd13d315f6478D1F59844DceE915dC82Aef452a67",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "de4bc9ef3b90bcb5fdc2bafae8a7e4e1026d97972e0f31161948c85ecda29af3",
+        "publicKey": "5c1bb5fce00333357b022998b32d5586cd8b17e92dcb5b5f8aa744ec0bc1041a"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "6256a660ddbcffe60a04b32ee8972c23e9ad7743153676bc6ebf56fcdd8bdd2f",
+        "publicKey": "fe814b2c72b79734c924e897c75157f5468e320e86a495f1a1606438902bfca8"
+      }
+    },
+    {
+      "id": "legal-12/spaces",
+      "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "passphrase": " Secret ",
+      "seed": "4b9802ae4672e86add258b81f09ba0443da6fc5fc9b365a84634b671c7434d83baa8865a0936338d771acf3a125eb85a297410a1928530d9c109d8722edc03f6",
+      "userWallets": [
+        {
+          "privateKey": "0x66563211c1407d94a597e426cd4a76c00d594741a6d83325077cbef89c3942c5",
+          "publicKey": "0x0280321aaf796e8f2b3e124338e73f4e53865060597336a2ec77ffc2ed196e43fa",
+          "address": "0xcf61247F6081006514B73663817a915398c1d74b",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x123d690f666cd12d68ef76e52220888573ff6220432747325ea2d885729ea9d5",
+          "publicKey": "0x0218f8e193605d594bf086ed1666f5df16263719008c316c39ba1b7b5d70edd4d8",
+          "address": "0x7cb8Ad76e0eA6662B72bBaD4C2D364dedCc036De",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0xfae600f41579930fcb1e3288fc1d30f997f39d1f8ea3f9f633a7097778f4ebe8",
+          "publicKey": "0x035ce7b56ceb32b2d3305c260940cd85e613ef7ad48aac1c0609efad809eba6d36",
+          "address": "0x74fF3ee739B0Cd3E6D4d532549cb6b65a96Ef560",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x338d36cf3bda1b2c253be135ffed065bfaca0740712b0742ada19aaf9226252a",
+        "publicKey": "0x02bcea7ad6067572dd0e704d581cc070c8ba859326559db49123be27f356ac97c5",
+        "address": "0x2aCdfC65b1afeB101Eca185A63D0946bFbAF7adF",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xa6ed44afc2e6d09a824d8a2dc90113475fb0aa9b312cbeb9f79d4facfc4f21b1",
+          "publicKey": "0x0231ec72df6b0b661062b820c9d6b8eb64aaf08f589bdb025366c9c25a79316712",
+          "address": "0x25776ebAF144e3793Da139DEBAcC305839181352",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x4d141153776acff9356f835abbc966818de0fabeabb2ea1762aa2ea0387a554e",
+          "publicKey": "0x029c5dd5c646b859d03302d481412a3580eb1d218f3864c59db548a58e30db9131",
+          "address": "0x9899EcC1c6B6Bc14F7319E09a8582576c464A94E",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x75bcea6cebc0a44e479194667b875014afce89734a74bdfb82efe9dc1ed50bb3",
+          "publicKey": "0x024db85347f7b2fec0bb02a44cef696f456b86cd3a2852e43870dd3da9c5326e97",
+          "address": "0x070BBD8CF8b44435a46D03032BDE3D83C50797e6",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "a3fcc707ffe6b4909adc673ba2b009320f50d4ddb1a7b91fc59badbb2b4cfbfc",
+        "publicKey": "7fe4a0b057988e6f303ab7fb40c634d55c17d8723247cd2b8d222dc34c72c9fb"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "46ee8afffe5b06d0564a2446cffd89a108ce803920e47d986bee91365408e8ae",
+        "publicKey": "7c7f6e43844f78426df02809c3f044901bc501241e84fc650dac2a8217a829e9"
+      }
+    },
+    {
+      "id": "abandon-24/accent-composed",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "café",
+      "seed": "5473db1e091268961306abc6ec40fa37dde0a3941bfcd1dc51ec8dba85b1808f677044cbd09379624b76078694a6ec1d665edd442911d5e054fca1495234a4a1",
+      "userWallets": [
+        {
+          "privateKey": "0x7d85171fdffc45d96d7a9a36fc6fef6cf3fb35a8cf4525c30a01a7aa596e07d7",
+          "publicKey": "0x03cf2657efb2ef83ae48df270c01cdc6d8c5e6e1388a6ca8ca44f3ca19d3c3d257",
+          "address": "0xBF09f7FDBaa92139Dcdb06d9e848421dB3bF877b",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0x6c3cce1bbd165ec9a4dde54168c5fd48faf7f4847a33aa94b66022a9f737097e",
+          "publicKey": "0x02e1626e99f4aa7ebfd8d890810e0fe463dba421fadea16c1130e3a83378099e70",
+          "address": "0xD1D94Ef5AAebacf037B6e8A6dD0eca0aA739b142",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x177755fb660ac1895ca87662c513f90411aa6beb9e9fe3469182b6b71803c17b",
+          "publicKey": "0x03bb63f57b23af4d65cd0d39715657f25f17e8b4a5b781bd00de9c70c42b8c9ffe",
+          "address": "0xdD86D56fc2026a3eae18FE959A93181eea691146",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0x233588a46aa4a5d785352e9b81cb95700447f7c670fc67c62b66d9f0b29a33b4",
+        "publicKey": "0x02870f5a9801e96f054e31d40b339b7cf49953eb4b280e73465a0d70dfb634ea1c",
+        "address": "0x96fAaFBfd3dC740579C7B6F63c2771DB441BA3B8",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0x9522863632aee414a1d521efa2d19c373af2eb9a9fb633ffac482f821bef0e68",
+          "publicKey": "0x0203f0b7613253c9843abb577e1ec59719e68f2d6b1253fe6a87c0532f38e0787a",
+          "address": "0x083fC07678111542AD68AD12EAcAB16eB833B5d5",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0x2367208958951aec5cc4d06177cb0b7dd4d992363b56b7639c1f8d9e5b93375f",
+          "publicKey": "0x0354d9b4993892cc87480e629501432ff0793812e2f7812e000d1652ef91183d88",
+          "address": "0x552311d09f7E4A0Fc8FF2F6977f9490CA5DbF28a",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0xc0bfa089bd0dd67155bdb8ae9362b8a2cc9872a9e13cf92a067da0a132c92f02",
+          "publicKey": "0x0215dc5a93af8f76d03951c4911faad4a59408200c36bfeec66f300b3cb8b08b03",
+          "address": "0x643a5A35aDcCeBD64A3BDDcd23e4A5C264512999",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "78e13cf5908566647336f0f3ba1c9c63b806202a340eb77ffc28689254d2de7c",
+        "publicKey": "d4e685b461dc79e8e29931386adacdd9ce50d72dbc92e653c5beb16bdfbb235a"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "4e2551f2a7a0c52cb383d9503b61c89cc23657b6c3495b567d4d2938e279d866",
+        "publicKey": "d557a305e78d5a4ca9897908298c19de907c3c2fa0658031d873f9cc0f25bcbc"
+      }
+    },
+    {
+      "id": "legal-12/accent-composed",
+      "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "passphrase": "café",
+      "seed": "f93aa90828b68e30e18c1adfa3153eb0e3c0514e950e4a84181219899c2bea25de3b3a572b37248d8472e5e592a405ff99579f6f5260538a5e38bfe60f6b9bbd",
+      "userWallets": [
+        {
+          "privateKey": "0x73c80c9096f34b3523f63993317f58db27c6551d9bc29ab5b9782ed1136a593d",
+          "publicKey": "0x021ea14aa3d94666384f987d2c765e6f173fa18d5f9d90f90df8cd02c3d60be8b1",
+          "address": "0x327403D2624fFb1d31eb1d24d158CE00215d2A0C",
+          "path": "m/44'/60'/0'/0/0",
+          "accountIndex": 0
+        },
+        {
+          "privateKey": "0xb235554b64ad9958157086b3a4ad6963e0e6b108c057d2d78e58e8766d9ab00e",
+          "publicKey": "0x03809d41a919f2c18637b96139f5eb13ae1fbe0482e69e52d3ea5a87451d91dae9",
+          "address": "0xdC9d3f98D98b1CD6e2897C85ceA7944c3f248667",
+          "path": "m/44'/60'/1'/0/0",
+          "accountIndex": 1
+        },
+        {
+          "privateKey": "0x4da35d8fe0dc0e54bc3e725d37930e60aeb5160d5ad07efd98b46782e066866c",
+          "publicKey": "0x02533de4275389575647b0fada8a75cfc1a740c42ba4c1fd9f8693797e99fa7269",
+          "address": "0xBE1c1219aB53B06bFD800098d81d712A1DfDBF5C",
+          "path": "m/44'/60'/2147483647'/0/0",
+          "accountIndex": 2147483647
+        }
+      ],
+      "beeWallet": {
+        "privateKey": "0xbca1903b2348a39b4b4ec2cd241e61fd046c20396933631f7c6b2d2eac3584d4",
+        "publicKey": "0x02c10301a4088f9493de2bfab4e30d8f1c7f44b59b3e979621cfa8d65631ca1a1c",
+        "address": "0x7A8e528010C5Ab653a01d5968114a1c25Cc76568",
+        "path": "m/44'/60'/0'/0/1"
+      },
+      "publisherKeys": [
+        {
+          "privateKey": "0xe58be564f0fefb0e0174264844190a3ea501d647fa791f9c87bcb5eb5b892ad9",
+          "publicKey": "0x022c261ade99c5d4336d5677761b8f92d635d054d46f9816ce31cf0537072ddac0",
+          "address": "0x84921a9BbeE56d8c88CCF8F3BAcB0a79BFed221f",
+          "path": "m/44'/73406'/0'/0/0",
+          "originIndex": 0
+        },
+        {
+          "privateKey": "0xbd31275366e1bcef565614cd285023fdeb50002c01f257bf777b1fcba8606498",
+          "publicKey": "0x026a4e6ab995b35d2a23f58f5807a9258dcf4e0627020245fac4e1386b53d3eb54",
+          "address": "0xC45edd08Ca1b96276cF58cdaFC3334FE36BFe38E",
+          "path": "m/44'/73406'/1'/0/0",
+          "originIndex": 1
+        },
+        {
+          "privateKey": "0x7af79b42c9eee6fd88eaf2af24164afef1be740050d2a98890f67903ba9b8a87",
+          "publicKey": "0x038263959059a516f949fe50be6f6dc7c6bd19deff1628b574e950fd6d1a6cb1b8",
+          "address": "0x1Da022915EdAaEF229040A7EFDb396AD1C0E9bF4",
+          "path": "m/44'/73406'/2147483647'/0/0",
+          "originIndex": 2147483647
+        }
+      ],
+      "radicleKey": {
+        "path": "m/44'/73404'/0'/0'/0'",
+        "privateKey": "cdd7da874be1bb582b9d5f9fe4f7e6bb2cf5aeb7b87f6e08621b22b902187942",
+        "publicKey": "406bd14f9fe0377fabb601efdc57bc802a5c54d048ff4aad3c050584c2c2c718"
+      },
+      "ipfsKey": {
+        "path": "m/44'/73405'/0'/0'/0'",
+        "privateKey": "6b49d7ce850f13d5bbf3a12c04701cf723b2483902896a20b96d30abe3440848",
+        "publicKey": "cdeb8d727026bd5f2e3176e244d74d2b2a0e0af4ed821ebb0ee667659de333eb"
+      }
+    }
+  ],
+  "refused": [
+    {
+      "id": "lone-high",
+      "utf16": "0078d800",
+      "error": "Passphrase contains a character that cannot be used"
+    },
+    {
+      "id": "lone-low",
+      "utf16": "dc000078",
+      "error": "Passphrase contains a character that cannot be used"
+    },
+    {
+      "id": "reversed-pair",
+      "utf16": "dc00d800",
+      "error": "Passphrase contains a character that cannot be used"
+    }
+  ],
+  "vaults": [
+    {
+      "id": "none",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"FFJ0zvSBF83HYxaeN5mQJ9+B/CPB+L8xSvxx6rhnrr4+1Arj4c6VGAJAat6wsfzyCkCG/n9BPMl5ETO9AhYJfTiPXMv13ZkX13BbkbuC9stZjGe/Qoi+8Lgwl+NIMCwzZ3Bmy//BlDuOceLkY3eAro5PjB+OCxBc6U4RnQ==\\\",\\\"iv\\\":\\\"XkuPPcUL0a5xj5LKETk0gQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"bDNM603f1NDNwKXCP2xtaGACEZeG7z+zBf01yBAEu58=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:30.525Z\"\n}",
+      "payload": {
+        "iv": "XkuPPcUL0a5xj5LKETk0gQ==",
+        "salt": "bDNM603f1NDNwKXCP2xtaGACEZeG7z+zBf01yBAEu58="
+      },
+      "cases": [
+        {
+          "id": "as-written",
+          "password": "testpass1",
+          "unlock": {
+            "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "passphrase": "",
+            "wallet": {
+              "value": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+            }
+          },
+          "verify": {}
+        },
+        {
+          "id": "wrong-password",
+          "password": "testpass1-wrong",
+          "unlock": {
+            "error": "Incorrect password"
+          },
+          "verify": {
+            "error": "Incorrect password"
+          }
+        },
+        {
+          "id": "version-2",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"FFJ0zvSBF83HYxaeN5mQJ9+B/CPB+L8xSvxx6rhnrr4+1Arj4c6VGAJAat6wsfzyCkCG/n9BPMl5ETO9AhYJfTiPXMv13ZkX13BbkbuC9stZjGe/Qoi+8Lgwl+NIMCwzZ3Bmy//BlDuOceLkY3eAro5PjB+OCxBc6U4RnQ==\\\",\\\"iv\\\":\\\"XkuPPcUL0a5xj5LKETk0gQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"bDNM603f1NDNwKXCP2xtaGACEZeG7z+zBf01yBAEu58=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:30.525Z\"\n}",
+          "unlock": {
+            "error": "Vault version 2 does not match its contents"
+          },
+          "verify": {
+            "error": "Vault version 2 does not match its contents"
+          }
+        },
+        {
+          "id": "version-3",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": 3,\n  \"encrypted\": \"{\\\"data\\\":\\\"FFJ0zvSBF83HYxaeN5mQJ9+B/CPB+L8xSvxx6rhnrr4+1Arj4c6VGAJAat6wsfzyCkCG/n9BPMl5ETO9AhYJfTiPXMv13ZkX13BbkbuC9stZjGe/Qoi+8Lgwl+NIMCwzZ3Bmy//BlDuOceLkY3eAro5PjB+OCxBc6U4RnQ==\\\",\\\"iv\\\":\\\"XkuPPcUL0a5xj5LKETk0gQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"bDNM603f1NDNwKXCP2xtaGACEZeG7z+zBf01yBAEu58=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:30.525Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 3"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 3"
+          }
+        },
+        {
+          "id": "version-\"2\"",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": \"2\",\n  \"encrypted\": \"{\\\"data\\\":\\\"FFJ0zvSBF83HYxaeN5mQJ9+B/CPB+L8xSvxx6rhnrr4+1Arj4c6VGAJAat6wsfzyCkCG/n9BPMl5ETO9AhYJfTiPXMv13ZkX13BbkbuC9stZjGe/Qoi+8Lgwl+NIMCwzZ3Bmy//BlDuOceLkY3eAro5PjB+OCxBc6U4RnQ==\\\",\\\"iv\\\":\\\"XkuPPcUL0a5xj5LKETk0gQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"bDNM603f1NDNwKXCP2xtaGACEZeG7z+zBf01yBAEu58=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:30.525Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 2"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 2"
+          }
+        },
+        {
+          "id": "version-undefined",
+          "password": "testpass1",
+          "fileContents": "{\n  \"encrypted\": \"{\\\"data\\\":\\\"FFJ0zvSBF83HYxaeN5mQJ9+B/CPB+L8xSvxx6rhnrr4+1Arj4c6VGAJAat6wsfzyCkCG/n9BPMl5ETO9AhYJfTiPXMv13ZkX13BbkbuC9stZjGe/Qoi+8Lgwl+NIMCwzZ3Bmy//BlDuOceLkY3eAro5PjB+OCxBc6U4RnQ==\\\",\\\"iv\\\":\\\"XkuPPcUL0a5xj5LKETk0gQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"bDNM603f1NDNwKXCP2xtaGACEZeG7z+zBf01yBAEu58=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:30.525Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: undefined"
+          },
+          "verify": {
+            "error": "Unsupported vault version: undefined"
+          }
+        }
+      ]
+    },
+    {
+      "id": "spaces",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": " Secret ",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"8Kb9TtPrLKe5ndswcqQhuco5TPNay7be1p/3dpnDiu6+YN2hO7qC5u3SiSpjq4JA9IucKfMuAQUuK2FZD3FRghBAXnBMrTs1Fynme8/5ebj3fbE74VNHaIr37elcjOm72kFEk7K72ItfXxGYi1YMabQ6H6UhRx8bU0NFBlZW4ygXXuq9tEQePbQK1FaXJqPNzviXqA==\\\",\\\"iv\\\":\\\"gGUiyAklrf1lbFm9nEbdIg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"1LKc78N4fPlMCwoDVqfi+i6Jjxnw0qEc2MoEDr/ZXoI=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.060Z\"\n}",
+      "payload": {
+        "iv": "gGUiyAklrf1lbFm9nEbdIg==",
+        "salt": "1LKc78N4fPlMCwoDVqfi+i6Jjxnw0qEc2MoEDr/ZXoI="
+      },
+      "cases": [
+        {
+          "id": "as-written",
+          "password": "testpass1",
+          "unlock": {
+            "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "passphrase": " Secret ",
+            "wallet": {
+              "value": "0x9d26A9f30d258ce9B9084aDa8030522D8C830342"
+            }
+          },
+          "verify": {}
+        },
+        {
+          "id": "wrong-password",
+          "password": "testpass1-wrong",
+          "unlock": {
+            "error": "Incorrect password"
+          },
+          "verify": {
+            "error": "Incorrect password"
+          }
+        },
+        {
+          "id": "version-1",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"8Kb9TtPrLKe5ndswcqQhuco5TPNay7be1p/3dpnDiu6+YN2hO7qC5u3SiSpjq4JA9IucKfMuAQUuK2FZD3FRghBAXnBMrTs1Fynme8/5ebj3fbE74VNHaIr37elcjOm72kFEk7K72ItfXxGYi1YMabQ6H6UhRx8bU0NFBlZW4ygXXuq9tEQePbQK1FaXJqPNzviXqA==\\\",\\\"iv\\\":\\\"gGUiyAklrf1lbFm9nEbdIg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"1LKc78N4fPlMCwoDVqfi+i6Jjxnw0qEc2MoEDr/ZXoI=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.060Z\"\n}",
+          "unlock": {
+            "error": "Vault version 1 does not match its contents"
+          },
+          "verify": {
+            "error": "Vault version 1 does not match its contents"
+          }
+        },
+        {
+          "id": "version-3",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": 3,\n  \"encrypted\": \"{\\\"data\\\":\\\"8Kb9TtPrLKe5ndswcqQhuco5TPNay7be1p/3dpnDiu6+YN2hO7qC5u3SiSpjq4JA9IucKfMuAQUuK2FZD3FRghBAXnBMrTs1Fynme8/5ebj3fbE74VNHaIr37elcjOm72kFEk7K72ItfXxGYi1YMabQ6H6UhRx8bU0NFBlZW4ygXXuq9tEQePbQK1FaXJqPNzviXqA==\\\",\\\"iv\\\":\\\"gGUiyAklrf1lbFm9nEbdIg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"1LKc78N4fPlMCwoDVqfi+i6Jjxnw0qEc2MoEDr/ZXoI=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.060Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 3"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 3"
+          }
+        },
+        {
+          "id": "version-\"2\"",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": \"2\",\n  \"encrypted\": \"{\\\"data\\\":\\\"8Kb9TtPrLKe5ndswcqQhuco5TPNay7be1p/3dpnDiu6+YN2hO7qC5u3SiSpjq4JA9IucKfMuAQUuK2FZD3FRghBAXnBMrTs1Fynme8/5ebj3fbE74VNHaIr37elcjOm72kFEk7K72ItfXxGYi1YMabQ6H6UhRx8bU0NFBlZW4ygXXuq9tEQePbQK1FaXJqPNzviXqA==\\\",\\\"iv\\\":\\\"gGUiyAklrf1lbFm9nEbdIg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"1LKc78N4fPlMCwoDVqfi+i6Jjxnw0qEc2MoEDr/ZXoI=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.060Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 2"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 2"
+          }
+        },
+        {
+          "id": "version-undefined",
+          "password": "testpass1",
+          "fileContents": "{\n  \"encrypted\": \"{\\\"data\\\":\\\"8Kb9TtPrLKe5ndswcqQhuco5TPNay7be1p/3dpnDiu6+YN2hO7qC5u3SiSpjq4JA9IucKfMuAQUuK2FZD3FRghBAXnBMrTs1Fynme8/5ebj3fbE74VNHaIr37elcjOm72kFEk7K72ItfXxGYi1YMabQ6H6UhRx8bU0NFBlZW4ygXXuq9tEQePbQK1FaXJqPNzviXqA==\\\",\\\"iv\\\":\\\"gGUiyAklrf1lbFm9nEbdIg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"1LKc78N4fPlMCwoDVqfi+i6Jjxnw0qEc2MoEDr/ZXoI=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.060Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: undefined"
+          },
+          "verify": {
+            "error": "Unsupported vault version: undefined"
+          }
+        }
+      ]
+    },
+    {
+      "id": "words-24",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "correct horse battery staple",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"yWQQfBDcn3aUAR7QBxLnOz42lUqISWgxcfy2tGz05gw7BgnBlGpYg09NxSp4wXX3XrCL29YilINvB5vjjlU4KD4TVaZkMNNNJ3+Mv1i3fwr/cRdVnuyX4rxSzolxoM3EE63oSvK1c+tcw/YBMjfTOeuRzcnpHJ1wpA6g+WowvXFGJSTJAs0ChO2gr0/WL3Q/Md/lVNouqu6MXaV/YfDkCe3wLzuPjRa0EUbjR5xaVfwOtkWj2z/nZJeuuXGKnHhPXe7c+EUuG1w6/nzSaGQuq0R+BF3TVdA6atgSq1UaJ2DKHhsQ1v++T/O/wCw5LIj/tNbDCJjZaH/fPAny+tAwpquE1njMCw==\\\",\\\"iv\\\":\\\"ETTt8iqa9742rAhoTfuAPQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"jKdqyBuG3tV9MN2cGl5iCrrsrtAZilbR/X93RTPAW2g=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.594Z\"\n}",
+      "payload": {
+        "iv": "ETTt8iqa9742rAhoTfuAPQ==",
+        "salt": "jKdqyBuG3tV9MN2cGl5iCrrsrtAZilbR/X93RTPAW2g="
+      },
+      "cases": [
+        {
+          "id": "as-written",
+          "password": "Café-🔐-password",
+          "unlock": {
+            "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+            "passphrase": "correct horse battery staple",
+            "wallet": {
+              "value": "0x19Ebd2d42B89221A51ea25338688Edb2D7CBdC4b"
+            }
+          },
+          "verify": {}
+        },
+        {
+          "id": "wrong-password",
+          "password": "Café-🔐-password-wrong",
+          "unlock": {
+            "error": "Incorrect password"
+          },
+          "verify": {
+            "error": "Incorrect password"
+          }
+        },
+        {
+          "id": "version-1",
+          "password": "Café-🔐-password",
+          "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"yWQQfBDcn3aUAR7QBxLnOz42lUqISWgxcfy2tGz05gw7BgnBlGpYg09NxSp4wXX3XrCL29YilINvB5vjjlU4KD4TVaZkMNNNJ3+Mv1i3fwr/cRdVnuyX4rxSzolxoM3EE63oSvK1c+tcw/YBMjfTOeuRzcnpHJ1wpA6g+WowvXFGJSTJAs0ChO2gr0/WL3Q/Md/lVNouqu6MXaV/YfDkCe3wLzuPjRa0EUbjR5xaVfwOtkWj2z/nZJeuuXGKnHhPXe7c+EUuG1w6/nzSaGQuq0R+BF3TVdA6atgSq1UaJ2DKHhsQ1v++T/O/wCw5LIj/tNbDCJjZaH/fPAny+tAwpquE1njMCw==\\\",\\\"iv\\\":\\\"ETTt8iqa9742rAhoTfuAPQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"jKdqyBuG3tV9MN2cGl5iCrrsrtAZilbR/X93RTPAW2g=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.594Z\"\n}",
+          "unlock": {
+            "error": "Vault version 1 does not match its contents"
+          },
+          "verify": {
+            "error": "Vault version 1 does not match its contents"
+          }
+        },
+        {
+          "id": "version-3",
+          "password": "Café-🔐-password",
+          "fileContents": "{\n  \"version\": 3,\n  \"encrypted\": \"{\\\"data\\\":\\\"yWQQfBDcn3aUAR7QBxLnOz42lUqISWgxcfy2tGz05gw7BgnBlGpYg09NxSp4wXX3XrCL29YilINvB5vjjlU4KD4TVaZkMNNNJ3+Mv1i3fwr/cRdVnuyX4rxSzolxoM3EE63oSvK1c+tcw/YBMjfTOeuRzcnpHJ1wpA6g+WowvXFGJSTJAs0ChO2gr0/WL3Q/Md/lVNouqu6MXaV/YfDkCe3wLzuPjRa0EUbjR5xaVfwOtkWj2z/nZJeuuXGKnHhPXe7c+EUuG1w6/nzSaGQuq0R+BF3TVdA6atgSq1UaJ2DKHhsQ1v++T/O/wCw5LIj/tNbDCJjZaH/fPAny+tAwpquE1njMCw==\\\",\\\"iv\\\":\\\"ETTt8iqa9742rAhoTfuAPQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"jKdqyBuG3tV9MN2cGl5iCrrsrtAZilbR/X93RTPAW2g=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.594Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 3"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 3"
+          }
+        },
+        {
+          "id": "version-\"2\"",
+          "password": "Café-🔐-password",
+          "fileContents": "{\n  \"version\": \"2\",\n  \"encrypted\": \"{\\\"data\\\":\\\"yWQQfBDcn3aUAR7QBxLnOz42lUqISWgxcfy2tGz05gw7BgnBlGpYg09NxSp4wXX3XrCL29YilINvB5vjjlU4KD4TVaZkMNNNJ3+Mv1i3fwr/cRdVnuyX4rxSzolxoM3EE63oSvK1c+tcw/YBMjfTOeuRzcnpHJ1wpA6g+WowvXFGJSTJAs0ChO2gr0/WL3Q/Md/lVNouqu6MXaV/YfDkCe3wLzuPjRa0EUbjR5xaVfwOtkWj2z/nZJeuuXGKnHhPXe7c+EUuG1w6/nzSaGQuq0R+BF3TVdA6atgSq1UaJ2DKHhsQ1v++T/O/wCw5LIj/tNbDCJjZaH/fPAny+tAwpquE1njMCw==\\\",\\\"iv\\\":\\\"ETTt8iqa9742rAhoTfuAPQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"jKdqyBuG3tV9MN2cGl5iCrrsrtAZilbR/X93RTPAW2g=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.594Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 2"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 2"
+          }
+        },
+        {
+          "id": "version-undefined",
+          "password": "Café-🔐-password",
+          "fileContents": "{\n  \"encrypted\": \"{\\\"data\\\":\\\"yWQQfBDcn3aUAR7QBxLnOz42lUqISWgxcfy2tGz05gw7BgnBlGpYg09NxSp4wXX3XrCL29YilINvB5vjjlU4KD4TVaZkMNNNJ3+Mv1i3fwr/cRdVnuyX4rxSzolxoM3EE63oSvK1c+tcw/YBMjfTOeuRzcnpHJ1wpA6g+WowvXFGJSTJAs0ChO2gr0/WL3Q/Md/lVNouqu6MXaV/YfDkCe3wLzuPjRa0EUbjR5xaVfwOtkWj2z/nZJeuuXGKnHhPXe7c+EUuG1w6/nzSaGQuq0R+BF3TVdA6atgSq1UaJ2DKHhsQ1v++T/O/wCw5LIj/tNbDCJjZaH/fPAny+tAwpquE1njMCw==\\\",\\\"iv\\\":\\\"ETTt8iqa9742rAhoTfuAPQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"jKdqyBuG3tV9MN2cGl5iCrrsrtAZilbR/X93RTPAW2g=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:31.594Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: undefined"
+          },
+          "verify": {
+            "error": "Unsupported vault version: undefined"
+          }
+        }
+      ]
+    },
+    {
+      "id": "escapes",
+      "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+      "passphrase": "café 🔐 \"\\/\n\u0000 ",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"afiypIkh/93GTFB2ksISn8Cmt9798LGFRPEpT4HRZNnBCH/9PQkh4Hy5/C+sYhzQy6FVCq4EhclYojUFFRfy3U2i+3uLnDwMD+STfTRQij/hhlgvJe0LcbgnBO/2K/TwAwJabQSU7WA81ducsy/ya557jbrpPnS2ikDI1G0IzspY1SEAaJPzMxbfKRighvi9lslxbIg=\\\",\\\"iv\\\":\\\"3LbjMVlDZFS5RI5AOduYEQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"4BWUnC9CFvVi4Xu85KnfN0V521vLqs+ejImQx9w7B1c=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:32.129Z\"\n}",
+      "payload": {
+        "iv": "3LbjMVlDZFS5RI5AOduYEQ==",
+        "salt": "4BWUnC9CFvVi4Xu85KnfN0V521vLqs+ejImQx9w7B1c="
+      },
+      "cases": [
+        {
+          "id": "as-written",
+          "password": "testpass1",
+          "unlock": {
+            "mnemonic": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            "passphrase": "café 🔐 \"\\/\n\u0000 ",
+            "wallet": {
+              "value": "0x7ACc9d8bDf3e7EE1d2e00b5A8216DB454B58F2d0"
+            }
+          },
+          "verify": {}
+        },
+        {
+          "id": "wrong-password",
+          "password": "testpass1-wrong",
+          "unlock": {
+            "error": "Incorrect password"
+          },
+          "verify": {
+            "error": "Incorrect password"
+          }
+        },
+        {
+          "id": "version-1",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"afiypIkh/93GTFB2ksISn8Cmt9798LGFRPEpT4HRZNnBCH/9PQkh4Hy5/C+sYhzQy6FVCq4EhclYojUFFRfy3U2i+3uLnDwMD+STfTRQij/hhlgvJe0LcbgnBO/2K/TwAwJabQSU7WA81ducsy/ya557jbrpPnS2ikDI1G0IzspY1SEAaJPzMxbfKRighvi9lslxbIg=\\\",\\\"iv\\\":\\\"3LbjMVlDZFS5RI5AOduYEQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"4BWUnC9CFvVi4Xu85KnfN0V521vLqs+ejImQx9w7B1c=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:32.129Z\"\n}",
+          "unlock": {
+            "error": "Vault version 1 does not match its contents"
+          },
+          "verify": {
+            "error": "Vault version 1 does not match its contents"
+          }
+        },
+        {
+          "id": "version-3",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": 3,\n  \"encrypted\": \"{\\\"data\\\":\\\"afiypIkh/93GTFB2ksISn8Cmt9798LGFRPEpT4HRZNnBCH/9PQkh4Hy5/C+sYhzQy6FVCq4EhclYojUFFRfy3U2i+3uLnDwMD+STfTRQij/hhlgvJe0LcbgnBO/2K/TwAwJabQSU7WA81ducsy/ya557jbrpPnS2ikDI1G0IzspY1SEAaJPzMxbfKRighvi9lslxbIg=\\\",\\\"iv\\\":\\\"3LbjMVlDZFS5RI5AOduYEQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"4BWUnC9CFvVi4Xu85KnfN0V521vLqs+ejImQx9w7B1c=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:32.129Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 3"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 3"
+          }
+        },
+        {
+          "id": "version-\"2\"",
+          "password": "testpass1",
+          "fileContents": "{\n  \"version\": \"2\",\n  \"encrypted\": \"{\\\"data\\\":\\\"afiypIkh/93GTFB2ksISn8Cmt9798LGFRPEpT4HRZNnBCH/9PQkh4Hy5/C+sYhzQy6FVCq4EhclYojUFFRfy3U2i+3uLnDwMD+STfTRQij/hhlgvJe0LcbgnBO/2K/TwAwJabQSU7WA81ducsy/ya557jbrpPnS2ikDI1G0IzspY1SEAaJPzMxbfKRighvi9lslxbIg=\\\",\\\"iv\\\":\\\"3LbjMVlDZFS5RI5AOduYEQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"4BWUnC9CFvVi4Xu85KnfN0V521vLqs+ejImQx9w7B1c=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:32.129Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: 2"
+          },
+          "verify": {
+            "error": "Unsupported vault version: 2"
+          }
+        },
+        {
+          "id": "version-undefined",
+          "password": "testpass1",
+          "fileContents": "{\n  \"encrypted\": \"{\\\"data\\\":\\\"afiypIkh/93GTFB2ksISn8Cmt9798LGFRPEpT4HRZNnBCH/9PQkh4Hy5/C+sYhzQy6FVCq4EhclYojUFFRfy3U2i+3uLnDwMD+STfTRQij/hhlgvJe0LcbgnBO/2K/TwAwJabQSU7WA81ducsy/ya557jbrpPnS2ikDI1G0IzspY1SEAaJPzMxbfKRighvi9lslxbIg=\\\",\\\"iv\\\":\\\"3LbjMVlDZFS5RI5AOduYEQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":900000}},\\\"salt\\\":\\\"4BWUnC9CFvVi4Xu85KnfN0V521vLqs+ejImQx9w7B1c=\\\"}\",\n  \"createdAt\": \"2026-12-11T11:04:32.129Z\"\n}",
+          "unlock": {
+            "error": "Unsupported vault version: undefined"
+          },
+          "verify": {
+            "error": "Unsupported vault version: undefined"
+          }
+        }
+      ]
+    }
+  ],
+  "contents": [
+    {
+      "id": "v1-empty",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"EVTtxs/3Uf38KqKZSwMY5ZYB+RGtnsgSQlP0g3CUe3Hykn8waMZVVDqRPidbn6cQucwdBPv9hNPzDWieolESf50XYj6FfrRpZWeKOz2LjNzVbDP4FQ3KYUx0KbZEMSpxASGiKraN22n/MPL9rWaC2gHjVCnrc6E8RfRFhYZOCm2D4Ct4B6ykD1z9BUs=\\\",\\\"iv\\\":\\\"JTluYo9ggSlFQSs6LVvfHA==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"qp7oGiKD5I95wtk2Y6ws8p2AS0kf4qw6n7LT4s3PUWE=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        "passphrase": "",
+        "wallet": {
+          "value": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        }
+      },
+      "verify": {}
+    },
+    {
+      "id": "v1-null",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"OSQVbX3x4l7CQcyTaeoIUp0iPg53lW18O143fCcjEZawKeS3cffhNzNhwwzSuUz7Z9umEhEM64uZ3jEObotTmtsRT2ra9/c0MjaZzZIwYtVfw5kmTdv2aCQWr88Av24wKeeRPwsmZduZQwZvWTO7X2xDp4i+RE5n3PtZmjhDJrkvD2ItomsFfYaar/2Edg==\\\",\\\"iv\\\":\\\"mQO7FhoxTxdRBe4enKju9w==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"wNgrd2mgco9L5kHe3xZCQWLlEr3kiWOpArhzOL/YaQg=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        "passphrase": "",
+        "wallet": {
+          "value": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        }
+      },
+      "verify": {}
+    },
+    {
+      "id": "v1-passphrase",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"jfmvFnn8giJWzy9EX2madyCI3Scqs76e+VI4a7Xk+bP6FWwsYOLUfZWz7y+/7V6/ABxOk1qG1nKzUEVLNGPqy20uf8+JxGeMg2z9R5zh4n4V4JUvD/1HH2/QZCWu5hUG9SveGGVcI9UtoyfW2ccV2MTvchBB1ZPLi532ta1uaVmnJmwND/2NWGBPY1Vv\\\",\\\"iv\\\":\\\"L2VhMl8TpyUjssmLKeOZ8g==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"Gm2/9twvro6pI05rJQKh1Vg4/1ozY5tWdI7W8nE9nGg=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 1 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 1 does not match its contents"
+      }
+    },
+    {
+      "id": "v2-passphrase",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"Zlmz2C+41oTqbViMXbHdnYOml60Vol5juT6SQ67g3gao1K0xbA6jXdhHuyHEtv7SnV1gLDdrvwR/f6gc21YBf0G95GlckIUrWNqOpaW5N7V4/gWi5KFM1U4NZeCw8GZ5wWbM63oQaRQuLeLdjXysMzWphBVzCV8WZXfs4VWu/usw8r68uWgNO6fw+Mq6y5MsBfv/iCpkTg==\\\",\\\"iv\\\":\\\"lyoAB5LDwki49Ls3PSpgPg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"46jFhqdsTvWeNubTh/OX56ertn2SEUcI2BUt5jfnk5s=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        "passphrase": "x",
+        "wallet": {
+          "value": "0x123308D2adD4fa0b2633CdE6d55863e6af76dd64"
+        }
+      },
+      "verify": {}
+    },
+    {
+      "id": "v2-empty",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"K5POelAoKNDVFTVjUzKb6eF1cxSbFTxBqoClXmA7PmJAPZD6Dt7nmBmRpyjUfXMxaVKWfHZDhMCeUdJPeCU0nxLJ4rVxnaHJNzpLmaaLGKpyac/OAe64hVR2LEdFz9Kmr1r15wWurNHEQC0Em5NaO22Ao/Gs3GNafHiQzq4z92U5hf/LIM0+IzClsFw=\\\",\\\"iv\\\":\\\"naTbq/B8d5EyzI0ui78Y2A==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"UWS/ZSFV1JZUXbRK8OSUuaoWbY2yuRuZo1Ijjs96da0=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 2 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 2 does not match its contents"
+      }
+    },
+    {
+      "id": "v2-null",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"YJI1OcdjAcGRsamwJcoyyZuH8A65743xEkxB9HmxVVixjPyapvomuaiba7te7OFYhAkJZPqoMJZKKYg8ZvHu/17DMaWFCxns/HrLZxXNytXe5mncyFpafNuQS2skLH5tqRH18eyS25uxpWCtz1bKldSqBQQl+GQDDl85vmUquH04MDQ4m5AaHa15nV9h7A==\\\",\\\"iv\\\":\\\"Ch/mzkAkEEW7rdDds4K1oQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"lIvdmWTMMXFrwCup5ECnN+k4BdnRk3rss1w8UJ4kvMc=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 2 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 2 does not match its contents"
+      }
+    },
+    {
+      "id": "v2-none",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"ijq3WatCgNoEDF2dc4tzqUKaaLFpWUMbhs6oDNLy6MEyzlm2ecPAImnK/irLtbES/fooXx2Q6PTHV/z9Mc05dm1e/aNjN87Vd5w7B6q4oszUEFcerzYl4KMD1waR1PmAHnlRd7J+QBtn4/szZZqbG7wDNxFTT5vFXxoVpA==\\\",\\\"iv\\\":\\\"lC8F0gEJdD9043W9lsdMqA==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"8BStNBnNk8mnCh/a0UjzDH0rbKea3lUaWhdZ/yREXvs=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 2 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 2 does not match its contents"
+      }
+    },
+    {
+      "id": "v1-bad-words-passphrase",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"fg+wn+sRQInhJZ0kgN2lpT70wEJIliF9IOoylQ1maNQB7EIC3hD/Vrg4P7WVBosaeMbm\\\",\\\"iv\\\":\\\"0sVube0Gc/Fxrg7ddAcpXw==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"MS81XSjmeG1Y/6/WEm5/rlCraMvR9GKRvyz10qO6o0w=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 1 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 1 does not match its contents"
+      }
+    },
+    {
+      "id": "v2-bad-words",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"D7ii3sLO6TiqE8+tp2r5IWuErBN/ILFR2nGxyyCRucm+aiyulsVQIVCvhrXaSzxdCqFz\\\",\\\"iv\\\":\\\"3CjpMP8PH2+XVJrC6BGpFA==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"DXm5AeU3Bt6fI1ndV1WGACK0HZzud8bBBtrnlEPnaB0=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Decrypted data is not a valid mnemonic"
+      },
+      "verify": {}
+    },
+    {
+      "id": "v2-bad-words-none",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"fqOoJZdMzldHRWcmtnWxZR8CTx8z+5/pP0MVs0NE/zIm8w==\\\",\\\"iv\\\":\\\"NGO4dwaFzFNi/AOM/XgHRg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"hKO4yhh5iub9kopMFn53Hgdq8LfZpl6NX4uxwa/WPpk=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 2 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 2 does not match its contents"
+      }
+    },
+    {
+      "id": "v1-not-an-object",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"6StgxDwOTv6ZMJjoWqEUpfg=\\\",\\\"iv\\\":\\\"Pptd84Qd75HCFzvC8m/eNg==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"4qjHE48gxLxRcV9QBTGKBWc8vYLVGKRXA1u3l5FL4n8=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Decrypted data is not a valid mnemonic"
+      },
+      "verify": {}
+    },
+    {
+      "id": "v2-not-an-object",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"jDL0wUPvoELDEYxGXoUe5f4=\\\",\\\"iv\\\":\\\"xBpwOP4ow62rMTid20PlmQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"0LrviYCXZbMb/O5MDINBMveyy1DF6QLyNLe7+/i7lEc=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 2 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 2 does not match its contents"
+      }
+    },
+    {
+      "id": "v1-number",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 1,\n  \"encrypted\": \"{\\\"data\\\":\\\"swtuC7W+ZpuOg0BJ2rBLJuoDxWlYrtWCFurE1Povc8yEjkEcu/57uTCTGUzbHqoNncLInxU2fANlY/GUfNxmcwQbT8EejpgDF4a6G65NOKRlTmRIUR5KkgDn7ef5sF33YR3vEod31bBZT0X0rH9NAFnZdpm5usSd80Wj5wSEKgCRXalEQbvOutVMhg==\\\",\\\"iv\\\":\\\"APSWFT+7RWtV5JLFKcxP4w==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"H7vLglK9v4eZuFsloCvaA0ayjqfz3iGC8ptsqvhHNvE=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        "passphrase": null,
+        "wallet": {
+          "error": "Passphrase must be text"
+        }
+      },
+      "verify": {},
+      "deviation": "passphrase-not-text",
+      "core": {
+        "error": "Vault version 1 does not match its contents"
+      }
+    },
+    {
+      "id": "v2-number",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"ZuXQ0YdPLbGWIICpWYawQdBo2t1DD3wfHqm61qZaPOlCN26IqO+He/ag7BUb1gi30OteHe8H9b77pCEWSXitIgE+LDUeN0tHYLseqic+iXEan0IvXx/kRADPjPJegY5X7at6VWyaSh++F3G9K6tRa1/v9OlUFNuxm2vYdx/fqJmC2rbOjJt8Qyu5MQ==\\\",\\\"iv\\\":\\\"BF0amGHw0sGj+drWL9r3SQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"GfhUlhg8QYpqpVU5dNeuK937L7VN8eJ1GvDO6KTHQo0=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "error": "Vault version 2 does not match its contents"
+      },
+      "verify": {
+        "error": "Vault version 2 does not match its contents"
+      }
+    },
+    {
+      "id": "v2-lone-surrogate",
+      "password": "testpass1",
+      "fileContents": "{\n  \"version\": 2,\n  \"encrypted\": \"{\\\"data\\\":\\\"BdUZj4rETS/oMegbMnVybCfgU3/G4SX3XsjLqn3OoM76y0Si8v3FHz4KtQU7FDYWOOrhzoJRAnmeYmNLQLM4O+4pX7COjM/ZGqores/+qLipD0WEx4o4qTFuA7UqTxmpxL1d9hC7XjkRj68nJR4jsCJcmr8Ua5tao+gIOiQz60krNgVNVTUOu1MMysE1mhiWpN77\\\",\\\"iv\\\":\\\"hInI1unhWUsj28cQ1PBmXQ==\\\",\\\"keyMetadata\\\":{\\\"algorithm\\\":\\\"PBKDF2\\\",\\\"params\\\":{\\\"iterations\\\":1000}},\\\"salt\\\":\\\"ESN6tfNGvqqD62fEnuR9u56YOPlc2kHDwfhAeeAmknE=\\\"}\",\n  \"createdAt\": \"2026-12-11T10:00:00.000Z\"\n}",
+      "unlock": {
+        "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        "passphrase": null,
+        "wallet": {
+          "error": "Passphrase contains a character that cannot be used"
+        }
+      },
+      "verify": {},
+      "deviation": "passphrase-not-text",
+      "core": {
+        "error": "Vault version 2 does not match its contents"
+      }
+    }
+  ]
+}

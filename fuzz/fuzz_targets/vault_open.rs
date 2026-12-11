@@ -1,5 +1,5 @@
 //! fc-vault's file reader: the envelope, the passworder payload, and the
-//! decrypted plaintext with its mnemonic.
+//! decrypted plaintext with its mnemonic and passphrase.
 //!
 //! The first byte picks what the rest is:
 //! - **even: a whole vault file.** `open` derives a key before it decrypts,
@@ -9,8 +9,9 @@
 //!   decrypts, so this mode stops at the authentication tag.
 //! - **odd: the decrypted plaintext.** The target seals it as the vault
 //!   does, under a known password with one round, so `open` reaches the
-//!   plaintext's JSON, the mnemonic's unescaping and the phrase check. A
-//!   plaintext that opens must survive `seal` and `open` again unchanged.
+//!   plaintext's JSON, the secrets' unescaping and the phrase check. It
+//!   opens under at most one of the vault's versions, and what opens must
+//!   survive `seal` and `open` again unchanged.
 
 #![no_main]
 
@@ -50,7 +51,7 @@ fn vault_file(input: &[u8]) {
     let Ok(file) = std::str::from_utf8(input) else {
         return;
     };
-    let Ok(payload) = format::read_envelope(file) else {
+    let Ok((_, payload)) = format::read_envelope(file) else {
         return;
     };
     if rounds(&payload).is_some_and(|rounds| rounds <= MAX_ROUNDS) {
@@ -89,15 +90,26 @@ fn plaintext(input: &[u8]) {
         "keyMetadata": { "algorithm": "PBKDF2", "params": { "iterations": rounds.get() } },
         "salt": STANDARD.encode(SALT),
     });
-    let file = serde_json::json!({
-        "version": 1,
-        "encrypted": payload.to_string(),
-        "createdAt": "2026-10-19T00:00:00.000Z",
-    })
-    .to_string();
-
-    let Ok(opened) = format::open(&file, PASSWORD) else {
-        return;
+    let open = |version: u8| {
+        let file = serde_json::json!({
+            "version": version,
+            "encrypted": payload.to_string(),
+            "createdAt": "2026-10-19T00:00:00.000Z",
+        })
+        .to_string();
+        format::open(&file, PASSWORD).ok()
+    };
+    let opened = match (open(1), open(2)) {
+        (None, None) => return,
+        (Some(opened), None) => {
+            assert!(opened.mnemonic.passphrase().is_empty());
+            opened
+        }
+        (None, Some(opened)) => {
+            assert!(!opened.mnemonic.passphrase().is_empty());
+            opened
+        }
+        (Some(_), Some(_)) => panic!("a vault opens under one version"),
     };
     let params = SealParams {
         salt: SALT,
@@ -108,6 +120,6 @@ fn plaintext(input: &[u8]) {
     let resealed =
         format::seal(&opened.mnemonic, PASSWORD, &params).expect("an opened phrase seals");
     let reopened = format::open(&resealed, PASSWORD).expect("a sealed vault opens");
-    assert_eq!(reopened.mnemonic.phrase(), opened.mnemonic.phrase());
+    assert!(reopened.mnemonic.same_as(&opened.mnemonic));
     assert_eq!(reopened.iterations, rounds.get());
 }

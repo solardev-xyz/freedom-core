@@ -458,6 +458,23 @@ fn outcome(reply: &Value) -> &Value {
     &reply["result"]["outcome"]
 }
 
+/// A page's message of nothing opens no job (freedom-browser#1408).
+#[test]
+fn a_page_s_empty_message_opens_no_job() {
+    let root = tempfile::tempdir().unwrap();
+    let mut world = World::start(root.path());
+    let payload = json!({ "message": "0x" });
+    let token = world.token(&site(), "sign-message", payload.clone(), false);
+    let reply = world.job(
+        &site(),
+        "message",
+        payload,
+        Some(json!({ "token": token, "kind": "sign-message", "handle": HANDLE })),
+    );
+    refused(&reply, "invalid_argument", None);
+    assert_eq!(reply["error"]["message"], "Empty messages cannot be signed");
+}
+
 /// A job comes only from a checked authorization, as `sign.*` checks it:
 /// none from a page or the chrome without one, nor with another document's
 /// token, nor with one spent; main's own on its word. The job is for the

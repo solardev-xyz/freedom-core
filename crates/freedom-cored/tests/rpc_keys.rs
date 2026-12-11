@@ -636,6 +636,39 @@ fn an_unreadable_file_is_set_aside() {
     }
 }
 
+/// A file the OS won't let the core read is left as it is: the requests
+/// fail, and the keys are there again once it can be read.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_read_fails_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut main = Main::new(false);
+    main.start(&[]);
+    assert!(main.set("alchemy", "k-alchemy")["result"].is_object());
+    let before = std::fs::read(main.file_path()).unwrap();
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(&main.file_path(), 0o000);
+    if std::fs::read(main.file_path()).is_ok() {
+        // Root reads it all the same.
+        return;
+    }
+    let reply = main.call("chrome", "secrets.rpc_api_key_status", json!({}));
+    assert_eq!(code(&reply), "storage", "{reply}");
+    let reply = main.set("drpc", "k-drpc");
+    assert_eq!(code(&reply), "storage", "{reply}");
+    mode(&main.file_path(), 0o600);
+    assert_eq!(std::fs::read(main.file_path()).unwrap(), before);
+    assert!(
+        !main
+            .grant_root
+            .join("rpc-api-keys.json.unreadable")
+            .exists()
+    );
+    assert_eq!(main.keys()["alchemy"], "k-alchemy");
+}
+
 /// With a key store: set and remove write entries, not the file; status
 /// asks the key store nothing and answers no key; 16 entries beside quick
 /// unlock's, a 17th refused and a replace taken.

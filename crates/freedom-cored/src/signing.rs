@@ -547,6 +547,16 @@ fn vault_account(checks: &Checks<'_>, key: KeyRef) -> Result<u32, ErrorBody> {
     Ok(index)
 }
 
+/// A page's message has something in it, through whichever method it asks
+/// (freedom-browser#1408): an empty one's signature is the same for every
+/// site. The core's own callers sign what they say.
+pub fn signable(context: &Context, message: &[u8]) -> Result<(), ErrorBody> {
+    if message.is_empty() && crate::approvals::page_context(context)?.is_some() {
+        return Err(invalid(fc_eip1193::sign::EMPTY_MESSAGE));
+    }
+    Ok(())
+}
+
 /// Checks the request's `authorization` for what it signs (design 0012,
 /// Q8): a page's and the chrome's signatures need one (APR-4a), and a
 /// Safe's under any caller (APR-4b); main's own under `shell` has one
@@ -799,6 +809,7 @@ fn other(
             let fields = object(params, &["key", "message"], &["authorization"])?;
             let signer = account_key(&fields["key"], signers)?;
             let message = parse_bytes(string(fields, "message")?, "message").map_err(evm_error)?;
+            signable(checks.context, &message)?;
             let (account, signing) = signing(checks, signer, |account| {
                 Operation::sign_message(account, message.clone())
             })?;
