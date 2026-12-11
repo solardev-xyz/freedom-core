@@ -142,6 +142,8 @@ const ROWS = {
   getCapabilities: { ready: 'capabilities', calls: [] },
   requestAccess: { ready: null, calls: [] },
   getSigningIdentity: { ready: null, calls: [] },
+  getEncryptionKey: { ready: null, calls: [] },
+  deriveSharedSecrets: { ready: null, calls: [] },
   listFeeds: { ready: null, calls: [] },
   'swarm.publish:data,file': { ready: null, calls: [{ forms: ['stamps'], count: [0, 1], when: 'no batch given', binds: '' }, { forms: ['bzz_file'], count: [1, 1],
     binds: '<n> = name, else data for data; content-type = content_type, else text/plain (data) or application/octet-stream (file); '

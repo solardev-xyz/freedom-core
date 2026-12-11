@@ -721,7 +721,9 @@ impl Thread {
         {
             use fc_swarm_provider::machine::Event;
             let kind = match &answer {
-                VaultAnswer::Event(Event::Owner(_) | Event::Ownership(_))
+                VaultAnswer::Event(
+                    Event::Owner(_) | Event::Ownership(_) | Event::Encryption(_),
+                )
                 | VaultAnswer::Accounts(_) => "owner",
                 VaultAnswer::Event(_) => "sign",
             };
@@ -1270,22 +1272,9 @@ impl Io for Wire {
     }
 
     fn answer(&mut self, id: u64, answer: Answer) {
-        let mut payload = Zeroizing::new(Vec::new());
-        match &answer {
-            Answer::Result(result) => {
-                payload.reserve(result.len() + 48);
-                payload.extend_from_slice(br#"{"type":"response","id":"#);
-                payload.extend_from_slice(id.to_string().as_bytes());
-                payload.extend_from_slice(br#","result":"#);
-                payload.extend_from_slice(result.as_bytes());
-                payload.push(b'}');
-            }
-            Answer::Error(error) => {
-                if message::write_error(&mut *payload, id, error).is_err() {
-                    return;
-                }
-            }
-        }
+        let Some(payload) = response(id, &answer) else {
+            return;
+        };
         // Over one frame for a main that didn't offer fragments, or over
         // the cap: `too_large` in its place.
         let reply = Reply::new(&self.link, id, payload).or_else(|| {
@@ -1645,4 +1634,25 @@ mod tests {
         skew.set(1_001_500);
         assert_eq!(skew.by, 1_500);
     }
+}
+
+/// `swarm.request` `id`'s response, as the writer sends it: in a buffer
+/// wiped when dropped, and `deriveSharedSecrets`' secrets written straight
+/// into theirs ([`wire::secrets_response`]). `None` for an error with an ID
+/// past 0001's.
+pub(super) fn response(id: u64, answer: &Answer) -> Option<Zeroizing<Vec<u8>>> {
+    let mut payload = Zeroizing::new(Vec::new());
+    match answer {
+        Answer::Result(result) => {
+            payload.reserve(result.len() + 48);
+            payload.extend_from_slice(br#"{"type":"response","id":"#);
+            payload.extend_from_slice(id.to_string().as_bytes());
+            payload.extend_from_slice(br#","result":"#);
+            payload.extend_from_slice(result.as_bytes());
+            payload.push(b'}');
+        }
+        Answer::Secrets(secrets) => payload = wire::secrets_response(id, secrets),
+        Answer::Error(error) => message::write_error(&mut *payload, id, error).ok()?,
+    }
+    Some(payload)
 }

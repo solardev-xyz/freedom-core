@@ -1,0 +1,418 @@
+freedom-browser main's #1153 (f8b61178e): a site's encryption key,
+swarm_getEncryptionKey and swarm_deriveSharedSecrets. main's own diff of
+swarm-provider-ipc.js, identity-manager.js and permission-manifests.js, and
+its new shared-secrets-request.js whole, with these places written by hand,
+where integration's code is its own:
+- getSiteEncryptionKey asks the world's vault (swarm-world.js, keys.json's
+  siteEncryptionKeys), where main derives the key from the mnemonic it
+  holds; locked, it throws main's text;
+- the two handlers take the page's meta, and their answer goes out under
+  the write guard with the feed grant, as handleGetSigningIdentity's does
+  on the pin;
+- the capabilities gain `encryption-key`, `encryptionKey` and
+  `maxSharedSecretKeys` without main's other extensions.
+And all by hand, since main's renderer holds the signing tier there: the
+two methods join integration's page dispatcher's feeds and signing tier
+(page-swarm.js: the signing rule, keyless once the name moves as the
+signing identity, the shared-secrets request checked before any prompt as
+main's renderer checks it, and the prompt's view naming the keys as that
+check reads them; page-methods.js: the tier's class and timeout).
+
+diff --git a/src/main/identity-manager.js b/src/main/identity-manager.js
+index 810c73e..a9e395d 100644
+--- a/src/main/identity-manager.js
++++ b/src/main/identity-manager.js
+@@ -319,6 +319,22 @@ async function getPublisherAddress(originIndex) {
+   return addresses.publishers[0].address;
+ }
+
++/**
++ * Derive a site's encryption key (key agreement only, see
++ * identity/derivation.js deriveSiteEncryptionKey). Vault must be unlocked.
++ * Derived on demand, like publisher keys, so nothing outlives a lock.
++ * @param {string} site - The site's permission key
++ * @returns {Promise<Object>} { privateKey, publicKey, path }
++ */
++async function getSiteEncryptionKey(site) {
++  try {
++    return await vaultBackend.siteKeys.encryptionKey(site);
++  } catch (err) {
++    if (isVaultLockedError(err)) throw new Error('Vault must be unlocked to derive encryption keys');
++    throw err;
++  }
++}
++
+ /**
+  * Check if the Swarm identity has been injected into Ant's data directory.
+  */
+@@ -2043,6 +2059,7 @@ module.exports = {
+   deriveAddresses,
+   getBeeWalletAddress,
+   getPublisherAddress,
++  getSiteEncryptionKey,
+
+   // Multi-wallet operations
+   WALLET_TYPES,
+diff --git a/src/main/page/page-methods.js b/src/main/page/page-methods.js
+index 090095b..216dcad 100644
+--- a/src/main/page/page-methods.js
++++ b/src/main/page/page-methods.js
+@@ -100,6 +100,8 @@ const GROUPS = [
+       'swarm_writeFeedEntry',
+       'swarm_writeSingleOwnerChunk',
+       'swarm_getSigningIdentity',
++      'swarm_getEncryptionKey',
++      'swarm_deriveSharedSecrets',
+     ],
+     LONG_MS,
+   ],
+diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
+index 4b393f0..4d9d4dc 100644
+--- a/src/main/page/page-swarm.js
++++ b/src/main/page/page-swarm.js
+@@ -157,14 +157,21 @@ const SWARM_FEED_METHODS = Object.freeze([
+   'swarm_writeFeedEntry',
+   'swarm_writeSingleOwnerChunk',
+   'swarm_getSigningIdentity',
++  'swarm_getEncryptionKey',
++  'swarm_deriveSharedSecrets',
+ ]);
++// The site's own encryption key shares the signing grant and its rule.
+ const FEED_RULES = Object.freeze({
+   swarm_createFeed: 'feeds',
+   swarm_updateFeed: 'feeds',
+   swarm_writeFeedEntry: 'feeds',
+   swarm_writeSingleOwnerChunk: 'signing',
+   swarm_getSigningIdentity: 'signing',
++  swarm_getEncryptionKey: 'signing',
++  swarm_deriveSharedSecrets: 'signing',
+ });
++// What discloses the site's own keys' answers: keyless once the name moves.
++const DISCLOSING = new Set(['swarm_getSigningIdentity', 'swarm_getEncryptionKey', 'swarm_deriveSharedSecrets']);
+
+ /** Every method main's Swarm dispatcher serves: all of window.swarm's. */
+ const SWARM_PAGE_METHODS = Object.freeze([
+@@ -371,6 +378,9 @@ function feedView(method, params, state, preview) {
+     if (name !== undefined) view.name = name;
+   } else if (method === 'swarm_writeSingleOwnerChunk' && typeof params?.identifier === 'string' && IDENTIFIER.test(params.identifier)) {
+     view.identifier = params.identifier;
++  } else if (method === 'swarm_deriveSharedSecrets') {
++    // The keys as main's own check of the request reads them.
++    view.publicKeys = params.publicKeys;
+   }
+   view.identities = (Array.isArray(state?.identities) ? state.identities : []).map(identityView);
+   view.newIdentity = identityView({ ...preview, stored: false });
+@@ -930,7 +940,7 @@ function createSwarmDispatchers(deps = {}) {
+     // A write that went out after a passing check answers as written, even
+     // if the name moves afterwards, as an upload does. The signing identity
+     // discloses the site's owner, so it answers keyless then.
+-    const discloses = method === 'swarm_getSigningIdentity';
++    const discloses = DISCLOSING.has(method);
+     const keyless = { keyless: error(NO_ADDRESS) };
+     const nameCheck = discloses ? keyless : {};
+     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
+@@ -938,6 +948,16 @@ function createSwarmDispatchers(deps = {}) {
+     if (manifest.error) return { error: manifest.error };
+     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
+     if (!getPermission(key)) return error(NOT_CONNECTED);
++    // A shared-secrets request main would refuse gets its -32602 and no
++    // prompt: the user is never asked to approve one that can't succeed.
++    let promptParams = params;
++    if (method === 'swarm_deriveSharedSecrets') {
++      const checked = require('../swarm/shared-secrets-request').validateSharedSecretsRequest(params);
++      if (!checked.ok) {
++        return { error: { code: -32602, message: checked.message, data: { reason: checked.reason, ...checked.data } } };
++      }
++      promptParams = { publicKeys: checked.value.publicKeys };
++    }
+     // A standing rule is chosen only for a site with feed access and outside
+     // Agent custody, read live now. A request that goes to its prompt keeps
+     // it, whatever custody does next; one the rule answers reads custody
+@@ -964,7 +984,7 @@ function createSwarmDispatchers(deps = {}) {
+         let preview;
+         try {
+           preview = await previewIdentity(key);
+-          view = feedView(method, params, await identityState(key), preview);
++          view = feedView(method, promptParams, await identityState(key), preview);
+         } catch (err) {
+           return { error: failure(err, 'Failed to load publisher identities') };
+         }
+diff --git a/src/main/swarm/permission-manifests.js b/src/main/swarm/permission-manifests.js
+index b4fe4b0..9c615d7 100644
+--- a/src/main/swarm/permission-manifests.js
++++ b/src/main/swarm/permission-manifests.js
+@@ -35,7 +35,10 @@ const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging'];
+ const CAPABILITY_META = {
+   publish: { label: 'Publish content', detail: 'Use your postage stamps and bandwidth.' },
+   feeds: { label: 'Manage feeds', detail: 'Create and update app feeds without repeated approval.' },
+-  signing: { label: 'Sign Swarm content', detail: 'Use an app-scoped publisher identity.' },
++  signing: {
++    label: 'Sign Swarm content',
++    detail: 'Use an app-scoped publisher identity and this site’s encryption key.',
++  },
+   messaging: { label: 'Send and receive messages', detail: 'Use PSS and GSOC messaging.' },
+ };
+ const PROJECTIONS = {
+diff --git a/src/main/swarm/shared-secrets-request.js b/src/main/swarm/shared-secrets-request.js
+new file mode 100644
+index 0000000..d31fe2f
+--- /dev/null
++++ b/src/main/swarm/shared-secrets-request.js
+@@ -0,0 +1,97 @@
++/**
++ * Validation of a `swarm_deriveSharedSecrets` request, in one place.
++ *
++ * Main checks a request twice: when the chrome asks whether to show the
++ * consent prompt at all (swarm-permissions.js describeSharedSecretsRequest),
++ * and again when it executes (swarm-provider-ipc.js
++ * handleDeriveSharedSecrets). Both use this function, so the user is never
++ * asked to approve a request main would then refuse: an empty or oversized
++ * list, a malformed key, or a key that is not a point on secp256k1.
++ */
++
++const { SigningKey } = require('ethers');
++
++// Public keys per call: enough to wrap a group key for a large community in
++// one approval.
++const MAX_SHARED_SECRET_KEYS = 256;
++
++// `data` holds the extra fields main's -32602 carries next to the reason.
++function refuse(reason, message, data = {}) {
++  return { ok: false, reason, message, data };
++}
++
++// A compressed (33-byte) or uncompressed (65-byte) secp256k1 public key,
++// with or without 0x. Length is bounded before the regexp sees it (#478).
++function parsePublicKey(value) {
++  if (typeof value !== 'string') return null;
++  const hex = value.replace(/^0x/, '');
++  if (hex.length !== 66 && hex.length !== 130) return null;
++  if (!/^(0[23][0-9a-fA-F]{64}|04[0-9a-fA-F]{128})$/.test(hex)) return null;
++  return `0x${hex.toLowerCase()}`;
++}
++
++function isCurvePoint(publicKey) {
++  try {
++    SigningKey.computePublicKey(publicKey, true);
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++/**
++ * @returns {{ ok: true, value: { publicKeys: string[] } }
++ *   | { ok: false, reason: string, message: string, data: Object }}
++ *   publicKeys are 0x-prefixed lower-case hex, in the page's order.
++ */
++function validateSharedSecretsRequest(params) {
++  if (!params || typeof params !== 'object') {
++    return refuse('invalid_params', 'params is required');
++  }
++
++  const { options } = params;
++  if (options !== undefined && options !== null) {
++    if (typeof options !== 'object' || Array.isArray(options)) {
++      return refuse('invalid_params', 'options must be an object');
++    }
++    const keys = Object.keys(options);
++    if (keys.length > 0) {
++      return refuse('unsupported_option', `Unsupported option: ${keys[0]}`, { option: keys[0] });
++    }
++  }
++
++  const { publicKeys } = params;
++  if (!Array.isArray(publicKeys) || publicKeys.length === 0) {
++    return refuse('invalid_public_key', 'publicKeys must be a non-empty array');
++  }
++  if (publicKeys.length > MAX_SHARED_SECRET_KEYS) {
++    return refuse(
++      'payload_too_large',
++      `publicKeys may hold at most ${MAX_SHARED_SECRET_KEYS} keys`,
++      {
++        limit: MAX_SHARED_SECRET_KEYS,
++        actual: publicKeys.length,
++      }
++    );
++  }
++
++  const parsed = [];
++  for (let index = 0; index < publicKeys.length; index += 1) {
++    const publicKey = parsePublicKey(publicKeys[index]);
++    if (!publicKey) {
++      return refuse(
++        'invalid_public_key',
++        'each public key must be a hex secp256k1 public key, compressed (66 characters) or uncompressed (130)',
++        { index }
++      );
++    }
++    if (!isCurvePoint(publicKey)) {
++      return refuse('invalid_public_key', 'public key is not a point on secp256k1', { index });
++    }
++    parsed.push(publicKey);
++  }
++
++  return { ok: true, value: { publicKeys: parsed } };
++}
++
++module.exports = { validateSharedSecretsRequest, MAX_SHARED_SECRET_KEYS };
+diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
+index 5e41b79..1a5b39c 100644
+--- a/src/main/swarm/swarm-provider-ipc.js
++++ b/src/main/swarm/swarm-provider-ipc.js
+@@ -46,6 +46,9 @@ const { getPublishReadiness } = require('./publish-setup-service');
+ const { isBatchNotYetKnownError, BATCH_NOT_YET_KNOWN_MESSAGE } = require('./ant-storage-api');
+ const { isNoUsableBatchError } = require('./batch-errors');
+ const { resolveSwarmSigner, getIdentityMode } = require('./swarm-signer');
++const { validateSharedSecretsRequest, MAX_SHARED_SECRET_KEYS } = require('./shared-secrets-request');
++const { SigningKey } = require('ethers');
++const { getSiteEncryptionKey } = require('../identity-manager');
+ const { ETHEREUM_WALLET_MODE, ETHEREUM_WALLET_UNAVAILABLE } = require('./removed-identity-mode');
+ const { getFreedomSigningAddresses } = require('../identity-manager');
+ const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
+@@ -65,6 +68,8 @@ const LIMITS = {
+   defaultTargetDepth: messagingService.DEFAULT_TARGET_DEPTH,
+   minTargetDepth: messagingService.DEFAULT_TARGET_DEPTH,
+   maxSubscriptions: 32,
++  // Public keys per swarm_deriveSharedSecrets call (shared-secrets-request.js).
++  maxSharedSecretKeys: MAX_SHARED_SECRET_KEYS,
+ };
+
+ const SPEC_VERSION = '1.0';
+@@ -246,6 +251,8 @@ const KNOWN_METHODS = [
+   'swarm_publishSingleOwnerChunk',
+   'swarm_readSingleOwnerChunk',
+   'swarm_getSigningIdentity',
++  'swarm_getEncryptionKey',
++  'swarm_deriveSharedSecrets',
+   'swarm_getMessagingIdentity',
+   'swarm_subscribe',
+   'swarm_unsubscribe',
+@@ -583,6 +590,18 @@ async function executeSwarmMethod(method, params, origin, meta) {
+       return result;
+     }
+
++    if (method === 'swarm_getEncryptionKey') {
++      const result = await handleGetEncryptionKey(normalizedOrigin, meta);
++      if (result.result) resetVaultAutoLockTimer();
++      return result;
++    }
++
++    if (method === 'swarm_deriveSharedSecrets') {
++      const result = await handleDeriveSharedSecrets(params, normalizedOrigin, meta);
++      if (result.result) resetVaultAutoLockTimer();
++      return result;
++    }
++
+     // Messaging extension — no vault-timer reset: PSS/GSOC use node/mined
+     // keys, never vault-derived signing keys.
+     if (method === 'swarm_getMessagingIdentity') {
+@@ -633,9 +652,12 @@ async function handleGetCapabilities(origin) {
+       reason: !isConnected ? 'not-connected' : (preFlight.ok ? null : preFlight.reason),
+       // No 'ethereum-wallet': accounts don't own feeds (#89).
+       publisherIdentityModes: ['app-scoped', 'bee-wallet'],
+-      features: ['messaging'],
++      // Extensions a page can detect, named as in the Swarm provider SWIP's
++      // companion drafts (messaging, encryption key).
++      features: ['messaging', 'encryption-key'],
+       extensions: {
+         publisherSigning: true,
++        encryptionKey: true,
+         // swarm_publishSingleOwnerChunk: a SOC the page signed (#647).
+         pageSignedSingleOwnerChunks: true,
+       },
+@@ -646,6 +668,7 @@ async function handleGetCapabilities(origin) {
+         maxMessageBytes: LIMITS.maxMessageBytes,
+         maxTargetDepth: LIMITS.maxTargetDepth,
+         maxSubscriptions: LIMITS.maxSubscriptions,
++        maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
+       },
+     },
+   };
+@@ -1445,6 +1468,86 @@ async function handleGetSigningIdentity(origin, meta) {
+   }
+ }
+
++/**
++ * Handle swarm_getEncryptionKey: the site's encryption public key, after
++ * connection + feed/signing grant.
++ *
++ * The key (identity/derivation.js deriveSiteEncryptionKey) is one per
++ * permission key, the same whatever publisher identity the site signs with,
++ * and never shared with another site. That last point is why key agreement
++ * uses it and not the publisher identity: a bee-wallet or ethereum-wallet
++ * identity is shared across sites, so ECDH on it would let any site with
++ * signing access read what was encrypted to another.
++ */
++async function handleGetEncryptionKey(origin, meta) {
++  if (!hasFeedGrant(origin)) {
++    return feedNotGranted();
++  }
++
++  try {
++    const key = await getSiteEncryptionKey(origin);
++    return await disclose(meta, origin, {
++      publicKey: SigningKey.computePublicKey(key.privateKey, true).replace(/^0x/, ''),
++      curve: 'secp256k1',
++    });
++  } catch (err) {
++    return { error: { ...ERRORS.INTERNAL_ERROR, message: err.message } };
++  }
++}
++
++/**
++ * Handle swarm_deriveSharedSecrets: ECDH between the site's encryption key
++ * and each given public key. Returns each shared point's x coordinate, the
++ * input of Bee's and Ant's ACT session keys, so a page can do ACT itself.
++ * The request is checked by shared-secrets-request.js, the same check the
++ * consent prompt is gated on.
++ */
++async function handleDeriveSharedSecrets(params, origin, meta) {
++  const checked = validateSharedSecretsRequest(params);
++  if (!checked.ok) {
++    return invalidParams(checked.message, checked.reason, checked.data);
++  }
++  const parsed = checked.value.publicKeys;
++
++  if (!hasFeedGrant(origin)) {
++    return feedNotGranted();
++  }
++
++  let signingKey;
++  try {
++    const key = await getSiteEncryptionKey(origin);
++    signingKey = new SigningKey(key.privateKey);
++  } catch (err) {
++    return { error: { ...ERRORS.INTERNAL_ERROR, message: err.message } };
++  }
++
++  const sharedSecrets = [];
++  for (let index = 0; index < parsed.length; index += 1) {
++    let point;
++    try {
++      // 0x04 ‖ x ‖ y. Throws for a key that is not a point on the curve.
++      point = signingKey.computeSharedSecret(parsed[index]);
++    } catch {
++      return invalidParams('public key is not a point on secp256k1', 'invalid_public_key', { index });
++    }
++    sharedSecrets.push(point.slice(4, 68));
++  }
++
++  try {
++    return await disclose(meta, origin, { sharedSecrets });
++  } catch (err) {
++    return { error: { ...ERRORS.INTERNAL_ERROR, message: err.message } };
++  }
++}
++
++// What a page's site key gives away goes out as handleGetSigningIdentity's
++// answer does: under the effect's guard, while the site holds its grants.
++async function disclose(meta, origin, result) {
++  let refused = null;
++  const disclosed = await guardWrite(meta, origin, async () => result, (answer) => { refused = answer; }, { feed: true });
++  return refused || { result: disclosed };
++}
++
+ /**
+  * Handle swarm_createFeed: validate, check capability, create feed + manifest.
+  * For a page through main (meta.page, PRQ-7d) the manifest's upload is its

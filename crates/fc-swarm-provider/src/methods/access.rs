@@ -73,11 +73,15 @@ fn capabilities(can_publish: bool, reason: Value, pss_history: bool) -> Value {
             "publisherIdentityModes",
             Value::array([Value::str("app-scoped"), Value::str("bee-wallet")]),
         ),
-        ("features", Value::array([Value::str("messaging")])),
+        (
+            "features",
+            Value::array([Value::str("messaging"), Value::str("encryption-key")]),
+        ),
         (
             "extensions",
             Value::object([
                 ("publisherSigning", Value::Bool(true)),
+                ("encryptionKey", Value::Bool(true)),
                 // swarm_publishSingleOwnerChunk: a SOC the page signed.
                 ("pageSignedSingleOwnerChunks", Value::Bool(true)),
                 ("pssHistory", Value::Bool(pss_history)),
@@ -97,6 +101,10 @@ fn capabilities(can_publish: bool, reason: Value, pss_history: bool) -> Value {
                 ("maxMessageBytes", Value::int(limits::MAX_MESSAGE_BYTES)),
                 ("maxTargetDepth", Value::int(limits::MAX_TARGET_DEPTH)),
                 ("maxSubscriptions", Value::int(limits::MAX_SUBSCRIPTIONS)),
+                (
+                    "maxSharedSecretKeys",
+                    Value::int(limits::MAX_SHARED_SECRET_KEYS),
+                ),
             ]),
         ),
     ])

@@ -54,8 +54,10 @@
 //! cancelled is taken and dropped, as is any answer after the outcome.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use fc_json::JsString;
+use zeroize::Zeroizing;
 
 pub mod keeper;
 pub mod node;
@@ -73,6 +75,7 @@ pub use page::Failure;
 use crate::budgets::{self, ReadBudgets};
 use crate::errors::INVALID_PARAMS;
 use crate::methods;
+use crate::site_keys::SiteKey;
 use crate::stores::feeds::FeedChange;
 use crate::stores::history::Statement;
 pub use crate::stores::manifests::Capability;
@@ -82,7 +85,7 @@ use crate::stores::origin::normalize_origin;
 use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
-pub const KNOWN_METHODS: [&str; 22] = [
+pub const KNOWN_METHODS: [&str; 24] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -100,6 +103,8 @@ pub const KNOWN_METHODS: [&str; 22] = [
     "swarm_publishSingleOwnerChunk",
     "swarm_readSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
     "swarm_getMessagingIdentity",
     "swarm_subscribe",
     "swarm_unsubscribe",
@@ -249,6 +254,11 @@ pub enum Need {
     /// (identity-manager.js's `getFreedomSigningAddresses`), which needs no
     /// unlocked vault. Answered [`Event::Ownership`].
     Ownership([u8; 20]),
+    /// The vault: the site's encryption key (`getSiteEncryptionKey`), which
+    /// needs the unlocked vault: its public key, or, with `keys`
+    /// (compressed, each a point on the curve), what it shares with each.
+    /// Answered [`Event::Encryption`].
+    Encryption { keys: Option<Vec<[u8; 33]>> },
     /// Writes to one topic go one at a time (feed-service.js's
     /// `withWriteLock`): answered [`Event::Locked`] once no other request
     /// holds `topic`, which this request then holds until it ends.
@@ -326,8 +336,88 @@ impl SocKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignKey {
     BeeWallet,
+    /// The counter's publisher key at this index (`m/44'/73406'/{index}'/0/0`).
     Publisher(u32),
+    /// A site's own publisher key.
+    SitePublisher(SiteKey),
 }
+
+/// What the vault answers with a site's encryption key
+/// ([`Need::Encryption`]): never the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Encryption {
+    /// Its public key, compressed.
+    Public([u8; 33]),
+    /// What it shares with each key asked for, in their order.
+    Secrets(Arc<SharedSecrets>),
+}
+
+/// What a site's encryption key shares with each key a page named
+/// (`deriveSharedSecrets`), in the page's order: each shared point's x
+/// coordinate (AGENTS.md rule 3, design 0001's "Secrets in memory").
+///
+/// Held in one buffer, sized before the first is added and never
+/// reallocated, which is wiped when dropped, a request the guard refuses
+/// included. Never printed, serialized or turned into a [`Value`]: the
+/// request ends [`Outcome::Secrets`], and the daemon writes the hex
+/// straight into the answer's own wiped buffer. No `Clone`: the events and
+/// outcomes that carry it share it through an [`Arc`], so a clone of them
+/// copies no secret.
+pub struct SharedSecrets(Zeroizing<Vec<[u8; 32]>>);
+
+impl SharedSecrets {
+    /// Room for `count` secrets.
+    pub fn with_capacity(count: usize) -> Self {
+        SharedSecrets(Zeroizing::new(Vec::with_capacity(count)))
+    }
+
+    /// Adds the next secret, copied from where it was derived. False, and
+    /// nothing added, once the room asked for is full: a reallocation
+    /// would leave the earlier ones behind unwiped.
+    #[must_use]
+    pub fn push(&mut self, secret: &[u8; 32]) -> bool {
+        if self.0.len() == self.0.capacity() {
+            return false;
+        }
+        self.0.push(*secret);
+        true
+    }
+
+    pub fn as_slice(&self) -> &[[u8; 32]] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Never the bytes: how many there are.
+impl std::fmt::Debug for SharedSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SharedSecrets({})", self.0.len())
+    }
+}
+
+/// For tests' comparisons: every byte is compared, whatever differs first.
+impl PartialEq for SharedSecrets {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .flatten()
+                .zip(other.0.iter().flatten())
+                .fold(0u8, |differ, (a, b)| differ | (a ^ b))
+                == 0
+    }
+}
+
+impl Eq for SharedSecrets {}
 
 /// A store write. A write can't be called back: once asked it is made,
 /// and its answer is dropped if the machine no longer waits for it.
@@ -432,6 +522,9 @@ pub enum Event {
     Owner(Result<Option<[u8; 20]>, JsString>),
     /// The vault's answer to [`Need::Ownership`].
     Ownership(Ownership),
+    /// The vault's answer to [`Need::Encryption`]: `None` while the vault is
+    /// locked, or the vault's failure.
+    Encryption(Result<Option<Encryption>, JsString>),
     /// The topic is this request's ([`Need::Lock`]).
     Locked,
     /// The live facts ([`Need::Live`]).
@@ -536,6 +629,10 @@ pub use methods::read_data::{Job, JobDone};
 pub enum Outcome {
     /// `{ result }`.
     Result(Value),
+    /// `{ result: { sharedSecrets } }`, `deriveSharedSecrets`'s: the
+    /// page's secrets, never a [`Value`]. The daemon writes each one's hex
+    /// straight into the answer's wiped buffer.
+    Secrets(Arc<SharedSecrets>),
     /// `{ error }`.
     Error(Failure),
     /// Cancelled by main or past its deadline: answered `cancelled`. Every
@@ -649,6 +746,7 @@ enum Kind {
     Mine,
     Owner,
     Ownership,
+    Encryption,
     Lock,
     Live,
     Subscribe,
@@ -702,6 +800,7 @@ impl Asks {
             Need::Mine(_) => Kind::Mine,
             Need::Owner(_) => Kind::Owner,
             Need::Ownership(_) => Kind::Ownership,
+            Need::Encryption { .. } => Kind::Encryption,
             Need::Lock(_) => Kind::Lock,
             Need::Live => Kind::Live,
             Need::Subscribe(_) => Kind::Subscribe,
@@ -868,6 +967,7 @@ impl Asks {
             | (Kind::Mine, Event::Mined(_))
             | (Kind::Owner, Event::Owner(_))
             | (Kind::Ownership, Event::Ownership(_))
+            | (Kind::Encryption, Event::Encryption(_))
             | (Kind::Lock, Event::Locked)
             | (Kind::Live, Event::Live(_))
             | (Kind::Subscribe, Event::Opened(_))
@@ -1058,6 +1158,11 @@ impl<W: World> Cx<'_, W> {
         self.asks.push(Need::Ownership(owner), 0)
     }
 
+    /// The vault: the site's encryption key ([`Need::Encryption`]).
+    pub fn encryption(&mut self, keys: Option<Vec<[u8; 33]>>) -> AskId {
+        self.asks.push(Need::Encryption { keys }, 0)
+    }
+
     /// The topic's turn among the writes to it.
     pub fn lock(&mut self, topic: [u8; 32]) -> AskId {
         self.asks.push(Need::Lock(topic), 0)
@@ -1089,6 +1194,7 @@ enum Running {
     Publish(Box<methods::publish::Publish>),
     UploadStatus(methods::upload_status::UploadStatus),
     Signing(methods::signing::Signing),
+    Encryption(methods::encryption::Encryption),
     CreateFeed(methods::create_feed::CreateFeed),
     FeedWrite(Box<methods::feed_write::FeedWrite>),
     SocWrite(methods::soc_write::SocWrite),
@@ -1302,8 +1408,9 @@ impl Request {
             asks: &mut request.asks,
         };
         let params = &call.params;
+        use methods::soc_write;
         use methods::{access, chunk_reads, feed_read, publish, read_data, upload_status};
-        use methods::{create_feed, feed_write, messaging, signing, soc_publish, soc_write};
+        use methods::{create_feed, encryption, feed_write, messaging, signing, soc_publish};
         let started = match method.as_str() {
             "swarm_requestAccess" => Err(access::request_access(&mut cx)),
             "swarm_getCapabilities" => {
@@ -1329,6 +1436,13 @@ impl Request {
             }
             "swarm_getSigningIdentity" => {
                 signing::Signing::start(&mut cx, call.approval).map(Running::Signing)
+            }
+            "swarm_getEncryptionKey" => {
+                encryption::Encryption::key(&mut cx, call.approval).map(Running::Encryption)
+            }
+            "swarm_deriveSharedSecrets" => {
+                encryption::Encryption::secrets(&mut cx, params, call.approval)
+                    .map(Running::Encryption)
             }
             "swarm_createFeed" => create_feed::CreateFeed::start(&mut cx, params, call.approval)
                 .map(Running::CreateFeed),
@@ -1413,6 +1527,7 @@ impl Request {
             Running::Publish(m) => m.on(&mut cx, id, event),
             Running::UploadStatus(m) => m.on(&mut cx, id, event),
             Running::Signing(m) => m.on(&mut cx, id, event),
+            Running::Encryption(m) => m.on(&mut cx, id, event),
             Running::CreateFeed(m) => m.on(&mut cx, id, event),
             Running::FeedWrite(m) => m.on(&mut cx, id, event),
             Running::SocWrite(m) => m.on(&mut cx, id, event),
@@ -1609,6 +1724,52 @@ mod tests {
             status_text: "OK".into(),
             headers: Vec::new(),
         })
+    }
+
+    /// The secrets never grow their buffer, which would leave the earlier
+    /// ones in the old one unwiped; they print as their count; they compare
+    /// by their bytes; and an event or outcome cloned shares them.
+    #[test]
+    fn shared_secrets_stay_in_their_one_buffer() {
+        let mut secrets = SharedSecrets::with_capacity(2);
+        let room = secrets.0.capacity();
+        let at = secrets.as_slice().as_ptr();
+        for n in 0..room {
+            assert!(secrets.push(&[n as u8; 32]));
+        }
+        assert!(!secrets.push(&[0xee; 32]));
+        assert_eq!((secrets.len(), secrets.0.capacity()), (room, room));
+        assert_eq!(secrets.as_slice().as_ptr(), at);
+        assert_eq!(secrets.as_slice()[1], [1; 32]);
+
+        let shared = Arc::new(secrets);
+        let event = Event::Encryption(Ok(Some(Encryption::Secrets(Arc::clone(&shared)))));
+        let printed = format!("{event:?} {:?}", Outcome::Secrets(Arc::clone(&shared)));
+        assert_eq!(
+            printed,
+            format!(
+                "Encryption(Ok(Some(Secrets(SharedSecrets({room}))))) Secrets(SharedSecrets({room}))"
+            )
+        );
+        let Event::Encryption(Ok(Some(Encryption::Secrets(cloned)))) = event.clone() else {
+            panic!("{event:?}");
+        };
+        assert!(Arc::ptr_eq(&cloned, &shared));
+
+        let mut other = SharedSecrets::with_capacity(room);
+        for n in 0..room {
+            let mut secret = [n as u8; 32];
+            if n + 1 == room {
+                secret[31] ^= 1;
+            }
+            assert!(other.push(&secret));
+        }
+        assert_ne!(*shared, other);
+        let mut same = SharedSecrets::with_capacity(room);
+        for secret in shared.as_slice() {
+            assert!(same.push(secret));
+        }
+        assert_eq!(*shared, same);
     }
 
     #[test]

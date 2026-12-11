@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createRequire } = require('node:module');
+const { sitePublisherKeys, siteEncryptionKeys, checkSiteKeys } = require('./site-keys');
 const { buildSigning } = require('./signing');
 const { buildNaming } = require('./naming');
 const { buildNamingReplay } = require('./naming-replay');
@@ -290,9 +291,10 @@ function loadReference(checkout) {
   };
 }
 
-function buildKeys({ meta, derivation: d }) {
+function buildKeys({ meta, derivation: d, ethers }) {
   assert.equal(d.deriveUserWallet(MNEMONICS[0].mnemonic, 0).address,
     '0x9858EfFD232B4033E47d90003D41EC34EcaEda94', 'STOP: wallet sanity check failed');
+  checkSiteKeys(d, ethers);
   const vectors = MNEMONICS.map(({ id, mnemonic }) => {
     const all = d.deriveAllKeys(mnemonic);
     const edKey = (key) => ({ path: key.path, privateKey: hex(key.privateKey), publicKey: hex(key.publicKey) });
@@ -301,6 +303,8 @@ function buildKeys({ meta, derivation: d }) {
       userWallets: INDICES.map((index) => d.deriveUserWallet(mnemonic, index)),
       beeWallet: all.beeWallet,
       publisherKeys: INDICES.map((index) => d.derivePublisherKey(mnemonic, index)),
+      sitePublisherKeys: sitePublisherKeys(d, mnemonic),
+      siteEncryptionKeys: siteEncryptionKeys(d, ethers, mnemonic),
       radicleKey: edKey(all.radicleKey), ipfsKey: edKey(all.ipfsKey),
     };
   });

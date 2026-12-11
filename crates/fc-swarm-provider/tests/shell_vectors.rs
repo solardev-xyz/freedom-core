@@ -160,6 +160,7 @@ impl<'a> Main<'a> {
         match key {
             SignKey::BeeWallet => &self.keys.bee,
             SignKey::Publisher(i) => &self.keys.publishers[&u64::from(i)],
+            SignKey::SitePublisher(key) => self.keys.site(key),
         }
     }
 

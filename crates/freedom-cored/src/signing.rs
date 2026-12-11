@@ -74,6 +74,8 @@ use fc_keys::Secp256k1Key;
 use fc_ledger::{LedgerPath, Operation};
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::Context;
+use fc_swarm_provider::machine::SignKey;
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_vault::state::VaultState;
 
 use crate::approvals::{After, Approvals, Clocks, Signed};
@@ -104,6 +106,7 @@ enum KeyRef {
     Account(u32),
     BeeWallet,
     Publisher(u32),
+    SitePublisher(SiteKey),
 }
 
 /// Which signers a call reaches: [`prepare`]'s, a Ledger's too; [`handle`]'s,
@@ -260,7 +263,7 @@ fn key_ref(value: &Value) -> Result<KeyRef, ErrorBody> {
     };
     match key {
         KeyRef::Account(_) => Ok(key),
-        KeyRef::BeeWallet | KeyRef::Publisher(_) => {
+        KeyRef::BeeWallet | KeyRef::Publisher(_) | KeyRef::SitePublisher(_) => {
             Err(invalid("this key can only sign single-owner chunks"))
         }
     }
@@ -363,6 +366,7 @@ fn derive(state: &VaultState, key: KeyRef) -> Result<Secp256k1Key, ErrorBody> {
     let derived = match key {
         KeyRef::Account(index) => state.user_wallet(index),
         KeyRef::Publisher(origin) => state.publisher(origin),
+        KeyRef::SitePublisher(SiteKey { site, index }) => state.site_publisher(&site, index),
         KeyRef::BeeWallet => state.freedom_keys().map(|keys| keys.bee_wallet),
     };
     derived.map_err(crate::vault::locked_or_internal)
@@ -376,23 +380,20 @@ fn sign_with(state: &VaultState, key: KeyRef, digest: &[u8; 32]) -> Result<[u8; 
 }
 
 /// A chunk key's reference, as `swarm.request`'s machines name it (design
-/// 0015, SWM-4): the Bee wallet, or a publisher key at a hardened index.
-fn chunk_key(key: fc_swarm_provider::machine::SignKey) -> Result<KeyRef, ErrorBody> {
+/// 0015, SWM-4): the Bee wallet, or a publisher key, of the counter's or a
+/// site's, at a hardened index.
+fn chunk_key(key: SignKey) -> Result<KeyRef, ErrorBody> {
     match key {
-        fc_swarm_provider::machine::SignKey::BeeWallet => Ok(KeyRef::BeeWallet),
-        fc_swarm_provider::machine::SignKey::Publisher(index) if index <= 0x7fff_ffff => {
-            Ok(KeyRef::Publisher(index))
-        }
-        fc_swarm_provider::machine::SignKey::Publisher(_) => Err(invalid("Index out of range")),
+        SignKey::BeeWallet => Ok(KeyRef::BeeWallet),
+        SignKey::Publisher(index) if index <= 0x7fff_ffff => Ok(KeyRef::Publisher(index)),
+        SignKey::SitePublisher(key) if key.index <= 0x7fff_ffff => Ok(KeyRef::SitePublisher(key)),
+        SignKey::Publisher(_) | SignKey::SitePublisher(_) => Err(invalid("Index out of range")),
     }
 }
 
 /// The owner of a chunk key (design 0015, `Need::Owner`): the key derived
 /// only to take its address, then dropped (wiped).
-pub(crate) fn chunk_owner(
-    state: &VaultState,
-    key: fc_swarm_provider::machine::SignKey,
-) -> Result<[u8; 20], ErrorBody> {
+pub(crate) fn chunk_owner(state: &VaultState, key: SignKey) -> Result<[u8; 20], ErrorBody> {
     let derived = derive(state, chunk_key(key)?)?;
     Ok(fc_evm::address_of(derived.signing_key()))
 }
@@ -403,7 +404,7 @@ pub(crate) fn chunk_owner(
 /// and take its address. The signature and the owner.
 pub(crate) fn chunk_signature(
     state: &VaultState,
-    key: fc_swarm_provider::machine::SignKey,
+    key: SignKey,
     identifier: &[u8; 32],
     span: u64,
     payload: &[u8],

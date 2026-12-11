@@ -70,9 +70,9 @@ use fc_swarm::verify;
 use fc_swarm_provider::machine::node::{BodyOut, WINDOW};
 use fc_swarm_provider::machine::shell::{Shell, ShellCall, ShellMethod, ShellOutcome};
 use fc_swarm_provider::machine::{
-    Abort, Approval, Ask, AskId, Body, Call, Effect, ErrorCode, Event, Failed, Form, Head, MineJob,
-    Mined, Need, NodeCall, Outcome, Ownership, ReadyCheck, Reply, Request, Rule, SignKey, Signed,
-    StoreWrite,
+    Abort, Approval, Ask, AskId, Body, Call, Effect, Encryption, ErrorCode, Event, Failed, Form,
+    Head, MineJob, Mined, Need, NodeCall, Outcome, Ownership, ReadyCheck, Reply, Request, Rule,
+    SignKey, Signed, StoreWrite,
 };
 use fc_swarm_provider::methods::feed_index::{round_trip, wrapping_index};
 use fc_swarm_provider::stores::feeds::{FeedChange, Source};
@@ -1891,6 +1891,7 @@ impl Main<'_> {
         match key {
             SignKey::BeeWallet => Some(&self.keys.bee),
             SignKey::Publisher(index) => self.keys.publishers.get(&u64::from(index)),
+            SignKey::SitePublisher(key) => Some(self.keys.site(key)),
         }
     }
 
@@ -2014,6 +2015,18 @@ impl Main<'_> {
                     _ => Ownership::Other,
                 };
                 self.give(request, checker, id, Event::Ownership(answer));
+            }
+            // A key or its secrets: the vault's work, which makes no call.
+            Need::Encryption { keys } => {
+                let answer = match (self.rng.below(10), keys) {
+                    (0, _) => Ok(None),
+                    (1, _) => Err(JsString::from("The identity core failed")),
+                    (_, None) => Ok(Some(Encryption::Public([0x02; 33]))),
+                    (_, Some(keys)) => Ok(Some(Encryption::Secrets(shared_secrets(
+                        std::iter::repeat_n([0x11; 32], keys.len()),
+                    )))),
+                };
+                self.give(request, checker, id, Event::Encryption(answer));
             }
             Need::Sign(soc) => {
                 let answer = match (self.rng.below(10), self.signing_key(soc.key)) {
@@ -2176,6 +2189,8 @@ fn row_of(method: &str, calls: &[(NodeCall, Option<Answered>)]) -> Option<&'stat
         "swarm_writeFeedEntry" => "writeFeedEntry",
         "swarm_writeSingleOwnerChunk" => "writeSingleOwnerChunk",
         "swarm_getSigningIdentity" => "getSigningIdentity",
+        "swarm_getEncryptionKey" => "getEncryptionKey",
+        "swarm_deriveSharedSecrets" => "deriveSharedSecrets",
         "swarm_getMessagingIdentity" => "getMessagingIdentity",
         "swarm_sendPss" => "sendPss",
         "swarm_sendGsoc" => "sendGsoc",
@@ -2452,7 +2467,7 @@ fn every_call_matches_its_row() {
                 let row = checker.row;
                 *rows_called.entry(row).or_default() += checker.calls.len();
                 let kind = match request.outcome() {
-                    Some(Outcome::Result(_)) => "result",
+                    Some(Outcome::Result(_) | Outcome::Secrets(_)) => "result",
                     Some(Outcome::Error(_)) => "error",
                     Some(Outcome::Cancelled) => "cancelled",
                     Some(Outcome::Protocol(_)) => "protocol",

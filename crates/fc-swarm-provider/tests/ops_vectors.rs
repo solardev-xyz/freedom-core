@@ -46,6 +46,7 @@ use fc_swarm_provider::machine::keeper::{HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::ops::{
     self, Call, Caller, Event, Fetch, Grants, Io, Need, Op, Outcome, Refused, Step, Stores, Waiting,
 };
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::Thrown;
 use fc_swarm_provider::stores::feeds::{self, FeedChange, FeedStore, LoadWrite, Owners, Source};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Legacy, LegacyFile, Row, Statement};
@@ -188,7 +189,7 @@ fn value_js(value: &Value) -> JsValue {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Expected {
     Value(JsValue),
     Error(JsValue),
@@ -264,6 +265,7 @@ fn core_of(case: &JsValue) -> Option<&JsValue> {
 struct VaultKeys {
     bee: [u8; 20],
     publishers: BTreeMap<u32, [u8; 20]>,
+    sites: Vec<(SiteKey, [u8; 20])>,
 }
 
 fn hex20(text: &str) -> [u8; 20] {
@@ -296,7 +298,25 @@ fn vault_keys() -> VaultKeys {
             (*index as u32, hex20(str_of(field(k, "address"))))
         })
         .collect();
-    VaultKeys { bee, publishers }
+    let sites = field(vector, "sitePublisherKeys")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            let JsValue::Number(index) = field(k, "index") else {
+                panic!("an index");
+            };
+            (
+                SiteKey::publisher(str_of(field(k, "site")), *index),
+                hex20(str_of(field(k, "address"))),
+            )
+        })
+        .collect();
+    VaultKeys {
+        bee,
+        publishers,
+        sites,
+    }
 }
 
 /// The vault, as the swarm thread asks it: unlocked or locked; with the
@@ -320,6 +340,15 @@ impl Vault<'_> {
                 .get(&index)
                 .copied()
                 .unwrap_or([0xa0 ^ (index as u8); 20]),
+            // A site keys.json derives for, else (the hand-written cases'
+            // sites "a" to "c") an address of its own, as for an index
+            // keys.json lacks.
+            SignKey::SitePublisher(key) => self
+                .keys
+                .sites
+                .iter()
+                .find(|(site, _)| *site == key)
+                .map_or([key.site[0] ^ (key.index as u8); 20], |(_, owner)| *owner),
         })
     }
 
@@ -343,6 +372,12 @@ impl Owners for Vault<'_> {
     fn publisher(&mut self, index: f64) -> Result<Option<String>, Thrown> {
         Ok(self
             .owner(SignKey::Publisher(index as u32))
+            .map(|a| fc_evm::checksum_address(&a)))
+    }
+
+    fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+        Ok(self
+            .owner(SignKey::SitePublisher(key))
             .map(|a| fc_evm::checksum_address(&a)))
     }
 
@@ -634,27 +669,15 @@ fn every_stores_case_through_the_ops() {
         *played.entry(kind.to_owned()).or_default() += 1;
     }
     let counts: Vec<(&str, usize)> = played.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    assert_eq!(counts, [("feeds", 27), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 17)]);
 }
 
-/// The index-allocation case's core side: the new identity at index 1.
+/// The index-allocation case's core side: index 1.
 const ALLOCATION_CORE: &str = "allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)";
-
-fn reindexed(entry: &JsValue) -> JsValue {
-    let text = entry
-        .stringify()
-        .replace("app-scoped:0", "app-scoped:1")
-        .replace("\"publisherKeyIndex\":0", "\"publisherKeyIndex\":1")
-        .replace("App-scoped identity 1", "App-scoped identity 2");
-    fc_json::parse(&text).unwrap()
-}
 
 fn core_allocation_file(file: &str) -> String {
     let mut root = fc_json::parse(file).unwrap();
     root.set("nextPublisherKeyIndex", JsValue::Number(2.0));
-    let origins = root.get_mut("origins").unwrap();
-    let app = origins.get("https://app.example").unwrap().clone();
-    origins.set("https://app.example", reindexed(&app));
     root.stringify_pretty()
 }
 
@@ -714,9 +737,8 @@ fn play_feeds(case: &JsValue, keys: &VaultKeys) {
         };
         if allocation {
             assert_eq!(str_of(field(case, "core")), ALLOCATION_CORE, "{id}");
-            if let Expected::Value(value) = &want {
-                want = Expected::Value(reindexed(value));
-            }
+            assert_eq!(want, Expected::Value(JsValue::Number(0.0)), "{id}");
+            want = Expected::Value(JsValue::Number(1.0));
         }
         let shell = |world: &mut World, op: &str, members: &[(&str, JsValue)]| {
             outcome_answer(world.play(
@@ -1188,6 +1210,7 @@ fn history_op(world: &mut World, op: &str, members: &[(&str, JsValue)]) -> Outco
     let vault_keys = VaultKeys {
         bee: [0; 20],
         publishers: BTreeMap::new(),
+        sites: Vec::new(),
     };
     let vault = Vault {
         keys: &vault_keys,
@@ -1898,7 +1921,11 @@ fn owners_are_asked_together_and_read_at_the_last_answer() {
         panic!("one more: {step:?}");
     };
     assert_eq!(more.len(), 1);
-    assert_eq!(more[0].need, Need::Owner(SignKey::Publisher(2)));
+    // The site's own first key (#1155), not the counter's next index.
+    assert_eq!(
+        more[0].need,
+        Need::Owner(SignKey::SitePublisher(SiteKey::publisher("a", 0.0)))
+    );
     let Step::Done(outcome) = op.answer(
         more[0].id,
         vault.event(&more[0].need),
@@ -1943,7 +1970,7 @@ fn owners_are_asked_together_and_read_at_the_last_answer() {
         panic!("done");
     };
     assert_eq!(outcome_answer(outcome).unwrap_err().message, "vault busy");
-    // The preview asks the next index's owner.
+    // The preview asks the owner of the site's own next key.
     let mut op = world.op(
         ops::IDENTITIES,
         &params("previewAppScopedIdentity", &[("key", s("b"))]),
@@ -1953,7 +1980,10 @@ fn owners_are_asked_together_and_read_at_the_last_answer() {
         panic!("asks");
     };
     assert_eq!(asks.len(), 1);
-    assert_eq!(asks[0].need, Need::Owner(SignKey::Publisher(3)));
+    assert_eq!(
+        asks[0].need,
+        Need::Owner(SignKey::SitePublisher(SiteKey::publisher("b", 0.0)))
+    );
 }
 
 /// `getEthereumWalletIdentityReferences` through main's op: the active ones
@@ -2319,7 +2349,8 @@ fn the_other_answers() {
         Caller::Chrome,
     )
     .unwrap();
-    assert_eq!(state.get("activeIdentityId"), Some(&s("app-scoped:2")));
+    // The site's own first key (#1155).
+    assert_eq!(state.get("activeIdentityId"), Some(&s("app-scoped:site:0")));
     let state = play(
         &mut world,
         ops::IDENTITIES,

@@ -93,6 +93,8 @@ const MSG_LOCKED: &str = "Vault is locked";
 /// What a page's SOC reads when D15's check refuses it at the vault (design
 /// 0015): the text 0012's page-SOC refusal gave.
 const SOC_NOT_COVERED: &str = "the page's Swarm grant doesn't cover this SOC";
+/// The same for a site's encryption key.
+const ENCRYPTION_NOT_COVERED: &str = "the page's Swarm grant doesn't cover its encryption key";
 const MSG_WEAK: &str = "Password must be at least 8 characters";
 const MSG_INVALID_MNEMONIC: &str = "Invalid mnemonic";
 const MSG_EXISTS_CREATE: &str = "Vault already exists. Use importVault to replace.";
@@ -1534,6 +1536,9 @@ impl Vault {
             }
             VaultAsk::Sign(sign) => VaultAnswer::Event(Event::Signed(self.swarm_sign(sign))),
             VaultAsk::OwnSign(own) => VaultAnswer::Event(Event::Signed(self.swarm_own_sign(own))),
+            VaultAsk::Encryption(ask) => {
+                VaultAnswer::Event(Event::Encryption(self.swarm_encryption(ask)))
+            }
             VaultAsk::Accounts => VaultAnswer::Accounts(self.swarm_accounts()),
         }
     }
@@ -1658,6 +1663,56 @@ impl Vault {
                 Ownership::Unread
             }
         }
+    }
+
+    /// A site's encryption key's public key, or what it shares with the
+    /// keys asked for: `None` while the vault is locked; another failure's
+    /// text. Only for a site that is connected and holds its feed grant, the
+    /// check a page's SOC takes ([`Vault::swarm_sign`]), though the machine
+    /// already checked; and only with the key derived from that site's own
+    /// permission key. The key agrees on secrets and signs nothing.
+    fn swarm_encryption(
+        &self,
+        ask: &crate::swarm::engine::EncryptionAsk,
+    ) -> Result<Option<fc_swarm_provider::machine::Encryption>, fc_json::JsString> {
+        use fc_swarm_provider::machine::{Encryption, SharedSecrets};
+        let decision = fc_approval::standing::SocAsk {
+            key: &ask.key,
+            feed_grant: ask.feed_grant,
+        };
+        if let Err(reason) = self.approvals.swarm_soc_covered(&decision, self.clocks()) {
+            crate::log::warn(
+                "swarm: an encryption key the grants don't cover reached the vault",
+                serde_json::json!({ "reason": reason }),
+            );
+            return Err(fc_json::JsString::from(ENCRYPTION_NOT_COVERED));
+        }
+        let site = fc_swarm_provider::site_keys::encryption_site(&ask.key);
+        let key = match self
+            .state
+            .site_encryption(&site)
+            .map_err(locked_or_internal)
+        {
+            Ok(key) => key,
+            Err(body) if body.code == ErrorCode::VaultLocked => return Ok(None),
+            Err(body) => return Err(fc_json::JsString::from(body.message.as_str())),
+        };
+        let Some(keys) = &ask.keys else {
+            return Ok(Some(Encryption::Public(key.public_key())));
+        };
+        // Each secret goes from its own wiped array into one wiped buffer
+        // sized for them all, which a refusal or the answer drops wiped.
+        let mut secrets = SharedSecrets::with_capacity(keys.len());
+        for public in keys {
+            // The machine read each as a point on the curve.
+            let added = key
+                .shared_x(public)
+                .is_ok_and(|secret| secrets.push(&secret));
+            if !added {
+                return Err(fc_json::JsString::from("Internal error"));
+            }
+        }
+        Ok(Some(Encryption::Secrets(std::sync::Arc::new(secrets))))
     }
 
     /// A page's SOC's signature and its key's owner. It signs only once
@@ -5246,7 +5301,7 @@ fn written(result: Result<(NewVault, Commit), OpError>) -> JobOutput {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// `secrets.rpc_api_keys`' payload is counted before it is written, so
@@ -5314,7 +5369,7 @@ mod tests {
         assert_eq!(reply["error"]["message"], "Invalid parameters");
     }
 
-    const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    pub(crate) const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     /// Design 0013, "Forgetting an item": a vault delete whose journal
     /// committed is finished before the vault is read, so no job sees the
@@ -5356,8 +5411,9 @@ mod tests {
         );
     }
 
-    /// A vault unlocked now, with a 15-minute auto-lock.
-    fn unlocked() -> Vault {
+    /// A vault unlocked now with the test mnemonic, with a 15-minute
+    /// auto-lock.
+    pub(crate) fn unlocked() -> Vault {
         let mut vault = Vault::new(
             PathBuf::from("/nonexistent"),
             PathBuf::from("/nonexistent-locks"),

@@ -667,8 +667,12 @@ async function buildStores(env) {
     { id: 'feeds-create-app-scoped-inactive', before: json(feedStore({ [ORIGIN]: originEntry(bee) })),
       ops: [['createAppScopedIdentity', ORIGIN, { activate: false, label: '  My  label ' }]] },
     { id: 'feeds-create-app-scoped-label-81-bytes', before: null, ops: [['createAppScopedIdentity', ORIGIN, { label: 'é'.repeat(40) + 'x' }]] },
+    // A new app-scoped identity is the site's own key (#1155) and takes no
+    // index: what still allocates one is allocatePublisherKeyIndex.
     { id: 'feeds-create-app-scoped-counter-behind', before: json(feedStore({ [OTHER]: originEntry(app0) }, 0)),
-      ops: [['createAppScopedIdentity', ORIGIN, {}]], deviation: 'index-allocation',
+      ops: [['createAppScopedIdentity', ORIGIN, {}]] },
+    { id: 'feeds-allocate-counter-behind', before: json(feedStore({ [OTHER]: originEntry(app0) }, 0)),
+      ops: [['allocatePublisherKeyIndex']], deviation: 'index-allocation',
       core: 'allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)' },
     { id: 'feeds-create-at', before: json(feedStore({}, 3)), ops: [['createAppScopedIdentityAt', ORIGIN, 3, {}], ['createAppScopedIdentityAt', OTHER, 3, {}]] },
     { id: 'feeds-ensure-bee-wallet', before: null, ops: [['ensureAntWalletIdentity', ORIGIN, {}], ['ensureAntWalletIdentity', ORIGIN, { activate: true }]] },

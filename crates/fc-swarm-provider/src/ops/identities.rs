@@ -64,6 +64,7 @@ use super::{
 };
 use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Ran};
+use crate::site_keys::SiteKey;
 use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
 use crate::stores::{Thrown, spread};
 use crate::value::Value;
@@ -664,6 +665,10 @@ impl Owners for Served<'_> {
         self.owner(OwnerKey::publisher(index))
     }
 
+    fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+        self.owner(OwnerKey::Key(SignKey::SitePublisher(key)))
+    }
+
     fn wallets(&mut self) -> Result<Vec<JsValue>, Thrown> {
         match self.find(OwnerKey::Accounts) {
             Some(OwnerAnswer::Accounts(Ok(accounts))) => Ok(accounts.clone()),
@@ -698,6 +703,11 @@ impl Owners for Recorded {
 
     fn publisher(&mut self, index: f64) -> Result<Option<String>, Thrown> {
         self.note(OwnerKey::publisher(index));
+        Ok(Some(fc_evm::checksum_address(&[0; 20])))
+    }
+
+    fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+        self.note(OwnerKey::Key(SignKey::SitePublisher(key)));
         Ok(Some(fc_evm::checksum_address(&[0; 20])))
     }
 

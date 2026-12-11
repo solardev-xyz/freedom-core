@@ -137,9 +137,9 @@ index 5e41b79..2bb724f 100644
 --- a/src/main/swarm/swarm-provider-ipc.js
 +++ b/src/main/swarm/swarm-provider-ipc.js
 @@ -636,6 +636,13 @@ async function handleGetCapabilities(origin) {
-       features: ['messaging'],
-       extensions: {
-         publisherSigning: true,
+         encryptionKey: true,
+         // swarm_publishSingleOwnerChunk: a SOC the page signed (#647).
+         pageSignedSingleOwnerChunks: true,
 +        // swarm_subscribe's PSS `history` (the node's mailbox) works here.
 +        // While the node is still starting nobody knows yet whether Ant
 +        // spawns its own antd or reuses a node on the port: report what is

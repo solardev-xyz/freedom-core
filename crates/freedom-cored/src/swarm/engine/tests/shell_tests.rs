@@ -530,8 +530,9 @@ fn the_ops_door() {
         .unwrap();
     assert_eq!(engine.memory_used(), REQUEST_CHARGE);
     let (tag, ask) = io.vaults.pop().unwrap();
+    // The preview's new identity is the site's own key (#1164).
     assert!(
-        matches!(ask, VaultAsk::Owner(SignKey::Publisher(_))),
+        matches!(ask, VaultAsk::Owner(SignKey::SitePublisher(_))),
         "{ask:?}"
     );
     engine

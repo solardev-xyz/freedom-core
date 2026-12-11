@@ -28,10 +28,11 @@ use fc_swarm::verify;
 use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::node::WINDOW;
 use fc_swarm_provider::machine::{
-    Abort, Ask, AskId, Call, Effect, Event, Failed, Failure, Form, Head, Live, Need, NodeCall,
-    OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request, TagOwners, World,
-    whole_charge,
+    Abort, Ask, AskId, Call, Effect, Encryption, Event, Failed, Failure, Form, Head, Live, Need,
+    NodeCall, OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request, SharedSecrets,
+    TagOwners, World, whole_charge,
 };
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::stores::manifests::Capability;
 use fc_swarm_provider::value::{Bytes, BytesKind, Source, Value};
@@ -212,10 +213,31 @@ pub fn typed(v: V<'_, '_>) -> Value {
 // ---------------------------------------------------------------------------
 // Answers against the vectors.
 
+/// The vault's secrets, as the machine takes them.
+pub fn shared_secrets(
+    secrets: impl ExactSizeIterator<Item = [u8; 32]>,
+) -> std::sync::Arc<SharedSecrets> {
+    let mut shared = SharedSecrets::with_capacity(secrets.len());
+    for secret in secrets {
+        assert!(shared.push(&secret));
+    }
+    std::sync::Arc::new(shared)
+}
+
+/// `deriveSharedSecrets`' result as the page reads it: `{ sharedSecrets }`,
+/// each one's hex.
+pub fn secrets_value(secrets: &SharedSecrets) -> Value {
+    Value::object([(
+        "sharedSecrets",
+        Value::array(secrets.as_slice().iter().map(|s| Value::str(&hex(s)))),
+    )])
+}
+
 /// An outcome as the page reads it.
 pub fn outcome_value(outcome: &Outcome) -> (bool, Value) {
     match outcome {
         Outcome::Result(v) => (true, v.clone()),
+        Outcome::Secrets(secrets) => (true, secrets_value(secrets)),
         Outcome::Error(f) => (false, failure_value(f)),
         other => panic!("not a page's answer: {other:?}"),
     }
@@ -660,6 +682,32 @@ pub struct Node {
 pub struct Keys {
     pub bee: k256::ecdsa::SigningKey,
     pub publishers: BTreeMap<u64, k256::ecdsa::SigningKey>,
+    sites: Vec<(SiteKey, k256::ecdsa::SigningKey)>,
+    encryption: Vec<SiteEncryption>,
+}
+
+/// A site's encryption key as keys.json gives it: its public key,
+/// compressed, and what it shares with each key listed beside it.
+struct SiteEncryption {
+    site: String,
+    public: [u8; 33],
+    shared: Vec<([u8; 33], [u8; 32])>,
+}
+
+/// A public key's compressed form, from its hex (compressed, or `04 ‖ x ‖
+/// y`).
+pub fn compressed(hex: &str) -> [u8; 33] {
+    let bytes = unhex(hex);
+    match bytes.len() {
+        33 => bytes.try_into().unwrap(),
+        65 => {
+            let mut out = [0u8; 33];
+            out[0] = 0x02 | (bytes[64] & 1);
+            out[1..].copy_from_slice(&bytes[1..33]);
+            out
+        }
+        n => panic!("a public key of {n} bytes"),
+    }
 }
 
 impl Keys {
@@ -669,6 +717,28 @@ impl Keys {
         }
         let index: u64 = name.strip_prefix("publisher:").unwrap().parse().unwrap();
         &self.publishers[&index]
+    }
+
+    /// A site's encryption key's answer, as keys.json records it: its
+    /// public key, or what it shares with each of `keys`.
+    pub fn encryption(&self, site: &str, keys: Option<&[[u8; 33]]>) -> Encryption {
+        let found = self.encryption.iter().find(|e| e.site == site);
+        let key = found.unwrap_or_else(|| panic!("keys.json lacks {site}'s encryption key"));
+        match keys {
+            None => Encryption::Public(key.public),
+            Some(keys) => Encryption::Secrets(shared_secrets(keys.iter().map(|asked| {
+                let found = key.shared.iter().find(|(k, _)| k == asked);
+                found
+                    .unwrap_or_else(|| panic!("keys.json lists no secret for {asked:?}"))
+                    .1
+            }))),
+        }
+    }
+
+    /// A site's own publisher key, of the sites keys.json lists.
+    pub fn site(&self, key: SiteKey) -> &k256::ecdsa::SigningKey {
+        let found = self.sites.iter().find(|(site, _)| *site == key);
+        &found.unwrap_or_else(|| panic!("keys.json lacks {key:?}")).1
     }
 }
 
@@ -685,6 +755,33 @@ pub fn keys(index: &Index<'_>) -> Keys {
         publishers: get(vector, "publisherKeys")
             .children()
             .map(|k| (number(get(k, "originIndex")) as u64, key(k)))
+            .collect(),
+        sites: get(vector, "sitePublisherKeys")
+            .children()
+            .map(|k| {
+                let site = string(get(k, "site"));
+                (SiteKey::publisher(&site, number(get(k, "index"))), key(k))
+            })
+            .collect(),
+        encryption: get(vector, "siteEncryptionKeys")
+            .children()
+            .map(|k| {
+                let shared = get(k, "shared")
+                    .children()
+                    .map(|s| {
+                        let secret = unhex(&string(get(s, "secret")));
+                        (
+                            compressed(&string(get(s, "public"))),
+                            secret.try_into().unwrap(),
+                        )
+                    })
+                    .collect();
+                SiteEncryption {
+                    site: string(get(k, "site")),
+                    public: compressed(&string(get(k, "publicKey"))),
+                    shared,
+                }
+            })
             .collect(),
     }
 }

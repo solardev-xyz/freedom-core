@@ -164,7 +164,8 @@ function methodCases(env) {
   // The grant comes before every gated method's params.
   for (const method of ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_publishSingleOwnerChunk', 'swarm_getUploadStatus',
     'swarm_createFeed', 'swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_writeSingleOwnerChunk',
-    'swarm_getSigningIdentity', 'swarm_getMessagingIdentity', 'swarm_sendPss', 'swarm_sendGsoc', 'swarm_subscribe']) {
+    'swarm_getSigningIdentity', 'swarm_getEncryptionKey', 'swarm_deriveSharedSecrets', 'swarm_getMessagingIdentity', 'swarm_sendPss',
+    'swarm_sendGsoc', 'swarm_subscribe']) {
     add({ id: `not-connected-${method.slice(6)}`, method, params: () => null, grants: {} });
   }
   add({ id: 'not-connected-unsubscribe-without-page', method: 'swarm_unsubscribe', params: () => null, grants: {}, steps: [
@@ -806,6 +807,53 @@ function methodCases(env) {
   gs('no-active-identity', { feeds: feedStore({ [ORIGIN]: { ...originEntry(bee), activeIdentityId: 'app-scoped:9' } }) });
 
   // -------------------------------------------------------------------------
+  // getEncryptionKey and deriveSharedSecrets (#991): the site's own key, under
+  // the signing grant and its rule; keys.json holds each site's.
+  const ek = (id, over = {}) => add({ id: `encryption-key-${id}`, method: 'swarm_getEncryptionKey', params: () => undefined,
+    feeds: storeBee(), ...over });
+  ek('granted');
+  ek('app-scoped', { feeds: storeApp() });
+  ek('other-site', { origin: OTHER, grants: connected(OTHER), feeds: feedStore({ [OTHER]: originEntry(bee) }) });
+  ek('no-feed-grant', { feeds: storeBee({}, false) });
+  ek('no-store', { feeds: null });
+  ek('locked', { ...LOCKS });
+  ek('unlock-prompt', { vault: 'locked' });
+  ek('rule', { grants: rule({ signing: true }) });
+  ek('rule-in-custody', { grants: rule({ signing: true }), custody: true });
+  ek('feeds-rule-only', { grants: rule({ feeds: true }) });
+  ek('feed-access-revoked-at-service', { at_execute: { feed_access: 'revoked' } });
+  ek('disconnected-at-service', { at_execute: { connection: 'revoked' } });
+  ek('prompt-rejected', { prompts: [{ kind: 'swarm.feed', approve: false }] });
+  // Generator G (private key 1), compressed and whole; private key 2's; and
+  // a compressed key whose x is no point's.
+  const G = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  const G_WHOLE = '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+  const TWO = '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5';
+  const OFF_CURVE = `02${'0'.repeat(63)}5`;
+  const ds = (id, params, over = {}) => add({ id: `shared-secrets-${id}`, method: 'swarm_deriveSharedSecrets', params, feeds: storeBee(), ...over });
+  ds('params-null', () => null);
+  ds('options-key', () => ({ options: { x: 1 }, publicKeys: 5 }));
+  ds('keys-missing', () => ({}));
+  ds('keys-empty', () => ({ publicKeys: [] }));
+  ds('keys-string', () => ({ publicKeys: G }));
+  ds('keys-257', () => ({ publicKeys: Array.from({ length: 257 }, () => G) }));
+  ds('key-number', () => ({ publicKeys: [G, 5] }));
+  ds('key-short', () => ({ publicKeys: [G.slice(2)] }));
+  ds('key-prefix', () => ({ publicKeys: [`05${G.slice(2)}`] }));
+  ds('key-0X', () => ({ publicKeys: [`0X${G}`] }));
+  ds('key-off-curve', () => ({ publicKeys: [G, OFF_CURVE] }));
+  // A request main would refuse is refused before any prompt.
+  ds('key-off-curve-no-feed-grant', () => ({ publicKeys: [OFF_CURVE] }), { feeds: storeBee({}, false) });
+  ds('one', () => ({ publicKeys: [G] }));
+  ds('several', () => ({ publicKeys: [G, G_WHOLE, TWO, `0x${TWO.toUpperCase()}`] }));
+  ds('256', () => ({ publicKeys: Array.from({ length: 256 }, () => TWO) }));
+  ds('no-feed-grant', () => ({ publicKeys: [G] }), { feeds: storeBee({}, false) });
+  ds('locked', () => ({ publicKeys: [G] }), { ...LOCKS });
+  ds('rule', () => ({ publicKeys: [G] }), { grants: rule({ signing: true }) });
+  ds('feed-access-revoked-at-service', () => ({ publicKeys: [G] }), { at_execute: { feed_access: 'revoked' } });
+  ds('prompt-rejected', () => ({ publicKeys: [G] }), { prompts: [{ kind: 'swarm.feed', approve: false }] });
+
+  // -------------------------------------------------------------------------
   // createFeed.
   const cf = (id, params, over = {}) => add({ id: `create-feed-${id}`, method: 'swarm_createFeed', params, feeds: storeBee(),
     node: { stamps: STAMPS.usable }, ...over });
@@ -833,10 +881,11 @@ function methodCases(env) {
   cf('unlock-prompt', () => ({ name: 'blog' }), { vault: 'locked' });
   cf('prompt-rejected', () => ({ name: 'blog' }), { prompts: [{ kind: 'swarm.feed', approve: false }] });
   cf('prompt-closed', () => ({ name: 'blog' }), { prompts: [{ kind: 'swarm.feed', closed: 'navigated' }] });
-  // The user picks the prompt's new app-scoped identity: main makes it the
-  // site's, on the key the prompt showed, and grants feed access.
+  // The user picks the prompt's new app-scoped identity, the site's own
+  // first key (#1155): main makes it the site's, on the key the prompt
+  // showed, and grants feed access.
   cf('prompt-new-identity', () => ({ name: 'blog' }), { feeds: storeBee({}, false),
-    prompts: [{ kind: 'swarm.feed', approve: true, choices: { identity: 'app-scoped:0' } }] });
+    prompts: [{ kind: 'swarm.feed', approve: true, choices: { identity: 'app-scoped:site:0' } }] });
   cf('prompt-ant-wallet', () => ({ name: 'blog' }), { feeds: storeApp(),
     prompts: [{ kind: 'swarm.feed', approve: true, choices: { identity: 'bee-wallet' } }] });
   cf('rule', () => ({ name: 'blog' }), { grants: rule({ feeds: true }) });
