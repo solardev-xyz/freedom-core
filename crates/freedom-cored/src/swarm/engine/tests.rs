@@ -17,6 +17,10 @@ mod stream_tests;
 /// Main's own methods' tests (SWM-4 PR 9).
 mod shell_tests;
 
+/// `deriveSharedSecrets`' secrets, from the vault to the frame, and what
+/// they leave behind.
+mod secrets_tests;
+
 #[derive(Default)]
 struct Fake {
     next: u64,

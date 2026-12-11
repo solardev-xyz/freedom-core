@@ -20,10 +20,11 @@ use fc_json::{JsString, JsValue, number_to_string};
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_swarm_provider::machine::{
     Approval, Body, Event, Failed, Failure, Head, NodeCall, OpenFailed, ReadyCheck, Reply, Rule,
-    Subscription,
+    SharedSecrets, Subscription,
 };
 use fc_swarm_provider::value::{BytesKind, Source, Value, decode_base64, encode_base64};
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 /// The largest integer JavaScript keeps exactly.
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
@@ -450,6 +451,42 @@ pub fn result_typed(value: &Value) -> String {
     out
 }
 
+/// `swarm.request` `id`'s whole response with `deriveSharedSecrets`'
+/// result, `{"type":"response","id":…,"result":{"result_typed":{"object":
+/// [["sharedSecrets",{"array":[{"string":"<hex>"},…]}]]}}}`, the bytes
+/// [`result_typed`] gives the same result as a value. The page's secrets
+/// never pass through a value or a string: the response is sized first,
+/// in one buffer wiped when dropped, and each secret's hex is written
+/// straight into it (design 0001, "Secrets in memory", as
+/// `fc_protocol::secret::SecretResponse` writes the vault's exports).
+pub fn secrets_response(id: u64, secrets: &SharedSecrets) -> Zeroizing<Vec<u8>> {
+    const HEAD: &[u8] = br#"{"type":"response","id":"#;
+    const RESULT: &[u8] = br#","result":{"result_typed":{"object":[["sharedSecrets",{"array":["#;
+    const OPEN: &[u8] = br#"{"string":""#;
+    const CLOSE: &[u8] = br#""}"#;
+    const TAIL: &[u8] = br#"]}]]}}}"#;
+    let id = id.to_string();
+    let count = secrets.len();
+    let each = OPEN.len() + 2 * 32 + CLOSE.len();
+    let len =
+        HEAD.len() + id.len() + RESULT.len() + count * each + count.saturating_sub(1) + TAIL.len();
+    let mut out = Zeroizing::new(Vec::with_capacity(len));
+    out.extend_from_slice(HEAD);
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(RESULT);
+    for (i, secret) in secrets.as_slice().iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(OPEN);
+        fc_protocol::secret::hex_into(secret, &mut out);
+        out.extend_from_slice(CLOSE);
+    }
+    out.extend_from_slice(TAIL);
+    debug_assert_eq!(out.capacity(), len, "no reallocation");
+    out
+}
+
 /// `{ error_typed: { code, message, data? } }`: a page's error (D5), the
 /// admission's `busy` among them.
 pub fn error_typed(failure: &Failure) -> String {
@@ -586,6 +623,42 @@ mod tests {
         let mut out = String::new();
         typed_into(value, &mut out);
         out
+    }
+
+    /// `deriveSharedSecrets`' response is byte for byte the one a value
+    /// of its result gives, in the thread's envelope (`answer`), and fills
+    /// its buffer exactly: never reallocated, so no copy is left behind.
+    /// Each nibble's digit, both cases of the letters' threshold, one
+    /// secret and the most a page may name.
+    #[test]
+    fn the_secrets_response_is_the_value_s_and_sized_exactly() {
+        let mut every = [0u8; 32];
+        for (i, byte) in every.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(0x37) ^ 0x9a;
+        }
+        let one = [[0x09; 32]];
+        let many: Vec<[u8; 32]> = (0..=255u8).map(|n| [n; 32]).collect();
+        let lists: [&[[u8; 32]]; 4] = [&[every, [0xff; 32], [0; 32]], &one, &many, &[]];
+        for (list, id) in lists.into_iter().zip([7, 0, 9_007_199_254_740_991, 12]) {
+            let mut secrets = SharedSecrets::with_capacity(list.len());
+            for secret in list {
+                assert!(secrets.push(secret));
+            }
+            let value = Value::object([(
+                "sharedSecrets",
+                Value::array(
+                    list.iter()
+                        .map(|s| Value::str(&fc_swarm_provider::chunks::hex(s))),
+                ),
+            )]);
+            let want = format!(
+                r#"{{"type":"response","id":{id},"result":{}}}"#,
+                result_typed(&value)
+            );
+            let got = secrets_response(id, &secrets);
+            assert_eq!(std::str::from_utf8(&got).unwrap(), want);
+            assert_eq!(got.capacity(), got.len(), "{} secrets", list.len());
+        }
     }
 
     /// Every typed form reads back as it was written, as main reads it.
