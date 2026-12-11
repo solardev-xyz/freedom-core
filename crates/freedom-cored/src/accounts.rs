@@ -1007,16 +1007,24 @@ pub struct SigningAddresses {
 }
 
 impl SigningAddresses {
-    /// `add(address)`: a string that isn't empty.
-    fn add(&mut self, address: Option<&JsValue>) {
-        let Some(text) = address.and_then(JsValue::as_str).filter(|t| !t.is_empty()) else {
-            return;
+    /// `add(address)`, for a value that names an address: 40 hex digits,
+    /// with or without `0x`, in any case. Whether it did: a value that
+    /// names none, malformed or not a string, adds nothing, and its caller
+    /// counts the list incomplete rather than read it as someone else's
+    /// (freedom-core #666's review).
+    fn add(&mut self, address: Option<&JsValue>) -> bool {
+        let Some(text) = address.and_then(JsValue::as_str) else {
+            return false;
         };
         let bare = text
             .strip_prefix("0x")
             .or_else(|| text.strip_prefix("0X"))
             .unwrap_or(text);
+        if bare.len() != 40 || !bare.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
         self.addresses.push(bare.to_lowercase());
+        true
     }
 
     /// Whether `owner` is one of them.
@@ -1033,7 +1041,8 @@ impl SigningAddresses {
 /// file's `addresses.beeWallet` and `addresses.userWallet`, and every
 /// account's address `accounts.list` gives of it against `state` (the
 /// stored ones while locked). The list isn't complete if neither gave the
-/// Bee wallet's, or an account has none.
+/// Bee wallet's, if the stored user wallet's is there but names no
+/// address, or if an account has none, or one that names no address.
 pub fn signing_addresses(
     meta: &VaultMeta,
     state: &VaultState,
@@ -1042,7 +1051,7 @@ pub fn signing_addresses(
 ) -> Result<SigningAddresses, ErrorBody> {
     let mut out = SigningAddresses::default();
     let bee = bee_wallet.map(|address| JsValue::string(fc_evm::to_hex(&address)));
-    out.add(bee.as_ref());
+    let bee_known = out.add(bee.as_ref());
     let Some(file) = meta.value() else {
         // No vault holds no identity. A vault whose meta is missing or
         // unreadable lists accounts nowhere else.
@@ -1051,16 +1060,14 @@ pub fn signing_addresses(
     };
     out.complete = true;
     let addresses = file.get("addresses");
-    let stored_bee = addresses.and_then(|a| a.get("beeWallet"));
-    out.add(stored_bee);
-    out.add(addresses.and_then(|a| a.get("userWallet")));
-    if bee.is_none() && !stored_bee.is_some_and(JsValue::truthy) {
+    let stored_bee_known = out.add(addresses.and_then(|a| a.get("beeWallet")));
+    let user = addresses.and_then(|a| a.get("userWallet"));
+    if !(bee_known || stored_bee_known) || (user.is_some_and(JsValue::truthy) && !out.add(user)) {
         out.complete = false;
     }
     for wallet in meta.listed(|indices| derive_all(state, indices))? {
-        match wallet.get("address") {
-            Some(address) if address.truthy() => out.add(Some(address)),
-            _ => out.complete = false,
+        if !out.add(wallet.get("address")) {
+            out.complete = false;
         }
     }
     Ok(out)
@@ -1231,6 +1238,35 @@ mod tests {
         assert!(!signers(no_bee.clone(), None).complete);
         let unlocked = signers(no_bee, Some(bee));
         assert!(unlocked.complete && unlocked.holds(&bee));
+        // A value that names no address is no address: the list isn't
+        // complete, so an owner it misses isn't read as someone else's
+        // (#666's review).
+        for bad in [
+            json!("0x12"),
+            json!(1),
+            json!({}),
+            json!(true),
+            json!(format!("{}zz", &hex(&device)[..40])),
+        ] {
+            let account = signers(
+                json!({
+                    "addresses": { "beeWallet": hex(&bee), "userWallet": hex(&user) },
+                    "derivedWallets": [{ "index": 1_000_000, "name": "Ledger", "type": "ledger", "address": bad }],
+                }),
+                None,
+            );
+            assert!(!account.complete, "{bad}");
+            let stored_user = signers(
+                json!({ "addresses": { "beeWallet": hex(&bee), "userWallet": bad } }),
+                None,
+            );
+            assert!(!stored_user.complete, "{bad}");
+            let stored_bee = signers(json!({ "addresses": { "beeWallet": bad } }), None);
+            assert!(!stored_bee.complete, "{bad}");
+            // The unlocked vault's Bee wallet stands for a damaged stored one.
+            let damaged = json!({ "addresses": { "beeWallet": bad, "userWallet": hex(&user) } });
+            assert!(signers(damaged, Some(bee)).complete, "{bad}");
+        }
     }
 
     #[test]
