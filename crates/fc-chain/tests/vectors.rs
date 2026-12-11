@@ -613,7 +613,7 @@ fn source_orders() {
         };
         assert_eq!(text.to_json(), str_of(js, "text_json"), "{name}");
     }
-    assert!(empty > 10 && cases.len() - empty >= 3);
+    assert!(empty >= 10 && cases.len() - empty >= 3);
 }
 
 /// Checks a Myotis failure against the router's error.

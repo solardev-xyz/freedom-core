@@ -2133,6 +2133,10 @@ function antDirectScenarios() {
       { driver: { kind: 'windows', from: ANT_HEAD - ANT_FULL_HISTORY + 1, to: ANT_HEAD, chunk: 50_000_000, maxRequests: 24 } }),
     ...orders.map(([label, order]) => scenario(`ant-direct-every-quorum-first-${label}`, N(911),
       world({ a: FULL, b: PUBLICNODE_NOW, c: PUBLICNODE_NOW, d: PUBLICNODE_NOW, e: PUBLICNODE_NOW, f: FULL }, order), over(ANT_FULL_HISTORY))),
+    // Rounds go on past the second: only the third reaches g, which agrees
+    // with a's answer from the first.
+    scenario('ant-direct-third-round', LOGS,
+      world({ a: FULL, b: PUBLICNODE_NOW, c: PUBLICNODE_NOW, d: PUBLICNODE_NOW, e: PUBLICNODE_NOW, f: PUBLICNODE_NOW, g: FULL }), over(ANT_FULL_HISTORY)),
     ...orders.map(([label, order]) => scenario(`ant-direct-later-agrees-with-earlier-${label}`, N(923),
       world({ a: answer(['A']), b: answer(['B']), c: answer(['C']), d: answer(['B']) }, order), over(5000))),
     scenario('ant-direct-evidence-across-rounds', N(942), world({ a: answer(['A']), b: answer(['B']), c: answer(['C']), d: answer(['B']) }), trusted(5000)),

@@ -193,6 +193,7 @@ const SCENARIO_IDS: &[&str] = &[
     "ant-direct-measured-caps-windows",
     "ant-direct-every-quorum-first-default-order",
     "ant-direct-every-quorum-first-quorum-only",
+    "ant-direct-third-round",
     "ant-direct-later-agrees-with-earlier-default-order",
     "ant-direct-later-agrees-with-earlier-quorum-only",
     "ant-direct-evidence-across-rounds",
