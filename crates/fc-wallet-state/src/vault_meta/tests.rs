@@ -90,6 +90,126 @@ fn add_mnemonic_derives_the_next_index() {
     );
 }
 
+/// A list with a mnemonic account at a path (freedom-browser #1095).
+const WITH_PATH: &str = r#"{"addresses": {"userWallet": "0xAA"}, "derivedWallets": [
+    {"index": 0, "name": "Main Wallet"},
+    {"index": 1000000, "name": "Ledger", "address": "0xBB", "type": "ledger", "path": "44'/60'/0'/0/0"},
+    {"index": 1000001, "name": "Old", "address": "0xCC", "type": "mnemonic", "path": "m/44'/60'/0'/0/2"}
+], "nextHardwareWalletIndex": 1000002}"#;
+
+#[test]
+fn a_list_asks_for_an_account_at_its_path() {
+    let m = meta(WITH_PATH);
+    let mut asked = Vec::new();
+    let listed = m
+        .listed(|accounts| {
+            asked = accounts.to_vec();
+            Ok::<_, ()>(Some(vec![Some("0xA1".to_owned()), Some("0xC1".to_owned())]))
+        })
+        .unwrap();
+    assert_eq!(
+        asked,
+        [
+            MnemonicAccount {
+                index: 0.0,
+                path: None
+            },
+            MnemonicAccount {
+                index: 1_000_001.0,
+                path: Some(s("m/44'/60'/0'/0/2"))
+            },
+        ]
+    );
+    let addresses = |listed: &[JsValue]| -> Vec<JsValue> {
+        listed
+            .iter()
+            .map(|wallet| wallet.get("address").cloned().unwrap())
+            .collect()
+    };
+    assert_eq!(addresses(&listed), [s("0xA1"), s("0xBB"), s("0xC1")]);
+    assert_eq!(listed[2].get("path"), Some(&s("m/44'/60'/0'/0/2")));
+    assert_eq!(listed[2].get("type"), Some(&s("mnemonic")));
+    // A path the vault refuses: the address stored, and the others' theirs.
+    let refused = m
+        .listed(|_| Ok::<_, ()>(Some(vec![Some("0xA1".to_owned()), None])))
+        .unwrap();
+    assert_eq!(addresses(&refused), [s("0xA1"), s("0xBB"), s("0xCC")]);
+    // Locked: every stored one.
+    let locked = m.listed(|_| Ok::<_, ()>(None)).unwrap();
+    assert_eq!(addresses(&locked), [s("0xAA"), s("0xBB"), s("0xCC")]);
+}
+
+#[test]
+fn an_account_is_added_at_its_path() {
+    const PATH: &str = "m/44'/60'/0'/0/3";
+    let mut m = meta(WITH_PATH);
+    let listed = m.listed(|_| Ok::<_, ()>(None)).unwrap();
+    let done = m.add_at_path(&s(" "), PATH, "0xDD", &listed).unwrap();
+    assert!(done.wrote);
+    assert_eq!(
+        done.value.stringify(),
+        r#"{"index":1000002,"name":"Wallet 4","address":"0xDD","type":"mnemonic","path":"m/44'/60'/0'/0/3"}"#
+    );
+    assert_eq!(m.next_hardware_index(), Some(1_000_003.0));
+    let record = m.record(1_000_002.0).unwrap();
+    assert_eq!(record.get("path"), Some(&s(PATH)));
+    // Another at a Ledger's next index: no index is ever handed out twice.
+    m.remove(1_000_002.0, &[]).unwrap();
+    let again = m
+        .add_at_path(&s(" Mine "), PATH, "0xDD", &listed)
+        .unwrap()
+        .value;
+    assert_eq!(again.get("index"), Some(&JsValue::Number(1_000_003.0)));
+    assert_eq!(again.get("name"), Some(&s("Mine")));
+
+    // An address already in the list, whatever its case or its account's
+    // type: the refusal names it, and nothing is written.
+    let before = m.clone();
+    for (address, name) in [("0xaa", "Main Wallet"), ("0xbB", "Ledger"), ("0xCC", "Old")] {
+        assert_eq!(
+            m.add_at_path(&s("x"), PATH, address, &listed),
+            Err(Refusal::new(format!(
+                "This account is already in your wallet list as \"{name}\""
+            )))
+        );
+    }
+    assert_eq!(
+        m.add_at_path(&JsValue::Number(1.0), PATH, "0xEE", &listed),
+        Err(Refusal::new("(name || \"\").trim is not a function"))
+    );
+    assert_eq!(m, before);
+    assert_eq!(
+        VaultMeta::none().add_at_path(&s("x"), PATH, "0xEE", &[]),
+        Err(Refusal::new(NO_VAULT))
+    );
+}
+
+#[test]
+fn the_next_account_skips_one_added_by_its_path() {
+    // Accounts 1 and 2 are there already, by their paths.
+    let mut m = meta(
+        r#"{"derivedWallets": [
+            {"index": 0, "address": "0x10"},
+            {"index": 1000000, "address": "0xB1", "type": "mnemonic", "path": "m/44'/60'/1'/0/0"},
+            {"index": 1000001, "address": "0xB2", "type": "mnemonic", "path": "m/44'/60'/2'/0/0"}
+        ]}"#,
+    );
+    let done = m
+        .add_mnemonic(true, &s(""), |index| {
+            Ok::<_, ()>(Some(format!("0xb{index}")))
+        })
+        .unwrap();
+    assert_eq!(
+        done.value.stringify(),
+        r#"{"index":3,"name":"Wallet 4","address":"0xb3"}"#
+    );
+    // A vault that gives every index one address, as no vault does, ends.
+    assert_eq!(
+        m.add_mnemonic(true, &s(""), |_| Ok::<_, ()>(Some("0x10".to_owned()))),
+        Err(Failed::Refused(Refusal::new(NO_INDEX_LEFT)))
+    );
+}
+
 #[test]
 fn address_checks_stay_matched() {
     let mut m = meta(
@@ -383,7 +503,16 @@ fn list_writes_only_its_lazy_init() {
     assert_eq!(first.value, read);
     assert_eq!(m.active_index(), 0.0);
     let second = m
-        .list(|indices| Ok::<_, ()>(Some(vec![(indices[0], A.to_owned())])))
+        .list(|accounts| {
+            assert_eq!(
+                accounts,
+                [MnemonicAccount {
+                    index: 0.0,
+                    path: None
+                }]
+            );
+            Ok::<_, ()>(Some(vec![Some(A.to_owned())]))
+        })
         .unwrap();
     assert!(!second.wrote);
     assert_eq!(second.value[0].get("address"), Some(&s(A)));

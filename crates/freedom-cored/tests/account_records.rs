@@ -572,6 +572,35 @@ fn a_payment_s_device_is_the_record_s() {
     assert_eq!(spent(root.path()), "2000");
 }
 
+/// A mnemonic account at a path the user chose (freedom-browser #1095) is
+/// the vault's, whatever its index: it pays with the key at its path, and
+/// a claim that a device holds it is refused.
+#[test]
+fn an_account_at_a_path_is_the_vault_s() {
+    let root = tempfile::tempdir().unwrap();
+    cap_file(root.path());
+    let (mut core, mut id) = moved_core(root.path(), &["x402"], &[]);
+    let account = add(
+        &mut core,
+        &mut id,
+        "accounts.add_at_path",
+        json!({ "path": "m/44'/60'/5'/0/0" }),
+    );
+    assert_eq!(account, SAFE_INDEX + 1);
+    let held = bytes_of(ABANDON, 5);
+    signed_by(&pay(&mut core, &mut id, account, None), &held);
+    assert_eq!(spent(root.path()), "1000");
+    for kind in ["ledger", "phone"] {
+        disagrees(&pay(&mut core, &mut id, account, device(kind, &address(5))));
+    }
+    checked(&check(&mut core, &mut id, account, "vault"));
+    disagrees(&check(&mut core, &mut id, account, "ledger"));
+    assert!(fee_checked(&issue(&mut core, &mut id, account, None)));
+    disagrees(&issue(&mut core, &mut id, account, Some(true)));
+    disagrees(&job(&mut core, &mut id, account, &address(5)));
+    assert_eq!(spent(root.path()), "1000");
+}
+
 fn job(core: &mut Core, id: &mut u64, account: u32, address: &str) -> Value {
     call(
         core,

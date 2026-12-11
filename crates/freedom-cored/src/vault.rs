@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fc_keys::freedom::{self, FreedomKeys};
-use fc_keys::{Mnemonic, WordCount, multiformats};
+use fc_keys::{Mnemonic, Secp256k1Key, WalletPath, WordCount, multiformats};
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::{self, Context};
 use fc_protocol::secret::{SecretBytes, SecretResponse};
@@ -103,6 +103,10 @@ const MSG_EXISTS_CREATE: &str = "Vault already exists. Use importVault to replac
 const MSG_EXISTS_IMPORT: &str = "Vault already exists. Set overwrite=true to replace.";
 const MSG_INVALID_PASSPHRASE: &str = "Passphrase contains a character that cannot be used";
 const MSG_LONG_PASSPHRASE: &str = "Passphrase is too long";
+/// The reference's refusal to export a key the vault doesn't have
+/// (`assertPrivateKeyExportable`).
+const MSG_NOT_EXPORTABLE: &str =
+    "This account has no exportable private key \u{2014} the key never leaves its device";
 const MSG_DECRYPTED_INVALID: &str = "Decrypted data is not a valid mnemonic";
 
 /// What the vault asks the event loop to do.
@@ -990,6 +994,17 @@ struct MnemonicParams<'a> {
 }
 
 #[derive(Deserialize)]
+struct PreviewParams<'a> {
+    #[serde(borrow)]
+    mnemonic_b64: &'a RawValue,
+    /// As import's.
+    #[serde(borrow, default)]
+    passphrase_b64: Option<&'a RawValue>,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct AddressesParams {
     #[serde(default)]
     accounts: Vec<u32>,
@@ -1013,6 +1028,36 @@ struct Status {
     unlocked: bool,
     epoch: Option<u64>,
     fingerprint: Option<String>,
+}
+
+/// `keys.preview_import { mnemonic_b64, passphrase_b64?, path? }`: the
+/// address an import would give, at `path` or the main wallet's, before
+/// anything is saved (`previewImport`, freedom-browser #1107). It is the
+/// only check there is on a passphrase, since every one opens some wallet.
+/// Nothing is kept, and no vault is needed.
+fn preview_import(id: u64, raw: Option<&str>) -> Result<Option<Zeroizing<Vec<u8>>>, ErrorBody> {
+    let p = params::<PreviewParams>(raw)?;
+    let seed = imported_seed(p.mnemonic_b64, p.passphrase_b64)?.to_seed();
+    let failed = |_| internal();
+    let main = freedom::derive_user_wallet(&seed, 0).map_err(failed)?;
+    let derived = match p.path {
+        None => None,
+        Some(path) => {
+            let path: WalletPath = path.parse().map_err(|e: fc_keys::WalletPathError| {
+                ErrorBody::new(ErrorCode::InvalidArgument, e.message())
+            })?;
+            Some(freedom::derive_wallet_at(&seed, &path).map_err(failed)?)
+        }
+    };
+    let derived = derived.as_ref().unwrap_or(&main);
+    Ok(json_result(
+        id,
+        &serde_json::json!({
+            "address": derived.address().to_string(),
+            "path": derived.path().to_string(),
+            "main_wallet": derived.address() == main.address(),
+        }),
+    ))
 }
 
 fn word_count(words: u8) -> Option<WordCount> {
@@ -1751,6 +1796,7 @@ impl Vault {
                 | "nodes.adopt_bee_password"
                 | "keys.generate_mnemonic"
                 | "keys.validate_mnemonic"
+                | "keys.preview_import"
                 | "keys.addresses"
                 | "keys.radicle_did"
         ) || RPC_KEY_METHODS.contains(&method)
@@ -1796,6 +1842,7 @@ impl Vault {
                 let valid = mnemonic.as_str().is_ok_and(fc_keys::is_valid_mnemonic);
                 Ok(json_result(id, &serde_json::json!({ "valid": valid })))
             }),
+            "keys.preview_import" => preview_import(id, raw),
             "keys.addresses" => self.addresses(id, raw),
             "nodes.seal_radicle_key" => {
                 match self.seal_radicle_key(id, raw) {
@@ -3260,16 +3307,14 @@ impl Vault {
                                         .mnemonic()
                                         .map_err(|_| locked())
                                         .and_then(|mnemonic| export_reply(request, mnemonic)),
-                                    RunningKind::QuickExportPrivateKey(account) => self
-                                        .state
-                                        .user_wallet(*account)
-                                        .map_err(locked_or_internal)
-                                        .and_then(|key| {
+                                    RunningKind::QuickExportPrivateKey(account) => {
+                                        self.exported_key(*account).and_then(|key| {
                                             private_key_result(
                                                 request,
                                                 key.to_secret_bytes().as_slice(),
                                             )
-                                        }),
+                                        })
+                                    }
                                     _ => {
                                         // `afterUnlock`'s migration; the
                                         // exports migrate nothing.
@@ -3447,14 +3492,28 @@ impl Vault {
                 export_reply(request, self.state.mnemonic().map_err(|_| locked())?)
             }
             RunningKind::ExportPrivateKey(account) => {
-                let key = self
-                    .state
-                    .user_wallet(*account)
-                    .map_err(locked_or_internal)?;
+                let key = self.exported_key(*account)?;
                 private_key_result(request, key.to_secret_bytes().as_slice())
             }
             _ => Err(internal()),
         }
+    }
+
+    /// The key of account `index`, for an export: the one the vault signs
+    /// with, at its record's path when it has one. Refused as main's own
+    /// guard refuses it for an account whose key is on a device, or a
+    /// deleted one's index.
+    fn exported_key(&self, index: u32) -> Result<Secp256k1Key, ErrorBody> {
+        self.approvals
+            .vault_key(index)
+            .map_err(|body| match body.code {
+                ErrorCode::InvalidArgument => {
+                    ErrorBody::new(ErrorCode::InvalidArgument, MSG_NOT_EXPORTABLE)
+                }
+                _ => body,
+            })?
+            .derive(&self.state)
+            .map_err(locked_or_internal)
     }
 
     /// An internal error for a request that shouldn't have reached here;

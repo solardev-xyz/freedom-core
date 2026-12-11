@@ -290,6 +290,7 @@ freedom-cored profile open --app-root <dir> --lock-dir <dir>
 - **Methods:** one per change `identity-manager.js` makes today, each pinned by the file's text after it ([Callers](#callers-of-the-store-methods)):
   - `accounts.list` (`getDerivedWallets`, whose first-list default the core writes once moved), `accounts.meta` (`identity:get-vault-meta`), `accounts.active`;
   - `accounts.add_mnemonic`: the core picks the index and derives the address (`keys.addresses`), as `createDerivedWallet` does; the caller gives the name;
+  - `accounts.preview_path` and `accounts.add_at_path` ([freedom-browser#1095](https://github.com/solardev-xyz/freedom-browser/pull/1095)): `previewWalletAtPath` and `addWalletAtPath`, a mnemonic account at a path the user chose ([below](#accounts-at-a-path));
   - `accounts.add_ledger`: the record main checked against the device, written with `addressCheck: "matched"`;
   - `accounts.add_remote`: the record of an address the phone answered in main's own connect job, written with no `addressCheck`, so it reads `unchecked` (amended 2026-12-07, `phone-add-unchecked`);
   - `accounts.record_address_check`: a matched record stays matched (`recordAddressCheck`);
@@ -298,6 +299,11 @@ freedom-cored profile open --app-root <dir> --lock-dir <dir>
   - `accounts.set_active`, `accounts.rename`, `accounts.remove`.
 
   Device, phone and Safe records are public data main supplies.
+- <a id="accounts-at-a-path"></a>**Accounts at a path:** a mnemonic record with a `path` has its key there, for wallets that came from elsewhere (MetaMask, MEW).
+  - **Its index is only an ID,** a hardware one, never handed out twice. It takes no account of Freedom's own scheme, and a grant or a Safe that names it can't come to mean another key.
+  - **The path decides the key** everywhere the vault uses one: `accounts.list`'s address, `sign.*`, `x402.authorize`, a Safe owner's signature and the private key exports all ask the record (`accounts.rs`, `vault_key`). A hardware index whose record has no path, or that has no record, still signs nothing and, from this change on, exports nothing: the core used to leave that guard to main.
+  - **Refused paths:** malformed ones, the Swarm node's wallet (`m/44'/60'/0'/0/1`, MetaMask's second account), and coin types 73404 to 73407, which are Freedom's node, publisher and site encryption keys. 0002's key separation depends on it: an account signs any message, and those keys must not. `fc-keys`' `WalletPath` parses no such path, and the core parses the record's each time it uses it, since the file is outside the encrypted vault. A record whose path is refused signs nothing, and lists the address stored with it.
+  - **`accounts.add_mnemonic`** skips an index whose address is already in the list by its path.
 - **The unlock's migration:** once `vault_meta` is moved, `vault.unlock` and `quick_unlock.unlock` add missing `addresses` as `afterUnlock` does, from the addresses the unlock derives. The exports migrate nothing, as today. A failed write doesn't fail the unlock: it is logged, and the next unlock tries again (`vault-meta-unlock-migration`).
 - **`accounts.remove`** keeps `deleteDerivedWallet`'s refusals, and forgets the account's grants before removing its record (`accounts-remove-forget-first`):
   - **Refused** for index 0, a missing index, a Safe's owner, and an account Swarm feeds still name. Feeds are main's until 0015, so main passes the references it found (`swarm_references`), and the core refuses with today's message when there are any.
@@ -1027,6 +1033,8 @@ A method is `chrome` only if today's IPC lets the chrome cause that exact write 
 | `accounts.active` | chrome, shell | `wallet:get-active-index` | none |
 | `accounts.set_active` | chrome, shell | `wallet:set-active-wallet` | the index exists (the core's check now) |
 | `accounts.add_mnemonic` | chrome, shell | `wallet:create-derived-wallet` | the vault unlocked; the index and address are the core's, the name the caller's |
+| `accounts.preview_path` | chrome, shell | `wallet:preview-wallet-at-path` | none; writes nothing, so it is served before the move too |
+| `accounts.add_at_path` | chrome, shell | `wallet:add-wallet-at-path` | the vault unlocked; the path's and the address's refusals are the core's |
 | `accounts.rename` | chrome, shell | `wallet:rename-wallet` | the index exists |
 | `accounts.remove` | chrome, shell | `wallet:delete-wallet` | refusals only, which move to the core; main passes the Swarm references and holds a Safe's exclusion |
 | `accounts.add_ledger` | shell | `wallet:add-ledger-wallet` | main reads the address from the device and refuses a mismatch |

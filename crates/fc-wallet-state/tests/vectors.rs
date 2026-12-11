@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use fc_json::JsValue;
 use fc_wallet_state::vault_meta::{
-    Changed, Device, Failed, Kind, Refusal, SafeParams, Unreadable, VaultMeta,
+    Changed, Device, Failed, Kind, MnemonicAccount, Refusal, SafeParams, Unreadable, VaultMeta,
 };
 
 static UNDEFINED: JsValue = JsValue::Undefined;
@@ -69,7 +69,12 @@ fn call<'a>(step: &'a JsValue, name: &str) -> Option<&'a JsValue> {
 
 /// The answer the step's `vault.addresses` call gave for `accounts`, as
 /// the closures take it: none while the vault is locked.
-fn derived(step: &JsValue, accounts: &[f64]) -> Option<Vec<(f64, String)>> {
+fn derived(step: &JsValue, accounts: &[MnemonicAccount]) -> Option<Vec<Option<String>>> {
+    assert!(
+        accounts.iter().all(|account| account.path.is_none()),
+        "no account of the reference's has a path"
+    );
+    let accounts: Vec<f64> = accounts.iter().map(|account| account.index).collect();
     let call = call(step, "vault.addresses").expect("the reference asked the identity core");
     let asked: Vec<f64> = items(field(&items(field(call, "args"))[0], "accounts"))
         .iter()
@@ -79,14 +84,17 @@ fn derived(step: &JsValue, accounts: &[f64]) -> Option<Vec<(f64, String)>> {
     if call.get("error").is_some() {
         return None;
     }
+    let answered = items(field(field(call, "answer"), "user_wallets"));
     Some(
-        items(field(field(call, "answer"), "user_wallets"))
+        accounts
             .iter()
-            .map(|wallet| {
-                (
-                    number(field(wallet, "account")),
-                    text(field(wallet, "address")).to_owned(),
-                )
+            .map(|account| {
+                // A Map's last entry for a key wins.
+                let wallet = answered
+                    .iter()
+                    .rev()
+                    .find(|wallet| number(field(wallet, "account")) == *account);
+                Some(text(field(wallet.expect("an answer"), "address")).to_owned())
             })
             .collect(),
     )
@@ -186,7 +194,8 @@ fn run(meta: &mut VaultMeta, step: &JsValue, core: &JsValue) -> Answer {
             let mut asked = false;
             let result = meta.add_mnemonic(boolean(arg(0)), arg(1), |index| {
                 asked = true;
-                Ok::<_, ()>(derived(step, &[index]).map(|mut wallets| wallets.remove(0).1))
+                let account = MnemonicAccount { index, path: None };
+                Ok::<_, ()>(derived(step, &[account]).and_then(|mut wallets| wallets.remove(0)))
             });
             assert_eq!(
                 asked,

@@ -118,7 +118,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
-use crate::accounts::Account;
+use crate::accounts::{Account, VaultKey};
 use crate::grants::{Grants, StoreFile, WriteFailure, Written};
 use crate::rng::OsRng;
 
@@ -2079,14 +2079,14 @@ impl Approvals {
             .transpose()
     }
 
-    /// Whether the vault signs for account `index` (G20b): once
+    /// The key the vault signs for account `index` with (G20b): once
     /// `vault_meta` is moved, only for one the core's own records give it
-    /// ([`crate::accounts::vault_signs`]); before, whatever main asks, as
-    /// main routes a device's account to its device.
-    pub(crate) fn vault_signs(&self, index: u32) -> Result<(), ErrorBody> {
+    /// ([`crate::accounts::vault_key`]); before, the one at the index,
+    /// whatever main asks, as main routes a device's account to its device.
+    pub(crate) fn vault_key(&self, index: u32) -> Result<VaultKey, ErrorBody> {
         match &self.records {
-            Some(records) => records.vault_signs(index),
-            None => Ok(()),
+            Some(records) => records.vault_key(index),
+            None => Ok(VaultKey::Index(index)),
         }
     }
 

@@ -4,10 +4,11 @@
 //! `{ userKnowsPassword, createdAt, addresses: { userWallet, beeWallet },
 //! derivedWallets: [record…], activeWalletIndex, nextHardwareWalletIndex }`.
 //! A record is `{ index, name, address }` for a mnemonic account (no `type`
-//! before hardware wallets), with `type` `ledger` (`path`, `addressCheck`),
+//! before hardware wallets), with a `path` when its key isn't at its
+//! index's (#1095, its `type` then `mnemonic`), or with `type` `ledger` (`path`, `addressCheck`),
 //! `remote` (`addressCheck`) or `safe` (`owners`, `threshold`, `saltNonce`,
-//! `deployed`). Hardware records take indices from
-//! [`HARDWARE_INDEX_BASE`] up, never given twice.
+//! `deployed`). Hardware records, and a mnemonic one with a `path`, take
+//! indices from [`HARDWARE_INDEX_BASE`] up, never given twice.
 //!
 //! The core keeps the file's object as JS left it (every field, the ones it
 //! doesn't know included, in JS's property order) and changes it as the
@@ -156,6 +157,7 @@ impl Refusal {
 
 const NO_VAULT: &str = "No vault found";
 const MUST_UNLOCK: &str = "Vault must be unlocked to create a new wallet";
+const NO_INDEX_LEFT: &str = "No free account index is left for a new wallet";
 
 /// An operation that asks the identity core through the caller's closure:
 /// its refusal, or the closure's own error.
@@ -302,6 +304,41 @@ fn spread_object(value: &JsValue) -> JsValue {
         out.set(key, item);
     }
     out
+}
+
+/// A mnemonic account, as the vault finds its key: at its record's `path`
+/// when it has one, else at its index's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MnemonicAccount {
+    pub index: f64,
+    /// As stored: any truthy value, a string in every file a writer wrote.
+    pub path: Option<JsValue>,
+}
+
+impl MnemonicAccount {
+    /// The `record`'s, stored or normalized, if it is a mnemonic account's.
+    pub fn of(record: &JsValue) -> Option<Self> {
+        let Some(JsValue::Number(index)) = record.get("index").filter(|_| is_mnemonic(record))
+        else {
+            return None;
+        };
+        Some(MnemonicAccount {
+            index: *index,
+            path: record.get("path").filter(|path| path.truthy()).cloned(),
+        })
+    }
+}
+
+/// The last of the `listed` accounts ([`VaultMeta::listed`]) with
+/// `address`, in any case.
+pub fn listed_at<'a>(listed: &'a [JsValue], address: &str) -> Option<&'a JsValue> {
+    let wanted = js::lowercase(&JsString::from(address));
+    listed.iter().rev().find(|wallet| {
+        wallet
+            .get("address")
+            .and_then(JsValue::as_js_string)
+            .is_some_and(|stored| js::lowercase(stored) == wanted)
+    })
 }
 
 /// A record's `type`, with the mnemonic default (`record.type ||
@@ -511,12 +548,13 @@ impl VaultMeta {
 
     /// `getDerivedWallets()`. A file without a wallet list gains the
     /// default one, `activeWalletIndex` 0 (`wrote`). Otherwise `derive` is
-    /// asked for the mnemonic accounts' indices, as the reference asks the
-    /// core, and answers their `(index, address)`, or none while the vault
-    /// is locked (each then shows the address stored with it).
+    /// asked for the mnemonic accounts' addresses, as the reference asks the
+    /// core, and answers one for each, or none while the vault is locked. An
+    /// account without one (its path refused, or the vault locked) shows the
+    /// address stored with it.
     pub fn list<E>(
         &mut self,
-        derive: impl FnOnce(&[f64]) -> Result<Option<Vec<(f64, String)>>, E>,
+        derive: impl FnOnce(&[MnemonicAccount]) -> Result<Option<Vec<Option<String>>>, E>,
     ) -> Result<Changed<Vec<JsValue>>, E> {
         let value = self.listed(derive)?;
         let wrote = match &self.meta {
@@ -537,7 +575,7 @@ impl VaultMeta {
     /// before the core writes the file.
     pub fn listed<E>(
         &self,
-        derive: impl FnOnce(&[f64]) -> Result<Option<Vec<(f64, String)>>, E>,
+        derive: impl FnOnce(&[MnemonicAccount]) -> Result<Option<Vec<Option<String>>>, E>,
     ) -> Result<Vec<JsValue>, E> {
         let Some(meta) = &self.meta else {
             return Ok(Vec::new());
@@ -548,33 +586,27 @@ impl VaultMeta {
             return Ok(vec![listed]);
         }
         let wallets = wallet_list(meta);
-        let indices: Vec<f64> = wallets
-            .iter()
-            .filter(|wallet| is_mnemonic(wallet))
-            .filter_map(|wallet| match wallet.get("index") {
-                Some(JsValue::Number(n)) => Some(*n),
-                _ => None,
-            })
-            .collect();
-        let derived = derive(&indices)?;
+        let accounts: Vec<MnemonicAccount> =
+            wallets.iter().filter_map(MnemonicAccount::of).collect();
+        let derived = derive(&accounts)?;
+        let mut derived = derived.map(Vec::into_iter);
         let user_wallet = meta.get("addresses").and_then(|a| a.get("userWallet"));
         Ok(wallets
             .iter()
             .map(|wallet| {
                 let index = wallet.get("index");
                 let type_ = type_of(wallet);
-                let address = if !js::equals_str(Some(&type_), MNEMONIC) {
-                    or(wallet.get("address"), JsValue::Null)
-                } else if let Some(derived) = &derived {
-                    // A Map's last entry for a key wins.
-                    derived
-                        .iter()
-                        .rev()
-                        .find(|(account, _)| js::equals_number(index, *account))
-                        .map_or(JsValue::Null, |(_, address)| string(address))
+                // The answers are the mnemonic accounts', in the list's order.
+                let unlocked = derived.is_some();
+                let derived = match &mut derived {
+                    Some(answers) if is_mnemonic(wallet) => answers.next().flatten(),
+                    _ => None,
+                };
+                let address = if let Some(address) = derived {
+                    string(&address)
                 } else if truthy(wallet.get("address")) {
                     or(wallet.get("address"), JsValue::Null)
-                } else if js::equals_number(index, 0.0) {
+                } else if is_mnemonic(wallet) && !unlocked && js::equals_number(index, 0.0) {
                     or(user_wallet, JsValue::Null)
                 } else {
                     JsValue::Null
@@ -595,13 +627,14 @@ impl VaultMeta {
 
     /// `createDerivedWallet(name)`: a mnemonic account at the next index
     /// past the mnemonic ones (hardware indices aside), skipping a taken
-    /// one. `unlocked` is the vault's lock state; `derive` answers the
+    /// one, and one whose address is already in the list, added by its path
+    /// (#1095). `unlocked` is the vault's lock state; `derive` answers an
     /// index's address, or none while the vault is locked.
     pub fn add_mnemonic<E>(
         &mut self,
         unlocked: bool,
         name: &JsValue,
-        derive: impl FnOnce(f64) -> Result<Option<String>, E>,
+        mut derive: impl FnMut(f64) -> Result<Option<String>, E>,
     ) -> Result<Changed<JsValue>, Failed<E>> {
         if !unlocked {
             return Err(Failed::Refused(Refusal::new(MUST_UNLOCK)));
@@ -611,10 +644,21 @@ impl VaultMeta {
             .as_ref()
             .ok_or_else(|| Failed::Refused(Refusal::new(NO_VAULT)))?;
         let mut wallets = wallet_list(meta);
-        let index = next_mnemonic_index(&wallets);
-        let address = derive(index)
-            .map_err(Failed::Derive)?
-            .ok_or_else(|| Failed::Refused(Refusal::new(MUST_UNLOCK)))?;
+        let mut index = next_mnemonic_index(&wallets);
+        let mut found = None;
+        // Each index has its own address, so past one for each record this
+        // ends.
+        for _ in 0..=wallets.len() {
+            let address = derive(index)
+                .map_err(Failed::Derive)?
+                .ok_or_else(|| Failed::Refused(Refusal::new(MUST_UNLOCK)))?;
+            if listed_at(&wallets, &address).is_none() {
+                found = Some(address);
+                break;
+            }
+            index = free_index(&wallets, index + 1.0);
+        }
+        let address = found.ok_or_else(|| Failed::Refused(Refusal::new(NO_INDEX_LEFT)))?;
         let name = or(
             Some(name),
             string(&format!("Wallet {}", js::number(index + 1.0))),
@@ -626,6 +670,43 @@ impl VaultMeta {
         wallets.push(wallet.clone());
         let mut next = meta.clone();
         next.set("derivedWallets", JsValue::Array(wallets));
+        self.save(next);
+        Ok(Changed {
+            value: wallet,
+            wrote: true,
+        })
+    }
+
+    /// `addWalletAtPath(name, path)` (#1095): a mnemonic account whose key
+    /// is at `path`, with the `address` the vault gives there. Its index is
+    /// a hardware one: only an ID, it takes no account of Freedom's own
+    /// scheme, and nothing that names it can come to mean another key.
+    /// Refused if one of the `listed` accounts ([`VaultMeta::listed`], the
+    /// vault unlocked) has the address.
+    pub fn add_at_path(
+        &mut self,
+        name: &JsValue,
+        path: &str,
+        address: &str,
+        listed: &[JsValue],
+    ) -> Result<Changed<JsValue>, Refusal> {
+        let meta = self.meta.as_ref().ok_or_else(|| Refusal::new(NO_VAULT))?;
+        if let Some(duplicate) = listed_at(listed, address) {
+            return Err(already_listed(duplicate)?);
+        }
+        let mut wallets = wallet_list(meta);
+        let index = next_hardware_index(meta, &wallets);
+        let name = trimmed(name)?.unwrap_or_else(|| format!("Wallet {}", wallets.len() + 1).into());
+        let mut wallet = object();
+        wallet.set("index", JsValue::Number(index));
+        wallet.set("name", JsValue::String(name));
+        wallet.set("address", string(address));
+        wallet.set("type", string(MNEMONIC));
+        wallet.set("path", string(path));
+        wallets.push(wallet.clone());
+        let mut next = meta.clone();
+        next.set("derivedWallets", JsValue::Array(wallets));
+        next.set("nextHardwareWalletIndex", JsValue::Number(index + 1.0));
         self.save(next);
         Ok(Changed {
             value: wallet,
@@ -657,10 +738,7 @@ impl VaultMeta {
                 return Err(Refusal::new("wallet.address.toLowerCase is not a function"));
             };
             if js::lowercase(stored) == wanted {
-                return Err(Refusal::new(format!(
-                    "This account is already in your wallet list as \"{}\"",
-                    js::template(wallet.get("name")).map_err(Refusal::new)?
-                )));
+                return Err(already_listed(&wallet)?);
             }
         }
         Ok(())
@@ -686,21 +764,11 @@ impl VaultMeta {
             .iter()
             .filter(|wallet| js::equals_str(wallet.get("type"), kind.type_name()))
             .count();
-        let trimmed = match name {
-            JsValue::String(text) if !text.is_empty() => js::trim(text),
-            value if value.truthy() => {
-                return Err(Refusal::new("(name || \"\").trim is not a function"));
-            }
-            _ => JsString::from(""),
-        };
-        let name = if trimmed.is_empty() {
-            string(&format!("{} {}", kind.label(), same_type + 1))
-        } else {
-            JsValue::String(trimmed)
-        };
+        let name =
+            trimmed(name)?.unwrap_or_else(|| format!("{} {}", kind.label(), same_type + 1).into());
         let mut wallet = object();
         wallet.set("index", JsValue::Number(index));
-        wallet.set("name", name);
+        wallet.set("name", JsValue::String(name));
         wallet.set("address", address.clone());
         wallet.set("type", string(kind.type_name()));
         for (key, value) in spread(extra) {
@@ -1042,6 +1110,23 @@ impl VaultMeta {
     }
 }
 
+/// The refusal of an address already in the list, as the `wallet` there.
+fn already_listed(wallet: &JsValue) -> Result<Refusal, Refusal> {
+    Ok(Refusal::new(format!(
+        "This account is already in your wallet list as \"{}\"",
+        js::template(wallet.get("name")).map_err(Refusal::new)?
+    )))
+}
+
+/// `(name || '').trim()`, or none if nothing is left.
+fn trimmed(name: &JsValue) -> Result<Option<JsString>, Refusal> {
+    match name {
+        JsValue::String(text) => Ok(Some(js::trim(text)).filter(|text| !text.is_empty())),
+        value if value.truthy() => Err(Refusal::new("(name || \"\").trim is not a function")),
+        _ => Ok(None),
+    }
+}
+
 fn missing(index: f64) -> Refusal {
     Refusal::new(format!(
         "Wallet with index {} does not exist",
@@ -1167,7 +1252,11 @@ fn next_mnemonic_index(wallets: &[JsValue]) -> f64 {
             Some(JsValue::Number(n)) if !is_hardware_index(wallet.get("index")) => max.max(*n),
             _ => max,
         });
-    let mut index = highest + 1.0;
+    free_index(wallets, highest + 1.0)
+}
+
+/// The first index from `index` up that no record has.
+fn free_index(wallets: &[JsValue], mut index: f64) -> f64 {
     while wallets.iter().any(|wallet| {
         wallet
             .get("index")

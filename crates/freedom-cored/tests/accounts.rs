@@ -45,6 +45,16 @@ fn every_method() -> Vec<(&'static str, Value, bool)> {
         ("accounts.active", json!({}), true),
         ("accounts.add_mnemonic", json!({ "name": "Spare" }), true),
         (
+            "accounts.preview_path",
+            json!({ "path": "m/44'/60'/0'/0/2" }),
+            true,
+        ),
+        (
+            "accounts.add_at_path",
+            json!({ "name": "Old", "path": "m/44'/60'/0'/0/2" }),
+            true,
+        ),
+        (
             "accounts.add_ledger",
             json!({ "address": "0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1", "path": "44'/60'/0'/0/0" }),
             false,
@@ -442,9 +452,15 @@ fn every_vault_meta_vector_through_the_daemon() {
             *replayed.entry(method).or_default() += 1;
         }
     }
-    // Every method but the reads' `accounts.meta` has steps.
+    // Every method has steps, but the reads' `accounts.meta` and #1095's
+    // two, which the vectors' reference predates (tests/wallet_paths.rs).
+    let without = [
+        "accounts.meta",
+        "accounts.preview_path",
+        "accounts.add_at_path",
+    ];
     for method in every_method().iter().map(|(m, _, _)| *m) {
-        if method != "accounts.meta" {
+        if !without.contains(&method) {
             assert!(replayed.get(method).copied().unwrap_or(0) > 0, "{method}");
         }
     }
@@ -522,7 +538,14 @@ fn callers_and_not_moved() {
             let reaches = caller == "shell" || (caller == "chrome" && chrome_too);
             if !reaches {
                 assert_eq!(code(&reply), "forbidden", "{method} {caller}: {reply}");
-            } else if ["accounts.list", "accounts.meta", "accounts.active"].contains(&method) {
+            } else if [
+                "accounts.list",
+                "accounts.meta",
+                "accounts.active",
+                "accounts.preview_path",
+            ]
+            .contains(&method)
+            {
                 assert!(reply["result"].is_object(), "{method} {caller}: {reply}");
             } else {
                 assert_eq!(code(&reply), "not_moved", "{method} {caller}: {reply}");
