@@ -39,10 +39,11 @@
 // reference, and the core took, is applied to its source in memory
 // (approval-patches/, main's own diffs, read as swarm-patches.js reads the
 // window.swarm vectors' patches; approvals.json's `meta.patches` names each
-// by its SHA-256): #1187's ACT grant per publisher. A module main added
-// (act-publisher.js, act-request.js) is compiled where it would live in the
-// checkout, its packages (ethers) the main reference's install, which
-// `meta.packages` names.
+// by its SHA-256): #1187's ACT grant per publisher, and #1416's storage
+// grant with its batch claims. A module main added (act-publisher.js,
+// act-request.js) is compiled where it would live in the checkout, its
+// packages (ethers) the main reference's install, which `meta.packages`
+// names.
 
 const assert = require('node:assert/strict');
 const Module = require('node:module');
@@ -51,7 +52,7 @@ const { loadWithInternals } = require('./naming');
 const { patchedSources, patchesMeta } = require('./swarm-patches');
 
 // The Swarm store's patches, in main's merge order, and their folder.
-const PATCHES = ['1187-act-grants.diff'];
+const PATCHES = ['1187-act-grants.diff', '1416-storage-grant.diff'];
 const PATCH_DIR = 'approval-patches';
 // Each checkout's patched modules, and the main reference whose install
 // their packages come from (buildStores).
@@ -538,6 +539,134 @@ swarmRuns.push(
       STEP('getActGrants', [OTHER], T + 7, { core: 'main' }),
       STEP('revokeActPublisher', [DWEB, PUB1_C], T + 8),
       STEP('grantActPublisher', [DWEB, PUB1_C], T + 9),
+    ],
+  },
+);
+
+// Postage batches a site added (#1416): 64 lowercase hex characters each.
+const BATCH_1 = '1a'.repeat(32);
+const BATCH_2 = '2b'.repeat(32);
+const BATCH_3 = '3c'.repeat(32);
+const BATCH_4 = '4d'.repeat(32);
+const RELAY = 'wss://relay.example/chunks/stream';
+
+swarmRuns.push(
+  {
+    // The storage grant (#1416): for a connected site, its rule in every
+    // new entry, its batch claims (swarm_addBatch's records) kept through
+    // a storage revoke and brought back, without the grant, by a connect
+    // over the live entry. No disconnect here leaves a claim to park:
+    // that is the claims file's.
+    id: 'storage',
+    start: null,
+    steps: [
+      STEP('grantStorage', [SITE], T),
+      STEP('hasStorageGrant', [SITE], T),
+      STEP('grantPermission', [SITE], T + 1),
+      STEP('getAutoApprove', [SITE, 'storage'], T + 1),
+      STEP('recordStorageBatch', [SITE, BATCH_1, RELAY], T + 2),
+      STEP('grantStorage', [SITE], T + 3),
+      STEP('hasStorageGrant', [SITE], T + 3),
+      STEP('setAutoApprove', [SITE, 'storage', true], T + 4),
+      STEP('getAutoApprove', [SITE, 'storage'], T + 4),
+      STEP('recordStorageBatch', [SITE, BATCH_2, RELAY], T + 6),
+      STEP('recordStorageBatch', [SITE, BATCH_1, null], T + 5),
+      // An empty relay is none; a batch added again is recorded again.
+      STEP('recordStorageBatch', [SITE, BATCH_2, ''], T + 7),
+      // Another site: not connected, then connected without the grant.
+      STEP('recordStorageBatch', [OTHER, BATCH_3, null], T + 8),
+      STEP('grantPermission', [OTHER], T + 8),
+      STEP('recordStorageBatch', [OTHER, BATCH_3, null], T + 9),
+      STEP('findStorageBatchOrigin', [BATCH_1], T + 9),
+      STEP('findStorageBatchOrigin', [BATCH_3], T + 9),
+      STEP('getStorageBatches', [SITE], T + 9),
+      STEP('getStorageBatches', [OTHER], T + 9),
+      // Granted again: a new time, the same claims.
+      STEP('grantStorage', [SITE], T + 10),
+      // The site's other grants leave it be.
+      STEP('grantMessaging', [SITE], T + 11),
+      STEP('setAutoApprove', [SITE, 'messaging', true], T + 11),
+      STEP('revokeMessaging', [SITE], T + 12),
+      STEP('updateLastUsed', [SITE], T + 12),
+      STEP('getAllPermissions', [], T + 12),
+      // Revoked: the grant and its rule go, the claims stay, still the
+      // site's, still listed.
+      STEP('revokeStorage', [SITE], T + 13),
+      STEP('revokeStorage', [SITE], T + 14),
+      STEP('revokeStorage', [OTHER], T + 14),
+      STEP('hasStorageGrant', [SITE], T + 14),
+      STEP('getAutoApprove', [SITE, 'storage'], T + 14),
+      STEP('findStorageBatchOrigin', [BATCH_1], T + 14),
+      STEP('getStorageBatches', [SITE], T + 14),
+      STEP('recordStorageBatch', [SITE, BATCH_4, RELAY], T + 15),
+      STEP('removeStorageBatch', [SITE, BATCH_2], T + 16),
+      STEP('removeStorageBatch', [SITE, BATCH_2], T + 17),
+      STEP('removeStorageBatch', [OTHER, BATCH_1], T + 17),
+      STEP('reload', [], T + 18),
+      STEP('findStorageBatchOrigin', [BATCH_1], T + 18),
+      // A connect over the live entry: the claims come back, the grant and
+      // the rule don't.
+      STEP('grantPermission', [SITE], T + 19),
+      STEP('hasStorageGrant', [SITE], T + 19),
+      STEP('getStorageBatches', [SITE], T + 19),
+      STEP('grantStorage', [SITE], T + 20),
+      STEP('removeStorageBatch', [SITE, BATCH_1], T + 21),
+      // No claim left: a connect keeps no `storage`, and a disconnect
+      // parks nothing.
+      STEP('grantPermission', [SITE], T + 22),
+      STEP('revokePermission', [OTHER], T + 23),
+      STEP('revokePermission', [SITE], T + 23),
+      STEP('findStorageBatchOrigin', [BATCH_1], T + 24),
+    ],
+  },
+  {
+    // `storage` as no writer leaves it: a grant whose time is falsy, or a
+    // string; batches that are a string or an array (spread, listed and
+    // claimed by index; a record keeps nothing JSON writes), a top-level
+    // `batches` the claim lookup reads,
+    // `addedAt` of every type (NaN and 0 as 0, an Infinity, a value
+    // Number can't convert), and a rule set that isn't an object.
+    id: 'storage-foreign',
+    start: () => [
+      '{',
+      `  "${SITE}": {"origin": "${SITE}", "lastUsed": ${T - 9}, "storage": {"grantedAt": 0, "batches": "ab"}},`,
+      `  "${NAME}": {"origin": "${NAME}", "lastUsed": ${T - 8}, "storage": {"grantedAt": "x", "batches": [{"relay": 5, "addedAt": "12"}, null]}},`,
+      `  "${OTHER}": {"origin": "${OTHER}", "lastUsed": ${T - 7}, "storage": 7, "batches": {"${BATCH_1}": {"relay": null, "addedAt": 1}}},`,
+      `  "${DWEB}": {"origin": "${DWEB}", "lastUsed": ${T - 6}, "autoApprove": "on", "storage": {"grantedAt": 5, "batches": {`
+        + `"${BATCH_2}": {"relay": "", "addedAt": "Infinity"}, "${BATCH_1}": {"relay": "${RELAY}", "addedAt": 3}, `
+        + `"${BATCH_3}": {"addedAt": {}}, "5": {"addedAt": 1e400}, "${BATCH_4}": {"addedAt": -0}}}},`,
+      `  "https://thrown.example": {"origin": "https://thrown.example", "lastUsed": ${T - 5}, "storage": {"grantedAt": 1, "batches": {`
+        + `"${BATCH_3}": {"addedAt": 2}, "${BATCH_4}": {"addedAt": {"toString": 1}}}}}`,
+      '}',
+    ].join('\n'),
+    steps: [
+      STEP('hasStorageGrant', [SITE], T),
+      STEP('hasStorageGrant', [NAME], T),
+      STEP('hasStorageGrant', [OTHER], T),
+      STEP('getStorageBatches', [SITE], T),
+      STEP('getStorageBatches', [NAME], T),
+      STEP('getStorageBatches', [OTHER], T),
+      STEP('getStorageBatches', [DWEB], T),
+      STEP('getStorageBatches', ['https://thrown.example'], T),
+      STEP('findStorageBatchOrigin', [BATCH_1], T),
+      STEP('findStorageBatchOrigin', [BATCH_3], T),
+      STEP('findStorageBatchOrigin', [BATCH_2], T),
+      STEP('recordStorageBatch', [SITE, BATCH_1, RELAY], T + 1),
+      STEP('grantStorage', [SITE], T + 2),
+      STEP('recordStorageBatch', [SITE, BATCH_1, RELAY], T + 3),
+      STEP('recordStorageBatch', [NAME, BATCH_2, RELAY], T + 4),
+      // An array's record is a named property JSON doesn't write: the run
+      // reads the file back before asking (as act-foreign does).
+      STEP('reload', [], T + 5),
+      STEP('removeStorageBatch', [NAME, BATCH_2], T + 5),
+      STEP('removeStorageBatch', [DWEB, BATCH_3], T + 6),
+      STEP('revokeStorage', [DWEB], T + 7),
+      STEP('revokeStorage', [NAME], T + 8),
+      STEP('getStorageBatches', [NAME], T + 8),
+      STEP('grantPermission', [SITE], T + 9),
+      STEP('grantPermission', [NAME], T + 10),
+      STEP('grantPermission', [OTHER], T + 11),
+      STEP('findStorageBatchOrigin', [BATCH_1], T + 12),
     ],
   },
 );
@@ -1096,7 +1225,7 @@ function buildRollback(checkout) {
 
 const ROLLBACK_FORMAT = `Q9's legacy transition, for the site \`key\`: \`texts.before\`, the entry with today's signing flag and transaction rules as an older build wrote it, and the same file after an "Always allow" for the signing flag (\`signing\`), for the call ${JSON.stringify(REPLACED)} from a confirmed send of its \`value\` (\`transaction\`), for both (\`both\`, signing first), and after both and then both rules turned off (\`off\`), each written as design 0012 writes it, with \`grantedAt\` ${GRANTED}. \`reference\`: what the reference's dapp-permissions.js answers for each text, at ${OFF_AT}: \`getSigningAutoApprove\` (\`signing\`), and \`isTransactionAutoApproved\` with a value of 0 for the replaced call (\`replaced\`) and for ${JSON.stringify(KEPT)}, a rule no change replaces (\`kept\`).`;
 
-const STORES_FORMAT = 'Each grant store\'s file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference\'s store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none); a `reload` drops the store\'s cache, as a new process would. `core: load` where the core makes no such change itself (an older build\'s rule): the core reads the text the reference wrote and writes it back byte for byte. x402\'s steps carry the core\'s own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference\'s with every asset argument in lowercase and a `clockBack` step\'s change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference\'s, and every step after a divergence; `$charge` as an argument is the run\'s last charge. `core: legacy`: the reference\'s lookup of today\'s rule, which the new build answers none of (`rule-legacy`). `core: main`: a read main makes itself from the key\'s entry the core gives it (#1187\'s `getActGrants`), with nothing written. The Swarm store is main\'s as `meta.patches` has it (#1187\'s ACT grants, `act: { [compressed publisher key]: { grantedAt } }`). `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference\'s store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core\'s reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference\'s `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8\'s sort).';
+const STORES_FORMAT = 'Each grant store\'s file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference\'s store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none); a `reload` drops the store\'s cache, as a new process would. `core: load` where the core makes no such change itself (an older build\'s rule): the core reads the text the reference wrote and writes it back byte for byte. x402\'s steps carry the core\'s own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference\'s with every asset argument in lowercase and a `clockBack` step\'s change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference\'s, and every step after a divergence; `$charge` as an argument is the run\'s last charge. `core: legacy`: the reference\'s lookup of today\'s rule, which the new build answers none of (`rule-legacy`). `core: main`: a read main makes itself from the key\'s entry the core gives it (#1187\'s `getActGrants`), with nothing written. The Swarm store is main\'s as `meta.patches` has it (#1187\'s ACT grants, `act: { [compressed publisher key]: { grantedAt } }`; #1416\'s storage grant and batch claims, `storage: { grantedAt?, batches: { [batchId]: { relay, addedAt } } }`, and `autoApprove.storage` in every new entry). `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference\'s store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core\'s reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference\'s `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8\'s sort).';
 
 /** The Swarm store's patches, by name, with each file's SHA-256: `meta.patches`. */
 const storePatchesMeta = () => patchesMeta(PATCHES, PATCH_DIR);

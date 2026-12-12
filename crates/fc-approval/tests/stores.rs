@@ -209,6 +209,11 @@ impl Store for SwarmStore {
         if op == "getAllPermissions" {
             return records(self.records());
         }
+        // #1416's claim lookup, by batch.
+        if op == "findStorageBatchOrigin" {
+            let origin = self.storage_batch_origin(str_arg(args, 0));
+            return Answer::Value(origin.map_or(JsValue::Null, |key| JsValue::String(key.clone())));
+        }
         let applied = |value: bool, effect| Answer::Applied(boolean(value), effect);
         let key = str_arg(args, 0);
         let flag = || args.index(1).as_str().and_then(SwarmFlag::from_name);
@@ -217,6 +222,43 @@ impl Store for SwarmStore {
                 let out = self.connect(key, now);
                 Answer::Applied(out.value, out.effect)
             }
+            // #1416's storage grant and its batch claims.
+            "grantStorage" => {
+                let out = self.grant_storage(key, now);
+                applied(out.value, out.effect)
+            }
+            "revokeStorage" => {
+                let out = self.revoke_storage(key);
+                applied(out.value, out.effect)
+            }
+            "hasStorageGrant" => Answer::Value(boolean(self.has_storage(key))),
+            "recordStorageBatch" => {
+                let relay = match args.index(2) {
+                    JsValue::Null | JsValue::Undefined => None,
+                    relay => Some(relay.text()),
+                };
+                let out = self.record_storage_batch(key, str_arg(args, 1), relay, now);
+                applied(out.value, out.effect)
+            }
+            "removeStorageBatch" => {
+                let out = self.remove_storage_batch(key, str_arg(args, 1));
+                applied(out.value, out.effect)
+            }
+            "getStorageBatches" => match self.storage_batches(key) {
+                Ok(batches) => Answer::Value(JsValue::Array(
+                    batches
+                        .into_iter()
+                        .map(|batch| {
+                            let mut out = JsValue::Object(Vec::new());
+                            out.set("batchId", JsValue::String(batch.batch_id));
+                            out.set("relay", batch.relay);
+                            out.set("addedAt", JsValue::Number(batch.added_at));
+                            out
+                        })
+                        .collect(),
+                )),
+                Err(_) => Answer::Throws,
+            },
             "revokePermission" => {
                 let out = self.revoke(key);
                 applied(out.value, out.effect)

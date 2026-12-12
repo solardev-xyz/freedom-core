@@ -148017,7 +148017,8 @@
             "publish": true,
             "feeds": false,
             "signing": false,
-            "messaging": false
+            "messaging": false,
+            "storage": false
           }
         }
       },
@@ -148220,7 +148221,8 @@
             "publish": true,
             "feeds": true,
             "signing": true,
-            "messaging": true
+            "messaging": true,
+            "storage": false
           },
           "messaging": true
         }
@@ -148295,7 +148297,8 @@
             "publish": false,
             "feeds": false,
             "signing": false,
-            "messaging": false
+            "messaging": false,
+            "storage": false
           }
         }
       },
@@ -148490,7 +148493,8 @@
             "publish": true,
             "feeds": false,
             "signing": false,
-            "messaging": false
+            "messaging": false,
+            "storage": false
           },
           "messaging": false
         }
@@ -148786,7 +148790,8 @@
             "publish": true,
             "feeds": false,
             "signing": false,
-            "messaging": false
+            "messaging": false,
+            "storage": false
           }
         }
       },
@@ -148998,7 +149003,8 @@
               "publish": true,
               "feeds": false,
               "signing": false,
-              "messaging": false
+              "messaging": false,
+              "storage": false
             }
           }
         },
@@ -176620,7 +176626,8 @@
               "publish": true,
               "feeds": true,
               "signing": false,
-              "messaging": false
+              "messaging": false,
+              "storage": false
             }
           }
         }
@@ -177447,7 +177454,8 @@
               "publish": false,
               "feeds": false,
               "signing": false,
-              "messaging": false
+              "messaging": false,
+              "storage": false
             }
           }
         }
@@ -190919,7 +190927,8 @@
               "publish": true,
               "feeds": false,
               "signing": false,
-              "messaging": false
+              "messaging": false,
+              "storage": false
             }
           }
         }
@@ -191421,7 +191430,8 @@
               "publish": true,
               "feeds": false,
               "signing": false,
-              "messaging": false
+              "messaging": false,
+              "storage": false
             }
           }
         }
@@ -191926,7 +191936,8 @@
               "publish": true,
               "feeds": false,
               "signing": false,
-              "messaging": false
+              "messaging": false,
+              "storage": false
             }
           }
         }
@@ -193424,7 +193435,8 @@
               "publish": true,
               "feeds": false,
               "signing": false,
-              "messaging": true
+              "messaging": true,
+              "storage": false
             },
             "messaging": true
           }
@@ -194294,7 +194306,8 @@
               "publish": true,
               "feeds": false,
               "signing": false,
-              "messaging": true
+              "messaging": true,
+              "storage": false
             },
             "messaging": true
           }
@@ -194954,7 +194967,8 @@
               "publish": true,
               "feeds": false,
               "signing": false,
-              "messaging": false
+              "messaging": false,
+              "storage": false
             }
           }
         }
