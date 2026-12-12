@@ -1675,7 +1675,7 @@ impl Vault {
         &self,
         ask: &crate::swarm::engine::EncryptionAsk,
     ) -> Result<Option<fc_swarm_provider::machine::Encryption>, fc_json::JsString> {
-        use fc_swarm_provider::machine::Encryption;
+        use fc_swarm_provider::machine::{Encryption, SharedSecrets};
         let decision = fc_approval::standing::SocAsk {
             key: &ask.key,
             feed_grant: ask.feed_grant,
@@ -1697,16 +1697,22 @@ impl Vault {
             Err(body) if body.code == ErrorCode::VaultLocked => return Ok(None),
             Err(body) => return Err(fc_json::JsString::from(body.message.as_str())),
         };
-        Ok(Some(match &ask.keys {
-            None => Encryption::Public(key.public_key()),
-            Some(keys) => Encryption::Secrets(
-                keys.iter()
-                    .map(|public| key.shared_x(public))
-                    .collect::<Result<_, _>>()
-                    // The machine read each as a point on the curve.
-                    .map_err(|_| fc_json::JsString::from("Internal error"))?,
-            ),
-        }))
+        let Some(keys) = &ask.keys else {
+            return Ok(Some(Encryption::Public(key.public_key())));
+        };
+        // Each secret goes from its own wiped array into one wiped buffer
+        // sized for them all, which a refusal or the answer drops wiped.
+        let mut secrets = SharedSecrets::with_capacity(keys.len());
+        for public in keys {
+            // The machine read each as a point on the curve.
+            let added = key
+                .shared_x(public)
+                .is_ok_and(|secret| secrets.push(&secret));
+            if !added {
+                return Err(fc_json::JsString::from("Internal error"));
+            }
+        }
+        Ok(Some(Encryption::Secrets(std::sync::Arc::new(secrets))))
     }
 
     /// A page's SOC's signature and its key's owner. It signs only once
@@ -5295,7 +5301,7 @@ fn written(result: Result<(NewVault, Commit), OpError>) -> JobOutput {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// `secrets.rpc_api_keys`' payload is counted before it is written, so
@@ -5363,7 +5369,7 @@ mod tests {
         assert_eq!(reply["error"]["message"], "Invalid parameters");
     }
 
-    const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    pub(crate) const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
     /// Design 0013, "Forgetting an item": a vault delete whose journal
     /// committed is finished before the vault is read, so no job sees the
@@ -5405,8 +5411,9 @@ mod tests {
         );
     }
 
-    /// A vault unlocked now, with a 15-minute auto-lock.
-    fn unlocked() -> Vault {
+    /// A vault unlocked now with the test mnemonic, with a 15-minute
+    /// auto-lock.
+    pub(crate) fn unlocked() -> Vault {
         let mut vault = Vault::new(
             PathBuf::from("/nonexistent"),
             PathBuf::from("/nonexistent-locks"),
