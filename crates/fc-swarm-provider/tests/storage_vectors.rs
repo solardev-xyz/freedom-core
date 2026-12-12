@@ -1063,3 +1063,89 @@ fn a_sign_in_under_another_key_is_the_key_mismatch() {
         })
     );
 }
+
+/// An add main hands over with no approval (Codex's review of core #683):
+/// neither its prompt nor the site's rule, so never read as either. A first
+/// add and a re-add alike are refused before any ask: no turn, no claim,
+/// no node call. (The daemon's reader refuses such a `swarm.request` first,
+/// `invalid_argument`.)
+#[test]
+fn an_add_without_an_approval_is_refused_before_any_ask() {
+    use fc_swarm_provider::machine::Failure;
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let keys_text = text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = keys(&keys_index);
+    let bee = fc_evm::address_of(keys.of("bee"));
+    for id in [
+        "add-batch-added",
+        "add-batch-re-add-user",
+        "add-batch-re-add-rule",
+    ] {
+        let case = get(index.root(), "methods")
+            .children()
+            .find(|c| get(*c, "id").is_str(id))
+            .unwrap();
+        let step = get(case, "steps").children().next().unwrap();
+        let mut world = TestWorld::of(case);
+        world.bee_wallet = Some(bee);
+        let claimants = world.claimants.clone();
+        let origin = js(get(case, "origin"));
+        let call = Call {
+            method: fc_swarm_provider::value::Value::str("swarm_addBatch"),
+            params: typed(get(step, "params")),
+            key: origin.clone(),
+            approval: None,
+        };
+        let mut request = Request::start(&call, &mut world).unwrap();
+        assert_eq!(
+            request.outcome(),
+            Some(&Outcome::Error(Failure::internal_error())),
+            "{id}"
+        );
+        let asked = request
+            .take_effects()
+            .into_iter()
+            .filter(|e| matches!(e, fc_swarm_provider::machine::Effect::Ask(_)))
+            .count();
+        assert_eq!(asked, 0, "{id}: nothing asked");
+        assert_eq!(world.claimants, claimants, "{id}: no claim");
+    }
+}
+
+/// A sign-in main hands over with no approval, as an add without one
+/// (Codex's review of core #683): refused before any ask, nothing signed.
+#[test]
+fn a_sign_in_without_an_approval_is_refused_before_any_ask() {
+    use fc_swarm_provider::machine::Failure;
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    for id in ["sign-in-signed", "sign-in-ruled"] {
+        let case = get(index.root(), "methods")
+            .children()
+            .find(|c| get(*c, "id").is_str(id))
+            .unwrap();
+        let step = get(case, "steps").children().next().unwrap();
+        let mut world = TestWorld::of(case);
+        let call = Call {
+            method: fc_swarm_provider::value::Value::str("swarm_signIn"),
+            params: typed(get(step, "params")),
+            key: js(get(case, "origin")),
+            approval: None,
+        };
+        let mut request = Request::start(&call, &mut world).unwrap();
+        assert_eq!(
+            request.outcome(),
+            Some(&Outcome::Error(Failure::internal_error())),
+            "{id}"
+        );
+        assert!(
+            !request
+                .take_effects()
+                .iter()
+                .any(|e| matches!(e, fc_swarm_provider::machine::Effect::Ask(_))),
+            "{id}: nothing asked"
+        );
+    }
+}

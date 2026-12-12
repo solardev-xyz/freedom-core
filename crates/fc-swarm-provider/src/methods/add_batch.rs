@@ -919,6 +919,12 @@ impl Describe {
 
 // --- the add ---------------------------------------------------------------------
 
+/// Ant's connect's own bound (ant-storage-api.js's `CONNECT_TIMEOUT_MS`):
+/// two minutes, whatever the request's deadline. Past it the swarm thread
+/// cancels the call and the add reads it as main reads its timeout, `failed:
+/// error`: uncertain, the claim kept.
+pub const CONNECT_MS: u64 = 2 * 60_000;
+
 /// `limitExceeded`'s text.
 const LIMIT_MESSAGE: &str = "This origin has added as many batches as it may";
 
@@ -1114,6 +1120,12 @@ impl Add {
         params: &Value,
         approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
+        // Main sends an add only after its prompt (`user`) or the site's
+        // rule (`auto`): with neither it is main's malformed hand-off, which
+        // the daemon's reader refuses first. Never read as either.
+        if approval.is_none() {
+            return Err(Failure::internal_error().into());
+        }
         if !cx.world.storage(cx.origin) {
             return Err(Failure::not_authorized("storage_not_granted").into());
         }

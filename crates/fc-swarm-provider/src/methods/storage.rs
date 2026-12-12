@@ -616,7 +616,7 @@ enum SignInStage {
 /// (design 0002's amendment "The Bee wallet's storage sign-in"), after
 /// main's prompt or the site's storage rule.
 pub(crate) struct StorageSignIn {
-    approval: Option<Approval>,
+    approval: Approval,
     stage: SignInStage,
 }
 
@@ -626,6 +626,12 @@ impl StorageSignIn {
         params: &Value,
         approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
+        // Main sends a sign-in only after its prompt (`user`) or the site's
+        // rule (`auto`): with neither it is main's malformed hand-off, which
+        // the daemon's reader refuses first. Never read as either.
+        let Some(approval) = approval else {
+            return Err(Failure::internal_error().into());
+        };
         granted(cx)?;
         let params = sign_in_params(params, cx.origin, cx.world.now())?;
         Ok(StorageSignIn {
@@ -687,7 +693,7 @@ impl StorageSignIn {
                 }
                 let ask = SignInAsk {
                     message: message.clone(),
-                    approval: self.approval.unwrap_or(Approval::User),
+                    approval: self.approval,
                     agent: live.agent,
                 };
                 self.stage = SignInStage::Sign {
@@ -745,15 +751,11 @@ impl StorageSignIn {
 /// sign-in the site's rule answered, the agent doesn't hold the tab and the
 /// rule stands; the document is still under the key; and the storage grant
 /// still held, read in the same step as the signature's ask.
-fn sign_in_guard<W: World>(
-    cx: &Cx<'_, W>,
-    live: Live,
-    approval: Option<Approval>,
-) -> Result<(), Failure> {
+fn sign_in_guard<W: World>(cx: &Cx<'_, W>, live: Live, approval: Approval) -> Result<(), Failure> {
     if !live.name {
         return Err(no_address());
     }
-    if approval == Some(Approval::Auto) {
+    if approval == Approval::Auto {
         if live.agent {
             return Err(Failure::not_authorized("agent_custody"));
         }
