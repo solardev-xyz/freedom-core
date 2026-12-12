@@ -2522,6 +2522,64 @@ fn a_detach_waits_for_a_check_in_flight() {
     main.settled();
 }
 
+/// D17 and a page's connect right after the chrome's disconnect (found by
+/// the browser's storage work, where it answered `{ grant: null }` or was
+/// taken back a moment later, depending on timing). The reference's detach
+/// runs inside the revoke, so the page's connect comes after it and stands.
+/// Here the detach waits for a check whose fetch main holds, so it runs,
+/// every time, once the loop has written the page's connect: it removes
+/// the record and leaves the connection, and main hears only the loop's
+/// two `approval.changed`, the revoke's and the connect's.
+#[test]
+fn a_page_s_connect_after_a_disconnect_stands() {
+    let mut main = swarm_world::main();
+    let root = main.core.grant_root.clone();
+    let mut dir = Dir::new();
+    dir.insert(
+        manifests::FILE_NAME.to_owned(),
+        format!(r#"{{"version":1,"records":{{"{SITE}":{MANAGED}}}}}"#),
+    );
+    set_up(&mut main, &dir, &connected(&[SITE]), T0);
+    let check_id = main.own_request("swarm.manifest", &check(), "shell");
+    let message = main.recv();
+    assert_eq!(message["method"], "shell.swarm_manifest", "{message}");
+    let fetch = message["id"].as_u64().unwrap();
+    main.core.events.clear();
+    let revoke = json!({ "store": "swarm", "key": SITE, "what": "grant" });
+    assert_eq!(
+        approval(&mut main, "approval.revoke", revoke, chrome()),
+        json!({ "revoked": true })
+    );
+    let page = json!({ "caller": "page", "page": swarm_world::page(SITE) });
+    let connect = json!({ "store": "swarm", "change": { "op": "connect" } });
+    let granted = approval(&mut main, "approval.grant", connect, page);
+    assert_eq!(granted["grant"]["origin"], SITE, "{granted}");
+    let get = main.own_request(
+        "swarm.manifest",
+        &op_params("get", &[("origin", JsValue::string(SITE))]),
+        "shell",
+    );
+    main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
+    let first = main.recv();
+    assert_eq!(first["id"], check_id, "{first}");
+    // The site's next op answers once the detach has run.
+    let second = main.recv();
+    assert_eq!(second["id"], get, "{second}");
+    assert_eq!(value_of(got(&second)), JsValue::Null, "the record went");
+    assert!(
+        grants_read(&mut main).contains_key(SITE),
+        "the page's connect stands"
+    );
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("swarm-permissions.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file[SITE]["origin"], SITE, "{file}");
+    main.settled();
+    let changed = json!({ "type": "event", "event": "approval.changed", "data": { "store": "swarm", "key": SITE } });
+    assert_eq!(main.core.events(), [changed.clone(), changed]);
+}
+
 // --- D12's recorded cases: the `shell` section ---------------------------------------
 
 fn shell_section() -> Vec<JsValue> {
