@@ -60,6 +60,8 @@ struct Fake {
     manifest_saves: Vec<String>,
     /// The mining batches handed out, with their lane thread.
     batches: Vec<(u64, fc_swarm_provider::mining::Batch)>,
+    /// The chain reads handed to the event loop, in order.
+    chain_reads: Vec<crate::phone::ChainRead>,
 }
 
 impl Io for Fake {
@@ -137,6 +139,9 @@ impl Io for Fake {
     }
     fn vault(&mut self, tag: u64, ask: VaultAsk) {
         self.vaults.push((tag, ask));
+    }
+    fn chain_read(&mut self, read: crate::phone::ChainRead) {
+        self.chain_reads.push(read);
     }
     fn read_manifests(&mut self) -> Option<Vec<u8>> {
         None
@@ -1644,4 +1649,126 @@ fn a_batch_answered_past_its_watchdog_is_the_stuck_lanes() {
     // The next search goes to a fresh lane thread.
     subscribe_gsoc(&mut engine, &mut io, 3, "fast-31", 3_100);
     assert_eq!(io.batches[0].0, 1);
+}
+
+/// A storage method's chain read (`Need::Chain`): it goes to the event loop
+/// under the chain tag, an `eth_call` at `latest` with what is left of the
+/// request's deadline, at most 30 s; its reply reaches the request's
+/// machine (here one that never asked, so the machine refuses the answer as
+/// an unknown ask, which is how the test sees it arrive); a reply under a
+/// tag the engine doesn't hold, or for an ask whose request ended, is
+/// dropped; one that failed past its deadline is the request's deadline.
+#[test]
+fn a_chain_read_goes_out_under_its_tag_and_its_reply_comes_back() {
+    let call = EthCall {
+        chain_id: 100,
+        to: [0x45; 20],
+        data: vec![0xab, 0xcd],
+    };
+    let mut core = engine(Bounds::default());
+    let mut io = Fake::default();
+    to_node_call(&mut core, &mut io, 1, Some(100_000));
+    core.ask(&mut io, 10, 1, AskId(70), Need::Chain(call.clone()), 0);
+    let read = io.chain_reads.pop().unwrap();
+    assert_eq!(read.tag & CHAIN_TAG, CHAIN_TAG);
+    assert_eq!(read.tag & crate::eip1193::SEND_TAG, 0);
+    assert_eq!((read.chain_id, read.method), (100, "eth_call"));
+    assert_eq!(
+        read.params,
+        format!(
+            r#"[{{"to":"0x{}","data":"0xabcd"}},"latest"]"#,
+            "45".repeat(20)
+        )
+    );
+    assert_eq!(read.deadline_ms, 30_000);
+    assert!(stages(&core, 1).contains(&format!("Chain({})", read.tag)));
+    // Another tag's reply: nothing held under it.
+    core.chain_read(&mut io, 11, read.tag + 1, b"{}", false)
+        .unwrap();
+    assert!(stages(&core, 1).contains(&format!("Chain({})", read.tag)));
+    // Its own: the ask goes, and the machine gets the answer.
+    let reply = br#"{"id":1,"result":{"result":"0x01","source":"quorum","verified":true,"undefined_keys":[],"generation":1}}"#;
+    let fault = core.chain_read(&mut io, 12, read.tag, reply, false);
+    assert!(fault.is_err(), "the machine never asked: {fault:?}");
+
+    // A request with less than 30 s left gives the read what is left; its
+    // deadline ends it, and the late reply is dropped.
+    let mut core = engine(Bounds::default());
+    let mut io = Fake::default();
+    to_node_call(&mut core, &mut io, 1, Some(1000));
+    core.ask(&mut io, 400, 1, AskId(70), Need::Chain(call.clone()), 0);
+    let read = io.chain_reads.pop().unwrap();
+    assert_eq!(read.deadline_ms, 600);
+    core.tick(&mut io, 1000).unwrap();
+    assert_eq!(io.answer_of(1), cancelled());
+    core.chain_read(&mut io, 1001, read.tag, reply, false)
+        .unwrap();
+    assert!(io.answers.is_empty());
+
+    // A read that failed past its deadline is the request's deadline.
+    let mut core = engine(Bounds::default());
+    let mut io = Fake::default();
+    to_node_call(&mut core, &mut io, 1, Some(100_000));
+    core.ask(&mut io, 0, 1, AskId(70), Need::Chain(call), 0);
+    let read = io.chain_reads.pop().unwrap();
+    let failed = br#"{"id":1,"error":{"code":"deadline","message":"Deadline exceeded","data":{"generation":1}}}"#;
+    core.chain_read(&mut io, 5, read.tag, failed, true).unwrap();
+    assert_eq!(io.answer_of(1), cancelled());
+}
+
+/// A chain read's reply as the machine gets it: the return data and
+/// `verified` (only `true` is verified), or the error's text, a
+/// `chain_error`'s own message first.
+#[test]
+fn a_chain_reads_reply_is_its_data_or_its_errors_text() {
+    let ok = |result: &[u8], verified| {
+        Event::Chain(Ok(ChainAnswer {
+            result: result.to_vec(),
+            verified,
+        }))
+    };
+    let failed = |text: &str| Event::Chain(Err(JsString::from(text)));
+    let cases: [(&[u8], Event); 9] = [
+        (
+            br#"{"id":1,"result":{"result":"0x00ff","source":"colibri","verified":true}}"#,
+            ok(&[0, 0xff], true),
+        ),
+        (
+            br#"{"id":1,"result":{"result":"0x","source":"direct","verified":false}}"#,
+            ok(&[], false),
+        ),
+        (
+            br#"{"id":1,"result":{"result":"0x01","verified":"true"}}"#,
+            ok(&[1], false),
+        ),
+        (
+            br#"{"id":1,"result":{"result":"0xabc","verified":true}}"#,
+            failed("The chain read's result is not hex data"),
+        ),
+        (
+            br#"{"id":1,"result":{"verified":true,"undefined_keys":["result"]}}"#,
+            failed("The chain read's result is not hex data"),
+        ),
+        (
+            br#"{"id":1,"error":{"code":"chain_error","message":"execution reverted","data":{"kind":"node","message":"execution reverted (0x)"}}}"#,
+            failed("execution reverted (0x)"),
+        ),
+        (
+            br#"{"id":1,"error":{"code":"busy","message":"Too many requests"}}"#,
+            failed("Too many requests"),
+        ),
+        (
+            br#"{"id":1,"error":{"code":"busy"}}"#,
+            failed("The chain read failed"),
+        ),
+        (b"not json", failed("The chain read's reply could not be read")),
+    ];
+    for (payload, want) in cases {
+        assert_eq!(
+            chain_event(payload),
+            want,
+            "{}",
+            String::from_utf8_lossy(payload)
+        );
+    }
 }

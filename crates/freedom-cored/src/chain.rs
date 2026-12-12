@@ -91,7 +91,8 @@ pub enum In {
     /// payment's `eth_getTransactionByHash`; APR-5e-1: a page's send's
     /// estimate, and with [`INTERNAL_FEE_QUOTE`] or
     /// [`INTERNAL_FEE_REFERENCE`] as its method its fee quote or fee
-    /// evidence): `tag` is the asker's, and the reply goes back to the event
+    /// evidence; design 0015: a storage method's `eth_call`, the swarm
+    /// thread's): `tag` is the asker's, and the reply goes back to the event
     /// loop as [`Event::ChainRead`], never to main. Main can't cancel it.
     Internal {
         tag: u64,
