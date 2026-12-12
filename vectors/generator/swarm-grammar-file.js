@@ -83,7 +83,8 @@ function honestFromMethods(env, methods, nodeBodies) {
           calls.push(coreForm);
           return;
         }
-        if (r.deviation === 'stamps-one-read' || r.deviation === 'feed-wrap-root' || r.deviation === 'signed-soc-low-s') return;
+        if (r.deviation === 'stamps-one-read' || r.deviation === 'feed-wrap-root' || r.deviation === 'signed-soc-low-s'
+          || r.deviation === 'sign-in-expiry') return;
         if (r.deviation === 'index-probe') {
           const reply = lookupReply(r.status, nodeBodies.get(`${c.id}/${k}/${j}/headers`));
           calls.push(call('feed_head', 'GET', r.path, { headers: mainHeaders([['swarm-only-root-chunk', 'true']]), reply }));

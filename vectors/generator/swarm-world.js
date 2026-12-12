@@ -246,7 +246,23 @@ function loadReference(checkout, world) {
         return structuredClone(world.accounts ?? []);
       },
     },
-    sign: { soc: signSoc },
+    sign: {
+      soc: signSoc,
+      // A page's storage sign-in (#1416), as the core's vault signs it
+      // (design 0002's amendment): EIP-191 by the Bee wallet, keys.json's,
+      // with ethers' own signMessage as main's signer had it; the core's
+      // refusal while locked, and for a message that names another address
+      // (`other_key`, main's mismatch).
+      storageSignIn: async (message, { approval } = {}) => {
+        events.push({ sign_in: { message, approval } });
+        if (!world.unlocked) throw lockedError();
+        const { Wallet, getAddress } = createRequire(path.join(checkout, 'package.json'))('ethers');
+        if (message.split('\n')[1] !== getAddress(keys.bee.address)) {
+          throw Object.assign(new Error('another key'), { code: 'other_key' });
+        }
+        return new Wallet(keys.bee.privateKey).signMessage(message);
+      },
+    },
     // A site's own keys, as the core's vault derives them from the test
     // mnemonic (keys.json): a publisher key's address, and the encryption
     // key main's handlers agree secrets with; the core's refusal while

@@ -52,10 +52,10 @@ pub struct Params {
 }
 
 /// The methods whose request is only ever main's after its prompt or a
-/// standing rule, so `approval` must be there (#1416's `swarm_addBatch`): an
-/// absent one is main's malformed hand-off, refused before any effect,
-/// never read as either.
-const APPROVAL_REQUIRED: [&str; 1] = ["swarm_addBatch"];
+/// standing rule, so `approval` must be there (#1416's `swarm_addBatch` and
+/// `swarm_signIn`): an absent one is main's malformed hand-off, refused
+/// before any effect, never read as either.
+const APPROVAL_REQUIRED: [&str; 2] = ["swarm_addBatch", "swarm_signIn"];
 
 /// Reads `swarm.request`'s params: their message names what is wrong, a
 /// fixed text, never input. A method that needs an approval
@@ -808,6 +808,13 @@ mod tests {
         assert_eq!(
             add(r#","approval":"auto""#).unwrap().approval,
             Some(Approval::Auto)
+        );
+        // As is a sign-in.
+        assert!(
+            request_params(Some(
+                r#"{"method":{"string":"swarm_signIn"},"params":{"object":[]}}"#
+            ))
+            .is_err()
         );
         // Its description has none.
         assert!(

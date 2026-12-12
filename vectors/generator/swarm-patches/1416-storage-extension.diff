@@ -19,8 +19,10 @@ hand, where the pin's code is its own:
 - storage-service.js's getStorageOwner reads the Bee wallet's address from
   the identity core's vault (identity-manager.js's getBeeWalletAddress,
   null while it is locked), where main reads its own derived keys; its
-  signIn is main's text, which no page reaches yet (the storage tier below
-  serves the reads and the add);
+  signIn has the identity core's vault sign (`vaultBackend.sign
+  .storageSignIn`, which refuses while locked and for another key: main's
+  epoch, keys and address checks), under a page's effect guard and with
+  how main approved it, both passed in by the provider's handleSignIn;
 - ant-storage-api.js's contexts are the pin's (its `WRITE_TIMEOUT_MS` is
   330 s where main's is 17.5 minutes; main's comment on the connect's bound
   is kept as main wrote it);
@@ -29,9 +31,13 @@ hand, where the pin's code is its own:
   capabilities (no 'ethereum-wallet' and its extension, and the pin's
   pre-flight call); AUTO_APPROVABLE_METHODS isn't the pin's, since custody
   is the dispatcher's (as for #1187);
-- swarm-provider-ipc.js's addBatchLocked reads how main approved a page's
-  add from `meta.page.storage.approval` (the dispatcher's, below), where
-  main's chrome passes `meta.approval`; and, after the description and
+- swarm-provider-ipc.js's addBatchLocked and handleSignIn read how main
+  approved a page's add or sign-in from `meta.page.storage.approval` (the
+  dispatcher's, below), where main's chrome passes `meta.approval`;
+  handleSignIn hands storage-service.js's signIn the page's effect guard,
+  with the storage grant read again in the same run as the signature (as
+  the pin's messaging effects read theirs);
+  and addBatchLocked, after the description and
   before the claim, runs a page's effect guard (`guardedEffect`, the pin's,
   over `meta.page.effect`), as the pin runs one before every page write:
   the name, custody and the rule for an add the rule answered, and the
@@ -60,9 +66,11 @@ hand, where the pin's code is its own:
   refusal of it as main's renderer answers it, then the add's prompt
   (`swarm.storage`, showing the description) unless the site's rule
   answers a re-add outside Agent custody, "Always allow" setting the rule;
-  the add handed over with how main approved it (`page.storage.approval`)
-  and its effect guard (`page.effect`); and the answer only while the
-  name holds; page-methods.js: their class and #1416's 300 s.
+  for swarm_signIn, its prompt (`swarm.storage`, sign-in mode) unless the
+  site's rule answers it outside Agent custody; the add and the sign-in
+  handed over with how main approved them (`page.storage.approval`) and
+  their effect guard (`page.effect`); and the answer only while the name
+  holds; page-methods.js: their class and #1416's 300 s.
 main's docs, changelog fragment and tests are left out.
 
 diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
@@ -177,7 +185,7 @@ diff --git a/src/main/swarm/storage-service.js b/src/main/swarm/storage-service.
 new file mode 100644
 --- /dev/null
 +++ b/src/main/swarm/storage-service.js
-@@ -0,0 +1,458 @@
+@@ -0,0 +1,464 @@
 +/**
 + * Storage extension of the Swarm provider (#1404, #1405): a site funds
 + * storage for the user's own node.
@@ -207,6 +215,8 @@ new file mode 100644
 +const { isLoopbackHost } = require('../siwe-auth/challenge');
 +const { getDerivedKeys, getBeeWalletAddress } = require('../identity-manager');
 +const { currentVaultEpoch } = require('../identity/vault-epoch');
++// By hand: the identity core's vault, which signs the sign-in.
++const { vaultBackend } = require('../core/vault-backend');
 +const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
 +const { usableBytesForDepth } = require('./batch-sizes');
 +const {
@@ -560,7 +570,7 @@ new file mode 100644
 + * Only web origins (https, http on loopback) sign in: a server checks the
 + * message's domain and URI against its own.
 + */
-+async function signIn(pageUrl, params) {
++async function signIn(pageUrl, params, page = {}) {
 +  const p = params || {};
 +  for (const key of Object.keys(p)) {
 +    if (key !== 'nonce' && key !== 'expirationTime') {
@@ -587,22 +597,15 @@ new file mode 100644
 +  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) {
 +    return invalid('unsupported_origin', 'Only https pages can sign in');
 +  }
-+  // The owner check awaits the node; the key is read again after it, and
-+  // must be the same vault session's (epoch) and the same address the
-+  // message states (a re-unlock into another identity swaps the keys
-+  // without a lock in between).
-+  const epoch = currentVaultEpoch();
++  // By hand: the identity core's vault signs (freedom-core design 0002's
++  // amendment "The Bee wallet's storage sign-in"). The owner check awaits
++  // the node; the vault then reads the message again and signs only while
++  // the Bee wallet is the address it states (`other_key`: a re-unlock into
++  // another identity since, main's key check), and not while it is locked
++  // (main's epoch and keys check).
 +  const owner = await getStorageOwner();
 +  if (!owner.ok) return owner;
 +  const address = owner.value.owner;
-+  const keys = getDerivedKeys();
-+  if (epoch !== currentVaultEpoch() || !keys?.beeWallet?.privateKey) {
-+    return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
-+  }
-+  const signer = new Wallet(keys.beeWallet.privateKey);
-+  if (checksummed(keys.beeWallet.address) !== address || signer.address !== address) {
-+    return fail(4900, 'node-not-ready', NODE_KEY_MISMATCH_MESSAGE);
-+  }
 +  const message = buildSiweMessage({
 +    scheme: url.protocol === 'http:' ? 'http' : 'https',
 +    domain: url.host.toLowerCase(),
@@ -617,8 +620,19 @@ new file mode 100644
 +    expirationTime: p.expirationTime,
 +    resources: [SIGN_IN_RESOURCE],
 +  });
-+  const signature = await signer.signMessage(message);
-+  return { ok: true, value: { message, signature, address } };
++  // By hand: a page's signature runs under its effect guard
++  // (`page.effect`, the provider's), with how main approved it.
++  const run = () => vaultBackend.sign.storageSignIn(message, { approval: page.approval ?? null });
++  let signed;
++  try {
++    signed = page.effect ? await page.effect(run) : { value: await run() };
++  } catch (err) {
++    if (err?.code === 'vault_locked') return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
++    if (err?.code === 'other_key') return fail(4900, 'node-not-ready', NODE_KEY_MISMATCH_MESSAGE);
++    throw err;
++  }
++  if (signed.refused) return { ok: false, refused: signed.refused };
++  return { ok: true, value: { message, signature: signed.value, address } };
 +}
 +
 +module.exports = {
@@ -1392,7 +1406,7 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
        extensions: {
          publisherSigning: true,
          encryptionKey: true,
-@@ -697,10 +746,157 @@
+@@ -697,10 +746,177 @@
          maxTargetDepth: LIMITS.maxTargetDepth,
          maxSubscriptions: LIMITS.maxSubscriptions,
          maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
@@ -1538,13 +1552,33 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
 +  }
 +}
 +
++// By hand: what a page's sign-in runs instead when the storage grant went
++// during the owner's wait: nothing.
++const STORAGE_GONE = Symbol('storage-grant-gone');
++
 +/**
 + * Handle swarm_signIn: the ERC-4361 message storage-service builds for this
 + * origin, signed with the storage-owner key. The chrome prompted first.
 + */
-+async function handleSignIn(params, origin) {
++async function handleSignIn(params, origin, meta) {
 +  if (!hasStorageGrant(origin)) return storageNotGranted();
-+  const signed = await storageService.signIn(origin, params);
++  // By hand: the signature under a page's effect guard (meta.page.effect,
++  // page-swarm.js's guardEffect), as for every page write: after the
++  // owner's wait, the name, custody and the rule for a sign-in the rule
++  // answered, and the document's key; and how main approved it
++  // (meta.page.storage.approval).
++  const signed = await storageService.signIn(origin, params, {
++    // The grant read again in the same run as the signature, as a page's
++    // messaging effect reads its grant (whileMessagingGranted).
++    effect: meta?.page
++      ? async (run) => {
++          const guarded = await guardedEffect(meta, () => (hasStorageGrant(origin) ? run() : STORAGE_GONE));
++          return guarded.value === STORAGE_GONE ? { refused: storageNotGranted().error } : guarded;
++        }
++      : null,
++    approval: meta?.page?.storage?.approval ?? meta?.approval,
++  });
++  if (signed.refused) return { error: signed.refused };
 +  return signed.ok ? { result: signed.value } : storageError(signed);
 +}
 +
@@ -1559,20 +1593,20 @@ diff --git a/src/main/page/page-methods.js b/src/main/page/page-methods.js
    ['swarm', CLASS.NAME_REVALIDATED, ['swarm_openAct'], LONG_MS],
 +  // Waits on the storage prompts, the chain and the node (#1416's webview
 +  // preload: 300 s).
-+  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus'], LONG_MS],
++  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn'], LONG_MS],
    [
      'swarm',
      CLASS.NAME_REVALIDATED,
 diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 --- a/src/main/page/page-swarm.js
 +++ b/src/main/page/page-swarm.js
-@@ -134,6 +134,27 @@
+@@ -134,6 +134,31 @@
   *     and that grant, read again, then the document's key;
   *   - the content goes out only while the name still answers.
   *
 + * freedom-browser #1416: the storage extension, a site's storage grant
 + * (`swarm.storage`, its grant mode), for `swarm_getStorageOwner`,
-+ * `swarm_getStorageStatus` and `swarm_addBatch`:
++ * `swarm_getStorageStatus`, `swarm_addBatch` and `swarm_signIn`:
 + *
 + *   - the manifest checked first; a site that isn't connected is refused;
 + *   - a site without the storage grant is asked for it (`swarm.storage`,
@@ -1586,6 +1620,10 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 + *     description), unless the site's storage rule answers a re-add of a
 + *     batch it added before, which it never does for a tab in Agent
 + *     custody; "Always allow" sets the rule, by main;
++ *   - `swarm_signIn` is prompted for (`swarm.storage`, sign-in mode),
++ *     unless the site's storage rule answers it, never for a tab in Agent
++ *     custody; "Always allow" sets the rule;
++ *   - an add's and a sign-in's effects run under the effect's guard;
 + *   - what the answer reveals (the node wallet's address, the site's
 + *     batches) goes out only while the name still answers: keyless once it
 + *     has moved. The storage service checks the grant again, as main's
@@ -1600,7 +1638,7 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
  });
  
 +/** freedom-browser #1416: the storage extension, under the storage grant. */
-+const SWARM_STORAGE_METHODS = Object.freeze(['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus']);
++const SWARM_STORAGE_METHODS = Object.freeze(['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn']);
 +
 +// The storage grant prompt's one answer: no choices.
 +const noChoices = (raw) => (Object.keys(raw).length === 0 ? {} : null);
@@ -1645,7 +1683,7 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
      getAutoApprove,
      setAutoApprove,
      lockOrigin,
-@@ -1018,7 +1044,89 @@
+@@ -1018,7 +1044,97 @@
      if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
      return out;
    }
@@ -1681,19 +1719,27 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 +      if (!written) return error(NO_ADDRESS);
 +    }
 +    let ruled = false;
-+    if (method === 'swarm_addBatch') {
-+      // Main's own description, before any per-call prompt; the prompt
-+      // shows it, never the page's text.
-+      const described = await describeAddBatch(key, params);
-+      if (!described?.ok) return { error: describedError(described) };
-+      if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
-+      // The rule answers only a re-add, and only outside Agent custody,
-+      // read live now.
-+      ruled = described.value.addedBefore === true && getAutoApprove(key, 'storage') === true && !custody(requester.guest);
++    const perCall = method === 'swarm_addBatch' || method === 'swarm_signIn';
++    if (perCall) {
++      let view = { method, grantMode: false };
++      if (method === 'swarm_addBatch') {
++        // Main's own description, before any per-call prompt; the prompt
++        // shows it, never the page's text.
++        const described = await describeAddBatch(key, params);
++        if (!described?.ok) return { error: describedError(described) };
++        if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
++        view = { ...view, batch: described.value };
++        // The rule answers only a re-add of an add.
++        ruled = described.value.addedBefore === true;
++      } else {
++        ruled = true;
++      }
++      // The rule, only outside Agent custody, read live now.
++      ruled = ruled && getAutoApprove(key, 'storage') === true && !custody(requester.guest);
 +      if (!ruled) {
 +        const decision = await context.prompt({
 +          kind: 'swarm.storage',
-+          view: { method, grantMode: false, batch: described.value },
++          view,
 +          choices: alwaysAllowChoice,
 +        });
 +        if (decision.error) return { error: decision.error };
@@ -1716,12 +1762,12 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 +      // The request stands; the timestamp didn't change.
 +    }
 +    const page = { document: documentKeyOf(requester) };
-+    if (method === 'swarm_addBatch') {
++    if (perCall) {
 +      page.storage = { approval: ruled ? 'auto' : 'user' };
-+      // The add's effects (its claim, then the node's adoption) under the
-+      // effect's guard, as every page write: after the description's
-+      // waits, the name, custody and the rule for an add the rule answered,
-+      // and the document's key.
++      // The add's effects (its claim, then the node's adoption) and the
++      // sign-in's signature under the effect's guard, as every page write:
++      // after the method's waits, the name, custody and the rule for a
++      // request the rule answered, and the document's key.
 +      page.effect = (run) => guardEffect(context, keyless, ruled ? 'storage' : null, run);
 +    }
 +    const out = await execute(method, params, key, { page });

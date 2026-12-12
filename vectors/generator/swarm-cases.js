@@ -1855,6 +1855,68 @@ function methodCases(env) {
   // The grant, and the vault, as the request reaches the service.
   added('revoked-at-service', p(), { at_execute: { storage: 'revoked' } });
   added('locked-at-service', p(), { at_execute: { vault: 'locked' } });
+
+  // swarm_signIn (#1416's handleSignIn and signIn): the ERC-4361 message
+  // main builds for the page's origin, signed by the node wallet in the
+  // identity core's vault, after main's per-call prompt or the site's rule.
+  const NONCE = 'k7Xf2Qp9rTz4';
+  const granted = (origin) => connected(origin, { storage: { grantedAt: T0 - 30000, batches: {} } });
+  const ownerNode = (over = {}) => ({ addresses: nodeAddresses(), ...over });
+  const si = (id, params, over = {}) => add({ id: `sign-in-${id}`, method: 'swarm_signIn', params, grants: storageGrant(),
+    node: ownerNode(), ...over });
+  const n = (over = {}) => () => ({ nonce: NONCE, ...over });
+  si('signed', n());
+  si('expiry', n({ expirationTime: '2026-01-02T00:00:00Z' }));
+  si('expiry-offset-fraction', n({ expirationTime: '2026-06-01T12:00:00.5+02:00' }));
+  si('expiry-undefined', n({ expirationTime: undefined }));
+  si('ruled', n(), { grants: ruled({}), prompts: [] });
+  si('rule-in-custody', n(), { grants: ruled({}), custody: true });
+  si('always-allow', n(), { prompts: [{ kind: 'swarm.storage', approve: true, choices: { alwaysAllow: true } }] });
+  si('rejected', n(), { prompts: [{ kind: 'swarm.storage', approve: false }] });
+  si('closed', n(), { prompts: [{ kind: 'swarm.storage', closed: 'document' }] });
+  si('no-storage-grant', n(), { grants: connected(ORIGIN) });
+  si('not-connected', n(), { grants: {} });
+  si('keyless', n(), { keyless: true });
+  // The params, in main's order, after the prompt.
+  si('params-null', () => null);
+  si('params-string', () => 'abc');
+  si('unknown-key', n({ statement: 'Sign in to x' }));
+  si('nonce-missing', () => ({}));
+  si('nonce-short', n({ nonce: 'abc1234' }));
+  si('nonce-symbol', n({ nonce: 'abcd-1234' }));
+  si('nonce-number', n({ nonce: 12345678 }));
+  si('expiry-number', n({ expirationTime: 1 }));
+  si('expiry-null', n({ expirationTime: null }));
+  si('expiry-date-only', n({ expirationTime: '2026-06-01' }));
+  si('expiry-lowercase-z', n({ expirationTime: '2026-06-01T00:00:00z' }));
+  si('expiry-past', n({ expirationTime: '2025-12-31T23:59:59Z' }));
+  si('expiry-now', n({ expirationTime: '2026-01-01T00:00:00.123Z' }));
+  // An expiry main's pattern takes and Date.parse reads as NaN, which main
+  // signs (freedom-browser #1479): the core refuses it.
+  si('expiry-impossible', n({ expirationTime: '2027-13-45T99:99:99Z' }), { deviation: { id: 'sign-in-expiry',
+    core: { error: { code: -32602, message: 'expirationTime must be an RFC 3339 time', data: { reason: 'invalid_params' } } } } });
+  // Only web origins sign in: https, or http on a loopback host.
+  for (const [id, origin] of [['http-localhost', 'http://localhost:8080'], ['http-ipv6-loopback', 'http://[::1]:9000'],
+    ['https-port', 'https://app.example:8443'], ['http-public', 'http://app.example'], ['ens-name', ENS]]) {
+    si(id, n(), { origin, grants: granted(origin) });
+  }
+  // The owner, as getStorageOwner reads it.
+  si('locked', n(), { vault: 'locked' });
+  si('owner-mismatch', n(), { node: ownerNode({ addresses: nodeAddresses(env.otherBee.address) }) });
+  si('addresses-500', n(), { node: ownerNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] }) });
+  si('node-stopped', n(), { nodeStopped: true });
+  // After the owner's wait: the vault locked, the effect's guard (the
+  // name, the grant; for a sign-in the rule answered, custody and the rule).
+  const atAddresses = (world) => ownerNode({ rules: [{ match: { path: '/addresses' }, world, reply: { status: 200, json: nodeAddresses() } }] });
+  si('locked-at-addresses', n(), { node: atAddresses({ vault: 'locked' }) });
+  si('name-moved-at-addresses', n(), { node: atAddresses({ name: 'moved' }) });
+  si('revoked-at-addresses', n(), { node: atAddresses({ storage: 'revoked' }) });
+  si('rule-off-at-service', n(), { grants: ruled({}), prompts: [], at_execute: { rule_off: 'storage' } });
+  si('custody-at-service', n(), { grants: ruled({}), prompts: [], at_execute: { custody: true } });
+  si('revoked-at-service', n(), { at_execute: { storage: 'revoked' } });
+  si('locked-at-service', n(), { at_execute: { vault: 'locked' } });
+  // Issued At: now, in whole seconds.
+  si('later-clock', n(), { clock: T0 + 86400000 + 4567 });
   return cases;
 }
 

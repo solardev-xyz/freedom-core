@@ -87,10 +87,9 @@ use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
 ///
-/// #1416's `swarm_getStorageOwner`, `swarm_addBatch` and
-/// `swarm_getStorageStatus` are here; its `swarm_signIn` joins with its
-/// machine.
-pub const KNOWN_METHODS: [&str; 28] = [
+/// #1416's `swarm_getStorageOwner`, `swarm_addBatch`,
+/// `swarm_getStorageStatus` and `swarm_signIn` are here.
+pub const KNOWN_METHODS: [&str; 29] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -119,6 +118,7 @@ pub const KNOWN_METHODS: [&str; 28] = [
     "swarm_getStorageOwner",
     "swarm_addBatch",
     "swarm_getStorageStatus",
+    "swarm_signIn",
 ];
 
 pub use methods::upload_status::TagOwners;
@@ -1337,13 +1337,6 @@ impl<W: World> Cx<'_, W> {
     /// message is built ([`Need::SignInRoom`]): [`SignInAsk::charge_for`]
     /// of [`crate::sign_in::len`] of what [`crate::sign_in::build`] will
     /// write. Answered [`Event::Reserved`].
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "swarm_signIn is its first caller, in a later PR of the storage port"
-        )
-    )]
     pub fn sign_in_room(&mut self, bytes: usize) -> AskId {
         self.asks.push(Need::SignInRoom, bytes)
     }
@@ -1359,13 +1352,6 @@ impl<W: World> Cx<'_, W> {
     /// thread never holds a message its memory doesn't count. A message
     /// whose [`SignInAsk::charge`] is past the room it holds is refused
     /// ([`SignInRefusal::Refused`]) and dropped, and the room goes with it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "swarm_signIn is its first caller, in a later PR of the storage port"
-        )
-    )]
     pub fn sign_in(&mut self, ask: SignInAsk) -> AskId {
         self.asks.push(Need::SignIn(ask), 0)
     }
@@ -1427,6 +1413,7 @@ enum Running {
     StorageStatus(methods::storage::StorageStatus),
     Describe(methods::add_batch::Describe),
     Add(Box<methods::add_batch::Add>),
+    SignIn(methods::storage::StorageSignIn),
 }
 
 impl Running {
@@ -1703,6 +1690,10 @@ impl Request {
             }
             "swarm_addBatch" => methods::add_batch::Add::start(&mut cx, params, call.approval)
                 .map(|m| Running::Add(Box::new(m))),
+            "swarm_signIn" => {
+                methods::storage::StorageSignIn::start(&mut cx, params, call.approval)
+                    .map(Running::SignIn)
+            }
             other => return Err(NotBuilt(other.to_owned())),
         };
         match started {
@@ -1804,6 +1795,7 @@ impl Request {
             Running::StorageStatus(m) => m.on(&mut cx, id, event),
             Running::Describe(m) => m.on(&mut cx, id, event),
             Running::Add(m) => m.on(&mut cx, id, event),
+            Running::SignIn(m) => m.on(&mut cx, id, event),
         };
         if let Step::Done(outcome) = step {
             self.finish(outcome);

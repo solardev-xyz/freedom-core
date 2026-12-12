@@ -14,7 +14,7 @@
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
       "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89",
-      "1416-storage-extension.diff": "9e289f6e5db919e5ebb0d3b1a76d218d65a8e11db52c4a7271397f41d732c7ed",
+      "1416-storage-extension.diff": "9de7571d28f689b3096c9c4eafd88a5edd1edd62341e79c478c844e55e66e3bc",
       "1444-stored-bytes.diff": "7faccab363e8ee25ce4ed963146e07e3097baf417037a58a0790bfef697da9b0"
     },
     "packages": {
@@ -765,6 +765,22 @@
         }
       ]
     },
+    "signIn": {
+      "ready": null,
+      "calls": [
+        {
+          "forms": [
+            "addresses"
+          ],
+          "count": [
+            0,
+            1
+          ],
+          "when": "the params are valid, the page is a web origin and the vault is unlocked",
+          "binds": ""
+        }
+      ]
+    },
     "swarm.describe": {
       "ready": null,
       "calls": [
@@ -1350,7 +1366,8 @@
     "index-probe": "the whole GET /feeds/<o>/<t> download of an index lookup (the core asks feed_head, swarm-only-root-chunk: true)",
     "feed-wrap-root": "GET /chunks/<root> after a feed entry's POST /bytes (the core wraps its own root)",
     "read-data-verified": "readData's whole, unranged GET /bytes/<reference> (the core walks the tree and streams the leaves ranged)",
-    "signed-soc-low-s": "publishSingleOwnerChunk's GET /stamps and POST /soc for a signature whose s is high (the core refuses it before the node)"
+    "signed-soc-low-s": "publishSingleOwnerChunk's GET /stamps and POST /soc for a signature whose s is high (the core refuses it before the node)",
+    "sign-in-expiry": "swarm_signIn's GET /addresses for an expirationTime Date.parse reads as NaN (the core refuses it before the node)"
   },
   "checked": {
     "publishData": {
@@ -1455,6 +1472,10 @@
       "form stamps": 111,
       "form storage_connect": 29,
       "deviation stamps-one-read": 10
+    },
+    "signIn": {
+      "form addresses": 19,
+      "deviation sign-in-expiry": 1
     }
   },
   "scenarios_checked": {
@@ -52879,6 +52900,708 @@
           "form": "stamps",
           "method": "GET",
           "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-signed",
+      "row": "signIn",
+      "from": "methods/sign-in-signed",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-expiry",
+      "row": "signIn",
+      "from": "methods/sign-in-expiry",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ],
+          [
+            "expirationTime",
+            {
+              "string": "2026-01-02T00:00:00Z"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-expiry-offset-fraction",
+      "row": "signIn",
+      "from": "methods/sign-in-expiry-offset-fraction",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ],
+          [
+            "expirationTime",
+            {
+              "string": "2026-06-01T12:00:00.5+02:00"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-expiry-undefined",
+      "row": "signIn",
+      "from": "methods/sign-in-expiry-undefined",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ],
+          [
+            "expirationTime",
+            {
+              "undefined": true
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-ruled",
+      "row": "signIn",
+      "from": "methods/sign-in-ruled",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-rule-in-custody",
+      "row": "signIn",
+      "from": "methods/sign-in-rule-in-custody",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-always-allow",
+      "row": "signIn",
+      "from": "methods/sign-in-always-allow",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-no-storage-grant",
+      "row": "signIn",
+      "from": "methods/sign-in-no-storage-grant",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-http-localhost",
+      "row": "signIn",
+      "from": "methods/sign-in-http-localhost",
+      "key": "http://localhost:8080",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-http-ipv6-loopback",
+      "row": "signIn",
+      "from": "methods/sign-in-http-ipv6-loopback",
+      "key": "http://[::1]:9000",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-https-port",
+      "row": "signIn",
+      "from": "methods/sign-in-https-port",
+      "key": "https://app.example:8443",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-owner-mismatch",
+      "row": "signIn",
+      "from": "methods/sign-in-owner-mismatch",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-addresses-500",
+      "row": "signIn",
+      "from": "methods/sign-in-addresses-500",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-locked-at-addresses",
+      "row": "signIn",
+      "from": "methods/sign-in-locked-at-addresses",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-name-moved-at-addresses",
+      "row": "signIn",
+      "from": "methods/sign-in-name-moved-at-addresses",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-revoked-at-addresses",
+      "row": "signIn",
+      "from": "methods/sign-in-revoked-at-addresses",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-rule-off-at-service",
+      "row": "signIn",
+      "from": "methods/sign-in-rule-off-at-service",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-custody-at-service",
+      "row": "signIn",
+      "from": "methods/sign-in-custody-at-service",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "sign-in-later-clock",
+      "row": "signIn",
+      "from": "methods/sign-in-later-clock",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "nonce",
+            {
+              "string": "k7Xf2Qp9rTz4"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
           "headers": [
             [
               "accept",

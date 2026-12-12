@@ -2364,6 +2364,88 @@ fn a_sign_in_goes_to_the_vault_with_its_page() {
     assert_eq!(messages_held(&core, &io), 0);
 }
 
+/// `swarm_signIn` (#1416) through the engine: the owner's read, then the
+/// room for its message, reserved before the message is built
+/// (`Cx::sign_in_room`). The page's nonce is bounded only by the request's
+/// frame, as main's, so 64 running sign-ins with nonces near 1 MiB would
+/// need more room than the pool: those whose room fits go on to their
+/// effect's guard (main's recheck), the rest wait for theirs, and the pool
+/// never passes its bound.
+#[test]
+fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
+    use fc_protocol::frame::MAX_PAYLOAD;
+    let mut store = SwarmStore::new();
+    let _ = store.connect(SITE, 1);
+    let _ = store.grant_storage(SITE, 1);
+    let shared = Shared::new(Arc::new(Mutex::new(store)), Bindings::default());
+    let mut core = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let nonce = "a".repeat(MAX_PAYLOAD - 4096);
+    let running = RUNNING_REQUESTS;
+    // Uncharged, the messages alone would pass the pool.
+    assert!(running * (BASE + nonce.len()) > memory::POOL);
+    for id in 1..=running as u64 {
+        let sign_in = Params {
+            method: Value::str("swarm_signIn"),
+            params: Value::object([("nonce", Value::str(&nonce))]),
+            approval: Some(fc_swarm_provider::machine::Approval::User),
+            deadline_ms: Some(100_000),
+            describe: false,
+        };
+        core.request(&mut io, 0, id, Ok(sign_in), Some(page(None)))
+            .unwrap();
+    }
+    // The vault's Bee wallet, then the node's address, for each.
+    let owner = [0x11; 20];
+    for (tag, ask) in std::mem::take(&mut io.vaults) {
+        assert_eq!(ask, VaultAsk::Owner(SignKey::BeeWallet));
+        core.vaulted(
+            &mut io,
+            0,
+            tag,
+            VaultAnswer::Event(Event::Owner(Ok(Some(owner)))),
+        )
+        .unwrap();
+    }
+    let addresses = format!(r#"{{"ethereum":"0x{}"}}"#, "11".repeat(20));
+    let mut replied = std::collections::BTreeSet::new();
+    loop {
+        let calls: Vec<u64> = io
+            .sent
+            .iter()
+            .filter(|(_, method, params, _)| {
+                *method == "shell.swarm_api" && params["form"] == "addresses"
+            })
+            .map(|(core_id, _, _, _)| *core_id)
+            .filter(|core_id| !replied.contains(core_id))
+            .collect();
+        if calls.is_empty() {
+            break;
+        }
+        for call in calls {
+            replied.insert(call);
+            core.response(&mut io, 0, call, Ok(&json_reply(200, addresses.as_bytes())))
+                .unwrap();
+        }
+    }
+    // Those whose room fit asked main's recheck for their guard; the rest
+    // wait for their room, and nothing of them went.
+    let rechecks = io
+        .sent
+        .iter()
+        .filter(|(_, method, _, _)| *method == "approval.recheck")
+        .count();
+    assert!(rechecks >= 1 && rechecks < running, "{rechecks}");
+    let used = core.memory_used();
+    assert!(used <= memory::POOL, "{used}");
+    assert!(used >= running * BASE + rechecks * nonce.len(), "{used}");
+    let waiting = (1..=running as u64)
+        .filter(|id| stages(&core, *id).contains("Memory"))
+        .count();
+    assert_eq!(rechecks + waiting, running);
+    assert!(core.memory.most() <= memory::POOL);
+}
+
 /// Every other path of a sign-in's room: one smaller than its message, by a
 /// byte, refuses the sign-in and gives the room back; two sign-ins of one
 /// request, each after its own room, each keep their own until the vault

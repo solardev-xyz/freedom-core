@@ -16,8 +16,9 @@
 //! `sendPss` and `sendGsoc` (its signer mined on the lane, PR 8),
 //! `openAct`, the storage extension's reads (`getStorageOwner`,
 //! `getStorageStatus`, #1416: the vault's own Bee wallet, of the test
-//! mnemonic, locked where a case says so), and the method dispatch's own
-//! cases. A `getUploadStatus` case's `publishFiles`
+//! mnemonic, locked where a case says so), the storage sign-in
+//! (`swarm_signIn`: that Bee wallet signs it in the vault, after the
+//! vault's own checks), and the method dispatch's own cases. A `getUploadStatus` case's `publishFiles`
 //! steps aren't played (`tests/swarm_writes.rs` plays them with their
 //! uploads): the tag each gave the site is set in the thread's world
 //! instead, as the reference's upload recorded it. Not played, and
@@ -50,7 +51,7 @@ use swarm_world::{
 };
 
 /// The methods whose cases this step plays.
-const PLAYED: [&str; 16] = [
+const PLAYED: [&str; 17] = [
     "swarm_requestAccess",
     "swarm_listFeeds",
     "swarm_getCapabilities",
@@ -67,6 +68,7 @@ const PLAYED: [&str; 16] = [
     "swarm_getStorageOwner",
     "swarm_getStorageStatus",
     "swarm_addBatch",
+    "swarm_signIn",
 ];
 
 /// Cases of those methods not played, each with why.
@@ -74,6 +76,11 @@ const LEFT_OUT: &[(&str, &str)] = &[
     (
         "subscribe-no-page",
         "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
+    ),
+    (
+        "sign-in-locked-at-addresses",
+        "the vault locks as the node answers the owner's read, which this harness can't make \
+         of the core's own vault mid-request: fc-swarm-provider's sign_ins plays it",
     ),
     (
         "send-pss-targets-megabyte",
@@ -101,6 +108,7 @@ fn row_of(method: &str, params: fc_json::index::Value<'_, '_>) -> &'static str {
         "swarm_openAct" => "openAct",
         "swarm_getStorageOwner" => "getStorageOwner",
         "swarm_getStorageStatus" => "getStorageStatus",
+        "swarm_signIn" => "signIn",
         other => panic!("{other}"),
     }
 }
@@ -144,8 +152,9 @@ fn indexed(params: fc_json::index::Value<'_, '_>) -> bool {
 /// How main approved a send: a standing rule read custody and showed no
 /// prompt; anything else the user's. Other methods carry none.
 fn approval_of(method: &str, step: fc_json::index::Value<'_, '_>) -> Option<&'static str> {
-    if method == "swarm_openAct" {
-        // `meta.page.act.approval`, as the service was handed it.
+    if method == "swarm_openAct" || method == "swarm_signIn" {
+        // `meta.page.act.approval` or `meta.page.storage.approval`, as the
+        // service was handed it.
         let service = step
             .get("events")?
             .children()
@@ -497,6 +506,7 @@ fn every_served_case_plays() {
             "sendGsoc",
             "getStorageOwner",
             "getStorageStatus",
+            "signIn",
         ];
         if skipped.contains(case_id) || !played_row.contains(&row.as_str()) {
             continue;
@@ -508,10 +518,10 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (784, 57, 7, 0),
+        (822, 61, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 253);
+    assert_eq!(scenarios_used.len(), 271);
     assert_eq!((described, chained), (27, 107));
 }
 

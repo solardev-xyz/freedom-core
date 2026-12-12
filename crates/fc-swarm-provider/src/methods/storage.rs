@@ -27,6 +27,19 @@
 //! Neither reads the publish readiness or probes the node first, as main's
 //! handlers don't; main's 5 s bound on each read is the request's deadline
 //! here (deviation `storage-read-bounds`).
+//!
+//! **`signIn`** (`handleSignIn` over storage-service.js's `signIn`): the
+//! storage grant; the params (only `nonce` and `expirationTime`; a nonce of
+//! 8 or more alphanumerics; an expiry in main's RFC 3339 pattern that, unlike
+//! main's, `Date.parse` reads (deviation `sign-in-expiry`), not past); the
+//! page's origin, a web origin (`https`, or `http` on a loopback host); the
+//! owner, as `getStorageOwner`; the message ([`crate::sign_in::build`],
+//! `Issued At` now); the effect's guard (the name; for a sign-in the rule
+//! answered, custody and the rule; the document's key; the storage grant
+//! again); then the vault's signature ([`crate::machine::Need::SignIn`]),
+//! which reads the message again and signs only for the page's own origin
+//! and the Bee wallet's own address. `{ message, signature, address }` goes
+//! out only while the name still binds the key.
 
 use fc_json::JsString;
 
@@ -37,8 +50,10 @@ use crate::errors::{self, NODE_UNAVAILABLE, Site};
 use crate::json::{Reader, Token};
 use crate::machine::node::{Failed, transport_text};
 use crate::machine::{
-    AskId, Cx, Event, Failure, NodeCall, Outcome, SignKey, Step, World, done, fail,
+    Approval, AskId, Capability, Cx, Event, Failure, Live, NodeCall, Outcome, SignInAsk,
+    SignInRefusal, SignKey, Step, World, done, fail,
 };
+use crate::sign_in::{self, WebOrigin};
 use crate::stamps::{PostageBatch, RawBatchView, read_stamps};
 use crate::stores::history::iso_string;
 use crate::value::Value;
@@ -451,6 +466,307 @@ impl StorageStatus {
             _ => fail(Failure::internal_error()),
         }
     }
+}
+
+// --- signIn --------------------------------------------------------------
+
+/// What `signIn` takes from the page's params and its origin.
+struct SignInParams {
+    origin: WebOrigin,
+    nonce: String,
+    /// The page's expiry, verbatim.
+    expiry: Option<String>,
+}
+
+impl SignInParams {
+    /// The message's parts (`buildSiweMessage`'s): the page's origin,
+    /// signed in as `address` (EIP-55), its nonce, `Issued At` `now` in
+    /// whole seconds, its expiry. Made once: the room the message needs and
+    /// the message itself are both read from them ([`sign_in::len`],
+    /// [`sign_in::build`]).
+    fn parts(self, address: String, now: u64) -> sign_in::SignIn {
+        sign_in::SignIn {
+            origin: self.origin,
+            address,
+            nonce: self.nonce,
+            issued_at: sign_in::issued_at(now),
+            expiration_time: self.expiry,
+        }
+    }
+}
+
+/// `invalid(reason, message)`: -32602 with its reason.
+fn invalid(reason: &str, message: &str) -> Failure {
+    Failure::invalid_params(message, reason)
+}
+
+/// `signIn`'s checks before the owner, in its order: the params' keys,
+/// the nonce, the expiry (main's pattern, then, unlike main, a time
+/// `Date.parse` reads: deviation `sign-in-expiry`; then not past), and the
+/// page's origin, a web origin.
+fn sign_in_params(params: &Value, origin: &JsString, now: u64) -> Result<SignInParams, Failure> {
+    for key in super::add_batch::own_keys(params) {
+        if key != "nonce" && key != "expirationTime" {
+            let message = crate::js::concat(&[
+                &JsString::from("unknown parameter \""),
+                &key,
+                &JsString::from("\""),
+            ]);
+            return Err(Failure::invalid_params_with(
+                message,
+                "unsupported_option",
+                vec![("option", Value::String(key))],
+            ));
+        }
+    }
+    let nonce = params
+        .get("nonce")
+        .as_js_string()
+        .filter(|nonce| nonce.is_well_formed() && sign_in::nonce_ok(nonce.as_str()))
+        .ok_or_else(|| {
+            invalid(
+                "invalid_params",
+                "nonce must be at least 8 alphanumeric characters",
+            )
+        })?;
+    let expiry = match params.get("expirationTime") {
+        Value::Undefined => None,
+        value => {
+            let text = value
+                .as_js_string()
+                .filter(|text| text.is_well_formed())
+                .map(|text| text.as_str().to_owned());
+            let Some((text, ms)) = text.and_then(|t| sign_in::expiry_ms(&t).map(|ms| (t, ms)))
+            else {
+                return Err(invalid(
+                    "invalid_params",
+                    "expirationTime must be an RFC 3339 time",
+                ));
+            };
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "the clock's milliseconds are within 2^53, as Date.now() is"
+            )]
+            if ms <= now as f64 {
+                return Err(invalid("invalid_params", "expirationTime is in the past"));
+            }
+            Some(text)
+        }
+    };
+    // `new URL(origin)`, then its protocol and host.
+    let Some(web) = WebOrigin::of(origin.as_str()).filter(|_| origin.is_well_formed()) else {
+        return Err(if url::Url::parse(origin.as_str()).is_ok() {
+            invalid("unsupported_origin", "Only https pages can sign in")
+        } else {
+            invalid("unsupported_origin", "Only web pages can sign in")
+        });
+    };
+    Ok(SignInParams {
+        origin: web,
+        nonce: nonce.as_str().to_owned(),
+        expiry,
+    })
+}
+
+enum SignInStage {
+    Vault(AskId, SignInParams),
+    Addresses {
+        id: AskId,
+        owner: [u8; 20],
+        params: SignInParams,
+    },
+    /// The room for the message ([`Cx::sign_in_room`]), reserved before
+    /// it is built.
+    Room {
+        id: AskId,
+        parts: sign_in::SignIn,
+    },
+    /// The live facts for the effect's guard, read once the room is
+    /// granted, just before the signature.
+    Guard {
+        id: AskId,
+        parts: sign_in::SignIn,
+    },
+    /// The vault's signature, the message moved into its ask.
+    Sign {
+        id: AskId,
+        parts: sign_in::SignIn,
+    },
+    /// The live facts, before the answer goes out.
+    Live {
+        id: AskId,
+        parts: sign_in::SignIn,
+        signature: [u8; 65],
+    },
+    Gone,
+}
+
+/// `handleSignIn` (#1416's `swarm_signIn`): the ERC-4361 message for the
+/// page's origin, which the identity core's vault signs with the Bee wallet
+/// (design 0002's amendment "The Bee wallet's storage sign-in"), after
+/// main's prompt or the site's storage rule.
+pub(crate) struct StorageSignIn {
+    approval: Approval,
+    stage: SignInStage,
+}
+
+impl StorageSignIn {
+    pub(crate) fn start<W: World>(
+        cx: &mut Cx<'_, W>,
+        params: &Value,
+        approval: Option<Approval>,
+    ) -> Result<Self, Outcome> {
+        // Main sends a sign-in only after its prompt (`user`) or the site's
+        // rule (`auto`): with neither it is main's malformed hand-off, which
+        // the daemon's reader refuses first. Never read as either.
+        let Some(approval) = approval else {
+            return Err(Failure::internal_error().into());
+        };
+        granted(cx)?;
+        let params = sign_in_params(params, cx.origin, cx.world.now())?;
+        Ok(StorageSignIn {
+            approval,
+            stage: SignInStage::Vault(cx.owner(SignKey::BeeWallet), params),
+        })
+    }
+
+    pub(crate) fn on<W: World>(&mut self, cx: &mut Cx<'_, W>, id: AskId, event: Event) -> Step {
+        match std::mem::replace(&mut self.stage, SignInStage::Gone) {
+            SignInStage::Vault(asked, params) if asked == id => match vault_owner(event) {
+                Ok(Ok(Some(owner))) => {
+                    self.stage = SignInStage::Addresses {
+                        id: cx.whole(NodeCall::addresses()),
+                        owner,
+                        params,
+                    };
+                    Step::Wait
+                }
+                Ok(Ok(None)) => fail(vault_locked()),
+                // `getBeeWalletAddress` threw: executeSwarmMethod's catch.
+                Ok(Err(text)) => fail(Failure::internal(text)),
+                Err(failure) => fail(failure),
+            },
+            SignInStage::Addresses {
+                id: asked,
+                owner,
+                params,
+            } if asked == id => {
+                let address = match node_owner(&owner, event) {
+                    Ok(Ok(address)) => address,
+                    Ok(Err(failure)) | Err(failure) => return fail(failure),
+                };
+                // The parts once, then the room for the message they make,
+                // before it is built.
+                let parts = params.parts(address, cx.world.now());
+                let room = SignInAsk::charge_for(sign_in::len(&parts));
+                self.stage = SignInStage::Room {
+                    id: cx.sign_in_room(room),
+                    parts,
+                };
+                Step::Wait
+            }
+            SignInStage::Room { id: asked, parts } if asked == id => {
+                if event != Event::Reserved {
+                    return fail(Failure::internal_error());
+                }
+                // Custody read now, just before the effect: the room may
+                // have waited.
+                self.stage = SignInStage::Guard {
+                    id: cx.live(),
+                    parts,
+                };
+                Step::Wait
+            }
+            SignInStage::Guard { id: asked, parts } if asked == id => {
+                let Some(live) = live_of(&event) else {
+                    return fail(Failure::internal_error());
+                };
+                if let Err(failure) = sign_in_guard(cx, live, self.approval) {
+                    return fail(failure);
+                }
+                // Built in the room just granted and moved into the
+                // vault's ask: the machine keeps no copy.
+                let ask = SignInAsk {
+                    message: sign_in::build(&parts),
+                    approval: self.approval,
+                    agent: live.agent,
+                };
+                self.stage = SignInStage::Sign {
+                    id: cx.sign_in(ask),
+                    parts,
+                };
+                Step::Wait
+            }
+            SignInStage::Sign { id: asked, parts } if asked == id => {
+                let signature = match event {
+                    Event::SignedIn(Ok(signature)) => signature,
+                    // main's epoch and keys check.
+                    Event::SignedIn(Err(SignInRefusal::Locked)) => return fail(vault_locked()),
+                    // main's address check: another identity since.
+                    Event::SignedIn(Err(SignInRefusal::OtherKey)) => {
+                        return fail(unavailable("node-not-ready", NODE_KEY_MISMATCH_MESSAGE));
+                    }
+                    Event::SignedIn(Err(SignInRefusal::Refused(text))) => {
+                        return fail(Failure::internal(text));
+                    }
+                    _ => return fail(Failure::internal_error()),
+                };
+                self.stage = SignInStage::Live {
+                    id: cx.live(),
+                    parts,
+                    signature,
+                };
+                Step::Wait
+            }
+            SignInStage::Live {
+                id: asked,
+                parts,
+                signature,
+            } if asked == id => {
+                // The signature goes out only while the name still binds
+                // the key (page-swarm.js, after the service's wait).
+                match live_of(&event) {
+                    Some(live) if live.holds() => {}
+                    Some(_) => return fail(no_address()),
+                    None => return fail(Failure::internal_error()),
+                }
+                // The message the vault signed, made again from its parts
+                // for the answer.
+                done(Value::object([
+                    ("message", Value::str(&sign_in::build(&parts))),
+                    ("signature", Value::str(&format!("0x{}", hex(&signature)))),
+                    ("address", Value::str(&parts.address)),
+                ]))
+            }
+            _ => fail(Failure::internal_error()),
+        }
+    }
+}
+
+/// The effect's guard (page-swarm.js's `guardEffect`), on the live facts
+/// asked after the owner's wait: the name still binds the key; for a
+/// sign-in the site's rule answered, the agent doesn't hold the tab and the
+/// rule stands; the document is still under the key; and the storage grant
+/// still held, read in the same step as the signature's ask.
+fn sign_in_guard<W: World>(cx: &Cx<'_, W>, live: Live, approval: Approval) -> Result<(), Failure> {
+    if !live.name {
+        return Err(no_address());
+    }
+    if approval == Approval::Auto {
+        if live.agent {
+            return Err(Failure::not_authorized("agent_custody"));
+        }
+        if !cx.auto_approve(Capability::Storage) {
+            return Err(Failure::not_authorized("not_auto_approved"));
+        }
+    }
+    if !live.live {
+        return Err(no_address());
+    }
+    if !cx.world.storage(cx.origin) {
+        return Err(Failure::not_authorized("storage_not_granted"));
+    }
+    Ok(())
 }
 
 /// A batch as main's batch model (stamp-service.js's `normalizeBatch`)

@@ -139,7 +139,7 @@ pub struct AddParams {
 /// The params' own keys as `Object.keys(params || {})` gives them, as far
 /// as the check reads them: an object's, or the first index of a string or
 /// an array (which is never `batchId` or `relay`).
-fn own_keys(params: &Value) -> Vec<JsString> {
+pub(crate) fn own_keys(params: &Value) -> Vec<JsString> {
     if !params.truthy() {
         return Vec::new();
     }

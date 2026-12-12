@@ -357,7 +357,7 @@ const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'refer
   'transport-error-text', 'subscribe-proxy', 'history-bound', 'history-blobs', 'store-shapes', 'store-refusal', 'store-error-text', 'own-keys',
   'history-retry', 'legacy-dates', 'identity-references-bound', 'collation', 'owner-read-order', 'detach-timing', 'grant-check-order',
   'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner', 'signed-soc-low-s',
-  'storage-read-bounds', 'storage-describe-serial', 'chain-reply-text', 'connect-uncertain'];
+  'storage-read-bounds', 'storage-describe-serial', 'chain-reply-text', 'connect-uncertain', 'sign-in-expiry'];
 
 function deviationsOf(swarm) {
   const where = Object.fromEntries(DEVIATION_IDS.map((id) => [id, []]));

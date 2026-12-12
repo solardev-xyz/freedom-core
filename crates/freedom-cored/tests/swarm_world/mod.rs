@@ -1531,6 +1531,7 @@ pub fn grants_json(world: &TestWorld) -> Value {
             "autoApprove": {
                 "publish": rule("publish"), "feeds": rule("feeds"),
                 "signing": rule("signing"), "messaging": rule("messaging"),
+                "storage": rule("storage"),
             },
         });
         if world.messaging.contains(key) {
