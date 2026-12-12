@@ -19,10 +19,11 @@
 //!   part (`shell.swarm_part`), a streaming upload's turn, a store write
 //!   (0013's durable write, or the history's statements; a feed-store
 //!   change through SW-1's [`keeper`]), a key's owner and a signature (the
-//!   vault, the signature with SW-1's hold), a topic's turn among the
-//!   writes to it, a GSOC search (the mining lane, [`crate::mining`]), and
-//!   a subscription main opens for the request's document and its close
-//!   (D16).
+//!   vault, the signature with SW-1's hold), a storage sign-in's signature
+//!   (the vault, with its message's memory reserved before it goes), a
+//!   topic's turn among the writes to it, a GSOC search (the mining lane,
+//!   [`crate::mining`]), and a subscription main opens for the request's
+//!   document and its close (D16).
 //!   A node call whose body streams is answered
 //!   with main's `swarm.body` and its credit too, and the request writes
 //!   that body ([`Effect::Body`]).
@@ -187,9 +188,10 @@ pub struct AskId(pub u64);
 pub struct Ask {
     pub id: AskId,
     pub need: Need,
-    /// What the answer may hold in the swarm thread's memory, reserved
-    /// before the ask goes (design 0015, "The swarm thread's memory"); 0
-    /// for an ask that brings no bytes in.
+    /// What the answer may hold in the swarm thread's memory, or what the
+    /// ask itself carries (a storage sign-in's message), reserved before
+    /// the ask goes (design 0015, "The swarm thread's memory"); 0 for an
+    /// ask that carries nothing of size and brings no bytes in.
     pub charge: usize,
 }
 
@@ -301,7 +303,10 @@ pub enum Need {
     /// ([`crate::sign_in`]), which the vault reads again and signs only as
     /// one for the page's own origin and the Bee wallet's own address,
     /// under the page's storage grant (design 0002's amendment "The Bee
-    /// wallet's storage sign-in"). Answered [`Event::SignedIn`].
+    /// wallet's storage sign-in"). Answered [`Event::SignedIn`]. Charged
+    /// its message ([`SignInAsk::charge`]), which the swarm thread moves
+    /// into the vault's ask, and keeps charged until the vault has
+    /// answered, a cancelled ask too.
     SignIn(SignInAsk),
 }
 
@@ -313,6 +318,16 @@ pub struct SignInAsk {
     pub message: String,
     pub approval: Approval,
     pub agent: bool,
+}
+
+impl SignInAsk {
+    /// What the ask holds of the swarm thread's memory: itself and its
+    /// message's bytes. The page's nonce is bounded only by the request's
+    /// frame, as main's, so a message can be nearly 1 MiB (design 0015,
+    /// "The swarm thread's memory").
+    pub fn charge(&self) -> usize {
+        std::mem::size_of::<SignInAsk>().saturating_add(self.message.capacity())
+    }
 }
 
 /// Why the vault didn't sign a storage sign-in ([`Event::SignedIn`]).
@@ -1249,13 +1264,18 @@ impl<W: World> Cx<'_, W> {
         self.asks.push(Need::Chain(call), 0)
     }
 
-    /// The vault: a storage sign-in's signature ([`Need::SignIn`]).
-    #[expect(
-        dead_code,
-        reason = "swarm_signIn is its first caller, in a later PR of the storage port"
+    /// The vault: a storage sign-in's signature ([`Need::SignIn`]),
+    /// charged what the ask holds ([`SignInAsk::charge`]).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "swarm_signIn is its first caller, in a later PR of the storage port"
+        )
     )]
     pub fn sign_in(&mut self, ask: SignInAsk) -> AskId {
-        self.asks.push(Need::SignIn(ask), 0)
+        let charge = ask.charge();
+        self.asks.push(Need::SignIn(ask), charge)
     }
 
     /// The topic's turn among the writes to it.
@@ -1829,6 +1849,47 @@ mod tests {
             status_text: "OK".into(),
             headers: Vec::new(),
         })
+    }
+
+    /// A storage sign-in is charged what its ask holds, before it goes: a
+    /// valid message whose nonce fills nearly the request's 1 MiB frame
+    /// (main bounds the nonce only by its grammar) is charged at least its
+    /// own bytes (design 0015, "The swarm thread's memory").
+    #[test]
+    fn a_sign_in_is_charged_its_message() {
+        use crate::sign_in::{SignIn, WebOrigin, build, read};
+        let message = build(&SignIn {
+            origin: WebOrigin::of("https://storage.example").unwrap(),
+            address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".to_owned(),
+            nonce: "a".repeat((1 << 20) - 1024),
+            issued_at: "2026-11-29T12:00:00Z".to_owned(),
+            expiration_time: None,
+        });
+        assert!(read(&message).is_some());
+        let bytes = message.len();
+        assert!(bytes > (1 << 20) - 1024, "{bytes}");
+        let mut w = world();
+        let origin = JsString::from("https://storage.example");
+        let mut asks = Asks::default();
+        let mut cx = Cx {
+            world: &mut w,
+            origin: &origin,
+            asks: &mut asks,
+        };
+        let id = cx.sign_in(SignInAsk {
+            message,
+            approval: Approval::User,
+            agent: false,
+        });
+        let Some(Effect::Ask(ask)) = asks.effects.pop() else {
+            panic!("the sign-in")
+        };
+        let Need::SignIn(sign_in) = &ask.need else {
+            panic!("{:?}", ask.need)
+        };
+        assert_eq!(ask.id, id);
+        assert_eq!(ask.charge, sign_in.charge());
+        assert!(ask.charge >= bytes, "{} < {bytes}", ask.charge);
     }
 
     /// The secrets never grow their buffer, which would leave the earlier
