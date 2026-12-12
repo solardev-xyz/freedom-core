@@ -1992,9 +1992,10 @@ fn a_chain_reads_reply_is_its_data_or_its_errors_text() {
     }
 }
 
-/// A storage sign-in (`Need::SignIn`): a page's goes to the vault with the
-/// page's origin, the machine's message, approval and custody, and the
-/// request's cancellation, and waits there.
+/// A storage sign-in (`Need::SignIn`): a page's goes to the vault once its
+/// charge is reserved, with the page's origin, the machine's message,
+/// approval and custody, and the request's cancellation, and waits there.
+/// The message moves to the vault: the engine keeps no copy of it.
 #[test]
 fn a_sign_in_goes_to_the_vault_with_its_page() {
     use fc_swarm_provider::machine::{Approval, SignInAsk};
@@ -2003,14 +2004,174 @@ fn a_sign_in_goes_to_the_vault_with_its_page() {
         approval: Approval::Auto,
         agent: false,
     };
+    let charge = sign_in.charge();
     let mut core = engine(Bounds::default());
     let mut io = Fake::default();
     to_node_call(&mut core, &mut io, 1, Some(100_000));
-    core.ask(&mut io, 0, 1, AskId(80), Need::SignIn(sign_in.clone()), 0);
+    core.ask(
+        &mut io,
+        0,
+        1,
+        AskId(80),
+        Need::SignIn(sign_in.clone()),
+        charge,
+    );
+    core.drive(&mut io, 0).unwrap();
     let (tag, ask) = io.vaults.pop().unwrap();
     let VaultAsk::SignIn(ask) = ask else {
         panic!("{ask:?}");
     };
     assert_eq!((ask.key.as_str(), &ask.ask), (SITE, &sign_in));
     assert!(stages(&core, 1).contains(&format!("Vault({tag})")));
+    assert_eq!(core.memory_used(), BASE + call_charge() + charge);
+    let Some(Need::SignIn(kept)) = core.slots[&1].asks.get(&AskId(80)).map(|ask| &ask.need) else {
+        panic!("the sign-in's ask")
+    };
+    assert_eq!(kept.message.capacity(), 0);
+}
+
+/// A storage sign-in is charged its message before it goes to the vault,
+/// and keeps the charge until the vault answers (design 0015, "The swarm
+/// thread's memory"). The page's nonce has no bound but the request's
+/// 1 MiB frame, as main's, so a sign-in can be nearly 1 MiB: 64 running
+/// requests with one each never take the pool past its 64 MiB. Those that
+/// don't fit wait for their charge, first in, first out, as any charge
+/// does; one cancelled at the vault keeps its charge until the vault has
+/// answered; one still waiting at its request's deadline is `busy`.
+/// `swarm_signIn` (#1416) reserves what it keeps of its sign-in (its
+/// message, built once, and its answer) before it builds the message, and
+/// keeps it until its answer. The page's nonce is bounded only by the
+/// request's frame, as main's, so 64 running sign-ins with nonces near
+/// 1 MiB would keep more than the pool uncharged: those whose reservation
+/// fits go on to the vault, the rest wait for it, and the pool never passes
+/// its bound.
+#[test]
+fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
+    use fc_protocol::frame::MAX_PAYLOAD;
+    let mut store = SwarmStore::new();
+    let _ = store.connect(SITE, 1);
+    let _ = store.grant_storage(SITE, 1);
+    let shared = Shared::new(Arc::new(Mutex::new(store)), Bindings::default());
+    let mut core = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let nonce = "a".repeat(MAX_PAYLOAD - 4096);
+    let running = RUNNING_REQUESTS;
+    // Uncharged, the nonces alone would pass the pool.
+    assert!(running * (BASE + nonce.len()) > memory::POOL);
+    for id in 1..=running as u64 {
+        let sign_in = params(
+            "swarm_signIn",
+            Value::object([("nonce", Value::str(&nonce))]),
+            Some(100_000),
+        );
+        core.request(&mut io, 0, id, sign_in, Some(page(None)))
+            .unwrap();
+    }
+    core.drive(&mut io, 0).unwrap();
+    // Those whose reservation fit asked the vault for the Bee wallet's
+    // address, in order; each holds nearly its nonce beside its base.
+    let fit = io.vaults.len();
+    assert!(fit >= 1 && fit < running, "{fit}");
+    assert!(
+        io.vaults
+            .iter()
+            .all(|(_, ask)| *ask == VaultAsk::Owner(SignKey::BeeWallet))
+    );
+    let used = core.memory_used();
+    assert!(used <= memory::POOL, "{used}");
+    assert!(used >= running * BASE + fit * nonce.len(), "{used}");
+    // The rest wait for their reservation, and nothing of them went.
+    for id in fit as u64 + 1..=running as u64 {
+        assert!(stages(&core, id).contains("Memory"), "{id}");
+    }
+    assert!(core.memory.most() <= memory::POOL);
+}
+
+#[test]
+fn sixty_four_sign_ins_near_a_frame_never_pass_the_pool() {
+    use fc_protocol::frame::MAX_PAYLOAD;
+    use fc_swarm_provider::machine::{Approval, SignInAsk, SignInRefusal};
+    use fc_swarm_provider::sign_in::{SignIn, WebOrigin, build, read};
+    let message = build(&SignIn {
+        origin: WebOrigin::of(SITE).unwrap(),
+        address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".to_owned(),
+        nonce: "a".repeat(MAX_PAYLOAD - 1024),
+        issued_at: "2026-11-29T12:00:00Z".to_owned(),
+        expiration_time: None,
+    });
+    assert!(read(&message).is_some());
+    let sign_in = || SignInAsk {
+        message: message.clone(),
+        approval: Approval::User,
+        agent: false,
+    };
+    let charge = sign_in().charge();
+    assert!(charge > MAX_PAYLOAD - 1024, "{charge}");
+    let running = RUNNING_REQUESTS;
+    // Uncharged, they would hold more than the pool.
+    assert!(running * (BASE + charge) > memory::POOL);
+    let mut core = engine(Bounds::default());
+    let mut io = Fake::default();
+    let (_, reference) = chunk();
+    let deadline = 100_000;
+    let ids = 1..=running as u64;
+    for id in ids.clone() {
+        core.request(
+            &mut io,
+            0,
+            id,
+            read_chunk(&reference, Some(deadline)),
+            Some(page(None)),
+        )
+        .unwrap();
+    }
+    assert_eq!(core.memory_used(), running * BASE);
+    for id in ids.clone() {
+        core.ask(&mut io, 0, id, AskId(80), Need::SignIn(sign_in()), charge);
+    }
+    core.drive(&mut io, 0).unwrap();
+    // The sign-ins that fit beside every base went to the vault, in order;
+    // the rest wait for their charge, and nothing of them went.
+    let fit = (memory::POOL - running * BASE) / charge;
+    assert!(fit < running, "{fit}");
+    let asked = |io: &Fake, core: &Engine| -> Vec<u64> {
+        io.vaults
+            .iter()
+            .map(|(tag, _)| core.vaults.get(tag).map_or(0, |(id, _)| *id))
+            .collect()
+    };
+    assert_eq!(asked(&io, &core), (1..=fit as u64).collect::<Vec<_>>());
+    assert_eq!(core.memory_used(), running * BASE + fit * charge);
+    for id in fit as u64 + 1..=running as u64 {
+        assert!(stages(&core, id).contains("Memory"), "{id}");
+    }
+    // Cancelled at the vault, the first keeps its charge: the vault still
+    // holds its message, and nothing more goes.
+    let (tag, _) = io.vaults[0];
+    core.cancel_ask(&mut io, 0, 1, AskId(80));
+    core.drive(&mut io, 0).unwrap();
+    assert_eq!(io.vaults.len(), fit);
+    assert_eq!(core.memory_used(), running * BASE + fit * charge);
+    // The vault answers: the answer is dropped, the charge goes, and the
+    // first that waited goes to the vault in its room.
+    let refused = Event::SignedIn(Err(SignInRefusal::Refused(JsString::from("Cancelled"))));
+    core.vaulted(&mut io, 0, tag, VaultAnswer::Event(refused))
+        .unwrap();
+    assert!(io.answers.is_empty());
+    assert_eq!(io.vaults.len(), fit + 1);
+    assert_eq!(asked(&io, &core).last(), Some(&(fit as u64 + 1)));
+    assert_eq!(core.memory_used(), running * BASE + fit * charge);
+    assert!(core.memory.most() <= memory::POOL);
+    // At the deadline, a request whose sign-in still waits for its charge
+    // is `busy`; one whose sign-in is at the vault is cancelled.
+    core.tick(&mut io, deadline).unwrap();
+    for id in fit as u64 + 2..=running as u64 {
+        assert_eq!(
+            io.answer_of(id),
+            Answer::Result(wire::error_typed(&Failure::busy())),
+            "{id}"
+        );
+    }
+    assert_eq!(io.answer_of(2), cancelled());
+    assert!(core.memory.most() <= memory::POOL);
 }

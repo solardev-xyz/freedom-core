@@ -4,6 +4,7 @@
     "nodeVersion": "v24.15.0",
     "generator": "vectors/generator/generate.js",
     "patches": {
+      "992-chain-bridge-redaction.diff": "3db3311adab82663b9d34d896ad1dbbdcd6ad32ea251ffbd996ee0359cfad638",
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
       "1187-open-act.diff": "1d041f729bc92baf504a8769186529e01892fec78ba4ee082e4403fa9cff3baf",
@@ -135486,6 +135487,190 @@
       }
     },
     {
+      "id": "storage-owner-node-500-chain-capability",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "rules": [
+          {
+            "match": {
+              "path": "/addresses"
+            },
+            "reply": {
+              "status": 500,
+              "json": {
+                "code": 500,
+                "message": "http: error sending request for url (http://127.0.0.1:43210/ant-chain/c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de): connection closed"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_getStorageOwner",
+          "params": {
+            "undefined": true
+          },
+          "error": {
+            "code": 4900,
+            "message": "http: error sending request for url (http://127.0.0.1:43210/ant-chain/[redacted]): connection closed",
+            "data": {
+              "reason": "node-not-ready"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 500,
+              "form": "addresses"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "storage-owner-node-502-chain-capabilities",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "rules": [
+          {
+            "match": {
+              "path": "/addresses"
+            },
+            "reply": {
+              "status": 502,
+              "json": {
+                "code": 502,
+                "message": "/ANT-Chain/C0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0DE /ant-chain/c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0def /ant-chain/0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_getStorageOwner",
+          "params": {
+            "undefined": true
+          },
+          "error": {
+            "code": 4900,
+            "message": "/ant-chain/[redacted] /ant-chain/[redacted]f /ant-chain/0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de",
+            "data": {
+              "reason": "node-not-ready"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 502,
+              "form": "addresses"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
       "id": "storage-owner-node-500-no-message",
       "origin": "https://app.example",
       "grants": {
@@ -149273,6 +149458,161 @@
       }
     },
     {
+      "id": "add-batch-owner-chain-capability",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.storage",
+          "approve": false
+        }
+      ],
+      "chain": {
+        "batches": {
+          "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7": {
+            "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+            "depth": 22,
+            "bucketDepth": 16,
+            "immutable": true,
+            "normalisedBalance": "5000000000",
+            "lastUpdated": "40000000",
+            "remaining": "12441600000"
+          }
+        },
+        "lastPrice": "24000"
+      },
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "health": {
+          "status": "ok",
+          "version": "antd/0.5.81",
+          "walletScan": {
+            "state": "done",
+            "from": 1,
+            "scannedThrough": 10,
+            "head": 10
+          }
+        },
+        "stamps": {
+          "stamps": [
+            {
+              "batchID": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "utilization": 0,
+              "usable": true,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000
+            }
+          ]
+        },
+        "rules": [
+          {
+            "match": {
+              "path": "/addresses"
+            },
+            "reply": {
+              "status": 500,
+              "json": {
+                "code": 500,
+                "message": "/ant-chain/c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de unreachable"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_addBatch",
+          "params": {
+            "object": [
+              [
+                "batchId",
+                {
+                  "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4900,
+            "message": "/ant-chain/[redacted] unreachable",
+            "data": {
+              "reason": "node-not-ready"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 500,
+              "form": "addresses"
+            }
+          ],
+          "events": [
+            {
+              "describe": {
+                "key": "https://app.example",
+                "requests": [
+                  0,
+                  1
+                ],
+                "outcome": {
+                  "error": {
+                    "code": 4900,
+                    "message": "/ant-chain/[redacted] unreachable",
+                    "data": {
+                      "reason": "node-not-ready"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
       "id": "add-batch-verified",
       "origin": "https://app.example",
       "grants": {
@@ -156619,6 +156959,200 @@
                   "error": {
                     "code": 4900,
                     "message": "starting",
+                    "data": {
+                      "reason": "node-not-ready"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xc81e25aba7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "batches",
+                "result": "0x0000000000000000000000006fac4d18c912343bf86fa7049364dd4e424ab9c0000000000000000000000000000000000000000000000000000000000000001600000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000012a05f2000000000000000000000000000000000000000000000000000000000002625a00",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xd71ba7c4a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "remainingBalance",
+                "result": "0x00000000000000000000000000000000000000000000000000000002e593c000",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0x053f14da",
+                "function": "lastPrice",
+                "result": "0x0000000000000000000000000000000000000000000000000000000000005dc0",
+                "verified": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "add-batch-health-chain-capability",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.storage",
+          "approve": false
+        }
+      ],
+      "chain": {
+        "batches": {
+          "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7": {
+            "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+            "depth": 22,
+            "bucketDepth": 16,
+            "immutable": true,
+            "normalisedBalance": "5000000000",
+            "lastUpdated": "40000000",
+            "remaining": "12441600000"
+          }
+        },
+        "lastPrice": "24000"
+      },
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "health": {
+          "status": "ok",
+          "version": "antd/0.5.81",
+          "walletScan": {
+            "state": "done",
+            "from": 1,
+            "scannedThrough": 10,
+            "head": 10
+          }
+        },
+        "stamps": {
+          "stamps": [
+            {
+              "batchID": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "utilization": 0,
+              "usable": true,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000
+            }
+          ]
+        },
+        "rules": [
+          {
+            "match": {
+              "path": "/health"
+            },
+            "reply": {
+              "status": 503,
+              "json": {
+                "message": "rpc: error sending request for url (http://127.0.0.1:43210/ant-chain/C0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0DE)"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_addBatch",
+          "params": {
+            "object": [
+              [
+                "batchId",
+                {
+                  "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4900,
+            "message": "rpc: error sending request for url (http://127.0.0.1:43210/ant-chain/[redacted])",
+            "data": {
+              "reason": "node-not-ready"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 200,
+              "form": "addresses"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/health",
+              "status": 503,
+              "form": "health"
+            }
+          ],
+          "events": [
+            {
+              "describe": {
+                "key": "https://app.example",
+                "requests": [
+                  0,
+                  2
+                ],
+                "outcome": {
+                  "error": {
+                    "code": 4900,
+                    "message": "rpc: error sending request for url (http://127.0.0.1:43210/ant-chain/[redacted])",
                     "data": {
                       "reason": "node-not-ready"
                     }
@@ -169563,6 +170097,744 @@
                 "base64": "eyJiYXRjaElkIjoiYTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhNyIsInJlbGF5Ijoid3NzOi8vcmVsYXkuZXhhbXBsZS9jaHVua3Mvc3RyZWFtIn0="
               },
               "status": null,
+              "form": "storage_connect"
+            }
+          ],
+          "events": [
+            {
+              "describe": {
+                "key": "https://app.example",
+                "requests": [
+                  0,
+                  3
+                ],
+                "outcome": {
+                  "result": {
+                    "batchId": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                    "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                    "depth": 22,
+                    "bucketDepth": 16,
+                    "immutable": true,
+                    "capacityBytes": 7730000000,
+                    "expiresAt": "2026-01-31T00:00:00.123Z",
+                    "relay": "wss://relay.example/chunks/stream",
+                    "relayHost": "relay.example",
+                    "verified": true,
+                    "addedBefore": false
+                  }
+                }
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xc81e25aba7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "batches",
+                "result": "0x0000000000000000000000006fac4d18c912343bf86fa7049364dd4e424ab9c0000000000000000000000000000000000000000000000000000000000000001600000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000012a05f2000000000000000000000000000000000000000000000000000000000002625a00",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xd71ba7c4a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "remainingBalance",
+                "result": "0x00000000000000000000000000000000000000000000000000000002e593c000",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0x053f14da",
+                "function": "lastPrice",
+                "result": "0x0000000000000000000000000000000000000000000000000000000000005dc0",
+                "verified": true
+              }
+            },
+            {
+              "prompt": {
+                "kind": "swarm.storage",
+                "view": {
+                  "method": "swarm_addBatch",
+                  "grantMode": false,
+                  "batch": {
+                    "batchId": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                    "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                    "depth": 22,
+                    "bucketDepth": 16,
+                    "immutable": true,
+                    "capacityBytes": 7730000000,
+                    "expiresAt": "2026-01-31T00:00:00.123Z",
+                    "relay": "wss://relay.example/chunks/stream",
+                    "relayHost": "relay.example",
+                    "verified": true,
+                    "addedBefore": false
+                  }
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xc81e25aba7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "batches",
+                "result": "0x0000000000000000000000006fac4d18c912343bf86fa7049364dd4e424ab9c0000000000000000000000000000000000000000000000000000000000000001600000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000012a05f2000000000000000000000000000000000000000000000000000000000002625a00",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xd71ba7c4a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "remainingBalance",
+                "result": "0x00000000000000000000000000000000000000000000000000000002e593c000",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0x053f14da",
+                "function": "lastPrice",
+                "result": "0x0000000000000000000000000000000000000000000000000000000000005dc0",
+                "verified": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            },
+            {
+              "claim": {
+                "key": "https://app.example",
+                "batch": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "relay": "wss://relay.example/chunks/stream",
+                "recorded": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "add-batch-connect-400-relay-chain-capability",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.storage",
+          "approve": true
+        }
+      ],
+      "chain": {
+        "batches": {
+          "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7": {
+            "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+            "depth": 22,
+            "bucketDepth": 16,
+            "immutable": true,
+            "normalisedBalance": "5000000000",
+            "lastUpdated": "40000000",
+            "remaining": "12441600000"
+          }
+        },
+        "lastPrice": "24000"
+      },
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "health": {
+          "status": "ok",
+          "version": "antd/0.5.81",
+          "walletScan": {
+            "state": "done",
+            "from": 1,
+            "scannedThrough": 10,
+            "head": 10
+          }
+        },
+        "stamps": {
+          "stamps": [
+            {
+              "batchID": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "utilization": 0,
+              "usable": true,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000
+            }
+          ]
+        },
+        "stamps_adopted": {
+          "stamps": [
+            {
+              "batchID": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "utilization": 0,
+              "usable": true,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000
+            },
+            {
+              "batchID": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+              "utilization": 0,
+              "usable": false,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000,
+              "propagating": true
+            }
+          ]
+        },
+        "rules": [
+          {
+            "match": {
+              "method": "POST",
+              "path": "/v0/storage/connect"
+            },
+            "reply": {
+              "status": 400,
+              "json": {
+                "code": 400,
+                "message": "relay check failed: error sending request for url (http://127.0.0.1:43210/ant-chain/c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de)"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_addBatch",
+          "params": {
+            "object": [
+              [
+                "batchId",
+                {
+                  "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+                }
+              ],
+              [
+                "relay",
+                {
+                  "string": "wss://relay.example/chunks/stream"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "relay check failed: error sending request for url (http://127.0.0.1:43210/ant-chain/[redacted])",
+            "data": {
+              "reason": "invalid_relay"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 200,
+              "form": "addresses"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/health",
+              "status": 200,
+              "form": "health"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/stamps",
+              "status": 200,
+              "form": "stamps"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 200,
+              "form": "addresses"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/health",
+              "status": 200,
+              "form": "health"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/stamps",
+              "status": 200,
+              "form": "stamps"
+            },
+            {
+              "via": "fetch",
+              "method": "POST",
+              "path": "/v0/storage/connect",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": {
+                "bytes": 122,
+                "base64": "eyJiYXRjaElkIjoiYTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhNyIsInJlbGF5Ijoid3NzOi8vcmVsYXkuZXhhbXBsZS9jaHVua3Mvc3RyZWFtIn0="
+              },
+              "status": 400,
+              "form": "storage_connect"
+            }
+          ],
+          "events": [
+            {
+              "describe": {
+                "key": "https://app.example",
+                "requests": [
+                  0,
+                  3
+                ],
+                "outcome": {
+                  "result": {
+                    "batchId": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                    "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                    "depth": 22,
+                    "bucketDepth": 16,
+                    "immutable": true,
+                    "capacityBytes": 7730000000,
+                    "expiresAt": "2026-01-31T00:00:00.123Z",
+                    "relay": "wss://relay.example/chunks/stream",
+                    "relayHost": "relay.example",
+                    "verified": true,
+                    "addedBefore": false
+                  }
+                }
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xc81e25aba7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "batches",
+                "result": "0x0000000000000000000000006fac4d18c912343bf86fa7049364dd4e424ab9c0000000000000000000000000000000000000000000000000000000000000001600000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000012a05f2000000000000000000000000000000000000000000000000000000000002625a00",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xd71ba7c4a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "remainingBalance",
+                "result": "0x00000000000000000000000000000000000000000000000000000002e593c000",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0x053f14da",
+                "function": "lastPrice",
+                "result": "0x0000000000000000000000000000000000000000000000000000000000005dc0",
+                "verified": true
+              }
+            },
+            {
+              "prompt": {
+                "kind": "swarm.storage",
+                "view": {
+                  "method": "swarm_addBatch",
+                  "grantMode": false,
+                  "batch": {
+                    "batchId": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                    "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+                    "depth": 22,
+                    "bucketDepth": 16,
+                    "immutable": true,
+                    "capacityBytes": 7730000000,
+                    "expiresAt": "2026-01-31T00:00:00.123Z",
+                    "relay": "wss://relay.example/chunks/stream",
+                    "relayHost": "relay.example",
+                    "verified": true,
+                    "addedBefore": false
+                  }
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xc81e25aba7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "batches",
+                "result": "0x0000000000000000000000006fac4d18c912343bf86fa7049364dd4e424ab9c0000000000000000000000000000000000000000000000000000000000000001600000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000012a05f2000000000000000000000000000000000000000000000000000000000002625a00",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0xd71ba7c4a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "function": "remainingBalance",
+                "result": "0x00000000000000000000000000000000000000000000000000000002e593c000",
+                "verified": true
+              }
+            },
+            {
+              "chain": {
+                "chain_id": 100,
+                "method": "eth_call",
+                "to": "0x45a1502382541Cd610CC9068e88727426b696293",
+                "data": "0x053f14da",
+                "function": "lastPrice",
+                "result": "0x0000000000000000000000000000000000000000000000000000000000005dc0",
+                "verified": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            },
+            {
+              "claim": {
+                "key": "https://app.example",
+                "batch": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "relay": "wss://relay.example/chunks/stream",
+                "recorded": true
+              }
+            },
+            {
+              "unclaim": {
+                "key": "https://app.example",
+                "batch": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+                "removed": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "add-batch-connect-504-chain-capability",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.storage",
+          "approve": true
+        }
+      ],
+      "chain": {
+        "batches": {
+          "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7": {
+            "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+            "depth": 22,
+            "bucketDepth": 16,
+            "immutable": true,
+            "normalisedBalance": "5000000000",
+            "lastUpdated": "40000000",
+            "remaining": "12441600000"
+          }
+        },
+        "lastPrice": "24000"
+      },
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "health": {
+          "status": "ok",
+          "version": "antd/0.5.81",
+          "walletScan": {
+            "state": "done",
+            "from": 1,
+            "scannedThrough": 10,
+            "head": 10
+          }
+        },
+        "stamps": {
+          "stamps": [
+            {
+              "batchID": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "utilization": 0,
+              "usable": true,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000
+            }
+          ]
+        },
+        "stamps_adopted": {
+          "stamps": [
+            {
+              "batchID": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "utilization": 0,
+              "usable": true,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000
+            },
+            {
+              "batchID": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+              "utilization": 0,
+              "usable": false,
+              "label": "freedom",
+              "depth": 22,
+              "amount": "100000000000",
+              "bucketDepth": 16,
+              "blockNumber": 1000,
+              "immutableFlag": true,
+              "exists": true,
+              "batchTTL": 864000,
+              "propagating": true
+            }
+          ]
+        },
+        "rules": [
+          {
+            "match": {
+              "method": "POST",
+              "path": "/v0/storage/connect"
+            },
+            "reply": {
+              "status": 504,
+              "json": {
+                "message": "/ANT-Chain/C0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0DE timed out"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_addBatch",
+          "params": {
+            "object": [
+              [
+                "batchId",
+                {
+                  "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+                }
+              ],
+              [
+                "relay",
+                {
+                  "string": "wss://relay.example/chunks/stream"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4900,
+            "message": "/ant-chain/[redacted] timed out",
+            "data": {
+              "reason": "node-not-ready"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 200,
+              "form": "addresses"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/health",
+              "status": 200,
+              "form": "health"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/stamps",
+              "status": 200,
+              "form": "stamps"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 200,
+              "form": "addresses"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/health",
+              "status": 200,
+              "form": "health"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/stamps",
+              "status": 200,
+              "form": "stamps"
+            },
+            {
+              "via": "fetch",
+              "method": "POST",
+              "path": "/v0/storage/connect",
+              "headers": [
+                [
+                  "content-type",
+                  "application/json"
+                ]
+              ],
+              "body": {
+                "bytes": 122,
+                "base64": "eyJiYXRjaElkIjoiYTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhNyIsInJlbGF5Ijoid3NzOi8vcmVsYXkuZXhhbXBsZS9jaHVua3Mvc3RyZWFtIn0="
+              },
+              "status": 504,
               "form": "storage_connect"
             }
           ],

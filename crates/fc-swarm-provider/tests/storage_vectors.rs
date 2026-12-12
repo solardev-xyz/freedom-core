@@ -163,8 +163,8 @@ fn storage_reads() {
             );
         }
     }
-    assert_eq!((played, main_answered, stopped), (47, 6, 2));
-    assert_eq!(scenarios_used.len(), 41);
+    assert_eq!((played, main_answered, stopped), (49, 6, 2));
+    assert_eq!(scenarios_used.len(), 43);
 }
 
 /// The status's two reads, in the order the reference's answer comes in:
@@ -219,6 +219,8 @@ struct Played {
     claims: Vec<(ClaimChange, bool)>,
     /// The storage sign-ins asked of the vault.
     signed_in: Vec<fc_swarm_provider::machine::SignInAsk>,
+    /// The memory the request reserved for what it keeps ([`Need::Reserve`]).
+    reserved: usize,
 }
 
 /// A claim write ([`StoreWrite::StorageClaim`]) on the test world, as the
@@ -345,6 +347,7 @@ fn play_with(
     let connect = answers.connect.as_ref();
     let mut claim_answer = answers.claim.clone();
     let mut signed_in = Vec::new();
+    let mut reserved = 0usize;
     use fc_swarm_provider::machine::{ChainAnswer, Effect, Event, Need, StoreWrite};
     let mut queue: std::collections::VecDeque<Effect> = request.take_effects().into();
     let mut calls = Vec::new();
@@ -360,6 +363,10 @@ fn play_with(
                 Event::Owner(Ok(world.bee_wallet))
             }
             Need::Live => Event::Live(world.live()),
+            Need::Reserve => {
+                reserved += ask.charge;
+                Event::Reserved
+            }
             Need::SignIn(sign_in) => {
                 let signer = answers.signer.as_ref().expect("a sign-in's signer");
                 let answer = vault_sign_in(world, key, signer, &sign_in);
@@ -448,6 +455,7 @@ fn play_with(
         reads,
         claims,
         signed_in,
+        reserved,
     }
 }
 
@@ -559,11 +567,11 @@ fn describes() {
             }
         }
     }
-    assert_eq!((described, chain_reads, deviated), (DESCRIBED, 302, 5));
+    assert_eq!((described, chain_reads, deviated), (DESCRIBED, 311, 5));
 }
 
-/// Descriptions the reference made: C7a's 96, and the 34 adds'.
-const DESCRIBED: usize = 130;
+/// Descriptions the reference made: C7a's 98, and the 36 adds'.
+const DESCRIBED: usize = 134;
 
 /// `swarm_addBatch` (#1416's `handleAddBatch` and `addBatchLocked`) against
 /// every add main handed the service: its answer, its node calls against
@@ -733,7 +741,7 @@ fn adds() {
             );
         }
     }
-    assert_eq!((added, connects, writes), (34, 27, 46));
+    assert_eq!((added, connects, writes), (36, 29, 49));
 }
 
 /// Ant's connect failing before any answer, by the core's failure class
@@ -960,6 +968,14 @@ fn sign_ins() {
         assert_eq!(played_.signed_in.len(), wants.len(), "{id}: the sign-ins");
         for (ask, want) in played_.signed_in.iter().zip(&wants) {
             assert!(get(*want, "message").is_str(&ask.message), "{id}");
+            // The message the request keeps is within what it reserved
+            // before building it, its answer's address and signature too.
+            assert!(
+                played_.reserved >= ask.message.len() + 42 + 132,
+                "{id}: {} reserved for a {}-byte message",
+                played_.reserved,
+                ask.message.len()
+            );
             assert!(get(*want, "approval").is_str(match ask.approval {
                 Approval::User => "user",
                 Approval::Auto => "auto",
