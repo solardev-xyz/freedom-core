@@ -846,9 +846,7 @@ fn a_users_grant_change_detaches_its_projection() {
     let mut engine = managed();
     let mut io = Fake::default();
     let publish = Projection::AutoApprove(Capability::Publish);
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, publish, 0)
-        .unwrap();
+    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
     // The journal, then the commit.
     assert_eq!(io.manifest_saves.len(), 2);
     assert!(io.manifest_saves[0].contains(r#""pending""#));
@@ -861,14 +859,14 @@ fn a_users_grant_change_detaches_its_projection() {
     assert_eq!(engine.requests(), 0);
     // A site with no record: nothing saved.
     engine
-        .grant_changed(&mut io, 0, "https://b.example", publish, 0)
+        .grant_changed(&mut io, 0, "https://b.example", publish)
         .unwrap();
     assert_eq!(io.manifest_saves.len(), 2);
     // The connection, which the event loop revoked first: the record goes,
     // and nothing is told (the revoke finds no grant left).
     let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0)
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
         .unwrap();
     assert_eq!(io.manifest_saves.len(), 4);
     assert_eq!(saved_record(&io, SITE_BZZ), None);
@@ -880,9 +878,11 @@ fn a_users_grant_change_detaches_its_projection() {
         true,
     );
     let mut io = Fake::default();
-    unmoved.grant_changed(&mut io, 0, SITE, publish, 0).unwrap();
+    unmoved.grant_changed(&mut io, 0, SITE, publish).unwrap();
     assert!(io.manifest_saves.is_empty());
     assert!(!unmoved.shared_mut().manifests.is_loaded());
+    // Nothing to detach: the loop hears at once.
+    assert_eq!(io.detached, [SITE]);
 }
 
 /// D17's order: a detach waits for the site's `swarm.manifest` op that came
@@ -907,9 +907,7 @@ fn a_detach_keeps_its_place_among_the_sites_ops() {
     let (fetch, method, _) = io.last();
     assert_eq!(method, "shell.swarm_manifest");
     let publish = Projection::AutoApprove(Capability::Publish);
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, publish, 0)
-        .unwrap();
+    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
     assert!(
         io.manifest_saves.is_empty(),
         "the detach waits for the check"
@@ -999,7 +997,7 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
     let _ = shared.grants.lock().unwrap().revoke(SITE_BZZ);
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0)
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
         .unwrap();
     assert!(io.manifest_saves.is_empty());
     assert!(io.feed_texts.is_empty());
@@ -1033,67 +1031,127 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
-/// D17 and the loop's connects: a user's revoke whose detach runs after
-/// the event loop wrote a page's connect that came next leaves that
-/// connection, as the reference's detach, run inside the revoke, comes
-/// before it; the record goes all the same, and nothing is told. A
-/// connection a manifest's projection made again in between, which the
-/// loop didn't number, is still taken back, and told. Once no detach
-/// waits, the numbers are forgotten.
+/// `SITE_BZZ` on the Bee wallet, its feed grant given.
+fn site_feeds() -> fc_swarm_provider::stores::feeds::FeedStore {
+    let feeds = format!(
+        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"{SITE_BZZ}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#
+    );
+    fc_swarm_provider::stores::feeds::FeedStore::load(Some(feeds.as_bytes()), 0, |_| false).store
+}
+
+/// D17 and the feed store: a site's `swarm.identities` ops keep their
+/// place among its user's changes, as the reference's origin lock orders
+/// them. Main's feed grant for the site, which comes after the chrome's
+/// disconnect while that disconnect's detach waits for a check in flight,
+/// waits for the detach and stands: the detach takes the old grant back,
+/// then the new one is made. The loop hears of the detach once it has run.
 #[test]
-fn a_detach_leaves_a_connect_the_loop_made_after_the_change() {
-    use crate::grants::Grants;
-    use fc_approval::stores::StoreKind;
+fn a_feed_grant_after_a_disconnect_waits_for_its_detach_and_stands() {
+    use fc_swarm_provider::machine::keeper::Keeper;
     use fc_swarm_provider::stores::manifests::Projection;
-    let dir = tempfile::tempdir().unwrap();
-    let mut grants = Grants::new();
-    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
-    let file = grants.swarm_file().unwrap();
-    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
-    shared.stores_moved = true;
-    shared.grants_writer = Some(Box::new(MemoryWriter));
-    shared.connects = file.connects.clone();
-    let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
-    shared
-        .manifests
-        .load(Some(records.as_bytes()), || None)
-        .unwrap();
-    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut engine = managed();
     let mut io = Fake::default();
-    let connected = |grants: &Grants| grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some();
-    // Connected, revoked by the user, and connected again by the page,
-    // all on the loop before the thread runs the revoke's detach.
-    grants.connect_swarm(SITE_BZZ, 1).unwrap();
-    grants
-        .write::<SwarmStore, _>(|store| store.revoke(SITE_BZZ))
-        .unwrap();
-    let since = grants.swarm_connected();
-    grants.connect_swarm(SITE_BZZ, 2).unwrap();
+    engine.shared_mut().keeper = Keeper::new(site_feeds());
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since)
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
         .unwrap();
-    assert!(connected(&grants), "the page's connect stands");
+    let (fetch, method, _) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    // The loop's revoke, then its change: the detach waits for the check.
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .unwrap();
+    assert!(io.detached.is_empty());
+    let grant = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::IDENTITIES,
+            Some(&grant),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "the feed grant waits for the detach");
+    let feeds_before = io.feed_texts.len();
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+    })
+    .to_string();
+    engine.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
+    let answered: Vec<u64> = io.answers.iter().map(|(id, _)| *id).collect();
+    assert_eq!(answered, [1, 2]);
+    assert_eq!(io.detached, [SITE_BZZ]);
     assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went");
-    assert!(io.changed.is_empty());
-    // Revoked again; a manifest's projection connects the site before the
-    // detach runs: the detach takes it back, and tells main.
-    grants
-        .write::<SwarmStore, _>(|store| store.revoke(SITE_BZZ))
-        .unwrap();
-    let since = grants.swarm_connected();
-    let _ = engine
-        .shared_mut()
-        .grants
-        .lock()
-        .unwrap()
-        .connect(SITE_BZZ, 3);
+    // The detach's revoke, then the grant.
+    let texts = &io.feed_texts[feeds_before..];
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts[0].contains(r#""feedGranted": false"#), "{}", texts[0]);
+    assert!(
+        engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&JsString::from(SITE_BZZ)),
+        "the feed grant made after the disconnect stands"
+    );
+    for id in 1..=2 {
+        engine.written(&mut io, 0, id).unwrap();
+    }
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// D17 and a crash: the manifest store's journal the last run left (a
+/// disconnect's, cut off before its commit) is replayed as the thread
+/// starts, before any op: the record goes, the connection it finds is
+/// taken back and told, the journal is committed, and the loop hears, so
+/// it lets the connects it held meanwhile go. With the stores unmoved
+/// there is nothing to replay, and the loop hears all the same.
+#[test]
+fn the_journal_a_crash_left_is_replayed_at_the_start() {
+    let mut engine = managed();
+    let mut io = Fake::default();
+    let file = format!(
+        r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}},"pending":{{"origin":"{SITE_BZZ}","record":null,"operations":[{{"projection":"feedGrant","enabled":false}},{{"projection":"connection","enabled":false}}]}}}}"#
+    );
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since)
+        .shared_mut()
+        .manifests
+        .load(Some(file.as_bytes()), || None)
         .unwrap();
-    assert!(!connected(&grants));
+    engine.recover(&mut io);
+    assert!(io.recovered);
+    assert_eq!(saved_record(&io, SITE_BZZ), None);
+    assert!(!io.manifest_saves.last().unwrap().contains(r#""pending""#));
+    assert!(
+        engine
+            .shared_mut()
+            .grants
+            .lock()
+            .unwrap()
+            .entry(SITE_BZZ)
+            .is_none()
+    );
     assert_eq!(io.changed, [SITE_BZZ]);
-    // No detach waits: the loop's numbers up to the last change's are gone.
-    assert!(!file.connects.after(SITE_BZZ, 0));
+    let mut unmoved = Engine::new(
+        Bounds::default(),
+        Shared::new(grants(), Bindings::default()),
+        true,
+    );
+    let mut io = Fake::default();
+    unmoved.recover(&mut io);
+    assert!(io.recovered);
+    assert!(io.manifest_saves.is_empty());
 }
 
 /// An `invalid_argument`'s text is at most 256 bytes, its ellipsis within

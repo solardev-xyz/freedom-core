@@ -302,15 +302,19 @@ impl Op {
         self.ticket
     }
 
-    /// The site whose manifest record a `swarm.manifest` op reads or
-    /// changes (`check`'s and `decide`'s `key`, the chrome's ops'
-    /// `origin`); `None` for `release`, which reads no record, and for
-    /// every other method's op. A user's change of the site's Swarm grants
-    /// detaches in order with these (D17).
-    pub fn manifest_key(&self) -> Option<&JsString> {
+    /// The site an op reads or changes, which a user's change of the
+    /// site's Swarm grants detaches in order with (D17), as the reference's
+    /// origin lock orders them: a `swarm.manifest` op's record (`check`'s
+    /// and `decide`'s `key`, the chrome's ops' `origin`), and a
+    /// `swarm.identities` op's site in the feed store (its `origin` or
+    /// `key`), so a feed grant made after a disconnect isn't taken back by
+    /// that disconnect's detach. `None` for `release`, which reads no
+    /// record, the identities ops of no one site, and `swarm.history`.
+    pub fn site_key(&self) -> Option<&JsString> {
         match &self.run {
             Run::Manifest(run) => run.key(),
-            Run::Identities(_) | Run::History(_) => None,
+            Run::Identities(run) => run.key(),
+            Run::History(_) => None,
         }
     }
 
@@ -417,6 +421,15 @@ impl Cx<'_> {
         *self.next_ask += 1;
         Ask { id, need }
     }
+}
+
+/// A journal the last run left (a crash, or a write that failed), replayed
+/// as the store loads, as the reference's `registerPermissionManifestIpc`
+/// runs `recoverPending()` before it takes any change: a grant change
+/// that comes after the start then comes after the journal too (D17). A
+/// store that can't be read or written keeps it, for the next op to try.
+pub fn recover(stores: &mut Stores<'_>) {
+    manifest::recover(stores);
 }
 
 /// The user changed a projection of site `key` outside an op (design 0015,

@@ -471,6 +471,11 @@ impl Run {
         }
     }
 
+    /// The site it changes or reads in the feed store.
+    pub(crate) fn key(&self) -> Option<&JsString> {
+        self.op.key()
+    }
+
     pub(crate) fn start(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         if !matches!(self.phase, Phase::Start) {
             return Step::Ended;
