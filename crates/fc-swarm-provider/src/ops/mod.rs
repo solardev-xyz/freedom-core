@@ -535,9 +535,10 @@ pub fn recover(stores: &mut Stores<'_>) -> bool {
 
 /// The projections site `key`'s record lists in `managed` now, with those a
 /// pending journal of the site would give it, read as the store holds them:
-/// nothing replayed, nothing written. Empty when the store can't be read
-/// or the site has neither.
-pub fn managed(stores: &mut Stores<'_>, key: &JsString) -> Vec<Projection> {
+/// nothing replayed, nothing written. Empty when the site has neither;
+/// `None` when the store can't be read, which is not the same: what the
+/// site's record lists is then unknown.
+pub fn managed(stores: &mut Stores<'_>, key: &JsString) -> Option<Vec<Projection>> {
     manifest::managed(stores, key)
 }
 

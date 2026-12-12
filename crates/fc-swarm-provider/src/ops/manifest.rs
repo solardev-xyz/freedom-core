@@ -418,11 +418,9 @@ pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
 
 /// The projections site `key`'s record lists, read before its detach
 /// ([`super::managed`]).
-pub(crate) fn managed(stores: &mut Stores<'_>, key: &JsString) -> Vec<Projection> {
-    if ensure_loaded(stores).is_err() {
-        return Vec::new();
-    }
-    stores.manifests.managed_projections(key)
+pub(crate) fn managed(stores: &mut Stores<'_>, key: &JsString) -> Option<Vec<Projection>> {
+    ensure_loaded(stores).ok()?;
+    Some(stores.manifests.managed_projections(key))
 }
 
 /// The user's narrowing that a detach of `projection` makes sure of

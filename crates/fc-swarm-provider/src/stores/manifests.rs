@@ -185,6 +185,11 @@ impl Projection {
     }
 
     pub fn from_key(key: &str) -> Option<Projection> {
+        Projection::all().find(|p| p.key() == key)
+    }
+
+    /// Every projection a record can manage: each one `from_key` reads.
+    pub fn all() -> impl Iterator<Item = Projection> {
         [
             Projection::Connection,
             Projection::Identity,
@@ -193,7 +198,6 @@ impl Projection {
         ]
         .into_iter()
         .chain(Capability::ALL.map(Projection::AutoApprove))
-        .find(|p| p.key() == key)
     }
 
     /// `IDENTITY_PROJECTIONS`: the ones that mean something only with a
@@ -1336,14 +1340,7 @@ fn new_record() -> JsValue {
 }
 
 fn all_projections() -> impl Iterator<Item = Projection> {
-    [
-        Projection::Connection,
-        Projection::Identity,
-        Projection::FeedGrant,
-        Projection::MessagingGrant,
-    ]
-    .into_iter()
-    .chain(Capability::ALL.map(Projection::AutoApprove))
+    Projection::all()
 }
 
 /// `record.detached ||= {}; record.detached.connection = true; delete

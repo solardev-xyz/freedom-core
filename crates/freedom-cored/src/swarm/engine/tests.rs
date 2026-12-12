@@ -63,6 +63,9 @@ struct Fake {
     dies_after: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
     /// `swarm-manifest-grants.json` read back as the last save left it.
     reads_saves: bool,
+    /// How many reads of `swarm-manifest-grants.json` from now fail, as an
+    /// unreadable file reads (`u32::MAX`: all of them).
+    fail_reads: u32,
     /// The mining batches handed out, with their lane thread.
     batches: Vec<(u64, fc_swarm_provider::mining::Batch)>,
 }
@@ -160,6 +163,14 @@ impl Io for Fake {
         self.vaults.push((tag, ask));
     }
     fn read_manifests(&mut self) -> Option<Vec<u8>> {
+        if self.fail_reads > 0 {
+            if self.fail_reads != u32::MAX {
+                self.fail_reads -= 1;
+            }
+            // What an unreadable file gives the store, its backup
+            // missing: `Unreadable`.
+            return Some(Vec::new());
+        }
         if !self.reads_saves {
             return None;
         }

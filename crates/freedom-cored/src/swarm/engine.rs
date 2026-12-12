@@ -1034,6 +1034,11 @@ pub struct Engine {
     /// grants'): when the thread writes it again, and how many times it
     /// has failed (D17).
     settle_due: Option<(Ms, u32)>,
+    /// A narrowing's detach found the manifest store unreadable: when the
+    /// thread reads it again (D17).
+    reread: Option<Ms>,
+    /// How many reads in a row have failed so.
+    reread_tries: u32,
     /// Something that can let a detach go happened since they were last
     /// tried: one came, an op answered, a hold ended.
     detach_due: bool,
@@ -1098,6 +1103,8 @@ impl Engine {
             detaches: VecDeque::new(),
             detach_backlog: false,
             settle_due: None,
+            reread: None,
+            reread_tries: 0,
             detach_due: false,
             mining: Mining::new(),
             mine_queue: VecDeque::new(),
@@ -1686,6 +1693,10 @@ impl Engine {
         if self.settle_due.is_some_and(|(due, _)| due <= now) {
             self.settle_files(io, now);
         }
+        if self.reread.is_some_and(|due| due <= now) {
+            self.reread = None;
+            self.detach_due = true;
+        }
         self.watchdog(now);
         self.drive(io, now)
     }
@@ -1762,6 +1773,7 @@ impl Engine {
             .chain(self.retiring.values().copied())
             .chain(self.op_next_due())
             .chain(self.settle_due.map(|(due, _)| due))
+            .chain(self.reread)
             .chain(self.detach_backlog.then_some(0))
             .chain(self.mining.due())
             .min()

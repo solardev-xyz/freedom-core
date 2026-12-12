@@ -2296,6 +2296,106 @@ fn a_projection_in_a_pending_journal_is_taken_back_with_the_record() {
     }
 }
 
+/// The #690 race up to a pending journal: the older decision's journal is
+/// saved, its rule made in the page's fresh entry, and its commit fails,
+/// so the manifest store is unloaded and must be read again.
+fn stack_race_pending() -> (tempfile::TempDir, crate::grants::Grants, Engine, Fake, u64) {
+    let (dir, grants, mut engine, mut io, token, since) = stack_race(Box::new(MemoryWriter));
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    engine.written(&mut io, 0, 2).unwrap();
+    assert!(
+        grants
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    );
+    io.fail_saves_from = None;
+    (dir, grants, engine, io, since)
+}
+
+/// D17, the re-check of d5e8710: a manifest store that can't be read makes
+/// what the record lists unknown, not empty. The disconnect's detach then
+/// takes back every grant the entry holds but the connection (the older
+/// decision's rule with them), and waits, the store read again after 1 s,
+/// then 2 s more; once it reads, the normal path runs and the record goes.
+#[test]
+fn an_unreadable_manifest_takes_back_every_grant_but_the_later_connect() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let (_dir, grants, mut engine, mut io, since) = stack_race_pending();
+    let publish = |grants: &crate::grants::Grants| {
+        grants
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    };
+    let saves = io.manifest_saves.len();
+    io.fail_reads = u32::MAX;
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    assert!(
+        grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some(),
+        "the page's connect"
+    );
+    assert!(!publish(&grants), "the older decision's rule is gone");
+    assert_eq!(engine.detaches.len(), 1, "the detach waits");
+    assert_eq!(io.manifest_saves.len(), saves, "nothing saved");
+    assert_eq!(engine.next_due(), Some(1_000));
+    engine.tick(&mut io, 1_000).unwrap();
+    assert_eq!(engine.detaches.len(), 1, "still unreadable");
+    assert_eq!(engine.next_due(), Some(3_000));
+    io.fail_reads = 0;
+    engine.tick(&mut io, 3_000).unwrap();
+    assert!(engine.detaches.is_empty());
+    assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went");
+    assert!(grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some());
+    assert!(!publish(&grants));
+    assert_eq!(engine.next_due(), None);
+}
+
+/// The same with the store unreadable only at the start of the detach
+/// (its hold check, its replay, its list: three reads), readable by its
+/// transaction: what the replayed journal gives is still taken back, as the
+/// detach waits for a read that sees it.
+#[test]
+fn a_manifest_read_that_fails_then_works_still_takes_back_the_journals_rule() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let (_dir, grants, mut engine, mut io, since) = stack_race_pending();
+    io.fail_reads = 3;
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    let mut now = 0;
+    while let Some(due) = engine.next_due() {
+        assert!(due < 200_000, "it ends");
+        now = due.max(now);
+        engine.tick(&mut io, now).unwrap();
+    }
+    assert!(engine.detaches.is_empty());
+    assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went");
+    assert!(
+        grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some(),
+        "the page's connect"
+    );
+    assert!(
+        !grants
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Publish),
+        "the journal's rule is gone"
+    );
+}
+
 /// D17, the re-check of the stack fix: the take-back is on disk before the
 /// record goes. The disk dies right after the disconnect's detach commits
 /// the record's removal; a restart then loads the grants as the disk
