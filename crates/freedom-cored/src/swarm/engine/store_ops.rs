@@ -1140,7 +1140,8 @@ enum DetachStep {
     Ran(ops::Detached),
 }
 
-/// One try of `detach` (D17). A narrowing is taken back first, and only
+/// One try of `detach` (D17). A narrowing is taken back first, even while
+/// SW-1's hold keeps the transaction waiting, and only
 /// once that is on disk does the transaction run that lets the record go,
 /// so a crash between the two leaves the record on disk beside grants
 /// already narrowed, and a crash after leaves nothing to take back. A
@@ -1153,6 +1154,14 @@ enum DetachStep {
 /// transaction replayed after all.
 fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
     if ops::detach_held(stores, &detach.key, detach.projection) {
+        // SW-1's hold defers the transaction (its feed-store change, or a
+        // journal it replays) to the hold's end; the narrowing doesn't
+        // wait. It is taken back now, the feed grant through the hold as a
+        // narrowing whose wait has run out is, so nothing a page does
+        // meanwhile reads it; it is made again after the hold.
+        if detach.narrowed {
+            ops::close(stores, &detach.key, detach.projection);
+        }
         return DetachStep::Held;
     }
     if detach.narrowed {

@@ -985,8 +985,9 @@ fn a_detach_keeps_its_place_among_the_sites_ops() {
 
 /// D17 and SW-1's hold: a connection the user revoked disconnects, which
 /// revokes the site's feed grant; while the site's SOC holds the keeper,
-/// that revoke would be deferred, so the detach waits, whole, for the
-/// hold's end, and the site's ops after it wait too.
+/// the transaction's revoke would be deferred, so the transaction waits for
+/// the hold's end, and the site's ops after it wait too. The narrowing
+/// doesn't: the feed grant goes at once, through the hold.
 #[test]
 fn a_detach_waits_for_a_hold_on_its_site() {
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
@@ -1004,8 +1005,15 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     engine
         .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
         .unwrap();
-    assert!(io.manifest_saves.is_empty());
-    assert!(io.feed_texts.is_empty());
+    assert!(io.manifest_saves.is_empty(), "the transaction waits");
+    assert!(
+        !engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&JsString::from(SITE_BZZ)),
+        "the feed grant went through the hold"
+    );
     engine
         .op(
             &mut io,
@@ -2461,13 +2469,15 @@ fn a_manifest_backup_or_a_missing_file_still_loses_the_older_rule() {
     }
 }
 
-/// D17, Codex's eighth review of #689: the older decision's journal is
-/// pending and the manifest file unreadable; SW-1's hold on the site holds
-/// the disconnect's detach after the store loaded its backup (the document
-/// before the decision's transaction); another site's manifest op saves
-/// that document as the file; then the hold ends. The detach takes back
-/// everything but the page's later connection whatever the store now
-/// says, so the decision's rule goes.
+/// D17, Codex's eighth review of #689 and its review of df1e1d0: the older
+/// decision's journal is pending and the manifest file unreadable; SW-1's
+/// hold on the site holds the disconnect's transaction after the store
+/// loaded its backup (the document before the decision's transaction). The
+/// take-back doesn't wait for the hold: the decision's rule and the feed
+/// grant are gone at once. Another site's manifest op then saves the
+/// backup's document as the file, and the hold ends; the detach takes back
+/// everything but the page's later connection whatever the store now says,
+/// and the record goes.
 #[test]
 fn a_backup_saved_as_the_file_while_a_detach_is_held_still_loses_the_older_rule() {
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
@@ -2487,7 +2497,12 @@ fn a_backup_saved_as_the_file_while_a_detach_is_held_still_loses_the_older_rule(
         .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
         .unwrap();
     assert_eq!(engine.detaches.len(), 1, "held by SW-1");
-    assert!(publish(&grants));
+    assert!(!publish(&grants), "the rule is gone while the hold stands");
+    assert!(
+        !feed_granted(&mut engine),
+        "the feed grant too, through the hold"
+    );
+    assert!(grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some());
     // Another site's op saves the backup's document as the file.
     let saves = io.manifest_saves.len();
     let other = r#"{"op":"disconnect","origin":{"string":"https://b.example"}}"#;
@@ -2515,6 +2530,96 @@ fn a_backup_saved_as_the_file_while_a_detach_is_held_still_loses_the_older_rule(
     );
     assert!(!publish(&grants), "the older decision's rule is gone");
     assert!(!feed_granted(&mut engine));
+}
+
+/// D17, Codex's review of df1e1d0: while SW-1's hold keeps a disconnect's
+/// transaction waiting, a page's publish the site's rule approved (`auto`)
+/// is refused, as the take-back already turned the older decision's rule
+/// off; nothing goes to the node.
+#[test]
+fn a_page_publish_while_a_disconnects_detach_is_held_is_not_auto_approved() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::Projection;
+    use fc_swarm_provider::value::{Bytes, BytesKind, Source};
+    let (_dir, grants, mut engine, mut io, token, since) = stack_race(Box::new(MemoryWriter));
+    decide_allow(&mut engine, &mut io, 2, &token);
+    assert!(
+        grants
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    );
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "held by SW-1");
+    let sent = io.sent.len();
+    let data = Value::Bytes(Bytes {
+        len: 3,
+        kind: BytesKind::Uint8Array,
+        source: Source::Inline(b"abc".to_vec()),
+        data: true,
+    });
+    engine
+        .request(
+            &mut io,
+            0,
+            9,
+            Ok(Params {
+                method: Value::str("swarm_publishData"),
+                params: Value::object([
+                    ("data", data),
+                    ("contentType", Value::str("application/octet-stream")),
+                ]),
+                approval: Some(fc_swarm_provider::machine::Approval::Auto),
+                deadline_ms: None,
+            }),
+            Some(PageContext {
+                origin: SITE_BZZ.to_owned(),
+                top_origin: SITE_BZZ.to_owned(),
+                frame: 1,
+                navigation: 1,
+                agent: Some(false),
+                transport_key: None,
+            }),
+        )
+        .unwrap();
+    let stamps = r#"{"stamps":[{"batchID":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1","utilization":0,"usable":true,"label":"freedom","depth":22,"amount":"100000000000","bucketDepth":16,"blockNumber":1000,"immutableFlag":true,"exists":true,"batchTTL":864000}]}"#;
+    let mut answered = false;
+    for _ in 0..16 {
+        if io.answers.iter().any(|(id, _)| *id == 9) {
+            answered = true;
+            break;
+        }
+        if io.sent.len() == sent {
+            break;
+        }
+        let (id, method, params) = io.last();
+        match method {
+            "shell.swarm_ready" => engine
+                .response(&mut io, 0, id, Ok(r#"{"ok":true}"#))
+                .unwrap(),
+            "approval.recheck" => engine
+                .response(&mut io, 0, id, Ok(r#"{"live":true,"agent":false}"#))
+                .unwrap(),
+            "shell.swarm_api" if params["form"] == "stamps" => engine
+                .response(&mut io, 0, id, Ok(&whole(200, stamps.as_bytes())))
+                .unwrap(),
+            other => panic!("{other}: {params}"),
+        }
+    }
+    assert!(answered, "the publish is answered");
+    assert!(
+        !io.sent.iter().any(
+            |(_, method, params, _)| *method == "shell.swarm_api" && params["form"] != "stamps"
+        ),
+        "nothing goes to the node: {:?}",
+        io.sent
+    );
+    let answer = format!("{:?}", io.answer_of(9));
+    assert!(answer.contains("not_auto_approved"), "{answer}");
 }
 
 /// D17, the re-check of the stack fix: the take-back is on disk before the
