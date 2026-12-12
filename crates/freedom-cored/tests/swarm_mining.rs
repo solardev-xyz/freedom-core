@@ -63,6 +63,17 @@ const CLOCK: u64 = 1_767_225_600_123;
 /// A job's time from its dispatch (`MINE_TIMEOUT_MS`).
 const JOB: Duration = Duration::from_millis(fc_swarm_provider::mining::JOB_MS);
 
+/// How long a batch may be out before the watchdog ends its job.
+const STUCK: Duration = Duration::from_millis(fc_swarm_provider::mining::STUCK_MS);
+
+/// The tick of the swarm thread's clock, which a job's 15 s and the
+/// watchdog run on. It counts whole milliseconds since the thread started,
+/// truncated (the thread's `now`), so two readings `n` apart on it are
+/// more than `n` less a tick apart in real time, and may be less than `n`:
+/// the first late in its millisecond, the second early in its own. A span
+/// the core ends at `n` on that clock is checked as more than `n - TICK`.
+const TICK: Duration = Duration::from_millis(1);
+
 /// How far the test clock moves at a time while a batch is out: under the
 /// watchdog's second.
 const STEP: Duration = Duration::from_millis(500);
@@ -166,7 +177,9 @@ struct Lane {
     _dir: tempfile::TempDir,
     /// Requests whose search ended, in order: their first recheck.
     mined: Vec<u64>,
-    /// When each request's readiness was answered: its search's submission.
+    /// When each request's readiness was answered, read just before the
+    /// answer is written: before the core reads it, and so before it
+    /// submits the search and its clock starts the job's time.
     ready_at: BTreeMap<u64, Instant>,
     /// When each request's search ended.
     mined_at: BTreeMap<u64, Instant>,
@@ -433,10 +446,13 @@ fn a_slow_job_times_out_and_the_lane_recovers() {
     let advanced = lane.advance_until_answered(slow);
     assert_eq!(got(&lane.answers[&slow].0), timed_out());
     // Its clock is the real time since its dispatch and the test clock's
-    // steps: at least 15 s when it ended.
+    // steps: at least 15 s on it when it ended, so more than 15 s less a
+    // tick of real time and steps (`TICK`). `real` runs from before the
+    // dispatch to after the core wrote the answer, so it holds all of the
+    // job's real time.
     let real = lane.answered_at(slow) - lane.ready_at[&slow];
     eprintln!("[mining] the slow job ended after {advanced:?} on the test clock and {real:?}");
-    assert!(advanced + real >= JOB, "{advanced:?} + {real:?}");
+    assert!(advanced + real > JOB - TICK, "{advanced:?} + {real:?}");
     assert!(real < Duration::from_secs(12), "not its own end: {real:?}");
     assert_eq!(
         lane.answer(next, Duration::from_secs(10)),
@@ -520,9 +536,10 @@ fn a_slow_job_times_out_and_the_lane_recovers() {
 }
 
 /// The smoke test on the real clock: with the test clock still, a stuck
-/// batch's job ends `gsoc_mining_failed` once its second has passed in real
-/// time, and the next job runs on a fresh lane thread and gives bee-js's
-/// signer.
+/// batch's job ends `gsoc_mining_failed` once its second has passed on the
+/// swarm thread's clock, more than a second less a tick of real time
+/// ([`TICK`]), and the next job runs on a fresh lane thread and gives
+/// bee-js's signer.
 #[test]
 fn a_stuck_batch_is_watched_in_real_time() {
     let mut lane = Lane::new(&[], &[A, B]);
@@ -531,9 +548,14 @@ fn a_stuck_batch_is_watched_in_real_time() {
     let behind = lane.send(B, "chat");
     lane.blocked();
     assert_eq!(lane.answer(blocked, Duration::from_secs(10)), stuck());
+    // The watchdog's second runs from the core's clock as the batch went
+    // out, read once the core had the readiness answer, so after
+    // `ready_at`; the stuck answer was read after the core wrote it. So
+    // `took` holds the core's whole second, which on its whole
+    // milliseconds is more than a second less a tick of real time.
     let took = lane.answered_at(blocked) - lane.ready_at[&blocked];
     eprintln!("[mining] on the real clock, the stuck batch's job ended after {took:?}");
-    assert!(took >= Duration::from_secs(1), "{took:?}");
+    assert!(took > STUCK - TICK, "{took:?}");
     assert_eq!(
         lane.answer(behind, Duration::from_secs(10)),
         Got::Key(address("chat"))
