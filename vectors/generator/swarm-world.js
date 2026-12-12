@@ -1,8 +1,9 @@
 'use strict';
 
 // The swarm reference's main-process modules, loaded whole from the
-// checkout for each run, unpatched, over a scripted world (design 0015,
-// SWM-1). Everything under src/ is loaded fresh, so each run starts with the
+// checkout for each run, with main's later changes to them applied in memory
+// (swarm-patches.js), over a scripted world (design 0015, SWM-1).
+// Everything under src/ is loaded fresh, so each run starts with the
 // modules' own state empty (read budgets, tag owners, the GSOC cache, the
 // feed store's cache, the dispatcher's manifest checks). The packages
 // (bee-js, core-sdk, ethers, better-sqlite3) are the checkout's install,
@@ -35,6 +36,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { createRequire } = Module;
+const { patchedSources } = require('./swarm-patches');
 
 const SILENT = { info() {}, warn() {}, error() {}, debug() {}, log() {}, verbose() {} };
 // A world with `ipc` (a Map) keeps each IPC handler the modules register,
@@ -57,6 +59,13 @@ function testKeys(keysJson) {
   assert.ok(vector, 'keys.json lacks abandon-12');
   const publishers = new Map(vector.publisherKeys.map((k) => [k.originIndex, k]));
   return { bee: vector.beeWallet, publishers };
+}
+
+/** The reference's patched modules, by their path in the checkout: read once. */
+const patched = new Map();
+function patchesOf(checkout) {
+  if (!patched.has(checkout)) patched.set(checkout, patchedSources(checkout));
+  return patched.get(checkout);
 }
 
 /**
@@ -226,6 +235,17 @@ function loadReference(checkout, world) {
     }
     return originalLoad.call(this, request, parent, isMain);
   };
+  const sources = patchesOf(checkout);
+  const originalJs = Module._extensions['.js'];
+  Module._extensions['.js'] = function compile(module, filename) {
+    const source = filename.startsWith(src) ? sources.get(path.relative(checkout, filename).split(path.sep).join('/')) : undefined;
+    if (source === undefined) originalJs(module, filename);
+    else module._compile(source, filename);
+  };
+  const restore = () => {
+    Module._load = originalLoad;
+    Module._extensions['.js'] = originalJs;
+  };
   const requireRef = createRequire(path.join(checkout, 'src', 'main', 'swarm', 'index.js'));
   try {
     return {
@@ -246,10 +266,10 @@ function loadReference(checkout, world) {
       identityManager: requireRef('../identity-manager.js'),
       pageSwarm: requireRef('../page/page-swarm.js'),
       load: (rel) => requireRef(rel),
-      restore: () => { Module._load = originalLoad; },
+      restore,
     };
   } catch (err) {
-    Module._load = originalLoad;
+    restore();
     throw err;
   }
 }

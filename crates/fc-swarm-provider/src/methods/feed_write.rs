@@ -658,16 +658,9 @@ impl FeedWrite {
             }
             Kind::Entry { data, .. } => {
                 if data.len() == 0 {
-                    return self.end(
-                        cx,
-                        Err(Fail::mapped(
-                            "A feed entry needs at least 1 byte of data",
-                            Failure::invalid_params(
-                                "Payload exceeds maximum SOC size",
-                                "payload_too_large",
-                            ),
-                        )),
-                    );
+                    let text = "A feed entry needs at least 1 byte of data";
+                    let page = Failure::invalid_params(text, "payload_too_large");
+                    return self.end(cx, Err(Fail::mapped(text, page)));
                 }
                 match data {
                     Data::Inline(bytes) if bytes.len() <= fc_swarm::CHUNK_SIZE => bytes.clone(),

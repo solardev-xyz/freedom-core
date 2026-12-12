@@ -54,7 +54,8 @@ FILES.push('colibri.json', 'generator/colibri.js', 'generator/colibri-cases.js',
 
 FILES.push('swarm.json', 'swarm-grammar.json', 'dweb-verify.json', 'generator/swarm.js', 'generator/swarm-cases.js', 'generator/swarm-run.js',
   'generator/swarm-node.js', 'generator/swarm-world.js', 'generator/swarm-typed.js', 'generator/swarm-sections.js', 'generator/swarm-grammar.js',
-  'generator/swarm-grammar-file.js', 'generator/swarm-worker.js', 'generator/swarm-gsoc-worker.js', 'generator/swarm-shell.js');
+  'generator/swarm-grammar-file.js', 'generator/swarm-worker.js', 'generator/swarm-gsoc-worker.js', 'generator/swarm-shell.js',
+  'generator/swarm-patches.js', ...fs.readdirSync(path.join(SOURCE, 'generator/swarm-patches')).map((name) => `generator/swarm-patches/${name}`));
 
 FILES.push('ledger.json', 'ledger-grammar.json', 'generator/ledger.js', 'generator/ledger-device.js', 'generator/ledger-cases.js',
   'generator/ledger-grammar.js', 'generator/ledger-grammar-file.js');

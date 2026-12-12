@@ -153,20 +153,22 @@ function feedIdentifier(env, topic, index) {
 }
 
 /**
- * The indexes a feed's probes may ask for: 0 to 300, every power of two to
- * 2^41, and each binary search's points toward the targets: for every j,
- * the target rounded down to a multiple of 2^j, and that plus 2^(j-1). The
+ * The indexes a feed's probes may ask for: 0 to 300, every 2^j − 1 to
+ * 2^41 − 1 (the probe's growing reads), and each binary search's points
+ * toward the targets. A search's bounds and middles are all one below a
+ * multiple of a power of two: for every j, the target's bound m − 1, m the
+ * multiple of 2^j at most one past it, and the middle m + 2^(j-1) − 1. The
  * fake node knows these addresses only to name the index a probe asked for.
  */
 function candidateIndexes(targets) {
   const set = new Set();
   for (let i = 0; i <= 300; i++) set.add(i);
-  for (let j = 0; j <= 41; j++) set.add(2 ** j);
+  for (let j = 0; j <= 41; j++) set.add(2 ** j - 1);
   for (const t of targets) {
     for (let j = 0; j <= 41; j++) {
-      const base = Math.floor(t / 2 ** j) * 2 ** j;
-      set.add(base);
-      if (j > 0) set.add(base + 2 ** (j - 1));
+      const bound = Math.floor((t + 1) / 2 ** j) * 2 ** j - 1;
+      set.add(bound);
+      if (j > 0) set.add(bound + 2 ** (j - 1));
       set.add(t + 1);
     }
   }

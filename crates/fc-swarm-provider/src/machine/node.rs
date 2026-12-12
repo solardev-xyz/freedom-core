@@ -38,7 +38,6 @@ pub enum Form {
     Chunk,
     Bytes,
     FeedHead,
-    FeedLatest,
     Tag,
     Addresses,
     Stamps,
@@ -59,7 +58,6 @@ impl Form {
             Form::Chunk => "chunk",
             Form::Bytes => "bytes",
             Form::FeedHead => "feed_head",
-            Form::FeedLatest => "feed_latest",
             Form::Tag => "tag",
             Form::Addresses => "addresses",
             Form::Stamps => "stamps",
@@ -80,7 +78,6 @@ impl Form {
             Form::Chunk
             | Form::Bytes
             | Form::FeedHead
-            | Form::FeedLatest
             | Form::Tag
             | Form::Addresses
             | Form::Stamps
@@ -97,14 +94,14 @@ impl Form {
 
     /// Whether its reply streams (under `max_bytes`).
     pub fn streams(self) -> bool {
-        matches!(self, Form::Bytes | Form::FeedLatest)
+        self == Form::Bytes
     }
 
     /// A whole reply's cap (none for a streamed one: its `max_bytes`).
     pub fn cap(self) -> usize {
         match self {
             Form::Chunk | Form::FeedHead => CHUNK_REPLY_CAP,
-            Form::Bytes | Form::FeedLatest => 0,
+            Form::Bytes => 0,
             Form::Stamps => STAMPS_REPLY_CAP,
             _ => JSON_REPLY_CAP,
         }
@@ -112,10 +109,7 @@ impl Form {
 
     /// Whether its whole reply is JSON, read by a typed reader.
     pub fn json(self) -> bool {
-        !matches!(
-            self,
-            Form::Chunk | Form::FeedHead | Form::Bytes | Form::FeedLatest
-        )
+        !matches!(self, Form::Chunk | Form::FeedHead | Form::Bytes)
     }
 
     /// The typed reader's element cap `E` (design 0015, "JSON replies").
@@ -292,15 +286,6 @@ impl NodeCall {
         call.headers
             .push(("swarm-only-root-chunk".to_owned(), "true".to_owned()));
         call
-    }
-
-    /// `GET /feeds/<o>/<t>`, the latest entry, streamed.
-    pub fn feed_latest(owner: &[u8; 20], topic: &[u8; 32], max_bytes: usize) -> NodeCall {
-        NodeCall::get(
-            Form::FeedLatest,
-            format!("/feeds/{}/{}", hex(owner), hex(topic)),
-            max_bytes,
-        )
     }
 
     /// `GET /stamps`, whole, at most 1 MiB.

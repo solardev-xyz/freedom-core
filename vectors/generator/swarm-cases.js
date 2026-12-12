@@ -765,18 +765,18 @@ function methodCases(env) {
   const head = (h, extra = {}) => ({ stamps: STAMPS.usable,
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 404, json: { code: 404, message: 'Not Found' } } }],
     probes: [{ key: 'bee', topic: blogTopicStr, targets: h === null ? [] : [h], head: h }], ...extra });
-  for (const h of [null, 0, 1, 2, 3, 7, 8, 1023, 1024]) {
+  for (const h of [null, 0, 1, 2, 3, 6, 7, 8, 1022, 1023, 1024]) {
     uf(`head-${h === null ? 'none' : h}`, () => ({ feedId: 'blog', reference: REF }), { node: head(h), deviation: indexDeviation });
   }
-  uf('head-81-reads', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40 - 1), deviation: indexDeviation });
-  uf('head-past-probe', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40), deviation: indexDeviation });
+  uf('head-80-reads', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40 - 2), deviation: indexDeviation });
+  uf('head-past-probe', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40 - 1), deviation: indexDeviation });
   uf('latest-500-then-probe', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(5),
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 500, json: { code: 500, message: 'wrapped chunk cannot be retrieved' } } }] },
   deviation: indexDeviation });
   uf('latest-503', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(5),
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 503, json: { code: 503, message: 'unavailable' } } }] },
   deviation: indexDeviation });
-  uf('probe-500', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(3), probeFail: { index: 2, status: 500 } },
+  uf('probe-500', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(5), probeFail: { index: 3, status: 500 } },
     deviation: indexDeviation });
   uf('latest-found', () => ({ feedId: 'blog', reference: REF }), { node: { stamps: STAMPS.usable,
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 200, headers: { 'swarm-feed-index': '0000000000000004', 'swarm-feed-index-next': '0000000000000005' }, body_utf8: 'the latest payload' } }] },
@@ -891,7 +891,7 @@ function methodCases(env) {
   wf('no-stamps', () => ({ name: 'blog', data: 'x' }), { node: { ...head(null), stamps: STAMPS.none }, deviation: undefined });
 
   // -------------------------------------------------------------------------
-  // readFeedEntry (#1057's metered reads).
+  // readFeedEntry (#1057's metered reads, and #1170's latest entry).
   const rfTopicStr = `${ORIGIN}/blog`;
   const rfTopic = topicHex(ORIGIN, 'blog');
   const readNode = (extra = {}) => ({ entries: [
@@ -909,7 +909,7 @@ function methodCases(env) {
   rf('index-negative', () => ({ name: 'blog', index: -1, topic: undefined }));
   rf('index-string', () => ({ topic: 7, index: '1' }));
   rf('index-null', () => ({ name: 'blog', index: null }), { node: readNode({ latest: [{ key: 'bee', topic: rfTopicStr,
-    reply: { status: 200, headers: { 'swarm-feed-index': '0000000000000000', 'swarm-feed-index-next': '0000000000000001' }, body_utf8: 'entry zero' } }] }) });
+    reply: { status: 200, headers: { 'swarm-feed-index': '0000000000000000', 'swarm-feed-index-next': '0000000000000001' }, body_utf8: 'x' } }] }) });
   rf('topic-number', () => ({ topic: 7 }));
   rf('topic-0x', () => ({ topic: `0x${rfTopic}`, owner: owner('bee') }));
   rf('topic-owner-missing', () => ({ topic: rfTopic }));
@@ -954,47 +954,93 @@ function methodCases(env) {
     { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee'), index: 2 }) },
     { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee'), index: 4 }) },
   ] });
-  const latestReply = (body, extra = {}) => ({ status: 200, headers: { 'swarm-feed-index': '0000000000000007',
-    'swarm-feed-index-next': '0000000000000008', 'content-type': 'application/octet-stream', ...(extra.headers || {}) }, ...body, ...extra.reply });
-  const latestNode = (reply) => readNode({ latest: [{ key: 'bee', topic: rfTopicStr, reply }] });
-  rf('latest', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: 'the latest' })) });
-  rf('latest-topic', () => ({ topic: rfTopic, owner: owner('bee') }), { node: latestNode(latestReply({ body_utf8: 'the latest' })) });
-  rf('latest-empty-body', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: '' })) });
-  rf('latest-declared-past-max', () => ({ topic: rfTopic, owner: owner('bee') }), { grants: {},
-    node: latestNode(latestReply({ body_data: { seed: 'read-feed/latest', length: 524289 } })) });
-  rf('latest-declared-at-max', () => ({ topic: rfTopic, owner: owner('bee') }), { grants: {},
-    node: latestNode(latestReply({ body_data: { seed: 'read-feed/latest', length: 524288 } })) });
-  rf('latest-declared-past-left', () => null, { grants: {}, feeds: null,
-    node: latestNode(latestReply({ body_data: { seed: 'read-feed/latest', length: 300000 } })), steps: [
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-    ] });
-  rf('latest-chunked', () => ({ name: 'blog' }), { node: latestNode(latestReply({ chunked: true,
-    pieces_data: [{ seed: 'read-feed/piece-1', length: 70000 }, { seed: 'read-feed/piece-2', length: 5 }] })),
-  deviation: { id: 'read-pieces', core: 'reserved per data frame from main; the same result' } });
-  rf('latest-chunked-past-max', () => ({ topic: rfTopic, owner: owner('bee') }), { grants: {},
-    node: latestNode(latestReply({ chunked: true, pieces_data: [{ seed: 'read-feed/piece-1', length: 400000 }, { seed: 'read-feed/piece-2', length: 200000 }] })),
-    deviation: { id: 'read-pieces', core: 'reserved per data frame from main; data_too_large once past maxBytes' } });
-  rf('latest-chunked-past-left', () => null, { grants: {}, feeds: null,
-    node: latestNode(latestReply({ chunked: true, pieces_data: [{ seed: 'read-feed/piece-1', length: 300000 }] })), steps: [
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-    ], deviation: { id: 'read-pieces', core: 'reserved per data frame from main; what stays charged differs by less than one piece' } });
-  rf('latest-chunked-cut', () => ({ name: 'blog' }), { node: latestNode(latestReply({ chunked: true,
-    pieces_data: [{ seed: 'read-feed/piece-1', length: 1000 }], cutAfterPieces: true })),
-  deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } });
-  rf('latest-declared-short', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: 'short', declare: 50 })),
-    deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } });
+  // The join's stream, cut, short, encoded.
+  const joined = (reply) => readNode({ rules: [{ match: { prefix: '/bytes/' }, reply: { status: 200, ...reply } }] });
+  rf('index-join-chunked', () => ({ name: 'blog', index: 2 }), { node: joined({ chunked: true,
+    pieces_data: [{ seed: 'read-feed/piece-1', length: 4000 }, { seed: 'read-feed/piece-2', length: 97 }] }) });
+  rf('index-join-chunked-longer', () => ({ name: 'blog', index: 2 }), { node: joined({ chunked: true,
+    pieces_data: [{ seed: 'read-feed/piece-1', length: 4000 }, { seed: 'read-feed/piece-2', length: 98 }] }) });
+  const oneText = { deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } };
+  rf('index-join-cut', () => ({ name: 'blog', index: 2 }), { node: joined({ chunked: true,
+    pieces_data: [{ seed: 'read-feed/piece-1', length: 1000 }], cutAfterPieces: true }), ...oneText });
+  rf('index-join-declared-short', () => ({ name: 'blog', index: 2 }), { node: joined({ body_utf8: 'short', declare: 4097 }), ...oneText });
+  rf('index-join-encoded-despite-identity', () => ({ name: 'blog', index: 2 }), {
+    node: joined({ headers: { 'content-encoding': 'br' }, body_utf8: 'not really brotli' }), ...oneText });
+  // The last index a page reads has no next one (2^53, past
+  // Number.MAX_SAFE_INTEGER).
+  const LAST = Number.MAX_SAFE_INTEGER;
+  const lastEntry = { key: 'bee', topic: rfTopicStr, index: LAST, data: { utf8: 'the last' } };
+  rf('index-last', () => ({ name: 'blog', index: LAST }), { node: readNode({ entries: [lastEntry] }) });
+
+  // The latest entry (#1170): the node's lookup (GET /feeds, its body never
+  // read) names the index, and the entry is read there as at an explicit
+  // index; after its 404 or 500 the head probe finds the index, each chunk
+  // it reads charged.
+  const feedIndexHex = (n) => BigInt(n).toString(16).padStart(16, '0');
+  const at = (index, next = BigInt(index) + 1n) => ({ status: 200, headers: { 'swarm-feed-index': feedIndexHex(index),
+    'swarm-feed-index-next': feedIndexHex(next), 'content-type': 'application/octet-stream' }, body_utf8: 'the content the entry points to' });
+  const missing = { status: 404, json: { code: 404, message: 'wrapped chunk cannot be retrieved' } };
+  const latestNode = (reply, extra = {}) => readNode({ latest: [{ key: 'bee', topic: rfTopicStr, reply }], ...extra });
+  const byTopic = () => ({ topic: rfTopic, owner: owner('bee') });
+  const entry = (index, data) => ({ key: 'bee', topic: rfTopicStr, index, data });
+  const entryChunk = (index) => `/chunks/${env.feedSoc('bee', rfTopicStr, index, Buffer.from('x')).address}`;
+  rf('latest', () => ({ name: 'blog' }), { node: latestNode(at(0)) });
+  rf('latest-topic', byTopic, { node: latestNode(at(1)) });
+  // A legacy entry is its own 40 bytes (timestamp ‖ reference), not the
+  // content the node's lookup serves for it.
+  rf('latest-legacy', () => ({ name: 'blog' }), { node: latestNode(at(2), { entries: [entry(2, { hex: `0000000069540400${REF}` })] }) });
+  rf('latest-4097', () => ({ name: 'blog' }), { node: latestNode(at(2)) });
+  rf('latest-past-max', byTopic, { grants: {}, node: latestNode(at(3)) });
+  rf('latest-at-max', byTopic, { grants: {}, node: latestNode(at(4)) });
+  rf('latest-soc-charge-refused', () => null, { grants: {}, feeds: null, node: latestNode(at(4)), steps: [
+    { method: 'swarm_readFeedEntry', params: byTopic },
+    { method: 'swarm_readFeedEntry', params: byTopic },
+  ] });
+  rf('latest-reserve-refused', () => null, { grants: {}, feeds: null, node: latestNode(at(4)), steps: [
+    { method: 'swarm_readFeedEntry', params: () => ({ ...byTopic(), index: 2 }) },
+    { method: 'swarm_readFeedEntry', params: byTopic },
+  ] });
+  rf('latest-last', () => ({ name: 'blog' }), { node: latestNode(at(LAST), { entries: [lastEntry] }) });
+  rf('latest-past-last', () => ({ name: 'blog' }), { node: latestNode(at(2n ** 53n)) });
   rf('latest-no-index', () => ({ name: 'blog' }), { node: latestNode({ status: 200, headers: { 'swarm-feed-index-next': '0000000000000001' }, body_utf8: 'x' }) });
   rf('latest-no-next', () => ({ name: 'blog' }), { node: latestNode({ status: 200, headers: { 'swarm-feed-index': '0000000000000000' }, body_utf8: 'x' }) });
   rf('latest-bad-index', () => ({ name: 'blog' }), { node: latestNode({ status: 200, headers: { 'swarm-feed-index': 'zz', 'swarm-feed-index-next': '01' }, body_utf8: 'x' }) });
-  rf('latest-404', () => ({ name: 'blog' }), { node: latestNode({ status: 404, json: { code: 404, message: 'Not Found' } }) });
-  rf('latest-500', () => ({ name: 'blog' }), { node: latestNode({ status: 500, json: { code: 500, message: 'lookup failed' } }) });
   rf('latest-503-text', () => ({ name: 'blog' }), { node: latestNode({ status: 503, statusText: 'Service Unavailable', body_utf8: 'overloaded' }) });
   rf('latest-error-4097-bytes', () => ({ name: 'blog' }), { node: latestNode({ status: 503, body_data: { seed: 'read-feed/error', length: 4097 } }) });
   rf('latest-error-bom', () => ({ name: 'blog' }), { node: latestNode({ status: 400, body_hex: 'efbbbf227175697465643f22' }) });
-  rf('latest-encoded-despite-identity', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: 'not really brotli' }, { headers: { 'content-encoding': 'br' } })),
-    deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } });
+  rf('latest-hangs-up', () => ({ name: 'blog' }), { node: latestNode({ hangUp: true }), ...oneText });
+  // The entry's own read, at the index the lookup named.
+  rf('latest-entry-404', () => ({ name: 'blog' }), { node: latestNode(at(7)) });
+  rf('latest-entry-500', () => ({ name: 'blog' }), { node: latestNode(at(0), { rules: [
+    { match: { path: entryChunk(0) }, reply: { status: 500, json: { code: 500, message: 'read chunk failed' } } }] }) });
+  rf('latest-entry-503', () => ({ name: 'blog' }), { node: latestNode(at(0), { rules: [
+    { match: { path: entryChunk(0) }, reply: { status: 503, json: { code: 503, message: 'unavailable' } } }] }) });
+  rf('latest-entry-not-the-soc', () => ({ name: 'blog' }), { node: latestNode(at(0), { rules: [
+    { match: { path: entryChunk(0) }, reply: { status: 200, body_utf8: '\u0005\0\0\0\0\0\0\0hello' } }] }) });
+  rf('latest-join-404', () => ({ name: 'blog' }), { node: latestNode(at(2), { rules: [
+    { match: { prefix: '/bytes/' }, reply: { status: 404, json: { code: 404, message: 'Not Found' } } }] }) });
+  // The head probe.
+  rf('latest-404', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: [] }) });
+  rf('latest-500', () => ({ name: 'blog' }), { node: latestNode({ status: 500, json: { code: 500, message: 'lookup failed' } }, { entries: [] }) });
+  const three = [entry(0, { utf8: 'entry zero' }), entry(1, { utf8: 'entry one' }), entry(2, { utf8: 'entry two' })];
+  rf('latest-404-probe', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: three }) });
+  rf('latest-500-probe', () => ({ name: 'blog' }), { node: latestNode({ status: 500, json: { code: 500, message: 'lookup failed' } }, { entries: three }) });
+  // Updates 0, 1 and 3: the probe steps 1, 3, 7 from index 0, past the gap.
+  rf('latest-404-probe-gap', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: [three[0], three[1], entry(3, { utf8: 'entry three' })] }) });
+  rf('latest-404-probe-wrapped', () => ({ name: 'blog' }), { node: latestNode(missing, {
+    entries: [three[0], { ...entry(1, { seed: 'read-feed/4097', length: 4097 }), wrap: true }] }) });
+  rf('latest-probe-500', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: three, rules: [
+    { match: { path: entryChunk(1) }, reply: { status: 500, json: { code: 500, message: 'read chunk failed' } } }] }) });
+  rf('latest-probe-503', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: three, rules: [
+    { match: { path: entryChunk(1) }, reply: { status: 503, json: { code: 503, message: 'unavailable' } } }] }) });
+  // An entry of all but 2 KiB of the window, then the probe's full chunks,
+  // past what is left: the head itself would fit.
+  rf('latest-probe-charge-refused', () => null, { grants: {}, feeds: null, node: latestNode(missing, { entries: [
+    entry(0, { utf8: 'entry zero' }), entry(1, { seed: 'read-feed/4096', length: 4096 }), entry(2, { utf8: 'the head' }),
+    { ...entry(9, { seed: 'read-feed/522240', length: 522240 }), wrap: true }] }), steps: [
+    { method: 'swarm_readFeedEntry', params: () => ({ ...byTopic(), index: 9 }) },
+    { method: 'swarm_readFeedEntry', params: byTopic },
+  ] });
   rf('anonymous-request-budget', () => null, { grants: {}, feeds: null, steps: [
     ...Array.from({ length: 120 }, () => ({ method: 'swarm_listFeeds', params: () => undefined })),
     { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee'), index: 0 }) },

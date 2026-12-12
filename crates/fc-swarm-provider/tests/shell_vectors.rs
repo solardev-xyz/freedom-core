@@ -1005,9 +1005,12 @@ fn no_forbidden_alternative_is_made() {
             }
             // swarm.feed's read: one feed_head, the probe only after its
             // 404, and nothing else.
-            "swarm.feed-read-whole-latest" => {
-                assert!(played.calls.iter().all(|c| c.call.form != Form::FeedLatest));
-            }
+            "swarm.feed-read-whole-lookup" => assert!(
+                played.calls[0]
+                    .call
+                    .headers
+                    .contains(&("swarm-only-root-chunk".to_owned(), "true".to_owned()))
+            ),
             "swarm.feed-read-probe-after-found" | "swarm.feed-read-probe-after-500" => {
                 assert!(played.calls.iter().all(|c| c.call.form == Form::FeedHead));
             }
@@ -1017,7 +1020,7 @@ fn no_forbidden_alternative_is_made() {
                     .iter()
                     .filter_map(|c| c.call.feed.as_ref().map(|f| f.index))
                     .collect();
-                assert_eq!(indices, [0, 1, 2, 4, 8, 6, 5], "{id}");
+                assert_eq!(indices, [0, 1, 3, 7, 5, 4], "{id}");
             }
             "swarm.feed-read-second-head" => assert_eq!(
                 played
@@ -2265,16 +2268,19 @@ fn a_feed_update_writes_at_the_next_index() {
         drop(main);
         let mut expected = Vec::new();
         if exist > 0 || head != 0 {
-            // 0, then 1, 2, 4, … while they exist, then the halving.
+            // 0, then 1, 2, 4, … past the last found while they exist, then
+            // the halving.
             let mut lo = None;
             let mut hi = 0u64;
+            let mut step = 1;
             loop {
                 expected.push(hi);
                 if hi >= exist {
                     break;
                 }
                 lo = Some(hi);
-                hi = if hi == 0 { 1 } else { hi * 2 };
+                hi += step;
+                step *= 2;
             }
             if let Some(mut lo) = lo {
                 while hi - lo > 1 {
@@ -2317,7 +2323,7 @@ fn a_feed_read_answers_the_latest_index() {
         (200, 0u64, state(Some(6)), 0usize),
         (404, 0, state(None), 1),
         (404, 1, state(Some(0)), 2),
-        (404, 5, state(Some(4)), 7),
+        (404, 5, state(Some(4)), 6),
         (
             500,
             3,

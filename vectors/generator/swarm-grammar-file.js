@@ -16,7 +16,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { FORMS, ROWS, VALUES, DEVIATION_REQUESTS, MAIN_HEADERS, MAX_PROBE_READS, formOf, feedAddress, feedIdentifierHex } = require('./swarm-grammar');
+const { FORMS, ROWS, VALUES, DEVIATION_REQUESTS, MAIN_HEADERS, MAX_PROBE_READS, formOf, wholeLookup, feedAddress, feedIdentifierHex } = require('./swarm-grammar');
 const { withReference, content, dataOf, requestRecord } = require('./swarm-run');
 const { splitTree, sha256 } = require('./swarm-node');
 const C = require('./swarm-cases');
@@ -53,6 +53,15 @@ function coreCall(r, form) {
   return out;
 }
 
+/** A feed lookup's reply, as a scenario gives it: its status, and a 2xx's index headers. */
+function lookupReply(status, headers = {}) {
+  const reply = { status };
+  if (status >= 200 && status < 300) {
+    reply.headers = Object.fromEntries(Object.entries(headers).filter(([n]) => n.startsWith('swarm-feed-index')));
+  }
+  return reply;
+}
+
 function honestFromMethods(env, methods, nodeBodies) {
   const out = [];
   for (const c of methods) {
@@ -69,16 +78,13 @@ function honestFromMethods(env, methods, nodeBodies) {
           const coreForm = coreCall(r, r.form);
           const body = nodeBodies.get(`${c.id}/${k}/${j}`);
           if (body && (r.form === 'chunk') && body.length <= 4201) coreForm.reply.body = { base64: b64(body) };
+          if (r.form === 'feed_head') coreForm.reply = lookupReply(r.status, nodeBodies.get(`${c.id}/${k}/${j}/headers`));
           calls.push(coreForm);
           return;
         }
         if (r.deviation === 'stamps-one-read' || r.deviation === 'feed-wrap-root') return;
         if (r.deviation === 'index-probe') {
-          const headers = nodeBodies.get(`${c.id}/${k}/${j}/headers`) || {};
-          const reply = { status: r.status };
-          if (r.status >= 200 && r.status < 300) {
-            reply.headers = Object.fromEntries(Object.entries(headers).filter(([n]) => n.startsWith('swarm-feed-index')));
-          }
+          const reply = lookupReply(r.status, nodeBodies.get(`${c.id}/${k}/${j}/headers`));
           calls.push(call('feed_head', 'GET', r.path, { headers: mainHeaders([['swarm-only-root-chunk', 'true']]), reply }));
           return;
         }
@@ -541,14 +547,16 @@ async function mainRows(env) {
       return node.requests.map((r) => ({ ...requestRecord(r, node), raw: r }));
     });
     const calls = requests.map((r) => {
-      const form = formOf({ ...r.raw, headers: r.headers ?? [] }) ?? 'none';
-      const c = coreCall({ ...r, status: r.status }, form);
-      return c;
+      const req = { ...r.raw, headers: r.headers ?? [] };
+      // The feed_head the core sends in place of the reference's whole
+      // lookup (index-probe), its reply's index headers kept.
+      if (wholeLookup(req)) {
+        return call('feed_head', 'GET', r.path, { headers: mainHeaders([['swarm-only-root-chunk', 'true']]),
+          reply: lookupReply(r.status, r.raw.replyHeaders) });
+      }
+      return coreCall({ ...r, status: r.status }, formOf(req) ?? 'none');
     });
-    const indexHeaders = requests.map((r) => Object.fromEntries(Object.entries(r.raw.replyHeaders || {})
-      .map(([n, v]) => [n.toLowerCase(), String(v)]).filter(([n]) => n.startsWith('swarm-feed-index'))));
-    out.push({ id, row, from: 'publish-service.js / feed-service.js at the swarm reference', params, ...(parts ? { parts } : {}), calls,
-      ...(row === 'swarm.feed:read' ? { indexHeaders } : {}) });
+    out.push({ id, row, from: 'publish-service.js / feed-service.js at the swarm reference', params, ...(parts ? { parts } : {}), calls });
   };
   const stamps = { stamps: C.STAMPS.usable };
   // swarm.publish's params are main's own, whole, in the wire form
@@ -631,22 +639,6 @@ async function mainRows(env) {
   await record('swarm.stamps-list', 'swarm.stamps', {}, stamps, (ref) => ref.swarmService.getBee().stamp.getAll());
   await record('swarm.upload_status', 'swarm.upload_status', { tag_uid: 101 }, { tags: { 101: { uid: 101, split: 1, seen: 0, stored: 1, sent: 1, synced: 1, address: 'ab'.repeat(32), startedAt: '2026-01-01T00:00:00Z' } } },
     (ref) => ref.publishService.getUploadStatus(101));
-  // The feed_head the core sends in updateFeed's place of the whole lookup.
-  for (const s of out) {
-    s.calls = s.calls.map((c) => (c.form === 'feed_latest' && s.row === 'swarm.feed:update'
-      ? { ...c, form: 'feed_head', headers: mainHeaders([['swarm-only-root-chunk', 'true']]), reply: { status: 200, headers: {
-        'swarm-feed-index': '0000000000000002', 'swarm-feed-index-next': '0000000000000003' } } } : c));
-  }
-  // And in readFeedState's (index-probe), its reply's index headers kept.
-  for (const s of out.filter((r) => r.row === 'swarm.feed:read')) {
-    s.calls = s.calls.map((c, k) => {
-      if (c.form !== 'feed_latest') return c;
-      const reply = { status: c.reply.status };
-      if (reply.status >= 200 && reply.status < 300) reply.headers = s.indexHeaders[k];
-      return { ...c, form: 'feed_head', headers: mainHeaders([['swarm-only-root-chunk', 'true']]), reply };
-    });
-    delete s.indexHeaders;
-  }
   return out;
 }
 
@@ -680,7 +672,7 @@ function forbiddenFrom(honest, env) {
   add('readChunk-second-chunk', 'read-chunk-found', 'count', 'a second chunk', (calls) => [...calls, structuredClone(last(calls))]);
   for (const [form, method, p] of [['bzz_file', 'POST', '/bzz'], ['stamps', 'GET', '/stamps'], ['addresses', 'GET', '/addresses'],
     ['soc_up', 'POST', `/soc/${'ab'.repeat(20)}/${'cd'.repeat(32)}`], ['pss_send', 'POST', `/pss/send/${'ab'.repeat(32)}/abcd`],
-    ['feed_latest', 'GET', `/feeds/${'ab'.repeat(20)}/${'cd'.repeat(32)}`]]) {
+    ['feed_head', 'GET', `/feeds/${'ab'.repeat(20)}/${'cd'.repeat(32)}`]]) {
     add(`readChunk-cross-${form}`, 'read-chunk-found', 'form', `${form} under readChunk`, () => [{ form, method, path: p, headers: mainHeaders() }]);
   }
   add('readSingleOwnerChunk-other-address', 'read-soc-by-address', 'value', 'another address than params.address', (calls) => { last(calls).path = `/chunks/${'ab'.repeat(32)}`; });
@@ -719,8 +711,44 @@ function forbiddenFrom(honest, env) {
     (calls) => { last(calls).feed = { ...last(calls).feed, owner: 'ab'.repeat(20) }; });
   add('readFeedEntry-path-not-feed', 'read-feed-index-inline', 'value', 'a feed chunk whose path isn\'t the address main builds from feed',
     (calls) => { last(calls).path = `/chunks/${'ab'.repeat(32)}`; });
-  add('readFeedEntry-whole-latest-for-index', 'read-feed-index-inline', 'form', 'a whole feed_latest for an index lookup',
-    (calls) => [call('feed_latest', 'GET', `/feeds/${calls[0].feed.owner}/${'cd'.repeat(32)}`, { headers: mainHeaders() })]);
+  add('readFeedEntry-lookup-at-index', 'read-feed-index-inline', 'form', 'a feed_head under an explicit-index read',
+    (calls) => [call('feed_head', 'GET', `/feeds/${calls[0].feed.owner}/${'cd'.repeat(32)}`, { headers: mainHeaders([['swarm-only-root-chunk', 'true']]) })]);
+  // The latest entry: feed_head names the index, or the head probe after
+  // its 404 or 500; the entry is then read there, as at an explicit index.
+  const wholeHead = (calls) => {
+    const head = calls.find((c) => c.form === 'feed_head');
+    head.headers = head.headers.filter(([n]) => n !== 'swarm-only-root-chunk');
+    return calls.slice(0, calls.indexOf(head) + 1);
+  };
+  const entryAt = (calls, index) => {
+    const [, , owner, topic] = calls[0].path.split('/');
+    return call('chunk', 'GET', `/chunks/${feedAddress(env, topic, owner, index)}`, { headers: mainHeaders(), feed: { owner, index } });
+  };
+  add('readFeedEntry-latest-whole-lookup', 'read-feed-latest', 'header', 'a lookup of the whole latest content (feed_head without its header)', wholeHead);
+  add('readFeedEntry-latest-other-topic', 'read-feed-latest', 'value', 'a lookup of another topic', (calls) => {
+    calls[0].path = calls[0].path.replace(/[0-9a-f]{64}$/, 'cd'.repeat(32));
+    return [calls[0]];
+  });
+  add('readFeedEntry-latest-entry-before-lookup', 'read-feed-latest', 'order', 'the entry\'s SOC before the lookup', (calls) => [last(calls)]);
+  add('readFeedEntry-latest-second-lookup', 'read-feed-latest', 'count', 'a second feed_head', (calls) => [calls[0], structuredClone(calls[0])]);
+  add('readFeedEntry-latest-other-index', 'read-feed-latest', 'value', 'the SOC of another index than the lookup named', (calls) => [calls[0], entryAt(calls, 1)]);
+  add('readFeedEntry-latest-second-entry', 'read-feed-latest', 'count', 'a second SOC after the entry\'s', (calls) => [...calls, structuredClone(last(calls))]);
+  add('readFeedEntry-latest-bytes-other-address', 'read-feed-latest-4097', 'value', 'a latest read\'s bytes at another address than the wrapped chunk\'s',
+    (calls) => { last(calls).path = `/bytes/${'ab'.repeat(32)}`; });
+  add('readFeedEntry-latest-bytes-for-one-chunk', 'read-feed-latest', 'order', 'a bytes for a latest entry of 4,096 bytes or less', (calls) => [...calls,
+    call('bytes', 'GET', `/bytes/${'ab'.repeat(32)}`, { headers: mainHeaders(), maxBytes: 10 })]);
+  add('readFeedEntry-latest-index-past-2^53', 'read-feed-latest-past-last', 'order', 'a SOC where the lookup named an index past 2^53 − 1',
+    (calls) => [...calls, entryAt(calls, 0)]);
+  add('readFeedEntry-latest-probe-other-index', 'read-feed-latest-404-probe', 'value', 'a probe chunk at another index than the probe asks next',
+    (calls) => [...calls.slice(0, 3), entryAt(calls, 2)]);
+  add('readFeedEntry-latest-entry-other-than-head', 'read-feed-latest-404-probe', 'value', 'the SOC of another index than the probe\'s head',
+    (calls) => [...calls.slice(0, -1), entryAt(calls, 1)]);
+  add('readFeedEntry-latest-empty', 'read-feed-latest-404', 'order', 'a SOC where the probe found no update', (calls) => [...calls, entryAt(calls, 0)]);
+  add('readFeedEntry-latest-malformed-next', 'read-feed-latest', 'order', 'a SOC after a lookup whose swarm-feed-index-next is no feed index',
+    (calls) => {
+      calls[0].reply.headers['swarm-feed-index-next'] = 'zz';
+      return calls;
+    });
   // Writes.
   add('publishData-second-stamps', 'publish-data-string', 'count', 'a second /stamps', (calls) => [calls[0], structuredClone(calls[0])]);
   add('publishData-upload-before-stamps', 'publish-data-string', 'order', 'an upload before its stamps', (calls) => [calls[1]]);
@@ -782,12 +810,7 @@ function forbiddenFrom(honest, env) {
     head.query = [['Swarm-Only-Root-Chunk', 'true']];
     return calls.slice(0, calls.indexOf(head) + 1);
   });
-  add('writeFeedEntry-whole-latest-for-index', 'write-feed-string', 'form', 'a whole feed_latest for an index lookup', (calls) => {
-    const head = calls.find((c) => c.form === 'feed_head');
-    head.form = 'feed_latest';
-    head.headers = head.headers.filter(([n]) => n !== 'swarm-only-root-chunk');
-    return calls.slice(0, calls.indexOf(head) + 1);
-  });
+  add('writeFeedEntry-whole-lookup', 'write-feed-string', 'header', 'a lookup of the whole latest content (feed_head without its header)', wholeHead);
   add('updateFeed-probe-wrong-index', 'update-feed-head-7', 'value', 'a probe chunk at another index than the probe asks next', (calls) => {
     const probes = calls.filter((c) => c.feed);
     const third = probes[2];
@@ -795,10 +818,10 @@ function forbiddenFrom(honest, env) {
     third.path = `/chunks/${env.feedAddressFor(third.feed)}`;
     return calls.slice(0, calls.indexOf(third) + 1);
   });
-  // The longest honest run is 81 reads; an 82nd is past the cap.
-  add('updateFeed-82nd-probe', 'update-feed-head-81-reads', 'count', 'an 82nd head-probe read', (calls) => {
+  // The longest honest run is 80 reads; an 81st is past the cap.
+  add('updateFeed-81st-probe', 'update-feed-head-80-reads', 'count', 'an 81st head-probe read', (calls) => {
     const probes = calls.filter((c) => c.feed);
-    if (probes.length !== MAX_PROBE_READS) throw new Error(`update-feed-head-81-reads probes ${probes.length} times`);
+    if (probes.length !== MAX_PROBE_READS) throw new Error(`update-feed-head-80-reads probes ${probes.length} times`);
     return [...calls.slice(0, calls.indexOf(probes.at(-1)) + 1), structuredClone(probes.at(-1))];
   });
   add('sendPss-128-hex-recipient', 'send-pss-sent', 'query', 'the 128-hex PSS recipient, bee-js\'s form before #1062', (calls) => {
@@ -834,21 +857,14 @@ function forbiddenFrom(honest, env) {
   add('swarm.stamps-write', 'swarm.stamps-list', 'form', 'any write under swarm.stamps', () => [call('chunk_up', 'POST', '/chunks',
     { headers: mainHeaders([['content-type', 'application/octet-stream']]), body: Buffer.alloc(9) })]);
   // swarm.feed's read: feed_head once, and the head probe only after its 404.
-  const readProbe = (calls, index) => {
-    const [, , owner, topic] = calls[0].path.split('/');
-    return call('chunk', 'GET', `/chunks/${feedAddress(env, topic, owner, index)}`, { headers: mainHeaders(), feed: { owner, index } });
-  };
-  add('swarm.feed-read-whole-latest', 'swarm.feed-read-latest', 'form', 'a whole feed_latest for the read\'s lookup', (calls) => {
-    calls[0].form = 'feed_latest';
-    calls[0].headers = calls[0].headers.filter(([n]) => n !== 'swarm-only-root-chunk');
-  });
-  add('swarm.feed-read-probe-after-found', 'swarm.feed-read-latest', 'order', 'a probe chunk after feed_head found the index', (calls) => [...calls, readProbe(calls, 0)]);
+  add('swarm.feed-read-whole-lookup', 'swarm.feed-read-latest', 'header', 'a lookup of the whole latest content (feed_head without its header)', wholeHead);
+  add('swarm.feed-read-probe-after-found', 'swarm.feed-read-latest', 'order', 'a probe chunk after feed_head found the index', (calls) => [...calls, entryAt(calls, 0)]);
   add('swarm.feed-read-probe-after-500', 'swarm.feed-read-node-500', 'order', 'a probe chunk after feed_head\'s 500 (the read throws it)',
-    (calls) => [...calls, readProbe(calls, 0)]);
+    (calls) => [...calls, entryAt(calls, 0)]);
   add('swarm.feed-read-probe-other-index', 'swarm.feed-read-probe', 'value', 'a probe chunk at another index than the probe asks next', (calls) => {
     const probes = calls.filter((c) => c.feed);
     const third = probes[2];
-    const wrong = readProbe(calls, third.feed.index + 1);
+    const wrong = entryAt(calls, third.feed.index + 1);
     return [...calls.slice(0, calls.indexOf(third)), wrong];
   });
   add('swarm.feed-read-second-head', 'swarm.feed-read-latest', 'count', 'a second feed_head', (calls) => [...calls, structuredClone(calls[0])]);

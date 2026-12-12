@@ -1439,6 +1439,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+    use crate::chunks::hex;
     use crate::stores::feeds::FeedStore;
     use crate::stores::manifests::Capability;
 
@@ -1494,18 +1495,20 @@ mod tests {
         }
     }
 
-    /// `readFeedEntry` of the latest entry, past its readiness check: the
-    /// request and its `feed_latest` ask.
-    fn latest(w: &mut Plain) -> (Request, AskId) {
-        let (r, id, _) = latest_charged(w);
-        (r, id)
-    }
+    /// The bytes of [`joined`]'s entry: three frames, past its stream's
+    /// first window.
+    const JOINED: usize = 3 * MAX_FRAME;
 
-    /// [`latest`], and what its ask charged.
-    fn latest_charged(w: &mut Plain) -> (Request, AskId, usize) {
+    /// `readFeedEntry` at index 0, past its update (a SOC that wraps the
+    /// root of an entry of [`JOINED`] bytes): the request and its `bytes`
+    /// ask.
+    fn joined(w: &mut Plain) -> (Request, AskId) {
+        let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+        let topic = [0xab; 32];
         let params = Value::object([
-            ("topic", Value::str(&"ab".repeat(32))),
-            ("owner", Value::str(&"cd".repeat(20))),
+            ("topic", Value::str(&hex(&topic))),
+            ("owner", Value::str(&hex(&fc_evm::address_of(&key)))),
+            ("index", Value::int(0)),
         ]);
         let mut r = Request::start(&call("swarm_readFeedEntry", params), w).unwrap();
         let Some(Effect::Ask(ready)) = r.take_effects().pop() else {
@@ -1514,45 +1517,60 @@ mod tests {
         assert_eq!(ready.need, Need::Ready(ReadyCheck::Reachable));
         r.answer(w, ready.id, Event::Ready(Ok(())));
         let Some(Effect::Ask(ask)) = r.take_effects().pop() else {
+            panic!("the update")
+        };
+        let id = fc_swarm::verify::feed_update_id(&topic, 0);
+        let payload = [0x11; 64];
+        let signed = fc_swarm::sign_soc(&key, &id, Some(JOINED as u64), &payload).unwrap();
+        let soc = fc_swarm::soc::body(&id, &signed, &payload).unwrap();
+        r.answer(
+            w,
+            ask.id,
+            Event::Reply(Reply {
+                status: 200,
+                status_text: "OK".into(),
+                headers: Vec::new(),
+                body: soc,
+            }),
+        );
+        let Some(Effect::Ask(ask)) = r.take_effects().pop() else {
             panic!("the stream")
         };
         let Need::Node(node) = &ask.need else {
             panic!("a node call")
         };
-        assert_eq!(node.form, Form::FeedLatest);
-        assert_eq!(node.max_bytes, 5 * 1024 * 1024);
-        (r, ask.id, ask.charge)
+        assert_eq!(node.form, Form::Bytes);
+        assert_eq!(node.max_bytes, JOINED);
+        assert_eq!(ask.charge, stream_charge(JOINED));
+        (r, ask.id)
     }
 
     fn head() -> Event {
         Event::Head(Head {
             status: 200,
             status_text: "OK".into(),
-            headers: vec![
-                ("swarm-feed-index".into(), "0000000000000001".into()),
-                ("swarm-feed-index-next".into(), "0000000000000002".into()),
-            ],
+            headers: Vec::new(),
         })
     }
 
     #[test]
     fn answers_are_read_strictly() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, AskId(99), Event::End);
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::UnknownAsk)));
 
-        let (mut r, id2) = latest(&mut w);
+        let (mut r, id2) = joined(&mut w);
         assert_eq!(id, id2);
         r.answer(&mut w, id, Event::Data(vec![1]));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::BeforeHead)));
 
-        let (mut r, _) = latest(&mut w);
+        let (mut r, _) = joined(&mut w);
         r.answer(&mut w, id, head());
         r.answer(&mut w, id, Event::Data(vec![0; MAX_FRAME + 1]));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::Frame)));
 
-        let (mut r, _) = latest(&mut w);
+        let (mut r, _) = joined(&mut w);
         r.answer(&mut w, id, Event::Ready(Ok(())));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::WrongKind)));
     }
@@ -1560,11 +1578,11 @@ mod tests {
     #[test]
     fn credit_follows_what_the_machine_takes() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, head());
         // Past the first window (two frames): each frame credited back as
         // the machine takes it.
-        for _ in 0..3 {
+        for _ in 0..JOINED / MAX_FRAME {
             r.answer(&mut w, id, Event::Data(vec![7; MAX_FRAME]));
             assert_eq!(
                 r.take_effects(),
@@ -1578,15 +1596,15 @@ mod tests {
         let Some(Outcome::Result(value)) = r.outcome() else {
             panic!("{:?}", r.outcome())
         };
-        assert_eq!(value.get("index"), &Value::int(1));
-        assert_eq!(value.get("nextIndex"), &Value::int(2));
+        assert_eq!(value.get("index"), &Value::int(0));
+        assert_eq!(value.get("nextIndex"), &Value::int(1));
     }
 
     #[test]
     fn a_cancel_ends_it_and_drops_what_comes_after() {
         let mut w = world();
         for terminal in [Event::End, Event::Abort(Abort::Cancelled)] {
-            let (mut r, id) = latest(&mut w);
+            let (mut r, id) = joined(&mut w);
             r.cancel();
             assert_eq!(r.take_effects(), vec![Effect::Cancel(id)]);
             assert_eq!(r.outcome(), Some(&Outcome::Cancelled));
@@ -1605,12 +1623,12 @@ mod tests {
             assert_eq!(r.outcome(), Some(&Outcome::Cancelled));
         }
         // A whole call cancelled before its reply closes on the reply.
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.cancel();
         r.answer(&mut w, id, Event::Failed(Failed::Error));
         assert_eq!(r.open_asks(), 0);
 
-        let (mut r, _) = latest(&mut w);
+        let (mut r, _) = joined(&mut w);
         r.busy();
         assert_eq!(r.outcome(), Some(&Outcome::Error(Failure::busy())));
     }
@@ -1618,12 +1636,40 @@ mod tests {
     #[test]
     fn a_stopped_node_answers_the_references_text() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, Event::Failed(Failed::Stopped));
         assert_eq!(
             r.outcome(),
             Some(&Outcome::Error(Failure::internal(
                 "Swarm node is not ready"
+            )))
+        );
+    }
+
+    /// The latest entry's lookup is read whole, so a node that answers it
+    /// with more than a chunk (one that ignores `swarm-only-root-chunk`)
+    /// fails the read (deviation `reply-bounds`).
+    #[test]
+    fn a_lookup_past_its_cap_fails_the_read() {
+        let mut w = world();
+        let params = Value::object([
+            ("topic", Value::str(&"ab".repeat(32))),
+            ("owner", Value::str(&"cd".repeat(20))),
+        ]);
+        let mut r = Request::start(&call("swarm_readFeedEntry", params), &mut w).unwrap();
+        let Some(Effect::Ask(ready)) = r.take_effects().pop() else {
+            panic!("the ready check")
+        };
+        r.answer(&mut w, ready.id, Event::Ready(Ok(())));
+        let Some(Effect::Ask(lookup)) = r.take_effects().pop() else {
+            panic!("the lookup")
+        };
+        assert!(matches!(&lookup.need, Need::Node(call) if call.form == Form::FeedHead));
+        r.answer(&mut w, lookup.id, Event::Failed(Failed::TooLarge));
+        assert_eq!(
+            r.outcome(),
+            Some(&Outcome::Error(Failure::internal(
+                "Swarm node reply too large"
             )))
         );
     }
@@ -1640,41 +1686,10 @@ mod tests {
         r.answer(&mut w, ready.id, Event::Refused(Rule::Value));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::WrongKind)));
         // A stream past its head is no call main can refuse any more.
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, head());
         r.answer(&mut w, id, Event::Refused(Rule::Value));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::WrongKind)));
-    }
-
-    /// A latest read's frames are reserved in the budget's window as they
-    /// come, and the window can roll between the ask and its frames: the
-    /// bytes it holds never pass what its ask charged.
-    #[test]
-    fn a_latest_read_holds_no_more_than_its_charge_across_windows() {
-        let mut w = world();
-        let key = JsString::from("https://a.example");
-        let max = 5 * 1024 * 1024;
-        w.budgets.consume(&key, true, 0, 0, max as u64 - 1).unwrap();
-        w.now = 59_999;
-        let (mut r, id, charge) = latest_charged(&mut w);
-        w.now = 60_000;
-        r.answer(&mut w, id, head());
-        let mut held = 0usize;
-        while held < max {
-            r.answer(&mut w, id, Event::Data(vec![3; MAX_FRAME]));
-            assert_eq!(r.outcome(), None);
-            assert_eq!(
-                r.take_effects(),
-                vec![Effect::Credit {
-                    id,
-                    bytes: MAX_FRAME
-                }]
-            );
-            held += MAX_FRAME;
-            assert!(stream_charge(held) <= charge, "{held} bytes under {charge}");
-        }
-        r.answer(&mut w, id, Event::End);
-        assert!(matches!(r.outcome(), Some(Outcome::Result(_))));
     }
 
     /// `validateEmptyOptions` over bytes: a `Buffer`'s and a
@@ -1731,7 +1746,7 @@ mod tests {
     #[test]
     fn a_refused_call_is_an_internal_error() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, Event::Refused(Rule::Value));
         assert_eq!(
             r.outcome(),

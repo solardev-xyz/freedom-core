@@ -28,7 +28,6 @@ const FORMS = {
   bytes: { method: 'GET', path: '/bytes/<a>', query: [], headers: [['range', 'bytes=<s>-<e>', 'row']], body: null, reply: { stream: 'max_bytes' } },
   feed_head: { method: 'GET', path: '/feeds/<o>/<t>', query: [], headers: [['swarm-only-root-chunk', 'true']], body: null,
     reply: { whole: 4201, read: 'headers' } },
-  feed_latest: { method: 'GET', path: '/feeds/<o>/<t>', query: [], headers: [], body: null, reply: { stream: 'max_bytes' } },
   tag: { method: 'GET', path: '/tags/<uid>', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
   addresses: { method: 'GET', path: '/addresses', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
   stamps: { method: 'GET', path: '/stamps', query: [], headers: [], body: null, reply: { whole: 1048576, json: true } },
@@ -97,8 +96,14 @@ const ROWS = {
     { forms: ['bytes'], count: [0, 1], when: 'the size in the SOC\'s wrapped span is over 4,096 bytes',
       binds: '<a> = the address of the chunk the SOC wraps (bytes 97 on of the reply), no range, max_bytes = that size (at most B)' },
   ] },
-  readFeedEntry_latest: { ready: 'reachable', calls: [{ forms: ['feed_latest'], count: [1, 1],
-    binds: '<t> = params.topic or keccak256(utf8(key + "/" + params.name)); <o> = params.owner when given; max_bytes at most B' }] },
+  readFeedEntry_latest: { ready: 'reachable', calls: [
+    { forms: ['feed_head'], count: [1, 1], binds: '<t> = params.topic or keccak256(utf8(key + "/" + params.name)); <o> = params.owner when given; '
+      + 'one <o> throughout, fixed by feed_head' },
+    { forms: ['chunk'], count: [0, 80], when: 'after feed_head\'s 404 or 500', binds: 'with feed: the probe\'s next index' },
+    { forms: ['chunk'], count: [1, 1], when: 'once the latest index is known: a 2xx feed_head\'s swarm-feed-index, at most 2^53 − 1, or the probe\'s head',
+      binds: 'with feed: the SOC address of that index' },
+    { forms: ['bytes'], count: [0, 1], when: 'the size in the SOC\'s wrapped span is over 4,096 bytes', binds: 'as for readFeedEntry_index' },
+  ] },
   getUploadStatus: { ready: null, calls: [{ forms: ['tag'], count: [1, 1], binds: '<uid> = params.tagUid' }] },
   getMessagingIdentity: { ready: 'reachable', calls: [{ forms: ['addresses'], count: [1, 1], binds: '' }] },
   publishData: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['bzz_file'], count: [1, 1],
@@ -114,14 +119,14 @@ const ROWS = {
   updateFeed: { ready: 'publish', calls: [
     { forms: ['stamps'], count: [1, 1], binds: '' },
     { forms: ['feed_head'], count: [1, 1], binds: '<t> as for createFeed; one <o> throughout, fixed by feed_head' },
-    { forms: ['chunk'], count: [0, 81], when: 'after feed_head\'s 404 or 500', binds: 'with feed: each at the SOC address of the index the head probe asks next' },
+    { forms: ['chunk'], count: [0, 80], when: 'after feed_head\'s 404 or 500', binds: 'with feed: each at the SOC address of the index the head probe asks next' },
     { forms: ['soc_up'], count: [1, 1], binds: '<id> = keccak256(<t> ‖ the next index as 8 bytes BE); the body = span ‖ an 8-byte timestamp ‖ params.reference (48 or 80 bytes)' },
   ] },
   writeFeedEntry: { ready: 'publish', calls: [
     { forms: ['stamps'], count: [1, 1], binds: '' },
     { forms: ['chunk'], count: [1, 1], when: 'with index', binds: 'with feed: the SOC address of params.index' },
     { forms: ['feed_head'], count: [1, 1], when: 'without index', binds: 'one <o> throughout, fixed by the first call that names it' },
-    { forms: ['chunk'], count: [0, 81], when: 'without index, after feed_head\'s 404 or 500', binds: 'with feed: the probe\'s next index' },
+    { forms: ['chunk'], count: [0, 80], when: 'without index, after feed_head\'s 404 or 500', binds: 'with feed: the probe\'s next index' },
     { forms: ['bytes_up'], count: [0, 1], when: 'data over 4,096 bytes', binds: 'the body exactly the data\'s length' },
     { forms: ['soc_up'], count: [1, 1], binds: '<id> = keccak256(<t> ‖ the write\'s index as 8 bytes BE); the body = span ‖ the data (4,096 bytes or less), '
       + 'else a root chunk whose address is bytes_up\'s reference' },
@@ -142,10 +147,10 @@ const ROWS = {
     binds: 'swarm-index-document = index_document, else index.html when a top-level part has that name; swarm-encrypt only when encrypt; the body at most T(parts)' }] },
   'swarm.feed:create': { ready: null, calls: [{ forms: ['stamps'], count: [0, 1], when: 'no batch given', binds: '' }, { forms: ['feed_manifest'], count: [1, 1], binds: '<t> = topic' }] },
   'swarm.feed:update': { ready: null, calls: [{ forms: ['stamps'], count: [0, 1], when: 'no batch given', binds: '' }, { forms: ['feed_head'], count: [1, 1], binds: '<t> = topic' },
-    { forms: ['chunk'], count: [0, 81], when: 'after feed_head\'s 404 or 500', binds: 'the probe\'s next index' },
+    { forms: ['chunk'], count: [0, 80], when: 'after feed_head\'s 404 or 500', binds: 'the probe\'s next index' },
     { forms: ['soc_up'], count: [1, 1], binds: 'the next index at least min_index; the body ending in reference' }] },
   'swarm.feed:read': { ready: null, calls: [{ forms: ['feed_head'], count: [1, 1], binds: '<t> = topic' },
-    { forms: ['chunk'], count: [0, 81], when: 'after feed_head\'s 404', binds: 'the probe\'s next index' }] },
+    { forms: ['chunk'], count: [0, 80], when: 'after feed_head\'s 404', binds: 'the probe\'s next index' }] },
   'swarm.stamps': { ready: null, calls: [{ forms: ['stamps', 'stamp'], count: [1, 1], binds: '<b> = id' }] },
   'swarm.upload_status': { ready: null, calls: [{ forms: ['tag'], count: [1, 1], binds: '<uid> = tag_uid' }] },
 };
@@ -166,6 +171,15 @@ class GrammarError extends Error {
     super(message);
     this.name = 'GrammarError';
   }
+}
+
+/** A feed index header as core-sdk's `FeedIndex` reads it (the core's
+ * `bytes_from_hex::<8>`): 16 hex digits, `0x` before them or not; the index
+ * as a BigInt, or null for any other text, on which the lookup throws. */
+function feedIndexHeader(text) {
+  if (typeof text !== 'string' || text === '') return null;
+  const digits = /^0[xX]/.test(text) ? text.slice(2) : text;
+  return /^[0-9a-fA-F]{16}$/.test(digits) ? BigInt(`0x${digits}`) : null;
 }
 
 function fail(ctx, req, message) {
@@ -201,7 +215,7 @@ function formOf(req) {
   if (method === 'GET') {
     if (PATHS.chunk.test(p)) return 'chunk';
     if (PATHS.bytes.test(p)) return 'bytes';
-    if (PATHS.feed.test(p)) return req.headers.some(([n]) => n === 'swarm-only-root-chunk') ? 'feed_head' : 'feed_latest';
+    if (PATHS.feed.test(p)) return req.headers.some(([n]) => n === 'swarm-only-root-chunk') ? 'feed_head' : null;
     if (PATHS.tag.test(p)) return 'tag';
     if (PATHS.addresses.test(p)) return 'addresses';
     if (PATHS.stamps.test(p)) return 'stamps';
@@ -216,6 +230,9 @@ function formOf(req) {
   }
   return null;
 }
+
+/** The reference's whole GET /feeds (bee-js's downloadPayload), which is no form (index-probe). */
+const wholeLookup = (req) => req.method === 'GET' && PATHS.feed.test(req.path) && formOf(req) === null;
 
 const lower = (s) => String(s).toLowerCase();
 const stripHex = (s) => String(s).replace(/^0x/, '').toLowerCase();
@@ -297,31 +314,30 @@ function checkStep(ctx, requests) {
       break;
     }
     case 'readFeedEntry_index': {
-      const r = peek();
       const { topic, owner } = feedOf(ctx);
-      const address = feedAddress(env, topic, owner, params.index);
-      chunkAt(ctx, r, address);
-      take({ form: 'chunk', feed: { owner, index: params.index } });
-      if (peek()) {
-        const b = peek();
-        assertForm(ctx, b, 'bytes');
-        const soc = r.replyBody;
-        const span = soc.subarray(97, 105);
-        const wrapped = env.core.makeContentAddressedChunk(soc.subarray(105), span.readBigUInt64LE(0)).address.toHex();
-        if (b.path !== `/bytes/${wrapped}`) fail(ctx, b, 'bytes at another address than the wrapped chunk\'s');
-        if (!(spanSize(soc.subarray(97)) > 4096n)) fail(ctx, b, 'bytes for an entry of 4,096 bytes or less');
-        checkHeaders(ctx, b, []);
-        take({ form: 'bytes', max_bytes: Number(spanSize(soc.subarray(97))) });
-      }
+      feedEntry(ctx, peek, take, topic, owner, params.index);
       break;
     }
     case 'readFeedEntry_latest': {
-      const r = peek();
-      assertForm(ctx, r, 'feed_latest');
+      const look = peek();
+      assertForm(ctx, look, 'feed_head');
       const { topic, owner } = feedOf(ctx);
-      if (r.path !== `/feeds/${owner}/${topic}`) fail(ctx, r, 'another feed than the row binds');
-      checkHeaders(ctx, r, []);
-      take({ form: 'feed_latest' });
+      if (look.path !== `/feeds/${owner}/${topic}`) fail(ctx, look, 'another feed than the row binds');
+      checkHeaders(ctx, look, [['swarm-only-root-chunk', 'true', 'required']]);
+      take({ form: 'feed_head' });
+      let index;
+      if (look.status >= 200 && look.status < 300) {
+        // Both headers read as feed indexes, or the lookup throws and nothing
+        // more is asked.
+        const named = feedIndexHeader(look.replyHeaders?.['swarm-feed-index']);
+        const next = feedIndexHeader(look.replyHeaders?.['swarm-feed-index-next']);
+        if (named !== null && next !== null && named <= BigInt(Number.MAX_SAFE_INTEGER)) index = Number(named);
+      } else if (look.status === 404 || look.status === 500) {
+        const next = probeRun(ctx, requests, () => i, (c) => take(c), env, topic, owner);
+        // A head, or a feed with none (0), or a probe that ended early.
+        if (next > 0) index = next - 1;
+      }
+      if (index !== undefined && peek()) feedEntry(ctx, peek, take, topic, owner, index);
       break;
     }
     case 'getUploadStatus': {
@@ -432,7 +448,7 @@ function checkStep(ctx, requests) {
         // The index lookup: the reference downloads the latest payload whole
         // (index-probe); the core asks feed_head for the same index.
         const r = peek();
-        if (formOf(r) !== 'feed_latest') fail(ctx, r, 'the index lookup is not GET /feeds');
+        if (!wholeLookup(r)) fail(ctx, r, 'the index lookup is not GET /feeds');
         const [, , o, t] = r.path.split('/');
         if (t !== topic) fail(ctx, r, 'another topic than keccak256(key/name)');
         if (o !== stripHex(ctx.feedOwner || '')) fail(ctx, r, 'another owner than the feed\'s identity');
@@ -441,8 +457,9 @@ function checkStep(ctx, requests) {
         take({ deviation: 'index-probe' });
         if (!peek()) break;
         if (r.status >= 200 && r.status < 300) {
-          const index = r.replyHeaders?.['swarm-feed-index'];
-          writeIndex = index && r.replyHeaders['swarm-feed-index-next'] ? Number(BigInt(`0x${index}`)) + 1 : null;
+          const index = feedIndexHeader(r.replyHeaders?.['swarm-feed-index']);
+          const next = feedIndexHeader(r.replyHeaders?.['swarm-feed-index-next']);
+          writeIndex = index !== null && next !== null ? Number(index) + 1 : null;
         } else if (r.status === 404 || r.status === 500) {
           writeIndex = probeRun(ctx, requests, () => i, (c) => take(c), env, topic, owner);
         } else {
@@ -512,9 +529,29 @@ function checkStep(ctx, requests) {
 }
 
 // The head probe's cap (design 0015, Values main derives).
-const MAX_PROBE_READS = 81;
+const MAX_PROBE_READS = 80;
 
-/** The head probe, as main replays it over its own answers (probeFeedHead). */
+/**
+ * A feed entry's own read, at its index: its SOC, then, for a larger entry,
+ * the join of the chunk that SOC wraps (readExactFeedEntry).
+ */
+function feedEntry(ctx, peek, take, topic, owner, index) {
+  const r = peek();
+  chunkAt(ctx, r, feedAddress(ctx.env, topic, owner, index));
+  take({ form: 'chunk', feed: { owner, index } });
+  const b = peek();
+  if (!b) return;
+  assertForm(ctx, b, 'bytes');
+  const soc = r.replyBody;
+  const span = soc.subarray(97, 105);
+  const wrapped = ctx.env.core.makeContentAddressedChunk(soc.subarray(105), span.readBigUInt64LE(0)).address.toHex();
+  if (b.path !== `/bytes/${wrapped}`) fail(ctx, b, 'bytes at another address than the wrapped chunk\'s');
+  if (!(spanSize(soc.subarray(97)) > 4096n)) fail(ctx, b, 'bytes for an entry of 4,096 bytes or less');
+  checkHeaders(ctx, b, []);
+  take({ form: 'bytes', max_bytes: Number(spanSize(soc.subarray(97))) });
+}
+
+/** The head probe, as main replays it over its own answers (probeFeedHead): the index after the head, 0 for none. */
 function probeRun(ctx, requests, at, take, env, topic, owner) {
   const MAX = 2 ** 40;
   const ask = (index) => {
@@ -526,26 +563,26 @@ function probeRun(ctx, requests, at, take, env, topic, owner) {
     if (r.status >= 200 && r.status < 300) return true;
     return null;
   };
-  // The reference's longest run is 81 reads (42 to grow to 2^40, then 39
-  // halvings); an 82nd is past the row.
+  // The reference's longest run is 80 reads (index 0, 40 to grow to
+  // 2^40 − 1, then 39 halvings); an 81st is past the row.
   let reads = 0;
   const exists = (index) => {
     reads += 1;
-    if (reads > MAX_PROBE_READS) fail(ctx, requests[at()], 'an 82nd probe');
+    if (reads > MAX_PROBE_READS) fail(ctx, requests[at()], 'an 81st probe');
     return ask(index);
   };
   const first = exists(0);
   if (first === null) return undefined;
   if (!first) return 0;
   let lo = 0;
-  let hi = 1;
-  for (;;) {
+  let hi;
+  for (let step = 1; ; step *= 2) {
+    hi = lo + step;
     if (hi > MAX) return undefined;
     const e = exists(hi);
     if (e === null) return undefined;
     if (!e) break;
     lo = hi;
-    hi *= 2;
   }
   while (hi - lo > 1) {
     const mid = lo + Math.floor((hi - lo) / 2);
@@ -607,4 +644,4 @@ function dataBytes(value) {
   return Buffer.alloc(0);
 }
 
-module.exports = { FORMS, ROWS, VALUES, DEVIATION_REQUESTS, MAIN_HEADERS, MAX_PROBE_READS, checkStep, formOf, feedAddress, feedIdentifierHex, keccakUtf8, GrammarError, NODE_URL };
+module.exports = { FORMS, ROWS, VALUES, DEVIATION_REQUESTS, MAIN_HEADERS, MAX_PROBE_READS, checkStep, formOf, wholeLookup, feedAddress, feedIdentifierHex, keccakUtf8, GrammarError, NODE_URL };
