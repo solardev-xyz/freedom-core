@@ -2298,9 +2298,23 @@ fn a_projection_in_a_pending_journal_is_taken_back_with_the_record() {
 
 /// The #690 race up to a pending journal: the older decision's journal is
 /// saved, its rule made in the page's fresh entry, and its commit fails,
-/// so the manifest store is unloaded and must be read again.
-fn stack_race_pending() -> (tempfile::TempDir, crate::grants::Grants, Engine, Fake, u64) {
+/// so the manifest store is unloaded and must be read again. With the
+/// document as it stood before the decision's transaction, which a backup
+/// of the file holds.
+fn stack_race_pending() -> (
+    tempfile::TempDir,
+    crate::grants::Grants,
+    Engine,
+    Fake,
+    u64,
+    String,
+) {
     let (dir, grants, mut engine, mut io, token, since) = stack_race(Box::new(MemoryWriter));
+    let before = io
+        .manifest_saves
+        .last()
+        .cloned()
+        .unwrap_or_else(|| r#"{"version":1,"records":{}}"#.to_owned());
     io.fail_saves_from = Some(io.manifest_saves.len() + 1);
     let decide = format!(
         r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
@@ -2322,7 +2336,7 @@ fn stack_race_pending() -> (tempfile::TempDir, crate::grants::Grants, Engine, Fa
             .flag(SITE_BZZ, SwarmFlag::Publish)
     );
     io.fail_saves_from = None;
-    (dir, grants, engine, io, since)
+    (dir, grants, engine, io, since, before)
 }
 
 /// D17, the re-check of d5e8710: a manifest store that can't be read makes
@@ -2333,7 +2347,7 @@ fn stack_race_pending() -> (tempfile::TempDir, crate::grants::Grants, Engine, Fa
 #[test]
 fn an_unreadable_manifest_takes_back_every_grant_but_the_later_connect() {
     use fc_swarm_provider::stores::manifests::Projection;
-    let (_dir, grants, mut engine, mut io, since) = stack_race_pending();
+    let (_dir, grants, mut engine, mut io, since, _) = stack_race_pending();
     let publish = |grants: &crate::grants::Grants| {
         grants
             .view::<SwarmStore>(0)
@@ -2371,7 +2385,7 @@ fn an_unreadable_manifest_takes_back_every_grant_but_the_later_connect() {
 #[test]
 fn a_manifest_read_that_fails_then_works_still_takes_back_the_journals_rule() {
     use fc_swarm_provider::stores::manifests::Projection;
-    let (_dir, grants, mut engine, mut io, since) = stack_race_pending();
+    let (_dir, grants, mut engine, mut io, since, _) = stack_race_pending();
     io.fail_reads = 3;
     engine
         .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
@@ -2394,6 +2408,65 @@ fn a_manifest_read_that_fails_then_works_still_takes_back_the_journals_rule() {
             .flag(SITE_BZZ, SwarmFlag::Publish),
         "the journal's rule is gone"
     );
+}
+
+/// D17, the re-check of 040b54f: a document the manifest store loaded from
+/// its backup, the file unreadable, or from nothing, the file missing
+/// beside a backup, doesn't say what the site lists. The backup holds the
+/// document before the older decision's transaction, which doesn't name
+/// the rule that transaction made. The disconnect's detach takes back
+/// every grant but the connection and waits; once the file reads (or
+/// neither file is there), the normal path runs and the record goes.
+#[test]
+fn a_manifest_backup_is_no_complete_list_for_a_disconnects_take_back() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    for missing in [false, true] {
+        let (_dir, grants, mut engine, mut io, since, before) = stack_race_pending();
+        let publish = |grants: &crate::grants::Grants| {
+            grants
+                .view::<SwarmStore>(0)
+                .flag(SITE_BZZ, SwarmFlag::Publish)
+        };
+        assert!(!before.contains("autoApprove.publish"));
+        io.backup = Some(before);
+        if missing {
+            io.primary_missing = true;
+        } else {
+            io.fail_reads = u32::MAX;
+        }
+        engine
+            .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+            .unwrap();
+        let case = format!("file missing: {missing}");
+        assert!(
+            grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some(),
+            "the page's connect: {case}"
+        );
+        assert!(
+            !publish(&grants),
+            "the older decision's rule is gone: {case}"
+        );
+        assert_eq!(engine.detaches.len(), 1, "the detach waits: {case}");
+        // The file reads again; a missing one stays missing, its backup gone.
+        if missing {
+            io.backup = None;
+        } else {
+            io.fail_reads = 0;
+        }
+        let mut now = 0;
+        while let Some(due) = engine.next_due() {
+            assert!(due < 200_000, "it ends: {case}");
+            now = due.max(now);
+            engine.tick(&mut io, now).unwrap();
+        }
+        assert!(engine.detaches.is_empty(), "{case}");
+        assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went: {case}");
+        assert!(
+            grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some(),
+            "{case}"
+        );
+        assert!(!publish(&grants), "{case}");
+    }
 }
 
 /// D17, the re-check of the stack fix: the take-back is on disk before the

@@ -420,6 +420,21 @@ pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
 /// ([`super::managed`]).
 pub(crate) fn managed(stores: &mut Stores<'_>, key: &JsString) -> Option<Vec<Projection>> {
     ensure_loaded(stores).ok()?;
+    // Only the file itself, or no file and no backup, says what the site
+    // lists. A backup is the document before the file's last transaction,
+    // which may have made grants it doesn't name; a missing file beside a
+    // backup may have held such a transaction too. Either is unknown, and
+    // let go, so the next try reads the files again; the store's own
+    // fallback for every other op is as it was.
+    let complete = match stores.manifests.source() {
+        manifests::Source::File => true,
+        manifests::Source::Backup => false,
+        manifests::Source::Missing => stores.io.read_manifests_backup().is_none(),
+    };
+    if !complete {
+        stores.manifests.forget_unwritten();
+        return None;
+    }
     Some(stores.manifests.managed_projections(key))
 }
 

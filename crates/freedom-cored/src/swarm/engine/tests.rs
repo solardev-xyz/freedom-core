@@ -66,6 +66,10 @@ struct Fake {
     /// How many reads of `swarm-manifest-grants.json` from now fail, as an
     /// unreadable file reads (`u32::MAX`: all of them).
     fail_reads: u32,
+    /// `swarm-manifest-grants.json` is missing.
+    primary_missing: bool,
+    /// What `swarm-manifest-grants.json.bak` holds, if there is one.
+    backup: Option<String>,
     /// The mining batches handed out, with their lane thread.
     batches: Vec<(u64, fc_swarm_provider::mining::Batch)>,
 }
@@ -171,7 +175,7 @@ impl Io for Fake {
             // missing: `Unreadable`.
             return Some(Vec::new());
         }
-        if !self.reads_saves {
+        if self.primary_missing || !self.reads_saves {
             return None;
         }
         self.manifest_saves
@@ -179,7 +183,7 @@ impl Io for Fake {
             .map(|text| text.clone().into_bytes())
     }
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        None
+        self.backup.clone().map(String::into_bytes)
     }
     fn random(&mut self) -> Option<[u8; 24]> {
         Some([7; 24])

@@ -440,6 +440,20 @@ struct Backoff {
     retry_at: u64,
 }
 
+/// Where the loaded document came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Source {
+    /// The file, read, or written since.
+    File,
+    /// The backup, the file unreadable: the document before the file's
+    /// last transaction, which may have made grants it doesn't name.
+    Backup,
+    /// Nothing: the file missing, taken as an empty store without looking
+    /// at a backup.
+    #[default]
+    Missing,
+}
+
 /// The manifest store, and the consents and backoff the reference keeps in
 /// memory.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -448,6 +462,8 @@ pub struct ManifestStore {
     /// failed write.
     doc: Option<JsValue>,
     loaded_from_backup: bool,
+    /// Where `doc` came from.
+    source: Source,
     tokens: Vec<(String, Pending)>,
     completed: Vec<(String, JsValue)>,
     page_tokens: Vec<(String, Pending)>,
@@ -569,6 +585,28 @@ impl ManifestStore {
         self.doc.is_some()
     }
 
+    /// Where the loaded document came from: the file (read, or written
+    /// since), its backup, or nothing.
+    pub fn source(&self) -> Source {
+        self.source
+    }
+
+    /// The document let go when it isn't the file's (loaded from the
+    /// backup, or from nothing, and not written since), so the next use
+    /// reads the files again; nothing of it is lost, as nothing of it was
+    /// written. A document the file holds stays.
+    pub fn forget_unwritten(&mut self) {
+        if self.source == Source::File {
+            return;
+        }
+        if self.source == Source::Backup {
+            // That load's mark goes with it: the next load says where it
+            // reads from.
+            self.loaded_from_backup = false;
+        }
+        self.doc = None;
+    }
+
     /// `loadStore()`: the file (`None` when there is none: an empty store,
     /// its backup unread), or where it isn't readable its backup, which
     /// `backup` reads (`None` when there is none).
@@ -579,16 +617,19 @@ impl ManifestStore {
     ) -> Result<(), Unreadable> {
         let Some(bytes) = file else {
             self.doc = Some(empty_doc());
+            self.source = Source::Missing;
             return Ok(());
         };
         if let Some(doc) = read_doc(bytes) {
             self.doc = Some(doc);
+            self.source = Source::File;
             return Ok(());
         }
         match backup().and_then(|bytes| read_doc(&bytes)) {
             Some(doc) => {
                 self.doc = Some(doc);
                 self.loaded_from_backup = true;
+                self.source = Source::Backup;
                 Ok(())
             }
             None => Err(Unreadable),
@@ -636,6 +677,7 @@ impl ManifestStore {
             return Err(ManifestError::World(e));
         }
         self.loaded_from_backup = false;
+        self.source = Source::File;
         Ok(())
     }
 
