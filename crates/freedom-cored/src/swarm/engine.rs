@@ -600,6 +600,10 @@ impl World for StepWorld<'_> {
     fn now(&self) -> u64 {
         self.now
     }
+    fn act_grant(&self, key: &JsString, publisher: &[u8; 33]) -> bool {
+        self.grants
+            .has_act(key.as_str(), &fc_swarm_provider::chunks::hex(publisher))
+    }
     fn budgets(&mut self) -> &mut ReadBudgets {
         self.budgets
     }

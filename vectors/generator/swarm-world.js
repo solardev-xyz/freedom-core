@@ -139,6 +139,11 @@ function loadReference(checkout, world) {
       if (change.op === 'connect') world.grants[key] = record;
       else if (change.op === 'flag') world.grants[key] = { ...record, autoApprove: { ...record.autoApprove, [change.flag]: true } };
       else if (change.op === 'messaging') world.grants[key] = { ...record, messaging: true };
+      // An ACT grant (#1187), as the core's store writes it.
+      else if (change.op === 'act' && world.grants[key]) {
+        const act = record.act && typeof record.act === 'object' ? record.act : {};
+        world.grants[key] = { ...record, act: { ...act, [change.publisher]: { grantedAt: world.clock.now } } };
+      }
     },
     revoke: async (key, what, caller) => {
       events.push({ revoke: { key, what, caller: caller === null ? 'shell' : (typeof caller === 'string' ? caller : 'page') } });
@@ -146,6 +151,11 @@ function loadReference(checkout, world) {
       if (!record) return;
       if (what === 'grant') delete world.grants[key];
       else if (what === 'messaging') world.grants[key] = { ...record, messaging: false };
+      else if (what?.act) {
+        const { [what.act]: _gone, ...act } = record.act || {};
+        const { act: _old, ...rest } = record;
+        world.grants[key] = Object.keys(act).length > 0 ? { ...rest, act } : rest;
+      }
       else if (what?.flag) world.grants[key] = { ...record, autoApprove: { ...record.autoApprove, [what.flag]: false } };
     },
     // `approval.touch`: a page's last use, under `page`.

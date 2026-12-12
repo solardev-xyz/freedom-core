@@ -165,7 +165,7 @@ function methodCases(env) {
   for (const method of ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_publishSingleOwnerChunk', 'swarm_getUploadStatus',
     'swarm_createFeed', 'swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_writeSingleOwnerChunk',
     'swarm_getSigningIdentity', 'swarm_getEncryptionKey', 'swarm_deriveSharedSecrets', 'swarm_getMessagingIdentity', 'swarm_sendPss',
-    'swarm_sendGsoc', 'swarm_subscribe']) {
+    'swarm_sendGsoc', 'swarm_subscribe', 'swarm_openAct']) {
     add({ id: `not-connected-${method.slice(6)}`, method, params: () => null, grants: {} });
   }
   add({ id: 'not-connected-unsubscribe-without-page', method: 'swarm_unsubscribe', params: () => null, grants: {}, steps: [
@@ -1421,6 +1421,87 @@ function methodCases(env) {
     { method: 'swarm_unsubscribe', params: () => ({ subscriptionId: 'nope' }), page: false },
   ] });
 
+
+  // -------------------------------------------------------------------------
+  // openAct (#1187): a share the node opens with its own key, after the
+  // user's consent per (site, publisher). The keys are those of 1 and 2 as
+  // private keys; -1's has the same x and an odd y.
+  const G_X = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  const G_Y = '483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+  const PUB = `02${G_X}`;
+  const PUB_WHOLE = `04${G_X}${G_Y}`;
+  const PUB2 = '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5';
+  const ACT_REF = 'a1'.repeat(32);
+  const ACT_HISTORY = 'b2'.repeat(32);
+  const actParams = { reference: ACT_REF, publisher: PUB, historyAddress: ACT_HISTORY };
+  const actShare = (over = {}) => ({ reference: ACT_REF, publisher: PUB, history: ACT_HISTORY, body: 'shared with you', ...over });
+  const actGrant = (publishers, over = {}) => connected(ORIGIN, {
+    act: Object.fromEntries(publishers.map((key) => [key, { grantedAt: T0 - 1000 }])), ...over });
+  const oa = (id, params, over = {}) => add({ id: `open-act-${id}`, method: 'swarm_openAct', params,
+    node: { act: [actShare()] }, ...over });
+  // Main's own check, before any prompt (describeActRequest).
+  oa('params-null', () => null);
+  oa('params-string', () => 'x');
+  oa('options-key', () => ({ ...actParams, options: { cache: true } }));
+  oa('options-array', () => ({ ...actParams, options: [] }));
+  oa('reference-missing', () => ({ ...actParams, reference: undefined }));
+  oa('reference-0x', () => ({ ...actParams, reference: `0x${ACT_REF}` }));
+  oa('reference-short', () => ({ ...actParams, reference: ACT_REF.slice(2) }));
+  oa('publisher-missing', () => ({ ...actParams, publisher: undefined }));
+  oa('publisher-hybrid', () => ({ ...actParams, publisher: `06${G_X}${G_Y}` }));
+  oa('publisher-off-curve', () => ({ ...actParams, publisher: `04${G_X}${G_Y.slice(0, -1)}9` }));
+  oa('publisher-0X', () => ({ ...actParams, publisher: `0X${PUB}` }));
+  oa('history-missing', () => ({ ...actParams, historyAddress: undefined }));
+  oa('history-0x', () => ({ ...actParams, historyAddress: `0x${ACT_HISTORY}` }));
+  oa('timestamp-negative', () => ({ ...actParams, timestamp: -1 }));
+  oa('timestamp-fraction', () => ({ ...actParams, timestamp: 1.5 }));
+  oa('timestamp-string', () => ({ ...actParams, timestamp: '1' }));
+  oa('path-number', () => ({ ...actParams, path: 7 }));
+  oa('path-absolute', () => ({ ...actParams, path: '/index.html' }));
+  oa('path-backslash', () => ({ ...actParams, path: 'a\\b' }));
+  oa('path-dot-dot', () => ({ ...actParams, path: 'a/../b' }));
+  oa('path-empty-segment', () => ({ ...actParams, path: 'a//b' }));
+  oa('path-control', () => ({ ...actParams, path: 'a\u0001b' }));
+  oa('path-lone-surrogate', () => ({ ...actParams, path: 'a\ud800' }));
+  oa('path-1025-bytes', () => ({ ...actParams, path: 'x'.repeat(1025) }));
+  // The user's consent: the prompt, its "always allow", the grant.
+  oa('prompt', () => actParams);
+  oa('prompt-always-allow', () => actParams, { prompts: [{ kind: 'swarm.act', approve: true, choices: { alwaysAllow: true } }] });
+  oa('prompt-rejected', () => actParams, { prompts: [{ kind: 'swarm.act', approve: false }] });
+  oa('prompt-closed', () => actParams, { prompts: [{ kind: 'swarm.act', closed: 'document' }] });
+  oa('granted', () => actParams, { grants: actGrant([PUB]) });
+  oa('granted-whole-key', () => ({ ...actParams, publisher: `0x${PUB_WHOLE.toUpperCase()}` }), { grants: actGrant([PUB]) });
+  oa('granted-other-publisher', () => actParams, { grants: actGrant([PUB2]) });
+  oa('granted-in-custody', () => actParams, { grants: actGrant([PUB]), custody: true });
+  oa('granted-in-custody-unticked', () => actParams, { grants: actGrant([PUB]), custody: true,
+    prompts: [{ kind: 'swarm.act', approve: true, choices: { alwaysAllow: false } }] });
+  // Custody taken, or the grant removed, after the dispatcher read them,
+  // as the request reaches the service: a request the grant answered reads
+  // both again (custody at the read's guard, just before the node opens the
+  // share), and opens nothing; a prompt's request is the user's, and opens.
+  oa('granted-custody-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { custody: true } });
+  oa('granted-revoked-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { act: 'revoked' } });
+  oa('prompt-custody-before-open', () => actParams, { at_execute: { custody: true } });
+  // What the node is asked: the compressed key whatever the page's spelling,
+  // the timestamp when given, a path's segments each encoded.
+  oa('whole-key', () => ({ ...actParams, publisher: PUB_WHOLE }));
+  oa('timestamp', () => ({ ...actParams, timestamp: 1700000000 }), { node: { act: [actShare({ timestamp: 1700000000 })] } });
+  oa('path', () => ({ ...actParams, path: 'docs/a b/ü.txt' }),
+    { node: { act: [actShare({ path: 'docs/a b/ü.txt', contentType: 'text/plain' })] } });
+  oa('path-empty', () => ({ ...actParams, path: '' }), { node: { act: [actShare({ path: '' })] } });
+  oa('reference-128', () => ({ ...actParams, reference: ACT_REF.repeat(2).toUpperCase() }),
+    { node: { act: [actShare({ reference: ACT_REF.repeat(2) })] } });
+  // The node's refusals.
+  oa('no-grantee', () => actParams, { node: { act: [] } });
+  oa('content-not-found', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 404, json: { code: 404, message: 'Not Found' } } }] } });
+  oa('node-400', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 400, json: { code: 400, message: 'invalid header params' } } }] } });
+  oa('node-500', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
+  oa('node-redirect', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 302, headers: { location: 'http://elsewhere.example/' } } }] } });
+  oa('unreachable', () => actParams, { node: { act: [actShare()], rules: [{ match: { path: '/node' }, reply: { status: 500 } }] } });
   return cases;
 }
 

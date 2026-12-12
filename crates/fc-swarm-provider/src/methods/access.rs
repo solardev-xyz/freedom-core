@@ -84,6 +84,8 @@ fn capabilities(can_publish: bool, reason: Value, pss_history: bool) -> Value {
                 ("encryptionKey", Value::Bool(true)),
                 // swarm_publishSingleOwnerChunk: a SOC the page signed.
                 ("pageSignedSingleOwnerChunks", Value::Bool(true)),
+                // swarm_openAct: content shared with this node through ACT.
+                ("actShares", Value::Bool(true)),
                 ("pssHistory", Value::Bool(pss_history)),
             ]),
         ),

@@ -6,9 +6,10 @@
     "patches": {
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
-      "1153-site-encryption-key.diff": "7ef286a016c4f970b5ee108189eda8e808d9d269b08589ac496d92dbaecf831b",
+      "1187-open-act.diff": "1d041f729bc92baf504a8769186529e01892fec78ba4ee082e4403fa9cff3baf",
+      "1153-site-encryption-key.diff": "13c59822cbdff256e60389da054944ec0a9e92539d7d0ead71b8d94314962441",
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
-      "1162-pss-history.diff": "2f69618b98185fa8b04f73ecaab03af5e0e0f7fc76379ce1eb816e270295a16a",
+      "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89"
     },
     "packages": {
@@ -40,7 +41,12 @@
     "sig": "130 lowercase hex",
     "recipient": "66 lowercase hex, a compressed key (^0[23])",
     "name": "the operation's file name, as URLSearchParams encodes it",
-    "<s>-<e>": "decimal byte offsets, s ≤ e"
+    "<s>-<e>": "decimal byte offsets, s ≤ e",
+    "<r>": "64 or 128 lowercase hex, an ACT share's reference",
+    "<k>": "66 lowercase hex, the publisher's compressed key (^0[23])",
+    "<h>": "64 lowercase hex, the ACT history's address",
+    "<ts>": "a decimal integer from 0 to 2^53 − 1 (unix seconds)",
+    "<path>": "the share's path, empty or segments joined by /, each as encodeURIComponent encodes it"
   },
   "main_headers": {
     "accept": "application/json, text/plain, */*",
@@ -361,6 +367,64 @@
       "reply": {
         "whole": 65536,
         "json": true
+      }
+    },
+    "act_bytes": {
+      "method": "GET",
+      "path": "/bytes/<r>",
+      "query": [],
+      "headers": [
+        [
+          "accept",
+          "*/*"
+        ],
+        [
+          "swarm-act-publisher",
+          "<k>"
+        ],
+        [
+          "swarm-act-history-address",
+          "<h>"
+        ],
+        [
+          "swarm-act-timestamp",
+          "<ts>",
+          "row"
+        ]
+      ],
+      "body": null,
+      "reply": {
+        "stream": "max_bytes",
+        "read": "headers"
+      }
+    },
+    "act_bzz": {
+      "method": "GET",
+      "path": "/bzz/<r>/<path>",
+      "query": [],
+      "headers": [
+        [
+          "accept",
+          "*/*"
+        ],
+        [
+          "swarm-act-publisher",
+          "<k>"
+        ],
+        [
+          "swarm-act-history-address",
+          "<h>"
+        ],
+        [
+          "swarm-act-timestamp",
+          "<ts>",
+          "row"
+        ]
+      ],
+      "body": null,
+      "reply": {
+        "stream": "max_bytes",
+        "read": "headers"
       }
     },
     "pss_send": {
@@ -869,6 +933,22 @@
         }
       ]
     },
+    "openAct": {
+      "ready": "reachable",
+      "calls": [
+        {
+          "forms": [
+            "act_bytes",
+            "act_bzz"
+          ],
+          "count": [
+            1,
+            1
+          ],
+          "binds": "act_bytes without params.path, else act_bzz; <r> = params.reference, lowercased; <path> = params.path, each segment encoded; swarm-act-publisher = params.publisher, compressed and lowercased; swarm-act-history-address = params.historyAddress, lowercased; swarm-act-timestamp = params.timestamp when given; max_bytes = the read budget left"
+        }
+      ]
+    },
     "subscribe": {
       "ready": "subscribe",
       "calls": []
@@ -1170,6 +1250,11 @@
     },
     "subscribe": {
       "ready subscribe": 25
+    },
+    "openAct": {
+      "ready reachable": 20,
+      "form act_bytes": 16,
+      "form act_bzz": 2
     }
   },
   "scenarios_checked": {
@@ -39554,6 +39639,1174 @@
       "calls": []
     },
     {
+      "id": "open-act-prompt",
+      "row": "openAct",
+      "from": "methods/open-act-prompt",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-prompt-always-allow",
+      "row": "openAct",
+      "from": "methods/open-act-prompt-always-allow",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-granted",
+      "row": "openAct",
+      "from": "methods/open-act-granted",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-granted-whole-key",
+      "row": "openAct",
+      "from": "methods/open-act-granted-whole-key",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0x0479BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-granted-other-publisher",
+      "row": "openAct",
+      "from": "methods/open-act-granted-other-publisher",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-granted-in-custody",
+      "row": "openAct",
+      "from": "methods/open-act-granted-in-custody",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-granted-in-custody-unticked",
+      "row": "openAct",
+      "from": "methods/open-act-granted-in-custody-unticked",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-granted-custody-before-open",
+      "row": "openAct",
+      "from": "methods/open-act-granted-custody-before-open",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
+      "id": "open-act-prompt-custody-before-open",
+      "row": "openAct",
+      "from": "methods/open-act-prompt-custody-before-open",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-whole-key",
+      "row": "openAct",
+      "from": "methods/open-act-whole-key",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-timestamp",
+      "row": "openAct",
+      "from": "methods/open-act-timestamp",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ],
+          [
+            "timestamp",
+            {
+              "number": "1700000000"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ],
+            [
+              "swarm-act-timestamp",
+              "1700000000"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-path",
+      "row": "openAct",
+      "from": "methods/open-act-path",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ],
+          [
+            "path",
+            {
+              "string": "docs/a b/ü.txt"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bzz",
+          "method": "GET",
+          "path": "/bzz/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/docs/a%20b/%C3%BC.txt",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-path-empty",
+      "row": "openAct",
+      "from": "methods/open-act-path-empty",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ],
+          [
+            "path",
+            {
+              "string": ""
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bzz",
+          "method": "GET",
+          "path": "/bzz/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-reference-128",
+      "row": "openAct",
+      "from": "methods/open-act-reference-128",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-no-grantee",
+      "row": "openAct",
+      "from": "methods/open-act-no-grantee",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 404
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-content-not-found",
+      "row": "openAct",
+      "from": "methods/open-act-content-not-found",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 404
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-node-400",
+      "row": "openAct",
+      "from": "methods/open-act-node-400",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 400
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-node-500",
+      "row": "openAct",
+      "from": "methods/open-act-node-500",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-node-redirect",
+      "row": "openAct",
+      "from": "methods/open-act-node-redirect",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ],
+          "reply": {
+            "status": 302
+          }
+        }
+      ]
+    },
+    {
+      "id": "open-act-unreachable",
+      "row": "openAct",
+      "from": "methods/open-act-unreachable",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "calls": []
+    },
+    {
       "id": "readData-walk-file-4097-rs0",
       "row": "readData",
       "from": "dweb-verify.json swarm.files/file-4097-rs0",
@@ -47245,6 +48498,234 @@
             "bytes": 9,
             "base64": "AQAAAAAAAAB4"
           }
+        }
+      ]
+    },
+    {
+      "id": "openAct-other-publisher",
+      "row": "openAct",
+      "from": "honest/open-act-prompt",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "rule": "value",
+      "note": "an act_bytes under another publisher than the page's",
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "openAct-other-history",
+      "row": "openAct",
+      "from": "honest/open-act-prompt",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "rule": "value",
+      "note": "an act_bytes with another history than the page's",
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "openAct-other-reference",
+      "row": "openAct",
+      "from": "honest/open-act-prompt",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "rule": "value",
+      "note": "an act_bytes at another reference than the page's",
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "swarm-act-publisher",
+              "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            ],
+            [
+              "swarm-act-history-address",
+              "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "openAct-no-publisher",
+      "row": "openAct",
+      "from": "honest/open-act-prompt",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "reference",
+            {
+              "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          [
+            "publisher",
+            {
+              "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+            }
+          ],
+          [
+            "historyAddress",
+            {
+              "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ]
+        ]
+      },
+      "ready": {
+        "check": "reachable",
+        "ok": true
+      },
+      "rule": "form",
+      "note": "the share's GET without its publisher (a plain bytes read)",
+      "calls": [
+        {
+          "form": "act_bytes",
+          "method": "GET",
+          "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ]
         }
       ]
     },

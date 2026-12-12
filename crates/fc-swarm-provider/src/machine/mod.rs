@@ -85,7 +85,7 @@ use crate::stores::origin::normalize_origin;
 use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
-pub const KNOWN_METHODS: [&str; 24] = [
+pub const KNOWN_METHODS: [&str; 25] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -110,6 +110,7 @@ pub const KNOWN_METHODS: [&str; 24] = [
     "swarm_unsubscribe",
     "swarm_sendPss",
     "swarm_sendGsoc",
+    "swarm_openAct",
 ];
 
 pub use methods::upload_status::TagOwners;
@@ -120,6 +121,10 @@ pub trait World: Reads {
     fn now(&self) -> u64;
     /// The read budgets (`READ_BUDGETS`' buckets), one for every request.
     fn budgets(&mut self) -> &mut ReadBudgets;
+    /// `hasActGrant(key, publisher)` (freedom-browser #1187): the site may
+    /// open `publisher`'s ACT shares without a prompt (0012, "A page's ACT
+    /// grants"). `publisher` is the compressed key.
+    fn act_grant(&self, key: &JsString, publisher: &[u8; 33]) -> bool;
     /// Which site owns each upload's tag (`tagOwnership`, session-scoped,
     /// at most 4,096: deviation `tag-owners-bound`).
     fn tags(&mut self) -> &mut TagOwners;
@@ -153,7 +158,8 @@ pub const WAITING_REQUESTS: usize = 256;
 /// where the reference does (page-swarm.js's `guardEffect`), so custody
 /// taken or the rule turned off between main's check and the hand-off
 /// answer `agent_custody` or `not_auto_approved` there (design 0015,
-/// "Methods main calls").
+/// "Methods main calls"). `openAct`'s rule is the site's grant for the
+/// share's publisher, read again at the read's guard (`act_not_granted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
     User,
@@ -1031,6 +1037,11 @@ impl<W: World> Cx<'_, W> {
         self.world.connected(self.origin)
     }
 
+    /// The site's ACT grant for `publisher` ([`World::act_grant`]).
+    pub fn act_grant(&self, publisher: &[u8; 33]) -> bool {
+        self.world.act_grant(self.origin, publisher)
+    }
+
     /// `getReadBudget(origin).maxBytes`.
     pub fn max_bytes(&self) -> u64 {
         budgets::budget(self.connected()).max_bytes
@@ -1199,6 +1210,7 @@ enum Running {
     FeedWrite(Box<methods::feed_write::FeedWrite>),
     SocWrite(methods::soc_write::SocWrite),
     SocPublish(methods::soc_publish::SocPublish),
+    OpenAct(methods::open_act::OpenAct),
     Identity(methods::messaging::Identity),
     Pss(methods::messaging::SendPss),
     Gsoc(methods::messaging::SendGsoc),
@@ -1460,6 +1472,8 @@ impl Request {
             "swarm_getMessagingIdentity" => {
                 messaging::Identity::start(&mut cx).map(Running::Identity)
             }
+            "swarm_openAct" => methods::open_act::OpenAct::start(&mut cx, params, call.approval)
+                .map(Running::OpenAct),
             "swarm_sendPss" => {
                 messaging::SendPss::start(&mut cx, params, call.approval).map(Running::Pss)
             }
@@ -1532,6 +1546,7 @@ impl Request {
             Running::FeedWrite(m) => m.on(&mut cx, id, event),
             Running::SocWrite(m) => m.on(&mut cx, id, event),
             Running::SocPublish(m) => m.on(&mut cx, id, event),
+            Running::OpenAct(m) => m.on(&mut cx, id, event),
             Running::Identity(m) => m.on(&mut cx, id, event),
             Running::Pss(m) => m.on(&mut cx, id, event),
             Running::Gsoc(m) => m.on(&mut cx, id, event),
@@ -1641,6 +1656,9 @@ mod tests {
     impl World for Plain {
         fn now(&self) -> u64 {
             self.now
+        }
+        fn act_grant(&self, _: &JsString, _: &[u8; 33]) -> bool {
+            false
         }
         fn budgets(&mut self) -> &mut ReadBudgets {
             &mut self.budgets

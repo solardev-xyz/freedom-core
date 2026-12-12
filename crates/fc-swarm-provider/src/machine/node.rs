@@ -49,6 +49,11 @@ pub enum Form {
     SocUp,
     FeedManifest,
     PssSend,
+    /// An ACT share (freedom-browser #1187): `GET /bytes/<r>` with
+    /// `swarm-act-*` headers, which the node opens with its own key.
+    ActBytes,
+    /// An ACT share's file in a manifest: `GET /bzz/<r>/<path>`.
+    ActBzz,
 }
 
 impl Form {
@@ -69,6 +74,8 @@ impl Form {
             Form::SocUp => "soc_up",
             Form::FeedManifest => "feed_manifest",
             Form::PssSend => "pss_send",
+            Form::ActBytes => "act_bytes",
+            Form::ActBzz => "act_bzz",
         }
     }
 
@@ -81,7 +88,9 @@ impl Form {
             | Form::Tag
             | Form::Addresses
             | Form::Stamps
-            | Form::Stamp => "GET",
+            | Form::Stamp
+            | Form::ActBytes
+            | Form::ActBzz => "GET",
             Form::BzzFile
             | Form::BzzTar
             | Form::BytesUp
@@ -94,14 +103,14 @@ impl Form {
 
     /// Whether its reply streams (under `max_bytes`).
     pub fn streams(self) -> bool {
-        self == Form::Bytes
+        matches!(self, Form::Bytes | Form::ActBytes | Form::ActBzz)
     }
 
     /// A whole reply's cap (none for a streamed one: its `max_bytes`).
     pub fn cap(self) -> usize {
         match self {
             Form::Chunk | Form::FeedHead => CHUNK_REPLY_CAP,
-            Form::Bytes => 0,
+            Form::Bytes | Form::ActBytes | Form::ActBzz => 0,
             Form::Stamps => STAMPS_REPLY_CAP,
             _ => JSON_REPLY_CAP,
         }
@@ -109,7 +118,10 @@ impl Form {
 
     /// Whether its whole reply is JSON, read by a typed reader.
     pub fn json(self) -> bool {
-        !matches!(self, Form::Chunk | Form::FeedHead | Form::Bytes)
+        !matches!(
+            self,
+            Form::Chunk | Form::FeedHead | Form::Bytes | Form::ActBytes | Form::ActBzz
+        )
     }
 
     /// The typed reader's element cap `E` (design 0015, "JSON replies").
@@ -213,6 +225,18 @@ pub enum BodyAbort {
     BodyStreamError,
 }
 
+/// What an ACT share's read names ([`NodeCall::act`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActShare<'a> {
+    /// The reference, lowercase hex (32 or 64 bytes).
+    pub reference: &'a str,
+    /// `Some` for a file in a manifest: its path, each segment encoded.
+    pub path: Option<&'a str>,
+    pub publisher: &'a [u8; 33],
+    pub history: &'a [u8; 32],
+    pub timestamp: Option<u64>,
+}
+
 /// One `shell.swarm_api` call: `{ for, form, method, path, query, headers,
 /// body, max_bytes, stream, feed?, tree? }` without `for`, which is the
 /// request's own. `headers` are the row's; main adds bee-js's `accept`
@@ -271,6 +295,27 @@ impl NodeCall {
         if let Some((start, end)) = range {
             call.headers
                 .push(("range".to_owned(), format!("bytes={start}-{end}")));
+        }
+        call
+    }
+
+    /// An ACT share's read (#1187's `openActShare`): `GET /bytes/<r>` for a
+    /// blob, or `GET /bzz/<r>/<path>` for a file in a manifest, `path`'s
+    /// segments each already encoded; the publisher's compressed key, the
+    /// history's address and the timestamp, when given, as main's headers.
+    pub fn act(share: &ActShare<'_>, max_bytes: usize) -> NodeCall {
+        let (form, path) = match share.path {
+            None => (Form::ActBytes, format!("/bytes/{}", share.reference)),
+            Some(path) => (Form::ActBzz, format!("/bzz/{}/{path}", share.reference)),
+        };
+        let mut call = NodeCall::get(form, path, max_bytes);
+        call.headers
+            .push(("swarm-act-publisher".to_owned(), hex(share.publisher)));
+        call.headers
+            .push(("swarm-act-history-address".to_owned(), hex(share.history)));
+        if let Some(timestamp) = share.timestamp {
+            call.headers
+                .push(("swarm-act-timestamp".to_owned(), timestamp.to_string()));
         }
         call
     }

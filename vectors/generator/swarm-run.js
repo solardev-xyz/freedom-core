@@ -62,7 +62,8 @@ function bodyRecord(body) {
  *   signed by core-sdk with the test key, `wrap` storing the data's tree and
  *   wrapping its root chunk;
  * - `latest`: `[{ key, topic, reply }]`: GET /feeds' answers;
- * - `rules`: answers tried first.
+ * - `rules`: answers tried first;
+ * - `act`: the ACT shares the node opens (#1187; swarm-node.js).
  */
 async function nodeWorld(env, spec = {}, keyOf) {
   const { core } = env;
@@ -80,6 +81,7 @@ async function nodeWorld(env, spec = {}, keyOf) {
     // What the node sends on a subscription's socket as it opens (Ant's PSS
     // mailbox backlog): `{ url_includes, utf8, repeat }`.
     socketMessages: spec.socket_messages || [],
+    act: spec.act || [],
   };
   const treeOf = async (bytes) => {
     const key = sha256(bytes);
@@ -341,6 +343,7 @@ function dispatchersFor(ref, world, events) {
       if (meta?.page) {
         handed.page = true;
         if (meta.page.soc) handed.approval = meta.page.soc.approval;
+        if (meta.page.act) handed.approval = meta.page.act.approval;
       }
       events.push({ service: handed });
       if (world.atExecute) world.change(world.atExecute);
@@ -439,8 +442,8 @@ async function withReference(env, spec, fn) {
   world.requestCount = () => node.requests.length;
   // A reply marked abortPage aborts the page's request (pageContext). The
   // world changes (Agent custody taken; the site's rule, its messaging grant,
-  // its connection or its feed access gone; the name moved; the vault
-  // locked) as a node rule's request arrives (its `world`), or as the
+  // its connection, its feed access or its ACT grants gone; the name moved;
+  // the vault locked) as a node rule's request arrives (its `world`), or as the
   // dispatcher hands the request to the service (`at_execute`).
   node.abortPage = () => world.abortPage?.();
   world.change = (change) => {
@@ -452,6 +455,8 @@ async function withReference(env, spec, fn) {
       else if (what === 'rule_off') {
         world.grants[key] = { ...world.grants[key], autoApprove: { ...world.grants[key].autoApprove, [value]: false } };
       } else if (what === 'messaging' && value === 'revoked') world.grants[key] = { ...world.grants[key], messaging: false };
+      // The site's ACT grants, as its permission panel removes them.
+      else if (what === 'act' && value === 'revoked') world.grants[key] = (({ act, ...rest }) => rest)(world.grants[key]);
       else if (what === 'connection' && value === 'revoked') delete world.grants[key];
       // Main's own feed store, as Settings revokes a site's feed access.
       else if (what === 'feed_access' && value === 'revoked') world.ref.feedStore.revokeFeedAccess(key, { source: 'user' });

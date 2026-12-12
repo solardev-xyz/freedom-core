@@ -1307,6 +1307,9 @@ impl PropNode {
                 "addresses" => node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes()),
                 // Main's subscription sockets', which the core never sees.
                 "socket_messages" => {}
+                // The ACT shares the node opens: this node answers every
+                // share's GET with its bytes.
+                "act" => {}
                 other => panic!("node spec {other:?}"),
             }
         }
@@ -1403,6 +1406,10 @@ impl PropNode {
                 created(hex(&root.address()), Some(102))
             }
             Form::FeedManifest => created(sha(format!("feed manifest {path}").as_bytes()), None),
+            // An ACT share the node opens (#1187): its bytes, for any share.
+            Form::ActBytes | Form::ActBzz => {
+                ReplySpec::ok(b"shared with you".to_vec(), "application/octet-stream")
+            }
             Form::PssSend => ReplySpec {
                 status: 201,
                 status_text: "Created".to_owned(),

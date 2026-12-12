@@ -9,6 +9,7 @@
 // included. Every rule is the design's; the reference is only checked.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { NODE_URL } = require('./swarm-node');
 
 const HEX64 = '[0-9a-f]{64}';
@@ -48,6 +49,13 @@ const FORMS = {
   reply: { whole: 65536, json: true } },
   feed_manifest: { method: 'POST', path: '/feeds/<o>/<t>', query: [], headers: [['swarm-postage-batch-id', '<b>']], body: null,
     reply: { whole: 65536, json: true } },
+  // An ACT share (#1187), which the node opens with its own key: a blob, or
+  // a file in a manifest. `accept` is the reference's own (main's transport
+  // may send its own instead).
+  act_bytes: { method: 'GET', path: '/bytes/<r>', query: [], headers: [['accept', '*/*'], ['swarm-act-publisher', '<k>'],
+    ['swarm-act-history-address', '<h>'], ['swarm-act-timestamp', '<ts>', 'row']], body: null, reply: { stream: 'max_bytes', read: 'headers' } },
+  act_bzz: { method: 'GET', path: '/bzz/<r>/<path>', query: [], headers: [['accept', '*/*'], ['swarm-act-publisher', '<k>'],
+    ['swarm-act-history-address', '<h>'], ['swarm-act-timestamp', '<ts>', 'row']], body: null, reply: { stream: 'max_bytes', read: 'headers' } },
   pss_send: { method: 'POST', path: '/pss/send/<t>/<x>', query: ['recipient'], headers: [['content-type', OCTET], ['swarm-postage-batch-id', '<b>']],
     body: ['base64'], body_bytes: [0, 4000], reply: { whole: 65536, json: true } },
 };
@@ -57,6 +65,9 @@ const VALUES = {
   '<uid>': 'a decimal integer from 1 to 2^53 − 1 with no leading zero', '<x>': '4 or 6 lowercase hex',
   sig: '130 lowercase hex', recipient: '66 lowercase hex, a compressed key (^0[23])', name: 'the operation\'s file name, as URLSearchParams encodes it',
   '<s>-<e>': 'decimal byte offsets, s ≤ e',
+  '<r>': '64 or 128 lowercase hex, an ACT share\'s reference', '<k>': '66 lowercase hex, the publisher\'s compressed key (^0[23])',
+  '<h>': '64 lowercase hex, the ACT history\'s address', '<ts>': 'a decimal integer from 0 to 2^53 − 1 (unix seconds)',
+  '<path>': 'the share\'s path, empty or segments joined by /, each as encodeURIComponent encodes it',
 };
 
 const PATHS = {
@@ -72,6 +83,8 @@ const PATHS = {
   chunk_up: /^\/chunks$/,
   soc: new RegExp(`^/soc/(${HEX40})/(${HEX64})$`),
   pss: new RegExp(`^/pss/send/(${HEX64})/([0-9a-f]{4}|[0-9a-f]{6})$`),
+  act_bytes: new RegExp(`^/bytes/(${HEX64}|[0-9a-f]{128})$`),
+  act_bzz: new RegExp(`^/bzz/(${HEX64}|[0-9a-f]{128})/(.*)$`),
 };
 
 /**
@@ -138,6 +151,10 @@ const ROWS = {
     binds: '<t> = keccak256(utf8(params.topic)); <x> = params.targets, lowercased; recipient = params.recipient, lowercased; the body = the message' }] },
   sendGsoc: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['soc_up'], count: [1, 1],
     binds: '<id> = keccak256(utf8(params.topic)); the body = span ‖ the message' }] },
+  openAct: { ready: 'reachable', calls: [{ forms: ['act_bytes', 'act_bzz'], count: [1, 1],
+    binds: 'act_bytes without params.path, else act_bzz; <r> = params.reference, lowercased; <path> = params.path, each segment encoded; '
+      + 'swarm-act-publisher = params.publisher, compressed and lowercased; swarm-act-history-address = params.historyAddress, lowercased; '
+      + 'swarm-act-timestamp = params.timestamp when given; max_bytes = the read budget left' }] },
   subscribe: { ready: 'subscribe', calls: [] },
   getCapabilities: { ready: 'capabilities', calls: [] },
   requestAccess: { ready: null, calls: [] },
@@ -223,6 +240,12 @@ function checkQuery(ctx, req, names) {
 function formOf(req) {
   const { method, path: p } = req;
   if (method === 'GET') {
+    // An ACT share's GET names its publisher.
+    if (req.headers.some(([n]) => n === 'swarm-act-publisher')) {
+      if (PATHS.act_bytes.test(p)) return 'act_bytes';
+      if (PATHS.act_bzz.test(p)) return 'act_bzz';
+      return null;
+    }
     if (PATHS.chunk.test(p)) return 'chunk';
     if (PATHS.bytes.test(p)) return 'bytes';
     if (PATHS.feed.test(p)) return req.headers.some(([n]) => n === 'swarm-only-root-chunk') ? 'feed_head' : null;
@@ -438,6 +461,22 @@ function checkStep(ctx, requests) {
       span.writeBigUInt64LE(params.span ? BigInt(params.span) : BigInt(data.length)); // a span of 0, or none, is the data's length (core-sdk)
       if (Buffer.compare(r.body, Buffer.concat([span, data])) !== 0) fail(ctx, r, 'the body is not span ‖ the data');
       take({ form: 'soc_up', owner: ownerHex });
+      break;
+    }
+    case 'openAct': {
+      const r = peek();
+      const form = params.path === undefined || params.path === null ? 'act_bytes' : 'act_bzz';
+      assertForm(ctx, r, form);
+      const ref = lower(params.reference);
+      const encoded = form === 'act_bzz' && params.path !== '' ? params.path.split('/').map(encodeURIComponent).join('/') : '';
+      if (r.path !== (form === 'act_bytes' ? `/bytes/${ref}` : `/bzz/${ref}/${encoded}`)) fail(ctx, r, 'another share than the page\'s');
+      checkQuery(ctx, r, []);
+      const publisher = crypto.ECDH.convertKey(stripHex(params.publisher), 'secp256k1', 'hex', 'hex', 'compressed');
+      const allowed = [['accept', '*/*'], ['swarm-act-publisher', publisher, 'required'],
+        ['swarm-act-history-address', lower(params.historyAddress), 'required']];
+      if (params.timestamp !== undefined && params.timestamp !== null) allowed.push(['swarm-act-timestamp', String(params.timestamp), 'required']);
+      checkHeaders(ctx, r, allowed);
+      take({ form });
       break;
     }
     case 'createFeed': {

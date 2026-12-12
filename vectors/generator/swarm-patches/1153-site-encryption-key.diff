@@ -320,7 +320,7 @@ index 5e41b79..1a5b39c 100644
 +        encryptionKey: true,
          // swarm_publishSingleOwnerChunk: a SOC the page signed (#647).
          pageSignedSingleOwnerChunks: true,
-       },
+         // swarm_openAct: content shared with this node through ACT (#648).
 @@ -646,6 +668,7 @@ async function handleGetCapabilities(origin) {
          maxMessageBytes: LIMITS.maxMessageBytes,
          maxTargetDepth: LIMITS.maxTargetDepth,

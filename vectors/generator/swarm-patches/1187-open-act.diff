@@ -1,0 +1,913 @@
+freedom-browser main's #1187 (60c8b96de): swarm_openAct, content a
+publisher shared with the node through ACT, opened by the node with its
+own key after the user's consent per (site, publisher). main's own diff
+of swarm-provider-ipc.js, and its new act-publisher.js, act-request.js
+and act-service.js whole, with these places written by hand, where
+integration's code is its own:
+- handleOpenAct takes the page's meta: the dispatcher says how the user
+  approved (`meta.page.act.approval`, as `meta.page.soc` does for a SOC),
+  where main's renderer sends `meta.approval`; and it has no private
+  window check, since integration's page layer refuses a private
+  window's request before any dispatcher (page-documents.js);
+- AUTO_APPROVABLE_METHODS and agentCustodyRefusal aren't the pin's:
+  custody is the dispatcher's, which reads it live before a grant may
+  answer, and again, with the grant itself, in the read's guard
+  (`meta.page.effect`, as the pin's guard does for every request a rule
+  answers) after the reachability check, just before the node opens the
+  share: custody taken while the request waited is `agent_custody`, as
+  main's agentCustodyRefusal answers it, and a grant gone
+  `act_not_granted`, as main's handleOpenAct answers it. A prompt's
+  request is the user's: its guard reads the name and the key only;
+- the capabilities gain `actShares` without main's other extensions.
+And all by hand, since the pin's stores and prompts are the core's and
+main's own: swarm-permissions.js's ACT functions over the core's grant
+store (grantActPublisher and revokeActPublisher send `approval.grant
+{ op: 'act' }` and `approval.revoke { act }`; hasActGrant, getActGrants
+and describeActRequest are main's own over the entry), and the method's
+tier in integration's page dispatcher (page-swarm.js: the manifest, the
+connection, describeActRequest before any prompt, the grant outside
+custody or the `swarm.act` prompt, one at a time per key, its "always
+allow" for that publisher, and the content only while the name holds;
+page-methods.js: its class and timeout).
+
+diff --git a/src/main/swarm/act-publisher.js b/src/main/swarm/act-publisher.js
+--- /dev/null
++++ b/src/main/swarm/act-publisher.js
+@@ -0,0 +1,44 @@
++/**
++ * The one normaliser for an ACT publisher key (#648).
++ *
++ * A page names the publisher of an ACT share by its secp256k1 public key,
++ * in any of the spellings Bee and Ant accept: compressed (33 bytes, `02`/`03`)
++ * or uncompressed (65 bytes, `04`), any hex case, with or without `0x`. The
++ * consent prompt, the stored per-publisher grant and the header main sends to
++ * the node must all name the same key, so every one of them goes through this
++ * function and uses its compressed lower-case form, never the page's string.
++ *
++ * Hybrid keys (`06`/`07`), which the node would also take, are refused: no
++ * client produces them and they would be a second spelling of one grant.
++ */
++
++const { SigningKey, computeAddress } = require('ethers');
++
++const PUBLISHER_RE = /^(?:0x)?((?:0[23][0-9a-fA-F]{64})|(?:04[0-9a-fA-F]{128}))$/;
++
++/**
++ * @param {unknown} value
++ * @returns {{ publicKey: string, address: string } | null} `publicKey` is the
++ *   compressed key, 66 lower-case hex characters without `0x`; `address` is
++ *   the key's checksummed Ethereum address. Null for anything else,
++ *   including a point that is not on the curve.
++ */
++function normalizeActPublisher(value) {
++  if (typeof value !== 'string') return null;
++  const match = PUBLISHER_RE.exec(value);
++  if (!match) return null;
++  try {
++    // ethers checks the point is on the curve. The regex above has already
++    // pinned the length and prefix: given 32 bytes, ethers would read them
++    // as a private key and derive a public key from it.
++    const compressed = SigningKey.computePublicKey(`0x${match[1].toLowerCase()}`, true);
++    return {
++      publicKey: compressed.slice(2).toLowerCase(),
++      address: computeAddress(compressed),
++    };
++  } catch {
++    return null;
++  }
++}
++
++module.exports = { normalizeActPublisher };
+diff --git a/src/main/swarm/act-request.js b/src/main/swarm/act-request.js
+--- /dev/null
++++ b/src/main/swarm/act-request.js
+@@ -0,0 +1,115 @@
++/**
++ * Validation of a `swarm_openAct` request (#648), in one place.
++ *
++ * Main checks a request twice: when the chrome asks what to show in the
++ * consent prompt (swarm-permissions.js describeActRequest), and again when it
++ * executes (swarm-provider-ipc.js handleOpenAct). Both use this function, so
++ * the prompt only ever shows a request main would run, in main's own
++ * canonical form (lower-case hex, the compressed publisher key), never the
++ * page's text.
++ */
++
++const { normalizeActPublisher } = require('./act-publisher');
++
++// Paths are capped like a URL's.
++const ACT_MAX_PATH_BYTES = 1024;
++
++function refuse(reason, message) {
++  return { ok: false, reason, message };
++}
++
++function validateActPath(path) {
++  if (path === undefined || path === null) return { ok: true, value: undefined };
++  if (typeof path !== 'string') return refuse('invalid_path', 'path must be a string');
++  if (path === '') return { ok: true, value: '' };
++  // A lone UTF-16 surrogate has no UTF-8 form: encodeURIComponent would throw
++  // when the request is built, after the user had already approved it.
++  if (!path.isWellFormed()) {
++    return refuse('invalid_path', 'path must be well-formed Unicode (no lone surrogates)');
++  }
++  if (Buffer.byteLength(path, 'utf-8') > ACT_MAX_PATH_BYTES) {
++    return refuse('invalid_path', `path exceeds ${ACT_MAX_PATH_BYTES} UTF-8 bytes`);
++  }
++  if (path.startsWith('/') || path.includes('\\')) {
++    return refuse('invalid_path', 'path must be relative and use / as its separator');
++  }
++  for (let i = 0; i < path.length; i++) {
++    const code = path.charCodeAt(i);
++    if (code < 32 || code === 127) {
++      return refuse('invalid_path', 'path must not contain control characters');
++    }
++  }
++  for (const segment of path.split('/')) {
++    if (segment === '' || segment === '.' || segment === '..') {
++      return refuse('invalid_path', 'path must not contain empty, "." or ".." segments');
++    }
++  }
++  return { ok: true, value: path };
++}
++
++/**
++ * @param {unknown} params - the page's params
++ * @returns {{ ok: false, reason: string, message: string, option?: string }
++ *   | { ok: true, value: { reference: string, publisher: string, address: string,
++ *       historyAddress: string, timestamp?: number, path?: string } }}
++ *   `reason` is the -32602 `data.reason`.
++ */
++function validateActRequest(params) {
++  if (!params || typeof params !== 'object') return refuse('invalid_params', 'params is required');
++
++  const { options } = params;
++  if (options !== undefined && options !== null) {
++    if (typeof options !== 'object' || Array.isArray(options)) {
++      return refuse('invalid_params', 'options must be an object');
++    }
++    const keys = Object.keys(options);
++    if (keys.length > 0) {
++      return { ...refuse('unsupported_option', `Unsupported option: ${keys[0]}`), option: keys[0] };
++    }
++  }
++
++  const reference = typeof params.reference === 'string' ? params.reference : '';
++  // A Swarm address: 32 bytes, or 64 for content uploaded encrypted.
++  if (!/^(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$/.test(reference)) {
++    return refuse('invalid_reference', 'reference must be a 64- or 128-character hex string');
++  }
++
++  const publisher = normalizeActPublisher(params.publisher);
++  if (!publisher) {
++    return refuse(
++      'invalid_publisher',
++      'publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04'
++    );
++  }
++
++  const history = typeof params.historyAddress === 'string' ? params.historyAddress : '';
++  if (!/^[0-9a-fA-F]{64}$/.test(history)) {
++    return refuse('invalid_history_address', 'historyAddress must be a 64-character hex string');
++  }
++
++  const { timestamp } = params;
++  if (
++    timestamp !== undefined &&
++    timestamp !== null &&
++    (typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp) || timestamp < 0)
++  ) {
++    return refuse('invalid_timestamp', 'timestamp must be a non-negative integer (unix seconds)');
++  }
++
++  const path = validateActPath(params.path);
++  if (!path.ok) return path;
++
++  return {
++    ok: true,
++    value: {
++      reference: reference.toLowerCase(),
++      publisher: publisher.publicKey,
++      address: publisher.address,
++      historyAddress: history.toLowerCase(),
++      ...(timestamp !== undefined && timestamp !== null && { timestamp }),
++      ...(path.value !== undefined && { path: path.value }),
++    },
++  };
++}
++
++module.exports = { validateActRequest, ACT_MAX_PATH_BYTES };
+diff --git a/src/main/swarm/act-service.js b/src/main/swarm/act-service.js
+--- /dev/null
++++ b/src/main/swarm/act-service.js
+@@ -0,0 +1,213 @@
++/**
++ * ACT Service (#648)
++ *
++ * Opens content shared with this Swarm node through ACT (Swarm's access
++ * control) for `swarm_openAct`. The node does the work: given the publisher's
++ * public key and the ACT history, it finds this node's grantee entry, unwraps
++ * the access key with its own key, decrypts the reference and serves the
++ * content (Ant's `act_maybe_resolve`, Bee's `actDecryptionHandler`). Freedom
++ * never reads the node's key, so it never leaves the node.
++ *
++ * This is the one place Freedom sends `Swarm-Act-*` headers to the node.
++ * `bzz://` keeps refusing to forward them from pages (bzz-protocol.js,
++ * audit O-2, #429): a page reaches ACT content only through the
++ * provider method, after main has checked the user's per-publisher consent.
++ *
++ * Main process only; swarm-provider-ipc.js owns validation and consent.
++ */
++
++const { getAntApiUrl } = require('../service-registry');
++
++// The whole request, headers and body: an ACT lookup walks a history, a
++// key-value store and then the content itself.
++const ACT_READ_TIMEOUT_MS = 120_000;
++// Error bodies are read for their message only.
++const MAX_ERROR_BODY_BYTES = 4096;
++// Ant's and Bee's body for accesscontrol.ErrNotFound: no grantee entry for
++// this node under that publisher, or no history entry at the timestamp.
++const ACT_NOT_FOUND_MESSAGE = 'act or history entry not found';
++
++function actError(reason, message, extra = {}) {
++  const err = new Error(message);
++  err.reason = reason;
++  Object.assign(err, extra);
++  return err;
++}
++
++async function readErrorText(body) {
++  if (!body) return '';
++  const reader = body.getReader();
++  const pieces = [];
++  let total = 0;
++  try {
++    while (total < MAX_ERROR_BODY_BYTES) {
++      const { done, value } = await reader.read();
++      if (done) break;
++      pieces.push(Buffer.from(value));
++      total += value.byteLength;
++    }
++  } catch {
++    // A broken error body leaves the status to speak for itself.
++  }
++  reader.cancel().catch(() => {});
++  return Buffer.concat(pieces).subarray(0, MAX_ERROR_BODY_BYTES).toString('utf8');
++}
++
++function errorMessage(text) {
++  try {
++    const parsed = JSON.parse(text);
++    if (typeof parsed?.message === 'string') return parsed.message;
++  } catch {
++    // not JSON
++  }
++  return text.trim();
++}
++
++/** The body's declared length, or null when it has none it can be held to. */
++function declaredLength(response) {
++  const encoding = response.headers.get('content-encoding');
++  if (encoding && encoding.toLowerCase() !== 'identity') return null;
++  const value = response.headers.get('content-length');
++  if (value === null || !/^\d+$/.test(value.trim())) return null;
++  const length = Number(value.trim());
++  return Number.isSafeInteger(length) ? length : null;
++}
++
++/**
++ * The node path for a share: `bytes/<ref>` for a blob (bee-js
++ * `downloadData`), `bzz/<ref>/<path>` for a file in a manifest (bee-js
++ * `downloadFile`). `path` has been validated by the caller; each segment is
++ * percent-encoded here, so nothing in it can act as a separator.
++ */
++function nodePath(reference, path) {
++  if (path === undefined) return `bytes/${reference}`;
++  const encoded = path === '' ? '' : path.split('/').map(encodeURIComponent).join('/');
++  return `bzz/${reference}/${encoded}`;
++}
++
++/**
++ * Open an ACT share through the node and return its bytes.
++ *
++ * @param {Object} share
++ * @param {string} share.reference - the ACT (encrypted) reference, hex
++ * @param {string} share.publisher - compressed publisher key, normalised by
++ *   act-publisher.js (never the page's own spelling)
++ * @param {string} share.historyAddress - hex
++ * @param {number} [share.timestamp] - unix seconds; the node uses "now" when
++ *   absent
++ * @param {string} [share.path] - absent for a blob, a manifest path otherwise
++ * @param {{ maxBytes: number, charge: Function, reserve: Function }} meter -
++ *   the read budget (swarm-provider-ipc.js permissionFreeReadMeter): a
++ *   declared length is reserved before the body is read, an undeclared one
++ *   piece by piece; past maxBytes is data_too_large.
++ * @returns {Promise<{ data: string, encoding: 'base64', contentType: string|null }>}
++ */
++async function openActShare(share, meter, { signal } = {}) {
++  const base = getAntApiUrl();
++  if (!base) throw actError('node-stopped', 'Swarm node is not running');
++  const baseUrl = base.endsWith('/') ? base : `${base}/`;
++  // Relative to the base, so an external node behind a path prefix
++  // (https://host/bee/) keeps its prefix.
++  const url = new URL(nodePath(share.reference, share.path), baseUrl).href;
++
++  const headers = {
++    accept: '*/*',
++    // A compressed body would decode past its Content-Length.
++    'accept-encoding': 'identity',
++    'swarm-act-publisher': share.publisher,
++    'swarm-act-history-address': share.historyAddress,
++  };
++  if (share.timestamp !== undefined) headers['swarm-act-timestamp'] = String(share.timestamp);
++
++  const timeout = AbortSignal.timeout(ACT_READ_TIMEOUT_MS);
++  const abort = signal ? AbortSignal.any([signal, timeout]) : timeout;
++
++  let response;
++  try {
++    // A redirect would carry the ACT headers to wherever it points; the
++    // node has no reason to send one for these paths, so it is an error.
++    response = await fetch(url, { headers, redirect: 'manual', signal: abort });
++  } catch (err) {
++    const message = err.cause?.message ? `${err.message}: ${err.cause.message}` : err.message;
++    throw new Error(`Swarm node request failed: ${message}`, { cause: err });
++  }
++
++  if (!response.ok) {
++    let text = '';
++    if (response.status >= 300 && response.status < 400) {
++      response.body?.cancel().catch(() => {});
++    } else {
++      text = await readErrorText(response.body);
++    }
++    const message = errorMessage(text) || response.statusText || `HTTP ${response.status}`;
++    if (response.status === 404) {
++      if (message.toLowerCase() === ACT_NOT_FOUND_MESSAGE) {
++        throw actError('act_not_found', 'No ACT grant for this node from that publisher, or no such history');
++      }
++      throw actError('content_not_found', `Content not found: ${message}`);
++    }
++    if (response.status === 400) {
++      throw actError('invalid_params', `The node refused the request: ${message}`);
++    }
++    throw actError('node_error', `The node could not open the share (HTTP ${response.status}): ${message}`);
++  }
++
++  const contentType = response.headers.get('content-type');
++  const declared = declaredLength(response);
++  try {
++    if (declared !== null) {
++      if (declared > meter.maxBytes) {
++        throw actError('data_too_large', `Content exceeds the maximum read size of ${meter.maxBytes} bytes`, {
++          limit: meter.maxBytes,
++          actual: declared,
++        });
++      }
++      const refusal = meter.reserve(declared);
++      if (refusal) throw actError('refused', 'Read budget exceeded', { refusal });
++    }
++  } catch (err) {
++    response.body?.cancel().catch(() => {});
++    throw err;
++  }
++
++  const pieces = [];
++  let total = 0;
++  if (response.body) {
++    const reader = response.body.getReader();
++    try {
++      for (;;) {
++        const { done, value } = await reader.read();
++        if (done) break;
++        total += value.byteLength;
++        if (declared !== null) {
++          if (total > declared) {
++            throw new Error(`Node sent more than the ${declared} bytes it declared`);
++          }
++        } else {
++          if (total > meter.maxBytes) {
++            throw actError('data_too_large', `Content exceeds the maximum read size of ${meter.maxBytes} bytes`, {
++              limit: meter.maxBytes,
++            });
++          }
++          const refusal = meter.reserve(value.byteLength);
++          if (refusal) throw actError('refused', 'Read budget exceeded', { refusal });
++        }
++        pieces.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
++      }
++    } catch (err) {
++      reader.cancel().catch(() => {});
++      throw err;
++    }
++  }
++  if (declared !== null && total !== declared) {
++    throw new Error(`Node sent ${total} of the ${declared} bytes it declared`);
++  }
++
++  return {
++    data: Buffer.concat(pieces, total).toString('base64'),
++    encoding: 'base64',
++    contentType: contentType || null,
++  };
++}
++
++module.exports = { openActShare, ACT_READ_TIMEOUT_MS };
+diff --git a/src/main/page/page-methods.js b/src/main/page/page-methods.js
+--- a/src/main/page/page-methods.js
++++ b/src/main/page/page-methods.js
+@@ -96,6 +96,8 @@
+     LONG_MS,
+   ],
+   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getUploadStatus'], SHORT_MS],
++  // Waits on the ACT prompt, then on the node's ACT lookup.
++  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_openAct'], LONG_MS],
+   [
+     'swarm',
+     CLASS.NAME_REVALIDATED,
+diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
+--- a/src/main/page/page-swarm.js
++++ b/src/main/page/page-swarm.js
+@@ -116,6 +116,23 @@
+  *     identity, which discloses the site's owner, answers keyless once the
+  *     name has moved.
+  *
++ * freedom-browser #1187: `swarm_openAct`, content a publisher shared with
++ * the node through ACT, with its prompt (`swarm.act`):
++ *
++ *   - the manifest checked first; a site that isn't connected is refused;
++ *     main's own check of the whole request (`describeActRequest`) refuses
++ *     what main would refuse before any prompt, and the prompt shows only
++ *     main's canonical values, never the page's text;
++ *   - the site's grant for that publisher answers, which it never does for
++ *     a tab in Agent custody, read live; otherwise main prompts, one prompt
++ *     at a time per key, so an "always allow" answers the requests queued
++ *     behind it. "Always allow" writes the grant for that publisher only,
++ *     by main; unticking it on the prompt removes one the site held;
++ *   - the read's guard (`meta.page.effect`), just before the node opens
++ *     the share: the name, then for a request the grant answered custody
++ *     and that grant, read again, then the document's key;
++ *   - the content goes out only while the name still answers.
++ *
+  * With PRQ-7d every window.swarm method is main's: the chrome's route
+  * (`swarm:provider-execute`) and its manifest check and decide are gone,
+  * and none of its channels writes a Swarm grant.
+@@ -133,6 +150,16 @@
+ 
+ /** PRQ-7b: connecting. */
+ const SWARM_CONNECT_METHODS = Object.freeze(['swarm_requestAccess']);
++
++/** freedom-browser #1187: ACT shares, consented per publisher. */
++const SWARM_ACT_METHODS = Object.freeze(['swarm_openAct']);
++// A read its grant answered whose grant went before the node opened the
++// share: main's answer for no grant (handleOpenAct).
++const ACT_NOT_GRANTED = Object.freeze({
++  code: 4100,
++  message: 'The origin is not authorized for this operation',
++  data: Object.freeze({ reason: 'act_not_granted' }),
++});
+ 
+ /** PRQ-7b: messaging. */
+ const SWARM_MESSAGING_METHODS = Object.freeze([
+@@ -175,6 +202,7 @@
+   ...SWARM_MESSAGING_METHODS,
+   ...SWARM_PUBLISH_METHODS,
+   ...SWARM_FEED_METHODS,
++  ...SWARM_ACT_METHODS,
+ ]);
+ 
+ // The permission-free ones: the key is a rate, never authority.
+@@ -330,6 +358,30 @@
+   return view;
+ }
+ 
++// The ACT prompt's view: main's canonical request (describeActRequest),
++// never the page's text.
++function actView(described) {
++  const { request } = described;
++  return {
++    method: 'swarm_openAct',
++    publisher: described.publicKey,
++    address: described.address,
++    granted: described.granted === true,
++    reference: request.reference,
++    historyAddress: request.historyAddress,
++    ...(request.timestamp !== undefined && { timestamp: request.timestamp }),
++    ...(request.path !== undefined && { path: request.path }),
++  };
++}
++
++// The ACT prompt's "Always allow", as the user left it: absent leaves the
++// site's grant as it is.
++const actChoice = (raw) =>
++  Object.keys(raw).every((name) => name === 'alwaysAllow') &&
++  (raw.alwaysAllow === undefined || typeof raw.alwaysAllow === 'boolean')
++    ? { alwaysAllow: raw.alwaysAllow }
++    : null;
++
+ // "Always allow", where a prompt offers it, and nothing else.
+ const alwaysAllowChoice = (raw) =>
+   Object.keys(raw).every((name) => name === 'alwaysAllow') &&
+@@ -429,6 +481,10 @@
+     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
+     hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
+     grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
++    describeActRequest: (key, params) => permissions().describeActRequest(key, params),
++    hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
++    grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
++    revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
+     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
+     setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
+     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
+@@ -476,6 +532,10 @@
+     updateLastUsed,
+     hasMessagingGrant,
+     grantMessaging,
++    describeActRequest,
++    hasActGrant,
++    grantActPublisher,
++    revokeActPublisher,
+     getAutoApprove,
+     setAutoApprove,
+     lockOrigin,
+@@ -817,8 +877,105 @@
+     }
+     return out;
+   }
++
++  // key -> the tail of its ACT consents: one prompt at a time per key.
++  const actConsents = new Map();
+ 
+   /**
++   * `swarm_openAct` (#1187): the manifest, the connection, main's own check
++   * of the request, then the site's grant for that publisher or main's
++   * prompt, and the content only while the name still answers.
++   */
++  async function act(context) {
++    const { requester, method, params } = context;
++    const key = requester.key;
++    if (!key) return error(NO_ADDRESS);
++    // What it opens is the user's: keyless once the name moves.
++    const keyless = { keyless: error(NO_ADDRESS) };
++    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
++    const manifest = await manifestFresh(context, keyless, false);
++    if (manifest.error) return { error: manifest.error };
++    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
++    if (!getPermission(key)) return error(NOT_CONNECTED);
++    const previous = actConsents.get(key) || Promise.resolve();
++    let release;
++    const tail = previous.then(() => new Promise((resolve) => { release = resolve; }));
++    actConsents.set(key, tail);
++    let ruled;
++    let publisher;
++    try {
++      await previous;
++      // Main's own check, before any prompt: a request main would refuse
++      // gets main's -32602.
++      const described = describeActRequest(key, params);
++      if (!described.valid) {
++        return {
++          error: {
++            code: -32602,
++            message: described.message,
++            data: { reason: described.reason, ...(described.option && { option: described.option }) },
++          },
++        };
++      }
++      publisher = described.publicKey;
++      // The grant answers only outside Agent custody, read live now; the
++      // read's guard reads both again just before the node opens the share.
++      ruled = described.granted && !custody(requester.guest);
++      if (!ruled) {
++        const decision = await context.prompt({ kind: 'swarm.act', view: actView(described), choices: actChoice });
++        if (decision.error) return { error: decision.error };
++        const approved = !decision.closed && decision.approve === true;
++        const keep = decision.choices?.alwaysAllow;
++        // A rejection never turns the grant on; unticking still removes it.
++        const change = keep === true && !described.granted && approved
++          ? (page) => grantActPublisher(key, described.publicKey, page)
++          : keep === false && described.granted
++            ? (page) => revokeActPublisher(key, described.publicKey, page)
++            : null;
++        if (change) {
++          let written;
++          try {
++            written = await writeUnderKey(context, keyless, change);
++          } catch (err) {
++            if (approved) return { error: failure(err, 'Failed to save the ACT rule') };
++          }
++          if (written === false) return error(NO_ADDRESS);
++        }
++        if (!approved) return error(USER_REJECTED);
++      }
++    } finally {
++      release?.();
++      if (actConsents.get(key) === tail) actConsents.delete(key);
++    }
++    // The site's last use, as the chrome marked it before each call.
++    try {
++      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
++    } catch {
++      // The request stands; the timestamp didn't change.
++    }
++    // The read's guard (`meta.page.effect`), after the service's last wait:
++    // the name, then, for a request the grant answered, Agent custody and
++    // that grant, read live (the rule guardEffect reads), then the
++    // document's key, and the read in the same run. A prompt's request is
++    // the user's one answer: no custody, no grant.
++    const effect = async (run) => {
++      if (!(await context.nameHolds(keyless))) return { refused: error(NO_ADDRESS).error };
++      if (ruled && custody(requester.guest)) return { refused: error(AGENT_CUSTODY).error };
++      if (ruled && hasActGrant(key, publisher) !== true) return { refused: error(ACT_NOT_GRANTED).error };
++      if (!context.holdsKey()) return { refused: error(NO_ADDRESS).error };
++      return { value: await run() };
++    };
++    const out = await execute(method, params, key, {
++      page: { document: documentKeyOf(requester), act: { approval: ruled ? 'auto' : 'user' }, effect },
++    });
++    if (out.error) return out;
++    // After the node's wait: what the share holds goes out only while the
++    // name still answers.
++    if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
++    return out;
++  }
++
++  /**
+    * An upload (PRQ-7c): the manifest, the connection, then the site's
+    * publish rule or main's prompt, and the upload under the effect's guard.
+    */
+@@ -1066,6 +1223,7 @@
+     dispatchers[`swarm:${method}`] = serve(UPLOAD_METHODS.has(method) ? publish : uploadStatus);
+   }
+   for (const method of SWARM_FEED_METHODS) dispatchers[`swarm:${method}`] = serve(feed);
++  for (const method of SWARM_ACT_METHODS) dispatchers[`swarm:${method}`] = serve(act);
+   return dispatchers;
+ }
+ 
+diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissions.js
+--- a/src/main/swarm/swarm-permissions.js
++++ b/src/main/swarm/swarm-permissions.js
+@@ -24,12 +24,22 @@
+  * - a manifest's projection (`source: 'manifest'`) as `shell`, naming the
+  *   key (design 0012, "The model").
+  * A widening with neither a page nor a manifest behind it is refused here.
++ *
++ * `act` holds the publishers this origin may open ACT shares from without a
++ * prompt (#648): `{ [compressed publisher key]: { grantedAt } }`. It is per
++ * publisher on purpose: the node's ACT key is one identity for every site,
++ * so a per-site flag would hand everything ever shared with the user to any
++ * site allowed once. It lives in the origin's record, so disconnecting the
++ * origin drops it with everything else. Only a page writes it, from main's
++ * ACT prompt (`approval.grant { op: 'act' }` under `page`).
+  */
+ const { ipcMain } = require('electron');
+ const IPC = require('../../shared/ipc-channels');
+ const { normalizeOrigin } = require('../../shared/origin-utils');
+ const { withOriginLock } = require('./origin-mutation-lock');
+ const { grantStore } = require('../core/grants');
++const { normalizeActPublisher } = require('./act-publisher');
++const { validateActRequest } = require('./act-request');
+ 
+ const store = () => grantStore('swarm');
+ // A widening that is neither a page's nor a manifest's (see above).
+@@ -244,9 +254,100 @@
+ function hasMessagingGrant(origin) {
+   const permission = getPermission(origin);
+   return !!permission?.messaging;
++}
++
++/**
++ * Let an origin open ACT shares from one publisher without asking ("always
++ * allow" on the ACT prompt), from the page's own decision. Needs the
++ * origin's connection grant.
++ * @param {string} origin
++ * @param {string} publisher - any spelling normalizeActPublisher accepts
++ * @param {{ page?: object }} [options]
++ * @returns {Promise<boolean>} True if stored
++ */
++async function grantActPublisher(origin, publisher, options = {}) {
++  const normalized = normalizeActPublisher(publisher);
++  if (!normalized) return false;
++  const key = normalizeOrigin(origin);
++  if (!getPermission(key)) return false;
++  const caller = callerFor(key, options, true);
++  await store().grant({ op: 'act', publisher: normalized.publicKey }, caller);
++  console.log('[SwarmPermissions] ACT publisher allowed for:', key);
++  return true;
++}
++
++/**
++ * @returns {Promise<boolean>} True if a stored grant was removed
++ */
++async function revokeActPublisher(origin, publisher, options = {}) {
++  const normalized = normalizeActPublisher(publisher);
++  if (!normalized) return false;
++  const key = normalizeOrigin(origin);
++  const grants = getPermission(key)?.act;
++  if (!grants || typeof grants !== 'object' || !Object.hasOwn(grants, normalized.publicKey)) return false;
++  await store().revoke(key, { act: normalized.publicKey }, callerFor(key, options));
++  console.log('[SwarmPermissions] ACT publisher removed for:', key);
++  return true;
++}
++
++/**
++ * Whether `origin` may open ACT shares from `publisher` without a prompt.
++ * False for a malformed publisher and for an origin with no connection.
++ */
++function hasActGrant(origin, publisher) {
++  const normalized = normalizeActPublisher(publisher);
++  if (!normalized) return false;
++  const grants = getPermission(origin)?.act;
++  return !!grants && typeof grants === 'object' && Object.hasOwn(grants, normalized.publicKey);
+ }
+ 
+ /**
++ * The publishers an origin may open ACT shares from without a prompt.
++ * @returns {{ publicKey: string, address: string, grantedAt: number }[]}
++ */
++function getActGrants(origin) {
++  const grants = getPermission(origin)?.act;
++  if (!grants || typeof grants !== 'object') return [];
++  const out = [];
++  for (const [publicKey, entry] of Object.entries(grants)) {
++    const normalized = normalizeActPublisher(publicKey);
++    if (!normalized) continue;
++    out.push({ ...normalized, grantedAt: Number(entry?.grantedAt) || 0 });
++  }
++  return out.sort((a, b) => b.grantedAt - a.grantedAt);
++}
++
++/**
++ * What the ACT prompt shows for a swarm_openAct request: main's own
++ * validation of the whole request (act-request.js, the same check
++ * swarm-provider-ipc.js runs before executing), its canonical values, and
++ * whether a rule for this publisher already exists. The prompt shows only
++ * these, never the page's text, and is not shown at all for a request main
++ * would refuse.
++ * @returns {{ valid: false, reason: string, message: string }
++ *   | { valid: true, request: Object, publicKey: string, address: string, granted: boolean }}
++ */
++function describeActRequest(origin, params) {
++  const checked = validateActRequest(params);
++  if (!checked.ok) {
++    return {
++      valid: false,
++      reason: checked.reason,
++      message: checked.message,
++      ...(checked.option && { option: checked.option }),
++    };
++  }
++  const request = checked.value;
++  return {
++    valid: true,
++    request,
++    publicKey: request.publisher,
++    address: request.address,
++    granted: hasActGrant(origin, request.publisher),
++  };
++}
++
++/**
+  * Resolves once the running core's store has been read: true, or false if
+  * it can't be (core/grants.js).
+  */
+@@ -319,6 +420,11 @@
+   grantMessaging,
+   revokeMessaging,
+   hasMessagingGrant,
++  grantActPublisher,
++  revokeActPublisher,
++  hasActGrant,
++  getActGrants,
++  describeActRequest,
+   onRevoke,
+   onManifestMutation,
+   registerSwarmPermissionsIpc,
+diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
+--- a/src/main/swarm/swarm-provider-ipc.js
++++ b/src/main/swarm/swarm-provider-ipc.js
+@@ -17,7 +17,9 @@
+  */
+ 
+ const { normalizeOrigin } = require('../../shared/origin-utils');
+-const { getPermission, hasMessagingGrant, onRevoke } = require('./swarm-permissions');
++const { getPermission, hasMessagingGrant, hasActGrant, onRevoke } = require('./swarm-permissions');
++const { validateActRequest } = require('./act-request');
++const { openActShare } = require('./act-service');
+ const { publishPageData, publishFilesFromContent, getUploadStatus } = require('./publish-service');
+ const { createFeed, updateFeed, writeFeedPayload, readFeedPayload, buildTopicString } = require('./feed-service');
+ const { Topic } = require('@ethersphere/bee-js');
+@@ -255,6 +257,7 @@
+   'swarm_unsubscribe',
+   'swarm_sendPss',
+   'swarm_sendGsoc',
++  'swarm_openAct',
+ ];
+ 
+ // Tag ownership: tagUid → origin. Session-scoped, not persisted.
+@@ -615,6 +618,10 @@
+       return handleUnsubscribe(params, normalizedOrigin, meta);
+     }
+ 
++    if (method === 'swarm_openAct') {
++      return handleOpenAct(params, normalizedOrigin, meta);
++    }
++
+     return { error: ERRORS.INTERNAL_ERROR };
+   } catch (err) {
+     log.error('[SwarmProvider] executeSwarmMethod failed:', err.message);
+@@ -648,6 +655,8 @@
+         publisherSigning: true,
+         // swarm_publishSingleOwnerChunk: a SOC the page signed (#647).
+         pageSignedSingleOwnerChunks: true,
++        // swarm_openAct: content shared with this node through ACT (#648).
++        actShares: true,
+       },
+       limits: {
+         maxDataBytes: LIMITS.maxDataBytes,
+@@ -1374,6 +1383,84 @@
+ }
+ 
+ /**
++ * Handle swarm_openAct (#648): open content shared with this node through
++ * ACT. The node decrypts with its own key; Freedom only passes it the share's
++ * coordinates, after checking the user's consent for this (origin,
++ * publisher) pair:
++ *
++ * - the page dispatcher reports `meta.page.act.approval: 'user'` when the
++ *   user approved this call in the ACT prompt, which names the publisher;
++ * - anything else (an "always allow" rule answered, or no meta at all) needs
++ *   a stored grant for exactly this origin and publisher. A grant for one
++ *   publisher opens nothing from another: the node's key is one identity for
++ *   every site, so a per-site grant would expose everything ever shared with
++ *   the user.
++ *
++ * A private window's request never reaches this handler: the page layer
++ * refuses it first (page-documents.js). A page's read runs under its guard
++ * (meta.page.effect), after the reachability check: Agent custody and the
++ * grant, for a request the grant answered, are read again there, where
++ * main reads custody once as the request arrives (agentCustodyRefusal).
++ *
++ * The bytes are charged to the origin's read budget (connected origins only
++ * reach this method, so 5 MiB per 60 s window): a declared length is
++ * reserved before the body is read, an undeclared one as it streams.
++ */
++async function handleOpenAct(params, origin, meta) {
++  // The same check, and the same canonical values, as the consent prompt
++  // was given (swarm-permissions.js describeActRequest).
++  const request = validateActRequest(params);
++  if (!request.ok) {
++    return invalidParams(request.message, request.reason, request.option ? { option: request.option } : {});
++  }
++  const share = request.value;
++
++  if (meta?.page?.act?.approval !== 'user' && !hasActGrant(origin, share.publisher)) {
++    return notAuthorized('act_not_granted');
++  }
++
++  const budgetError = consumePermissionFreeReadBudget(origin, { requests: 1 });
++  if (budgetError) return budgetError;
++
++  const reachable = await checkBeeReachable();
++  if (!reachable.ok) {
++    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: `Node not available: ${reachable.reason}`, data: { reason: reachable.reason } } };
++  }
++
++  try {
++    const opened = await guardedEffect(meta, () => openActShare(
++      {
++        reference: share.reference,
++        publisher: share.publisher,
++        historyAddress: share.historyAddress,
++        timestamp: share.timestamp,
++        path: share.path,
++      },
++      permissionFreeReadMeter(origin)
++    ));
++    if (opened.refused) return { error: opened.refused };
++    return { result: opened.value };
++  } catch (err) {
++    if (err.reason === 'refused') return err.refusal;
++    if (err.reason === 'data_too_large') {
++      return invalidParams(err.message, 'data_too_large', {
++        limit: err.limit,
++        ...(err.actual !== undefined && { actual: err.actual }),
++      });
++    }
++    if (err.reason === 'act_not_found' || err.reason === 'content_not_found') {
++      return invalidParams(err.message, err.reason);
++    }
++    if (err.reason === 'invalid_params') return invalidParams(err.message);
++    if (err.reason === 'node-stopped') {
++      return { error: { ...ERRORS.NODE_UNAVAILABLE, message: err.message, data: { reason: 'node-stopped' } } };
++    }
++    log.error(`[SwarmProvider] openAct failed for ${origin}:`, err.message);
++    return { error: { ...ERRORS.INTERNAL_ERROR, message: err.message } };
++  }
++}
++
++/**
+  * Handle swarm_readSingleOwnerChunk: permission-free SOC read.
+  */
+ async function handleReadSingleOwnerChunk(params, origin) {

@@ -12,7 +12,10 @@
 //! never reaches the core, so it must have made no node request. A step
 //! with `page: false` called the service directly, under the case's
 //! origin. The grants the core reads are the case's, with main's grant
-//! writes before the hand-off applied; the feed store is the case's text;
+//! writes before the hand-off applied, then the case's `at_execute` (Agent
+//! custody taken, or the site's ACT grants removed, as the request reaches
+//! the core: what the live facts and the grant read then answer); the feed
+//! store is the case's text;
 //! the read budgets and the clock carry from step to step.
 //!
 //! **Main and the node.** A fake main answers the core's asks from the
@@ -46,13 +49,14 @@ use fc_json::index::{Index, Kind, Value as V};
 use fc_swarm::tree;
 use fc_swarm::verify::{self, Chunk};
 use fc_swarm_provider::machine::{
-    Call, Failure, Form, Outcome, Reply, leaves_charge, stream_charge, whole_charge,
+    Approval, Call, Failure, Form, Outcome, Reply, leaves_charge, stream_charge, whole_charge,
 };
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::value::Value;
 
-/// The methods this part's machines answer.
-const SEVEN: [&str; 7] = [
+/// The methods this part's machines answer: access and the reads, and
+/// `openAct` (#1187), a read the user consents to per publisher.
+const SEVEN: [&str; 8] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_readChunk",
@@ -60,6 +64,7 @@ const SEVEN: [&str; 7] = [
     "swarm_readSingleOwnerChunk",
     "swarm_readFeedEntry",
     "swarm_listFeeds",
+    "swarm_openAct",
 ];
 
 /// Cases of the seven methods this test doesn't play, each with why. The
@@ -104,6 +109,7 @@ fn row_of(method: &str, params: &Value) -> &'static str {
         "swarm_getCapabilities" => "getCapabilities",
         "swarm_requestAccess" => "requestAccess",
         "swarm_listFeeds" => "listFeeds",
+        "swarm_openAct" => "openAct",
         other => panic!("{other}"),
     }
 }
@@ -127,6 +133,8 @@ fn check_row(id: &str, grammar: V<'_, '_>, row: &str, ran: &Ran, step: &StepView
                 "{id}: the header, never the query"
             ),
             Form::Bytes => {}
+            // The share's own: its row's scenario holds every header.
+            Form::ActBytes | Form::ActBzz => assert_eq!(row, "openAct", "{id}"),
             other => panic!("{id}: {other:?} under {row}"),
         }
     }
@@ -147,6 +155,7 @@ fn check_row(id: &str, grammar: V<'_, '_>, row: &str, ran: &Ran, step: &StepView
         "readFeedEntry_index" => check_feed_index(id, ran, step),
         "readFeedEntry_latest" => check_feed_latest(id, ran, step),
         "readData" => check_read_data(id, ran, step),
+        "openAct" => assert!(ran.calls.len() <= 1, "{id}: one share's read"),
         _ => assert!(ran.calls.is_empty(), "{id}: {row} makes no call"),
     }
 }
@@ -465,11 +474,16 @@ fn access_and_reads() {
                 name: method_name,
                 params,
             } = handoff;
+            // The world as the request reaches the core (openAct's custody
+            // taken, or its grant removed, after main's checks).
+            if let Some(change) = case.get("at_execute") {
+                world.change(&key, change);
+            }
             let call = Call {
                 method: method.clone(),
                 params: params.clone(),
                 key: key.clone(),
-                approval: None,
+                approval: approval_of(*step),
             };
             let ran = if method_name.as_deref() == Some("swarm_getCapabilities") {
                 run_with_readiness(&mut world, &node, &call, case)
@@ -541,6 +555,7 @@ fn access_and_reads() {
             "readData",
             "readFeedEntry_index",
             "readFeedEntry_latest",
+            "openAct",
         ]
         .contains(&row.as_str())
         {
@@ -552,9 +567,22 @@ fn access_and_reads() {
     }
     // Every step of these cases, but main's own answers; every honest
     // scenario of their reads.
-    assert_eq!((played, main_answered), (572, 7));
-    assert_eq!(scenarios_used.len(), 114);
+    assert_eq!((played, main_answered), (593, 34));
+    assert_eq!(scenarios_used.len(), 134);
     assert!(total_calls > 100, "{total_calls}");
+}
+
+/// How main approved a step (`openAct`'s `meta.page.act`, the service's
+/// `approval`): `user` after its prompt, `auto` when the site's grant
+/// answered; none for the others.
+fn approval_of(step: V<'_, '_>) -> Option<Approval> {
+    let events = step.get("events")?;
+    let service = events.children().find_map(|e| e.get("service"))?;
+    match service.get("approval").map(string).as_deref() {
+        Some("user") => Some(Approval::User),
+        Some("auto") => Some(Approval::Auto),
+        _ => None,
+    }
 }
 
 /// The feed index lookup (`feeds`' `index_run` cases, from the feed

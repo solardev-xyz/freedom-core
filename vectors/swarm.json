@@ -6,9 +6,10 @@
     "patches": {
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
-      "1153-site-encryption-key.diff": "7ef286a016c4f970b5ee108189eda8e808d9d269b08589ac496d92dbaecf831b",
+      "1187-open-act.diff": "1d041f729bc92baf504a8769186529e01892fec78ba4ee082e4403fa9cff3baf",
+      "1153-site-encryption-key.diff": "13c59822cbdff256e60389da054944ec0a9e92539d7d0ead71b8d94314962441",
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
-      "1162-pss-history.diff": "2f69618b98185fa8b04f73ecaab03af5e0e0f7fc76379ce1eb816e270295a16a",
+      "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89"
     },
     "packages": {
@@ -464,7 +465,7 @@
     "clock": "Date.now() is the case's clock (ms) for the whole run, a step's own clock from that step on.",
     "node_url": "the node is a recording fake on loopback; every text names it http://127.0.0.1:1633, or a session's node_url.",
     "typed": "params and non-JSON answers: { string }, { string_json } (a string with a lone surrogate, as its JSON text), { string_repeat, count }, { number: String(n) } (\"-0\", \"NaN\", \"Infinity\"), { bigint }, { boolean }, { null }, { undefined }, { array } ({ hole } for a hole), { object: [[key, value], …] } in key order; where a method reads data, { bytes, kind, base64 } or { string_bytes, base64 } (a string's UTF-8), past 64 KiB { …, part: i } with parts[i] = { seed | repeat+count, length, sha256 }; { bytes_elsewhere, kind, base64 } for bytes where no method reads them; in answers, { string_digest: units, sha256 } for a string past 8,192 units. An answer is `result` or `error` when JSON keeps it exactly, else `result_typed` or `error_typed`; a JSON result past 16 KiB is `result_digest` { json_length, sha256 }.",
-    "methods": "a case: its world (origin, the page key; grants, the Swarm grants by key, their autoApprove the site's rules; feeds, swarm-feeds.json's text before or null; vault, the identity core's, which an approved vault.unlock prompt opens; at_execute, the world's changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; name: moved; messaging, connection or feed_access: revoked, the user's Settings meanwhile); readiness, getPublishReadiness()'s answer or \"throws\"; ant, whose node it is where it isn't Freedom's own antd, the one node known to have Ant's PSS mailbox: other, another's (no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is another's); vault_meta, the vault's vault-meta.json (identity-manager.js's getVaultMeta), none where absent; accounts, accounts.list's wallets as the core answers them, none where absent, or \"throws\"; document_gone_after, how many messages the document takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt's active identity, or its new one where the prompt doesn't offer the active one; \"always allow\" off); keyless, a document with no key; identity_wallet: false, the Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document's freedom-manifest.json, which main's manifest check fetches through the bzz: handler (an https: or ens: document's check answers legacy, with no fetch); session, a subscribe-proxy case's; node, the fake node's declarative state; clock) and its steps. A step goes through main's page dispatcher (src/main/page/page-swarm.js, createSwarmDispatchers, loaded whole) with page-requests.js's context scripted: the requester attested (one guest, window, frame and navigation, so a case's steps are one document's), its PageContext, the prompts, the name holding unless the world moves it. Only the dispatcher's UI and core boundaries are injected: the guest's webContents (live, on the default session), Agent custody (the world's) and the setup screen; its hand-off to executeSwarmMethod is observed, never changed. Everything else (the grants through swarm-permissions.js, the manifest check, the feed store, the origin lock, the vault's state through identity-manager.js, settings) is main's own. A step with page: false calls executeSwarmMethod(method, params, origin) directly, with no meta: a method page-requests.js has no row for (it answers those itself, design 0011) and the service's own no-page guards. Each step records the answer, every node request (via fetch or http; method, path, query pairs, the headers the caller set, the body as { bytes, base64 } up to 8 KiB else { bytes, sha256 }, the status, feed { owner, index } for a feed update's address, and the grammar's verdict: form, ready or deviation), and its events in order: the approval path (custody, each read of Agent custody when a rule could answer; prompt { kind, view, answer }; service { key, page, approval }, what the dispatcher handed executeSwarmMethod: the key, a page's meta, how main approved a SOC, auto for the site's rule or user for its prompt; effect { custody, outcome: ran | refused }, the guard just before the effect, with its custody reads when a rule answered; world, a change the case scripts), the identity core's calls (grant, revoke, touch: the grant mirror's writes; sign_soc: the request, its PageContext and authorization), readiness (after_requests node requests in), vault_timer_reset, route_to_setup, page_event (connect) and delivered (a subscription's message), manifest_fetch. `after`: swarm-feeds.json's text, its backups, the publish history (getEntries()), and for a manifest case swarm-manifest-grants.json's text. A case marked deviation records the reference's outcome, and `core` the design's (own-keys' create-feed case: the core's { result, requests, after }, the reference's own new-feed path for that name).",
+    "methods": "a case: its world (origin, the page key; grants, the Swarm grants by key, their autoApprove the site's rules; feeds, swarm-feeds.json's text before or null; vault, the identity core's, which an approved vault.unlock prompt opens; at_execute, the world's changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; name: moved; messaging, connection, feed_access or act (the site's ACT grants): revoked, the user's Settings meanwhile); readiness, getPublishReadiness()'s answer or \"throws\"; ant, whose node it is where it isn't Freedom's own antd, the one node known to have Ant's PSS mailbox: other, another's (no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is another's); vault_meta, the vault's vault-meta.json (identity-manager.js's getVaultMeta), none where absent; accounts, accounts.list's wallets as the core answers them, none where absent, or \"throws\"; document_gone_after, how many messages the document takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt's active identity, or its new one where the prompt doesn't offer the active one; \"always allow\" off); keyless, a document with no key; identity_wallet: false, the Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document's freedom-manifest.json, which main's manifest check fetches through the bzz: handler (an https: or ens: document's check answers legacy, with no fetch); session, a subscribe-proxy case's; node, the fake node's declarative state; clock) and its steps. A step goes through main's page dispatcher (src/main/page/page-swarm.js, createSwarmDispatchers, loaded whole) with page-requests.js's context scripted: the requester attested (one guest, window, frame and navigation, so a case's steps are one document's), its PageContext, the prompts, the name holding unless the world moves it. Only the dispatcher's UI and core boundaries are injected: the guest's webContents (live, on the default session), Agent custody (the world's) and the setup screen; its hand-off to executeSwarmMethod is observed, never changed. Everything else (the grants through swarm-permissions.js, the manifest check, the feed store, the origin lock, the vault's state through identity-manager.js, settings) is main's own. A step with page: false calls executeSwarmMethod(method, params, origin) directly, with no meta: a method page-requests.js has no row for (it answers those itself, design 0011) and the service's own no-page guards. Each step records the answer, every node request (via fetch or http; method, path, query pairs, the headers the caller set, the body as { bytes, base64 } up to 8 KiB else { bytes, sha256 }, the status, feed { owner, index } for a feed update's address, and the grammar's verdict: form, ready or deviation), and its events in order: the approval path (custody, each read of Agent custody when a rule could answer; prompt { kind, view, answer }; service { key, page, approval }, what the dispatcher handed executeSwarmMethod: the key, a page's meta, how main approved a SOC, auto for the site's rule or user for its prompt; effect { custody, outcome: ran | refused }, the guard just before the effect, with its custody reads when a rule answered; world, a change the case scripts), the identity core's calls (grant, revoke, touch: the grant mirror's writes; sign_soc: the request, its PageContext and authorization), readiness (after_requests node requests in), vault_timer_reset, route_to_setup, page_event (connect) and delivered (a subscription's message), manifest_fetch. `after`: swarm-feeds.json's text, its backups, the publish history (getEntries()), and for a manifest case swarm-manifest-grants.json's text. A case marked deviation records the reference's outcome, and `core` the design's (own-keys' create-feed case: the core's { result, requests, after }, the reference's own new-feed path for that name).",
     "session": "subscribe-proxy's world (design 0015, question 4): proxy and tor (on or off), node_kind, node_url (the node main's service registry names; a remote one's calls reach the fake node), node_loopback (main's own isLoopbackGatewayUrl over it, as bzz:'s transport classifies the Ant node) and subscribe_check, main's answer to the core's subscribe check (shell.swarm_ready), the core's input: { ok: false, reason: proxy-or-tor } while a proxy or Tor is on and the node isn't on loopback, else { ok: true }. The reference reads none of it and opens the socket either way (`websockets`), which is the deviation; where the check answers ok it is parity.",
     "node": "stamps, addresses, tags, node: JSON answers (stamps_label_bytes: the usable batch with a label of that many bytes of l); data: blobs stored as their whole ChunkSplitter tree and joined from /bytes; chunks: raw bytes at an address; entries: feed updates, SOCs signed under the named test key ({ key, topic (the topic string), index, data, wrap }); latest: GET /feeds/<o>/<t>'s reply; probes: the feeds whose updates 0 to head exist (a hit answers 105 zero bytes); probeFail: one index's status; rules: replies tried first, { match: { method, path | prefix }, reply: { status, statusText, headers, json | body_utf8 | body_hex | body_base64 | body_data, chunked + pieces_data (each piece reaches the reader as one frame, whatever the socket's reads), cutAfterPieces, declare (a Content-Length longer than the body, then the connection cut), hangUp, delayMs, abortPage (the page gives up as this request arrives: the request's signal aborts) }, world (a change to the case's world as the request arrives: custody, rule_off, name) }; socket_messages: what the node sends on a subscription's socket as it opens, before the subscription is established (Ant's PSS mailbox backlog), { url_includes, utf8, repeat } (repeat > 1 numbers each, \"<utf8> <i>\"), each a binary frame on every socket whose URL includes the text. Unmatched, the node answers from what it stores: 404 { code, message } for what it lacks, /bzz with SHA-256 of the body as its reference. A case records the sockets main opened (`websockets`) and those it closed (`websockets_closed`), each URL as the node saw it.",
     "bodies": "write-side.json's shapes: tar (page-upload.js's, for window.swarm, each equal to bee-js's collection upload of the same entries; tar-paths cases are bee-js's publishCollection, as freedom://publish uses it), file (publishData's request; the body is the data), bytes (a large feed entry's POST /bytes body, ChunkSplitter's root of it and the SOC upload body that wraps that root), soc (core-sdk), chunk (POST /chunks: span ‖ payload and the address), pss (the request; the body is the message).",
@@ -1947,6 +1948,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2014,6 +2016,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2094,6 +2097,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2174,6 +2178,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2254,6 +2259,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2334,6 +2340,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2411,6 +2418,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2491,6 +2499,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": false
             },
             "limits": {
@@ -2571,6 +2580,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -2639,6 +2649,7 @@
               "publisherSigning": true,
               "encryptionKey": true,
               "pageSignedSingleOwnerChunks": true,
+              "actShares": true,
               "pssHistory": true
             },
             "limits": {
@@ -3137,6 +3148,36 @@
       "steps": [
         {
           "method": "swarm_subscribe",
+          "params": {
+            "null": true
+          },
+          "error": {
+            "code": 4100,
+            "message": "Origin not authorized. Call swarm_requestAccess first."
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "not-connected-openAct",
+      "origin": "https://app.example",
+      "grants": {},
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {},
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
           "params": {
             "null": true
           },
@@ -128673,6 +128714,4934 @@
             "unsubscribed": true
           },
           "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-params-null",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "null": true
+          },
+          "error": {
+            "code": -32602,
+            "message": "params is required",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-params-string",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "string": "x"
+          },
+          "error": {
+            "code": -32602,
+            "message": "params is required",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-options-key",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "options",
+                {
+                  "object": [
+                    [
+                      "cache",
+                      {
+                        "boolean": true
+                      }
+                    ]
+                  ]
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "Unsupported option: cache",
+            "data": {
+              "reason": "unsupported_option",
+              "option": "cache"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-options-array",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "options",
+                {
+                  "array": []
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "options must be an object",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-reference-missing",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "undefined": true
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "reference must be a 64- or 128-character hex string",
+            "data": {
+              "reason": "invalid_reference"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-reference-0x",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "reference must be a 64- or 128-character hex string",
+            "data": {
+              "reason": "invalid_reference"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-reference-short",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "reference must be a 64- or 128-character hex string",
+            "data": {
+              "reason": "invalid_reference"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-publisher-missing",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "undefined": true
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04",
+            "data": {
+              "reason": "invalid_publisher"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-publisher-hybrid",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0679be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04",
+            "data": {
+              "reason": "invalid_publisher"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-publisher-off-curve",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b9"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04",
+            "data": {
+              "reason": "invalid_publisher"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-publisher-0X",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0X0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04",
+            "data": {
+              "reason": "invalid_publisher"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-history-missing",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "undefined": true
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "historyAddress must be a 64-character hex string",
+            "data": {
+              "reason": "invalid_history_address"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-history-0x",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "historyAddress must be a 64-character hex string",
+            "data": {
+              "reason": "invalid_history_address"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-timestamp-negative",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "timestamp",
+                {
+                  "number": "-1"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "timestamp must be a non-negative integer (unix seconds)",
+            "data": {
+              "reason": "invalid_timestamp"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-timestamp-fraction",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "timestamp",
+                {
+                  "number": "1.5"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "timestamp must be a non-negative integer (unix seconds)",
+            "data": {
+              "reason": "invalid_timestamp"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-timestamp-string",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "timestamp",
+                {
+                  "string": "1"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "timestamp must be a non-negative integer (unix seconds)",
+            "data": {
+              "reason": "invalid_timestamp"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-number",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "number": "7"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path must be a string",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-absolute",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": "/index.html"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path must be relative and use / as its separator",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-backslash",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": "a\\b"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path must be relative and use / as its separator",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-dot-dot",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": "a/../b"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path must not contain empty, \".\" or \"..\" segments",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-empty-segment",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": "a//b"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path must not contain empty, \".\" or \"..\" segments",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-control",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": "a\u0001b"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path must not contain control characters",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-lone-surrogate",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string_json": "\"a\\ud800\""
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path must be well-formed Unicode (no lone surrogates)",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-1025-bytes",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "path exceeds 1024 UTF-8 bytes",
+            "data": {
+              "reason": "invalid_path"
+            }
+          },
+          "requests": []
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-prompt",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-prompt-always-allow",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.act",
+          "approve": true,
+          "choices": {
+            "alwaysAllow": true
+          }
+        }
+      ],
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {
+                    "alwaysAllow": true
+                  }
+                }
+              }
+            },
+            {
+              "grant": {
+                "change": {
+                  "op": "act",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                },
+                "caller": "page"
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-prompt-rejected",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.act",
+          "approve": false
+        }
+      ],
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4001,
+            "message": "User rejected the request"
+          },
+          "requests": [],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": false,
+                  "choices": {}
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-prompt-closed",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "prompts": [
+        {
+          "kind": "swarm.act",
+          "closed": "document"
+        }
+      ],
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4001,
+            "message": "User rejected the request"
+          },
+          "requests": [],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "closed": "document"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "custody": false
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "auto"
+              }
+            },
+            {
+              "effect": {
+                "custody": [
+                  false
+                ],
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted-whole-key",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0x0479BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "custody": false
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "auto"
+              }
+            },
+            {
+              "effect": {
+                "custody": [
+                  false
+                ],
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted-other-publisher",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted-in-custody",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": true,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "custody": true
+            },
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": true,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted-in-custody-unticked",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": true,
+      "prompts": [
+        {
+          "kind": "swarm.act",
+          "approve": true,
+          "choices": {
+            "alwaysAllow": false
+          }
+        }
+      ],
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "custody": true
+            },
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": true,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {
+                    "alwaysAllow": false
+                  }
+                }
+              }
+            },
+            {
+              "revoke": {
+                "key": "https://app.example",
+                "what": {
+                  "act": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                },
+                "caller": "page"
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted-custody-before-open",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "at_execute": {
+        "custody": true
+      },
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4100,
+            "message": "The origin is not authorized for this operation",
+            "data": {
+              "reason": "agent_custody"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            }
+          ],
+          "events": [
+            {
+              "custody": false
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "auto"
+              }
+            },
+            {
+              "world": {
+                "custody": true
+              }
+            },
+            {
+              "effect": {
+                "custody": [
+                  true
+                ],
+                "refused": {
+                  "code": 4100,
+                  "message": "The origin is not authorized for this operation",
+                  "data": {
+                    "reason": "agent_custody"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted-revoked-before-open",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "at_execute": {
+        "act": "revoked"
+      },
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4100,
+            "message": "The origin is not authorized for this operation",
+            "data": {
+              "reason": "act_not_granted"
+            }
+          },
+          "requests": [],
+          "events": [
+            {
+              "custody": false
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "auto"
+              }
+            },
+            {
+              "world": {
+                "act": "revoked"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-prompt-custody-before-open",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "at_execute": {
+        "custody": true
+      },
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "world": {
+                "custody": true
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-whole-key",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-timestamp",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you",
+            "timestamp": 1700000000
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "timestamp",
+                {
+                  "number": "1700000000"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ],
+                [
+                  "swarm-act-timestamp",
+                  "1700000000"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+                  "timestamp": 1700000000
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you",
+            "path": "docs/a b/ü.txt",
+            "contentType": "text/plain"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": "docs/a b/ü.txt"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "text/plain"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bzz/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/docs/a%20b/%C3%BC.txt",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bzz"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+                  "path": "docs/a b/ü.txt"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-path-empty",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you",
+            "path": ""
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ],
+              [
+                "path",
+                {
+                  "string": ""
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bzz/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1/",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bzz"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+                  "path": ""
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-reference-128",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "result": {
+            "data": "c2hhcmVkIHdpdGggeW91",
+            "encoding": "base64",
+            "contentType": "application/octet-stream"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 200,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-no-grantee",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": []
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "No ACT grant for this node from that publisher, or no such history",
+            "data": {
+              "reason": "act_not_found"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 404,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "custody": [],
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-content-not-found",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "rules": [
+          {
+            "match": {
+              "prefix": "/bytes/"
+            },
+            "reply": {
+              "status": 404,
+              "json": {
+                "code": 404,
+                "message": "Not Found"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "Content not found: Not Found",
+            "data": {
+              "reason": "content_not_found"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 404,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "custody": [],
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-node-400",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "rules": [
+          {
+            "match": {
+              "prefix": "/bytes/"
+            },
+            "reply": {
+              "status": 400,
+              "json": {
+                "code": 400,
+                "message": "invalid header params"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32602,
+            "message": "The node refused the request: invalid header params",
+            "data": {
+              "reason": "invalid_params"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 400,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "custody": [],
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-node-500",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "rules": [
+          {
+            "match": {
+              "prefix": "/bytes/"
+            },
+            "reply": {
+              "status": 500,
+              "json": {
+                "code": 500,
+                "message": "boom"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32603,
+            "message": "The node could not open the share (HTTP 500): boom"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 500,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "custody": [],
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-node-redirect",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "rules": [
+          {
+            "match": {
+              "prefix": "/bytes/"
+            },
+            "reply": {
+              "status": 302,
+              "headers": {
+                "location": "http://elsewhere.example/"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": -32603,
+            "message": "The node could not open the share (HTTP 302): Found"
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 200,
+              "ready": "reachable"
+            },
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/bytes/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "headers": [
+                [
+                  "accept",
+                  "*/*"
+                ],
+                [
+                  "accept-encoding",
+                  "identity"
+                ],
+                [
+                  "swarm-act-publisher",
+                  "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                ],
+                [
+                  "swarm-act-history-address",
+                  "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                ]
+              ],
+              "status": 302,
+              "form": "act_bytes"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "effect": {
+                "custody": [],
+                "outcome": "ran"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-unreachable",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ],
+        "rules": [
+          {
+            "match": {
+              "path": "/node"
+            },
+            "reply": {
+              "status": 500
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4900,
+            "message": "Node not available: node-stopped",
+            "data": {
+              "reason": "node-stopped"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/node",
+              "status": 500,
+              "ready": "reachable"
+            }
+          ],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            }
+          ]
         }
       ],
       "after": {

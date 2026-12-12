@@ -384,7 +384,7 @@ const SWARM_FORMATS = {
   methods: 'a case: its world (origin, the page key; grants, the Swarm grants by key, their autoApprove the site\'s rules; feeds, '
     + 'swarm-feeds.json\'s text before or null; vault, the identity core\'s, which an approved vault.unlock prompt opens; at_execute, the world\'s '
     + 'changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; '
-    + 'name: moved; messaging, connection or feed_access: revoked, the user\'s Settings meanwhile); readiness, getPublishReadiness()\'s answer or '
+    + 'name: moved; messaging, connection, feed_access or act (the site\'s ACT grants): revoked, the user\'s Settings meanwhile); readiness, getPublishReadiness()\'s answer or '
     + '"throws"; ant, whose node it is where it isn\'t Freedom\'s own antd, the one node known to have Ant\'s PSS mailbox: other, another\'s '
     + '(no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is '
     + 'another\'s); vault_meta, the vault\'s vault-meta.json (identity-manager.js\'s getVaultMeta), none where absent; accounts, '

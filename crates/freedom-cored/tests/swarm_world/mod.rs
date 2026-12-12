@@ -122,7 +122,7 @@ pub fn named_page(navigation: u64) -> Value {
 /// The id main gives every subscription it opens: the reference's.
 pub const SUBSCRIPTION_ID: &str = "59820d1a24fddf7bceaad40b518018f0";
 
-const FORMS: [Form; 14] = [
+const FORMS: [Form; 16] = [
     Form::Chunk,
     Form::Bytes,
     Form::FeedHead,
@@ -137,6 +137,8 @@ const FORMS: [Form; 14] = [
     Form::SocUp,
     Form::FeedManifest,
     Form::PssSend,
+    Form::ActBytes,
+    Form::ActBzz,
 ];
 
 /// A stream's window (design 0007): 128 KiB.
@@ -855,6 +857,11 @@ impl Main {
                 }
                 if call.method() == "POST" {
                     script.node.upload(call.method(), &call.path, body)
+                } else if matches!(call.form, Form::ActBytes | Form::ActBzz)
+                    && script.node.matching(call.method(), &call.path).is_none()
+                {
+                    // An ACT share, as the node opens it (#1187).
+                    script.node.act_reply(call)
                 } else {
                     script.node.reply(call.method(), &call.path)
                 }
@@ -1414,6 +1421,16 @@ pub fn grants_json(world: &TestWorld) -> Value {
         });
         if world.messaging.contains(key) {
             entry["messaging"] = json!({ "grantedAt": 1 });
+        }
+        // Its ACT grants (#1187), each publisher's compressed key.
+        let act: serde_json::Map<String, Value> = world
+            .act
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, publisher)| (publisher.clone(), json!({ "grantedAt": 1 })))
+            .collect();
+        if !act.is_empty() {
+            entry["act"] = Value::Object(act);
         }
         grants.insert(key.as_str().to_owned(), entry);
     }
