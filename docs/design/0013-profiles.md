@@ -90,6 +90,7 @@ All in the profile's `userData` unless noted. "In place" means `writeFileSync` o
 | RPC API keys | `rpc-api-keys.json` | JSON | in place (`wallet/rpc-manager.js:65`); #945 makes it owner-only and atomic |
 | Grants | `dapp-`, `swarm-`, `radicle-`, `x402-permissions.json` | 0012, *The files* | three in place, Swarm's by rename (0012) |
 | Swarm feeds, manifest grants | `swarm-feeds.json`, `swarm-manifest-grants.json` | JSON | rename (`swarm/feed-store.js:394–395`, `swarm/permission-manifests.js:90–91`) |
+| Swarm storage claims | `swarm-storage-claims.json` (freedom-browser main's #1416) | JSON: disconnected sites' batch claims, 0012's [storage grant](0012-approvals.md#a-pages-storage-grant) | rename; the core's with `swarm-permissions.json` |
 | Payment history | `payment-history.sqlite` | better-sqlite3, WAL, `user_version` 1, table `payments` (`payment-history.js:65–122`); imports `x402-receipts.json` once | SQLite |
 | Publish history | `publish-history.sqlite` | WAL, `user_version` 1, table `publishes` (`swarm/publish-history.js:25–78`) | SQLite |
 | Settings | `settings.json` | JSON | in place (`settings-store.js:277`, `:438`) |
