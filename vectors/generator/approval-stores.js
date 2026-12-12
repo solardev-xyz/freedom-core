@@ -622,7 +622,8 @@ swarmRuns.push(
   {
     // `storage` as no writer leaves it: a grant whose time is falsy, or a
     // string; batches that are a string or an array (spread, listed and
-    // claimed by index; a record keeps nothing JSON writes), a top-level
+    // claimed by index; a record keeps nothing JSON writes, and the core
+    // refuses it: `storage-batches-shape`), a top-level
     // `batches` the claim lookup reads,
     // `addedAt` of every type (NaN and 0 as 0, an Infinity, a value
     // Number can't convert), and a rule set that isn't an object.
@@ -655,8 +656,13 @@ swarmRuns.push(
       STEP('grantStorage', [SITE], T + 2),
       STEP('recordStorageBatch', [SITE, BATCH_1, RELAY], T + 3),
       STEP('recordStorageBatch', [NAME, BATCH_2, RELAY], T + 4),
-      // An array's record is a named property JSON doesn't write: the run
-      // reads the file back before asking (as act-foreign does).
+      // An array's record is a named property JSON doesn't write, which
+      // main's live cache holds until the next load: its claimant, listed,
+      // removed. The core recorded none (`storage-batches-shape`).
+      STEP('findStorageBatchOrigin', [BATCH_2], T + 4),
+      STEP('getStorageBatches', [NAME], T + 4),
+      STEP('removeStorageBatch', [NAME, BATCH_2], T + 4),
+      STEP('findStorageBatchOrigin', [BATCH_2], T + 4),
       STEP('reload', [], T + 5),
       STEP('removeStorageBatch', [NAME, BATCH_2], T + 5),
       STEP('removeStorageBatch', [DWEB, BATCH_3], T + 6),
@@ -859,8 +865,19 @@ function assertKeys(origins, runs) {
 // The asset argument of each x402 operation that takes one.
 const X402_ASSET_OPS = new Set(['grant', 'getPermission', 'charge', 'updatePermission', 'revoke']);
 
-/** One run of `store`'s operations over the reference; `variant` lowers
- * every x402 asset and skips a clock-back step, as the core makes them. */
+/** Whether the core refuses `recordStorageBatch` for `origin`
+ * (`storage-batches-shape`): under the grant, its `storage.batches` truthy
+ * and not an object, which keeps no claim in the file. */
+function refusesBatchMap(mod, origin) {
+  const storage = mod.getPermission(origin)?.storage;
+  if (!storage?.grantedAt) return false;
+  const batches = storage.batches;
+  return Boolean(batches) && (typeof batches !== 'object' || Array.isArray(batches));
+}
+
+/** One run of `store`'s operations over the reference; `variant` makes them
+ * as the core does: it lowers every x402 asset and skips a clock-back step,
+ * and refuses a Swarm batch record its batch map can't keep. */
 function runSteps(checkout, store, run, variant) {
   const fs = memoryFs();
   const file = `${USER_DATA}/${FILES[store]}`;
@@ -871,15 +888,19 @@ function runSteps(checkout, store, run, variant) {
   const steps = run.steps.map((step) => {
     const before = fs.state.writes;
     let outcome;
+    const x402 = variant && store === 'x402';
     const args = step.args.map((arg, i) => {
       if (arg === '$charge') return lastCharge;
-      return variant && i === 2 && X402_ASSET_OPS.has(step.op) ? arg.toLowerCase() : arg;
+      return x402 && i === 2 && X402_ASSET_OPS.has(step.op) ? arg.toLowerCase() : arg;
     });
     if (step.op === 'reload') {
       mod._resetCache();
       outcome = { value: null };
-    } else if (variant && step.clockBack) {
+    } else if (x402 && step.clockBack) {
       outcome = { value: null };
+    } else if (variant && store === 'swarm' && step.op === 'recordStorageBatch'
+      && at(step.at, () => refusesBatchMap(mod, args[0]))) {
+      outcome = { value: false };
     } else {
       assert.equal(typeof mod[step.op], 'function', `${store}: ${step.op}`);
       let returned;
@@ -904,8 +925,27 @@ function runSteps(checkout, store, run, variant) {
   return { id: run.id, start, steps };
 }
 
+/** The answer, write and text of a step, to compare the core's with. */
+function outcomeOf(step) {
+  const answer = step.error !== undefined ? { error: step.error } : { result: step.result };
+  return { ...answer, wrote: step.wrote, text: step.text };
+}
+
 function runStore(checkout, store, run) {
   const reference = runSteps(checkout, store, run, false);
+  if (store === 'swarm') {
+    // The core keeps a claim only in an object (`storage-batches-shape`):
+    // each step whose answer, write or text differs carries the core's.
+    const core = runSteps(checkout, store, run, true);
+    reference.steps.forEach((step, index) => {
+      const ours = outcomeOf(core.steps[index]);
+      if (JSON.stringify(ours) === JSON.stringify(outcomeOf(step))) return;
+      assert.equal(step.core, undefined, `swarm/${run.id} step ${index}`);
+      step.core = ours;
+      step.deviation = 'storage-batches-shape';
+    });
+    return reference;
+  }
   if (store !== 'x402') return reference;
   // The core makes x402's operations itself: its answers are the
   // reference's with every asset in lowercase (`x402-asset-case`) and a
@@ -1225,7 +1265,7 @@ function buildRollback(checkout) {
 
 const ROLLBACK_FORMAT = `Q9's legacy transition, for the site \`key\`: \`texts.before\`, the entry with today's signing flag and transaction rules as an older build wrote it, and the same file after an "Always allow" for the signing flag (\`signing\`), for the call ${JSON.stringify(REPLACED)} from a confirmed send of its \`value\` (\`transaction\`), for both (\`both\`, signing first), and after both and then both rules turned off (\`off\`), each written as design 0012 writes it, with \`grantedAt\` ${GRANTED}. \`reference\`: what the reference's dapp-permissions.js answers for each text, at ${OFF_AT}: \`getSigningAutoApprove\` (\`signing\`), and \`isTransactionAutoApproved\` with a value of 0 for the replaced call (\`replaced\`) and for ${JSON.stringify(KEPT)}, a rule no change replaces (\`kept\`).`;
 
-const STORES_FORMAT = 'Each grant store\'s file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference\'s store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none); a `reload` drops the store\'s cache, as a new process would. `core: load` where the core makes no such change itself (an older build\'s rule): the core reads the text the reference wrote and writes it back byte for byte. x402\'s steps carry the core\'s own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference\'s with every asset argument in lowercase and a `clockBack` step\'s change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference\'s, and every step after a divergence; `$charge` as an argument is the run\'s last charge. `core: legacy`: the reference\'s lookup of today\'s rule, which the new build answers none of (`rule-legacy`). `core: main`: a read main makes itself from the key\'s entry the core gives it (#1187\'s `getActGrants`), with nothing written. The Swarm store is main\'s as `meta.patches` has it (#1187\'s ACT grants, `act: { [compressed publisher key]: { grantedAt } }`; #1416\'s storage grant and batch claims, `storage: { grantedAt?, batches: { [batchId]: { relay, addedAt } } }`, and `autoApprove.storage` in every new entry). `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference\'s store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core\'s reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference\'s `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8\'s sort).';
+const STORES_FORMAT = 'Each grant store\'s file (`file`): `runs`, from a `start` text (or none), each step an operation of the reference\'s store (`op`, its `args`) at `at` (the wall clock, in milliseconds, as `Date.now()` gives it), its `result` (or `error`), whether it wrote the file (`wrote`) and the file\'s text after it (`text`, null while there is none); a `reload` drops the store\'s cache, as a new process would. `core: load` where the core makes no such change itself (an older build\'s rule): the core reads the text the reference wrote and writes it back byte for byte. x402\'s steps carry the core\'s own answer to the same operation (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it), which is the reference\'s with every asset argument in lowercase and a `clockBack` step\'s change not made; `deviation` (`x402-asset-case`, `x402-clock-back`) marks a step where it differs from the reference\'s, and every step after a divergence; `$charge` as an argument is the run\'s last charge. `core: legacy`: the reference\'s lookup of today\'s rule, which the new build answers none of (`rule-legacy`). `core: main`: a read main makes itself from the key\'s entry the core gives it (#1187\'s `getActGrants`), with nothing written. The Swarm store is main\'s as `meta.patches` has it (#1187\'s ACT grants, `act: { [compressed publisher key]: { grantedAt } }`; #1416\'s storage grant and batch claims, `storage: { grantedAt?, batches: { [batchId]: { relay, addedAt } } }`, and `autoApprove.storage` in every new entry). A Swarm step where the core differs carries `deviation` (`storage-batches-shape`: the core records no batch where `storage.batches` is truthy and not an object, and answers false, so its lookups, lists and removals never find one there) and the core\'s own answer (`core`: its `result` or `error`, whether it `wrote`, and the `text` after it). `malformed`: a file\'s `text` (or its bytes in `hex`, which Node decodes as UTF-8 with U+FFFD for each invalid sequence), what the reference\'s store loads from it (`loaded`, `getAllPermissions()` as `value`, or as its `JSON.stringify` text in `json` where it holds a lone surrogate, or its `error`), the text a connect of another site then leaves (`afterGrant`, or its error), and the core\'s reading (`core`: `unreadable`, renamed aside with the store empty, or `parsed`). `sorts`: generated dApp files (`text`) whose entries `k<i>` hold a `lastUsed` of mixed types or none, and the order of `i` the reference\'s `getAllPermissions()` gives (`order`: `b.lastUsed - a.lastUsed` through ToNumber, under V8\'s sort).';
 
 /** The Swarm store's patches, by name, with each file's SHA-256: `meta.patches`. */
 const storePatchesMeta = () => patchesMeta(PATCHES, PATCH_DIR);

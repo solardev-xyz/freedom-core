@@ -14,6 +14,13 @@
 //! `swarm_addBatch`, its claims on them. The claims outlive the grant: a
 //! storage revoke keeps them, and a connect brings back the ones a live
 //! record held. `autoApprove.storage` is its rule, in every new entry.
+//!
+//! One deviation from main's (design 0012, `storage-batches-shape`): a
+//! claim lives only in a `storage.batches` that is an object. Where it is
+//! truthy and isn't one, the core records no claim and answers false,
+//! where main's answers true and holds it, for an array, only as a named
+//! property of its live cache, which the file never gets. It fails closed,
+//! and only a damaged or hand-edited file has that shape.
 
 use super::{
     Applied, Effect, JsString, JsValue, Refused, ToPrimitiveError, Unreadable, assign, number,
@@ -400,6 +407,15 @@ impl SwarmStore {
     /// addedAt }`, under the storage grant. `relay` is `null` for none.
     /// Whether it was written. A claim keeps every other site from the
     /// batch, so it counts as a widening: kept in memory only once written.
+    ///
+    /// Refused where `storage.batches` is truthy and not an object (an
+    /// array, a string, a number, `true`), with nothing written
+    /// (`storage-batches-shape`): no such value holds a claim the file
+    /// keeps. Main's answers true there, though a string or a number takes
+    /// nothing and an array only a named property its live cache holds
+    /// until the next load (JSON doesn't write it). The core answers
+    /// false, so `swarm_addBatch` doesn't go on with a claim it can't hold.
+    /// No writer leaves that shape: only a damaged or hand-edited file.
     pub fn record_storage_batch(
         &mut self,
         key: &str,
@@ -417,11 +433,12 @@ impl SwarmStore {
         else {
             return Applied::new(false, Effect::Unchanged);
         };
-        // `storage.batches = storage.batches || {}`: a truthy value that
-        // isn't an object stays, and takes no record (JS drops the
-        // assignment, and JSON an array's named property).
-        if !truthy(storage.get("batches")) {
-            assign(storage, "batches", object());
+        // `storage.batches = storage.batches || {}`; a truthy value that
+        // isn't an object is refused (`storage-batches-shape`).
+        match storage.get("batches") {
+            Some(JsValue::Object(_)) => {}
+            batches if !truthy(batches) => assign(storage, "batches", object()),
+            _ => return Applied::new(false, Effect::Unchanged),
         }
         let mut record = object();
         record.set(
@@ -440,9 +457,12 @@ impl SwarmStore {
 
     /// A batch claim removed from the key's entry (#1416's
     /// `removeStorageBatch`, which only `swarm_addBatch` calls, when the
-    /// node refused the batch). Whether the entry held it. The claim gone
-    /// frees the batch for every other site, so it counts as a widening:
-    /// kept in memory only once written.
+    /// node refused the batch). Whether the entry held it: only an object
+    /// holds a claim, since [`Self::record_storage_batch`] records into no
+    /// other (`storage-batches-shape`), where main's removes an array's
+    /// named property from its live cache. The claim gone frees the batch
+    /// for every other site, so it counts as a widening: kept in memory
+    /// only once written.
     pub fn remove_storage_batch(&mut self, key: &str, batch_id: &str) -> Applied<bool> {
         let Some(batches @ JsValue::Object(_)) = self
             .entries
@@ -461,7 +481,10 @@ impl SwarmStore {
     /// The key whose entry claims `batch_id` (#1416's
     /// `findStorageBatchOrigin`, over this file): the first entry, in the
     /// file's order, whose `storage?.batches || batches` holds it, a
-    /// revoked grant's included.
+    /// revoked grant's included. Only an object holds one
+    /// (`storage-batches-shape`): an array is never a claimant here, where
+    /// main's names the site whose array its live cache gave the batch as a
+    /// named property.
     pub fn storage_batch_origin(&self, batch_id: &str) -> Option<&JsString> {
         props(&self.entries).iter().find_map(|(key, entry)| {
             let batches = batches_of(Some(entry))
