@@ -290,6 +290,30 @@ pub enum Need {
     /// connection, as for a peer that breaks the protocol (D13's rule for
     /// a cancelled ask). No close holds its request for ever.
     Unsubscribe { id: JsString, answer_within_ms: u64 },
+    /// One of the core's own chain reads (design 0015's storage methods,
+    /// main's `chainData().request(chainId, 'eth_call', …)`): an
+    /// `eth_call` at `latest`, through the chain thread's router, answered
+    /// [`Event::Chain`]. No main request carries it, and it can't be
+    /// called back: a cancelled read's answer is dropped when it comes.
+    Chain(EthCall),
+}
+
+/// A contract call the core reads for itself ([`Need::Chain`]): `eth_call`
+/// of `data` at `to`, at the `latest` block, on chain `chain_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EthCall {
+    pub chain_id: u64,
+    pub to: [u8; 20],
+    pub data: Vec<u8>,
+}
+
+/// The chain thread's answer to an [`EthCall`]: the call's return data and
+/// whether the router verified it (main's `{ result, verified }`: a
+/// verified source, not one Direct RPC or a quorum of one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainAnswer {
+    pub result: Vec<u8>,
+    pub verified: bool,
 }
 
 /// How long main has to answer a close ([`Need::Unsubscribe`]) before the
@@ -540,6 +564,9 @@ pub enum Event {
     Opened(Result<JsString, OpenFailed>),
     /// Main's answer to [`Need::Unsubscribe`]: closed, or already gone.
     Closed,
+    /// The chain thread's answer to [`Need::Chain`], or the text of the
+    /// error the read failed with (the router's, as main's would throw it).
+    Chain(Result<ChainAnswer, JsString>),
 }
 
 /// Whose key signs as an address, as `getFreedomSigningAddresses` tells
@@ -756,6 +783,7 @@ enum Kind {
     Live,
     Subscribe,
     Unsubscribe,
+    Chain,
 }
 
 #[derive(Debug)]
@@ -810,6 +838,7 @@ impl Asks {
             Need::Live => Kind::Live,
             Need::Subscribe(_) => Kind::Subscribe,
             Need::Unsubscribe { .. } => Kind::Unsubscribe,
+            Need::Chain(_) => Kind::Chain,
         };
         self.open.insert(
             id,
@@ -976,7 +1005,8 @@ impl Asks {
             | (Kind::Lock, Event::Locked)
             | (Kind::Live, Event::Live(_))
             | (Kind::Subscribe, Event::Opened(_))
-            | (Kind::Unsubscribe, Event::Closed) => true,
+            | (Kind::Unsubscribe, Event::Closed)
+            | (Kind::Chain, Event::Chain(_)) => true,
             _ => return Err(Protocol::WrongKind),
         };
         let cancelled = open.cancelled;
@@ -1171,6 +1201,15 @@ impl<W: World> Cx<'_, W> {
     /// The vault: the site's encryption key ([`Need::Encryption`]).
     pub fn encryption(&mut self, keys: Option<Vec<[u8; 33]>>) -> AskId {
         self.asks.push(Need::Encryption { keys }, 0)
+    }
+
+    /// One of the core's own chain reads: an `eth_call` ([`Need::Chain`]).
+    #[expect(
+        dead_code,
+        reason = "swarm_addBatch's describe step is its first caller, in the next PR"
+    )]
+    pub fn chain(&mut self, call: EthCall) -> AskId {
+        self.asks.push(Need::Chain(call), 0)
     }
 
     /// The topic's turn among the writes to it.

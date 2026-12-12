@@ -2014,6 +2014,18 @@ impl Main<'_> {
                 };
                 self.give(request, checker, id, Event::Owner(answer));
             }
+            // A chain read: the chain thread's, which makes no node call.
+            Need::Chain(_) => {
+                let answer = if self.rng.chance(80) {
+                    Ok(fc_swarm_provider::machine::ChainAnswer {
+                        result: vec![0; 32],
+                        verified: self.rng.chance(50),
+                    })
+                } else {
+                    Err(JsString::from("The chain read failed"))
+                };
+                self.give(request, checker, id, Event::Chain(answer));
+            }
             Need::Ownership(_) => {
                 let answer = match self.rng.below(10) {
                     0 => Ownership::Freedom,

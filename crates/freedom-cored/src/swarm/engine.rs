@@ -118,10 +118,10 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Form, Job,
-    KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS,
-    Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets, SignKey, SignSoc, StoreWrite,
-    TagOwners, WAITING_REQUESTS, World, whole_charge,
+    AskId, Body, BodyOut, Call, Capability, ChainAnswer, Effect, EthCall, Event, Failed, Failure,
+    Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE,
+    RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets, SignKey,
+    SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -162,6 +162,20 @@ pub const IDLE_MS: Ms = 60_000;
 /// routes their verdicts here (a page's EIP-1193 checks are tagged with
 /// their request's id, below 2^53).
 pub const NAME_TAG: u64 = 1 << 62;
+
+/// The bit that marks the swarm thread's chain reads' tags ([`Need::Chain`],
+/// the chain thread's [`crate::chain::In::Internal`]): the event loop
+/// routes their replies here. The chain thread's other internal reads are
+/// a page send's ([`crate::eip1193::SEND_TAG`]), a Safe check's
+/// ([`crate::safe::evidence::SAFE_TAG`]) and a phone payment's, counted up
+/// from 1, so a tag with this bit and neither of the others is the swarm
+/// thread's.
+pub const CHAIN_TAG: u64 = 1 << 61;
+
+/// What the chain thread may take for one of the swarm thread's reads: the
+/// request's own deadline cuts it shorter, and the chain machine's bounds
+/// cut both.
+const CHAIN_READ_MS: Ms = 30_000;
 
 /// The room a small answer of main's takes, serialized: a readiness
 /// answer, a recheck, a subscription's id or its failure, a close.
@@ -317,6 +331,10 @@ pub trait Io {
     /// An ask of the vault, which the event loop holds: its answer comes
     /// to [`Engine::vaulted`] under `tag`.
     fn vault(&mut self, tag: u64, ask: VaultAsk);
+    /// One of the core's own chain reads, through the event loop to the
+    /// chain thread ([`crate::chain::In::Internal`]): its reply comes to
+    /// [`Engine::chain_read`] under its tag. It can't be called back.
+    fn chain_read(&mut self, read: crate::phone::ChainRead);
     /// `swarm-manifest-grants.json`'s bytes, `None` when there is none
     /// (a store op's load, `loadStore`).
     fn read_manifests(&mut self) -> Option<Vec<u8>>;
@@ -688,6 +706,8 @@ enum Stage {
     Sent(u64),
     /// A naming check under this tag.
     Naming(u64),
+    /// A chain read under this tag.
+    Chain(u64),
     /// Waiting for a topic's turn.
     Lock([u8; 32]),
     /// Its charge held, waiting for an upload's turn.
@@ -1004,6 +1024,9 @@ pub struct Engine {
     /// Name checks, by tag.
     names: BTreeMap<u64, (u64, AskId)>,
     next_tag: u64,
+    /// Chain reads, by tag ([`CHAIN_TAG`]'s).
+    chains: BTreeMap<u64, (u64, AskId)>,
+    next_chain: u64,
     locks: Locks<(u64, AskId)>,
     turns: usize,
     turn_queue: VecDeque<(u64, AskId)>,
@@ -1093,6 +1116,8 @@ impl Engine {
             sent: BTreeMap::new(),
             names: BTreeMap::new(),
             next_tag: 0,
+            chains: BTreeMap::new(),
+            next_chain: 0,
             locks: Locks::default(),
             turns: 0,
             turn_queue: VecDeque::new(),
@@ -1532,6 +1557,41 @@ impl Engine {
                 self.settle(io, now, id)?;
             }
         }
+        self.drive(io, now)
+    }
+
+    /// The chain thread's reply to the read under `tag` ([`Need::Chain`]):
+    /// its payload, `chain.request`'s reply message, and whether it failed
+    /// at or after the deadline it was given. One for a read whose ask was
+    /// cancelled, or whose request ended, is dropped. One that failed past
+    /// its deadline is the request's deadline, as a name check's is.
+    pub fn chain_read(
+        &mut self,
+        io: &mut impl Io,
+        now: Ms,
+        tag: u64,
+        payload: &[u8],
+        past_due: bool,
+    ) -> Result<(), Fault> {
+        self.deadlines(io, now)?;
+        let Some((id, ask_id)) = self.chains.remove(&tag) else {
+            return Ok(());
+        };
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return Ok(());
+        };
+        if slot.asks.remove(&ask_id).is_none() {
+            return Ok(());
+        }
+        let event = chain_event(payload);
+        if past_due && matches!(event, Event::Chain(Err(_))) {
+            if let Phase::Running(machine) = &mut slot.phase {
+                machine.cancel();
+            }
+            self.settle(io, now, id)?;
+            return self.drive(io, now);
+        }
+        self.ready.push_back((id, ask_id, event));
         self.drive(io, now)
     }
 
@@ -2192,6 +2252,14 @@ impl Engine {
                 }
                 None => Stage::Outbox,
             },
+            Need::Chain(call) => {
+                self.next_chain = (self.next_chain + 1) & (CHAIN_TAG - 1);
+                let tag = CHAIN_TAG | self.next_chain;
+                let deadline_ms = slot.deadline.saturating_sub(now).min(CHAIN_READ_MS);
+                io.chain_read(eth_call(tag, call, deadline_ms));
+                self.chains.insert(tag, (id, ask_id));
+                Stage::Chain(tag)
+            }
             Need::Lock(topic) => {
                 let topic = *topic;
                 if self.locks.take(topic, id, (id, ask_id)) {
@@ -2486,6 +2554,11 @@ impl Engine {
                 io.name_cancel(tag);
                 self.names.remove(&tag);
             }
+            // The chain thread's read can't be called back: its reply is
+            // dropped when it comes.
+            Stage::Chain(tag) => {
+                self.chains.remove(&tag);
+            }
             // The vault's answer is dropped when it comes; a signature's
             // hold ends now, and what it deferred applies.
             Stage::Vault(tag) => {
@@ -2729,6 +2802,62 @@ fn protocol_busy() -> Answer {
 }
 
 /// `not_moved` for a method that touches the Swarm stores before
+/// [`Need::Chain`]'s read for the chain thread: `eth_call` of the call's
+/// data at its contract, at `latest`, as main's storage service asks the
+/// router (`[{ to, data }, 'latest']`).
+fn eth_call(tag: u64, call: &EthCall, deadline_ms: Ms) -> crate::phone::ChainRead {
+    let params = serde_json::json!([
+        {
+            "to": fc_evm::to_hex(&call.to),
+            "data": fc_evm::to_hex(&call.data),
+        },
+        "latest",
+    ]);
+    crate::phone::ChainRead {
+        tag,
+        chain_id: call.chain_id,
+        method: "eth_call",
+        params: params.to_string(),
+        deadline_ms,
+    }
+}
+
+/// A chain read's reply ([`Engine::chain_read`]), `chain.request`'s reply
+/// message (design 0005): its `result`'s return data and `verified`, or the
+/// text of the error the router threw. A `chain_error`'s text is its
+/// `data.message`, the error main's router rebuilds; 0001's codes
+/// (`deadline`, `busy`, …) have their message. A result that isn't hex
+/// data fails, as decoding it would.
+fn chain_event(payload: &[u8]) -> Event {
+    let failed = |text: &str| Event::Chain(Err(JsString::from(text)));
+    let Ok(reply) = serde_json::from_slice::<serde_json::Value>(payload) else {
+        return failed("The chain read's reply could not be read");
+    };
+    if let Some(error) = reply.get("error") {
+        let text = error
+            .get("data")
+            .and_then(|data| data.get("message"))
+            .or_else(|| error.get("message"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("The chain read failed");
+        return failed(text);
+    }
+    let Some(answer) = reply.get("result") else {
+        return failed("The chain read's reply could not be read");
+    };
+    let data = answer
+        .get("result")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| fc_evm::parse_bytes(text, "result").ok());
+    match data {
+        Some(result) => Event::Chain(Ok(ChainAnswer {
+            result,
+            verified: answer.get("verified") == Some(&serde_json::Value::Bool(true)),
+        })),
+        None => failed("The chain read's result is not hex data"),
+    }
+}
+
 /// `core.hello` names `swarm_stores` in `store_moved` (D3).
 fn stores_not_moved() -> Answer {
     Answer::Error(

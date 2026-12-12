@@ -201,6 +201,14 @@ pub enum In {
         tag: u64,
         answer: Box<VaultAnswer>,
     },
+    /// The chain thread's reply to the read under `tag` (a storage
+    /// method's): `chain.request`'s reply message, and whether it failed at
+    /// or after the deadline it was given.
+    Chain {
+        tag: u64,
+        payload: Box<[u8]>,
+        past_due: bool,
+    },
     /// The writer has written `swarm.request` `id`'s answer, or dropped it.
     Written(u64),
     /// Room in the writer, a free slot at main, or a hashing result.
@@ -684,6 +692,13 @@ impl Thread {
             }
             In::Name { tag, verdict } => self.engine.named(&mut self.wire, now, tag, verdict),
             In::Vault { tag, answer } => self.vaulted(now, tag, *answer),
+            In::Chain {
+                tag,
+                payload,
+                past_due,
+            } => self
+                .engine
+                .chain_read(&mut self.wire, now, tag, &payload, past_due),
             In::Written(id) => self.engine.written(&mut self.wire, now, id),
             In::Drained => self.engine.room(&mut self.wire, now),
             In::Mined { lane, ran } => self.engine.mined(&mut self.wire, now, lane, *ran),
@@ -1459,6 +1474,12 @@ impl Io for Wire {
             tag,
             ask: Box::new(ask),
         });
+    }
+
+    fn chain_read(&mut self, read: crate::phone::ChainRead) {
+        // The event loop outlives this thread, and hands the read to the
+        // chain thread.
+        let _ = self.events.send(Event::SwarmChain(Box::new(read)));
     }
 
     fn read_manifests(&mut self) -> Option<Vec<u8>> {

@@ -204,10 +204,22 @@ pub enum Event {
         tag: u64,
         ask: Box<crate::swarm::engine::VaultAsk>,
     },
+    /// One of the swarm thread's chain reads (a storage method's), for the
+    /// chain thread: its tag carries [`crate::swarm::engine::CHAIN_TAG`],
+    /// so the reply ([`Event::ChainRead`]) goes back to the swarm thread.
+    SwarmChain(Box<crate::phone::ChainRead>),
 }
 
 // A stream mark's slot here is within what the reader charges its entry.
 const _: () = assert!(transport::stream_slot_fits(std::mem::size_of::<Event>()));
+
+/// Whether a chain read's reply is the swarm thread's: its tag carries
+/// [`crate::swarm::engine::CHAIN_TAG`] and neither a page send's bit nor a
+/// Safe check's. A phone payment's tags count up from 1 and never reach it.
+fn chain_read_is_swarms(tag: u64) -> bool {
+    let others = crate::eip1193::SEND_TAG | crate::safe::evidence::SAFE_TAG;
+    tag & crate::swarm::engine::CHAIN_TAG != 0 && tag & others == 0
+}
 
 /// The methods `core.hello`'s capabilities name: every method this build
 /// implements but the `chain.*` methods (design 0006's `chain.html`
@@ -859,6 +871,27 @@ pub fn run(options: &Options) -> Exit {
                     break exit;
                 }
             }
+            // The swarm thread's own reads (a storage method's), by their
+            // tag's bit.
+            Ok(Event::ChainRead {
+                tag,
+                payload,
+                past_due,
+            }) if chain_read_is_swarms(tag) => {
+                let sent = core.swarm.as_ref().is_some_and(|thread| {
+                    thread.send(
+                        swarm::In::Chain {
+                            tag,
+                            payload,
+                            past_due,
+                        },
+                        None,
+                    )
+                });
+                if !sent {
+                    break Exit::Internal;
+                }
+            }
             Ok(Event::ChainRead {
                 tag,
                 payload,
@@ -902,6 +935,24 @@ pub fn run(options: &Options) -> Exit {
             // behind a cancel waits on this loop's queue.
             Ok(Event::SwarmVault { tag, ask }) => {
                 if !core.swarm_ask(tag, ask) {
+                    break Exit::Internal;
+                }
+            }
+            // The swarm thread's chain read goes to the chain thread, as the
+            // core's other reads do; its reply comes back as a ChainRead.
+            Ok(Event::SwarmChain(read)) => {
+                let read = *read;
+                let sent = core.chain.send(
+                    chain::In::Internal {
+                        tag: read.tag,
+                        chain_id: read.chain_id,
+                        method: read.method,
+                        params: read.params,
+                        deadline_ms: read.deadline_ms,
+                    },
+                    None,
+                );
+                if !sent {
                     break Exit::Internal;
                 }
             }
@@ -2870,6 +2921,29 @@ fn not_reading(waited: Duration, producer: &'static str) -> Exit {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    /// The chain thread's replies to the core's own reads go back by their
+    /// tag: the swarm thread's carry its bit alone; a page send's, a Safe
+    /// check's and a phone payment's never reach it.
+    #[test]
+    fn a_chain_reads_reply_goes_to_the_swarm_thread_by_its_tag() {
+        use crate::eip1193::SEND_TAG;
+        use crate::safe::evidence::SAFE_TAG;
+        use crate::swarm::engine::CHAIN_TAG;
+        assert!(chain_read_is_swarms(CHAIN_TAG | 1));
+        assert!(chain_read_is_swarms(CHAIN_TAG | (CHAIN_TAG - 1)));
+        for tag in [
+            1,
+            CHAIN_TAG - 1,
+            SEND_TAG | 1,
+            SEND_TAG | CHAIN_TAG | 1,
+            SAFE_TAG | 1,
+            SAFE_TAG | CHAIN_TAG | 1,
+            SEND_TAG | SAFE_TAG | CHAIN_TAG | 1,
+        ] {
+            assert!(!chain_read_is_swarms(tag), "{tag:#x}");
+        }
+    }
     use std::sync::mpsc::Receiver;
 
     /// An outbox with room for `frames` frames in the writer, the writer's
