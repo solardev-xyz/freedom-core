@@ -134,8 +134,10 @@ function loadReference(checkout, world) {
     grant: async (change, caller) => {
       const key = change.key ?? caller?.origin;
       events.push({ grant: { change, caller: caller === null ? 'shell' : (typeof caller === 'string' ? caller : 'page') } });
+      // A new entry's rules, as the core's store writes them: main's
+      // DEFAULT_AUTO_APPROVE, `storage` included since #1416.
       const record = world.grants[key] || { origin: key, connectedAt: world.clock.now, lastUsed: world.clock.now,
-        autoApprove: { publish: false, feeds: false, signing: false, messaging: false } };
+        autoApprove: { publish: false, feeds: false, signing: false, messaging: false, storage: false } };
       if (change.op === 'connect') world.grants[key] = record;
       else if (change.op === 'flag') world.grants[key] = { ...record, autoApprove: { ...record.autoApprove, [change.flag]: true } };
       else if (change.op === 'messaging') world.grants[key] = { ...record, messaging: true };

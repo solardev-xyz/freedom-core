@@ -579,6 +579,9 @@ fn grant_record(key: &JsString) -> JsValue {
     for capability in Capability::ALL {
         auto.set(capability.key(), JsValue::Bool(false));
     }
+    // The store's DEFAULT_AUTO_APPROVE has #1416's storage rule too, which
+    // no manifest capability manages yet.
+    auto.set("storage", JsValue::Bool(false));
     let mut record = JsValue::Object(Vec::new());
     record.set("origin", JsValue::String(key.clone()));
     record.set("connectedAt", JsValue::Number(T0 as f64));

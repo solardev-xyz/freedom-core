@@ -47,7 +47,7 @@ pub use caps::{Cap, CapStore, Charge, NarrowRefusal};
 pub use dapp::{DappStore, LIMITED_FIELD, RULE_TTL_MS, SigningRule, TransactionRule};
 pub use fc_json::{JsString, JsValue, ToPrimitiveError};
 pub use radicle::{RadicleFlag, RadicleStore};
-pub use swarm::{SwarmFlag, SwarmStore, act_publisher};
+pub use swarm::{StorageBatch, SwarmFlag, SwarmStore, act_publisher};
 
 use crate::js;
 
