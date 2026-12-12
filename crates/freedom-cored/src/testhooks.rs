@@ -6,9 +6,6 @@
 //! - `FREEDOM_CORED_TEST_JOB_DELAY_MS` stalls each vault job before it does
 //!   anything (so before its commit point).
 //! - `FREEDOM_CORED_TEST_KDF_DEADLINE_MS` replaces the 30 s KDF deadline.
-//! - `FREEDOM_CORED_TEST_HELD_WRITE_MS` replaces the 10 s a Swarm grant
-//!   write waits at most for its site's disconnect to detach (design 0015,
-//!   D17).
 //! - `FREEDOM_CORED_TEST_STALL_MS` replaces the 30 s the vault loop's
 //!   replies, and the swarm thread's frames, may wait on a writer that
 //!   writes nothing before the core exits.
@@ -638,11 +635,6 @@ pub fn secrets_fails(step: &str) -> bool {
 #[cfg(feature = "testhooks")]
 pub fn kdf_deadline(default: Duration) -> Duration {
     millis("FREEDOM_CORED_TEST_KDF_DEADLINE_MS").map_or(default, Duration::from_millis)
-}
-
-#[cfg(feature = "testhooks")]
-pub fn held_write(default: Duration) -> Duration {
-    millis("FREEDOM_CORED_TEST_HELD_WRITE_MS").map_or(default, Duration::from_millis)
 }
 
 #[cfg(feature = "testhooks")]
@@ -1471,11 +1463,6 @@ pub fn exiting() {}
 
 #[cfg(not(feature = "testhooks"))]
 pub fn kdf_deadline(default: Duration) -> Duration {
-    default
-}
-
-#[cfg(not(feature = "testhooks"))]
-pub fn held_write(default: Duration) -> Duration {
     default
 }
 

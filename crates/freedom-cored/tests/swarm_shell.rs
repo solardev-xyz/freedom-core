@@ -2678,67 +2678,6 @@ fn a_held_connect_is_cancelled_and_the_writes_behind_it_go() {
     main.settled();
 }
 
-/// D17 and main's hang watchdog: `approval.grant` and `approval.revoke`
-/// are immediate methods, which main kills the core over after 15 s. A
-/// connect held for a detach that doesn't come (a check's fetch main
-/// holds) is answered `busy` at its bound (shortened here) and writes
-/// nothing; the revoke held behind it goes on at once, in order, and the
-/// core stays up. A connect made later still waits for the detach, and
-/// stands once it has run.
-#[test]
-fn a_held_connect_past_its_bound_is_busy_and_the_core_stays_up() {
-    let env = [("FREEDOM_CORED_TEST_HELD_WRITE_MS", "1000")];
-    let mut main = swarm_world::main_with(&["swarm"], &env);
-    let mut dir = Dir::new();
-    dir.insert(
-        manifests::FILE_NAME.to_owned(),
-        format!(r#"{{"version":1,"records":{{"{SITE}":{MANAGED}}}}}"#),
-    );
-    set_up(&mut main, &dir, &connected(&[SITE]), T0);
-    let check_id = main.own_request("swarm.manifest", &check(), "shell");
-    let message = main.recv();
-    assert_eq!(message["method"], "shell.swarm_manifest", "{message}");
-    let fetch = message["id"].as_u64().unwrap();
-    let revoke = |what: Value| json!({ "store": "swarm", "key": SITE, "what": what });
-    approval(
-        &mut main,
-        "approval.revoke",
-        revoke(json!("grant")),
-        chrome(),
-    );
-    let send = |main: &mut Main, method: &str, params: Value, context: Value| {
-        let id = main.id();
-        main.core.send(&json!({
-            "type": "request", "id": id, "method": method, "params": params, "context": context,
-        }));
-        id
-    };
-    let page = json!({ "caller": "page", "page": swarm_world::page(SITE) });
-    let connect = json!({ "store": "swarm", "change": { "op": "connect" } });
-    let first = send(&mut main, "approval.grant", connect.clone(), page.clone());
-    let behind = send(
-        &mut main,
-        "approval.revoke",
-        revoke(json!("messaging")),
-        chrome(),
-    );
-    let mut order = Vec::new();
-    let answers = responses(&mut main, &[first, behind], |id| order.push(id));
-    assert_eq!(order, [first, behind]);
-    assert_eq!(answers[&first]["error"]["code"], "busy", "{answers:?}");
-    assert_eq!(answers[&behind]["result"], json!({ "revoked": false }));
-    assert!(
-        !grants_read(&mut main).contains_key(SITE),
-        "nothing written"
-    );
-    let later = send(&mut main, "approval.grant", connect, page);
-    main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
-    let answers = responses(&mut main, &[check_id, later], |_| {});
-    assert_eq!(answers[&later]["result"]["grant"]["origin"], SITE);
-    assert!(grants_read(&mut main).contains_key(SITE));
-    main.settled();
-}
-
 /// D17 and a crash in a disconnect's detach: the journal it saved and
 /// didn't commit is replayed as the next run starts, before the page's
 /// connect is written, as the reference's `recoverPending()` runs before it

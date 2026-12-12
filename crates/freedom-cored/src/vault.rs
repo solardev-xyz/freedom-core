@@ -2002,27 +2002,25 @@ impl Vault {
                     .map(|result| json_result(id, &result))
             }
             // A Swarm grant write of a site whose disconnect waits to
-            // detach is held, and answered once it has, or `busy` past its
-            // bound (design 0015, D17).
+            // detach is held, and answered once it has (design 0015, D17).
             _ if Approvals::handles(method) => {
                 use crate::approvals::swarm_writes::Admit;
                 let clocks = self.clocks();
-                let deadline = Instant::now() + held_write_bound();
                 match fc_evm::parse_json(raw.unwrap_or("{}")) {
                     Err(_) => Err(ErrorBody::new(
                         ErrorCode::InvalidArgument,
                         "Invalid parameters",
                     )),
-                    Ok(params) => match self
-                        .swarm_writes
-                        .admit(id, method, params, context, deadline)
-                    {
+                    Ok(params) => match self.swarm_writes.admit(id, method, params, context) {
                         Admit::Now(params) => self
                             .approvals
                             .request(id, method, &params, context, clocks)
                             .map(Some),
                         Admit::Held => return out,
-                        Admit::Busy => Err(held_busy()),
+                        Admit::Busy => Err(ErrorBody::new(
+                            ErrorCode::Busy,
+                            "Too many Swarm grant changes wait for a disconnect",
+                        )),
                     },
                 }
             }
@@ -2069,23 +2067,6 @@ impl Vault {
     pub fn swarm_detached(&mut self, key: &str) -> Vec<Out> {
         self.swarm_writes.detached(key);
         self.held_swarm_writes(key)
-    }
-
-    /// Each site's held Swarm grant writes due at `now` (design 0015, D17):
-    /// what can go goes, then the first, if it still can't, is answered
-    /// `busy` and written nowhere, and so on, in order.
-    fn swarm_writes_due(&mut self, now: Instant) -> Vec<Out> {
-        let mut out = Vec::new();
-        for site in self.swarm_writes.due(now) {
-            loop {
-                out.extend(self.held_swarm_writes(&site));
-                let Some(id) = self.swarm_writes.expire(&site, now) else {
-                    break;
-                };
-                self.reply_error(&mut out, id, held_busy());
-            }
-        }
-        out
     }
 
     /// The swarm thread starts (design 0015, D17): the Swarm connects wait
@@ -2273,9 +2254,6 @@ impl Vault {
                 out.push(Out::Send(error_payload(*id, &deadline_exceeded())));
             }
         }
-        // The Swarm grant writes held for a detach past their bound
-        // (design 0015, D17): `busy`, and the ones behind go on.
-        out.extend(self.swarm_writes_due(instant));
         // The Safe methods' bounds.
         out.extend(self.safes.tick(instant));
         // Phone payments' rechecks, and the events a start left.
@@ -2302,14 +2280,13 @@ impl Vault {
         let queued = self.queue.front().map(|p| p.deadline);
         let phone = self.phone.next_wakeup();
         let safes = self.safes.next_wakeup();
-        let held = self.swarm_writes.next_deadline();
         let bee = self
             .bee_jobs
             .values()
             .filter(|r| !r.answered && !r.control.committed())
             .map(|r| r.deadline)
             .min();
-        [auto_lock, running, queued, phone, safes, bee, held]
+        [auto_lock, running, queued, phone, safes, bee]
             .into_iter()
             .flatten()
             .min()
@@ -3938,24 +3915,6 @@ fn throttled_error(retry_after_ms: u64) -> ErrorBody {
 
 fn cancelled() -> ErrorBody {
     ErrorBody::new(ErrorCode::Cancelled, "Cancelled")
-}
-
-/// A Swarm grant write that couldn't wait for its site's disconnect to
-/// detach (design 0015, D17): past its bound, or with too many waiting.
-/// Nothing of it is written.
-fn held_busy() -> ErrorBody {
-    ErrorBody::new(
-        ErrorCode::Busy,
-        "The site's disconnect is still being applied",
-    )
-}
-
-/// How long a Swarm grant write waits at most for its site's disconnect
-/// to detach (design 0015, D17).
-fn held_write_bound() -> Duration {
-    crate::testhooks::held_write(Duration::from_millis(
-        crate::approvals::swarm_writes::HOLD_MS,
-    ))
 }
 
 fn deadline_exceeded() -> ErrorBody {
