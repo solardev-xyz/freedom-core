@@ -502,8 +502,27 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// reads what it took away. A file a failed write left behind is the
 /// caller's to write again ([`Keeper::settle`], [`Grants::settle`]); a
 /// crash before it is written reloads the file as it was.
-pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
-    manifest::close(stores, key, projection);
+///
+/// A disconnect takes back, besides, every projection the site's record
+/// listed before its detach (`listed`, from [`managed`]), each as a
+/// manifest's own `enabled: false` would: the event loop may have
+/// connected the site again after the user's disconnect, a connection the
+/// caller keeps (D17's numbers), and a manifest op that came before the
+/// disconnect may have projected into that entry since.
+pub fn close(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    listed: &[Projection],
+) {
+    manifest::close(stores, key, projection, listed);
+}
+
+/// The projections site `key`'s record lists in `managed` now, read as the
+/// store holds them: nothing replayed, nothing written. Empty when the
+/// store can't be read or the site has no record.
+pub fn managed(stores: &mut Stores<'_>, key: &JsString) -> Vec<Projection> {
+    manifest::managed(stores, key)
 }
 
 /// The files a failed write left behind memory written: the feed store's

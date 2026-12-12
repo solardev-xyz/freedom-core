@@ -917,12 +917,22 @@ impl Engine {
                 break;
             }
             let mut changed = Vec::new();
-            let detached = with_stores(
+            // What the record lists before its transaction removes it: a
+            // disconnect's narrowing takes it all back (D17), the
+            // connection aside where the loop connected the site since.
+            let (detached, listed) = with_stores(
                 &mut self.shared,
                 io,
                 &mut changed,
                 Some(detach.since),
-                |stores| ops::detach(stores, &detach.key, detach.projection),
+                |stores| {
+                    let listed = if detach.projection == Projection::Connection {
+                        ops::managed(stores, &detach.key)
+                    } else {
+                        Vec::new()
+                    };
+                    (ops::detach(stores, &detach.key, detach.projection), listed)
+                },
             );
             if detached == ops::Detached::Held {
                 // SW-1's hold defers its feed-store change: tried again at
@@ -954,7 +964,7 @@ impl Engine {
                     io,
                     &mut changed,
                     Some(detach.since),
-                    |stores| ops::close(stores, &detach.key, detach.projection),
+                    |stores| ops::close(stores, &detach.key, detach.projection, &listed),
                 );
             }
             // A narrowing that took a grant (one an older decision gave
@@ -1140,27 +1150,8 @@ impl ops::Grants for GrantsWorld<'_> {
         let site = key.as_str();
         let now = self.now_ms;
         let (connects, detach) = (self.connects, self.detach);
-        let mut change = |store: &mut SwarmStore| -> Applied<()> {
-            // D17: the reference's detach runs inside the user's change, so
-            // a site the loop connected after it (a page's connect that
-            // came next) is left as the loop wrote it: not disconnected,
-            // nothing widened on it. Read under the store's lock, as the
-            // loop sets it. A rule turned off, or the messaging grant
-            // revoked, still goes: the loop's connect starts with neither,
-            // so the reference's order (the detach, then the connect) leaves
-            // them off too, and one an older decision turned on since is
-            // what the user's narrowing takes back (#689).
-            let narrows_on_it = matches!(
-                effect,
-                Projected::Flag { enabled: false, .. } | Projected::Messaging(false)
-            );
-            if !narrows_on_it && detach.is_some_and(|since| connects.after(site, since)) {
-                return Applied {
-                    value: (),
-                    effect: GrantEffect::Unchanged,
-                };
-            }
-            let effect = match effect {
+        let project = |store: &mut SwarmStore| -> GrantEffect {
+            match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
                 Projected::Connect => store.connect(site, now).effect,
                 // The site's number goes with its entry.
@@ -1179,8 +1170,43 @@ impl ops::Grants for GrantsWorld<'_> {
                 Projected::Messaging(false) => store.revoke_messaging(site).effect,
                 // The feed store's, which the op makes through the keeper.
                 Projected::FeedGrant(_) | Projected::CreateIdentity => GrantEffect::Unchanged,
-            };
-            Applied { value: (), effect }
+            }
+        };
+        let mut change = |store: &mut SwarmStore| -> Applied<()> {
+            // D17: the reference's detach runs inside the user's change, so
+            // a site the loop connected after it (a page's connect that
+            // came next) keeps that connection, and nothing is widened on
+            // it. Read under the store's lock, as the loop sets it. Any
+            // other narrowing still goes: the loop's connect turns nothing
+            // on but the connection, so in the reference's order (the
+            // change, then the connect) what a manifest op that came
+            // before the change projected since is gone (#689).
+            if detach.is_some_and(|since| connects.after(site, since)) {
+                if matches!(effect, Projected::Disconnect) {
+                    return Applied {
+                        value: (),
+                        effect: GrantEffect::Unchanged,
+                    };
+                }
+                // Only a narrowing, as the store itself classes the change.
+                let mut next = store.clone();
+                let made = project(&mut next);
+                if made != GrantEffect::Narrowing {
+                    return Applied {
+                        value: (),
+                        effect: GrantEffect::Unchanged,
+                    };
+                }
+                *store = next;
+                return Applied {
+                    value: (),
+                    effect: made,
+                };
+            }
+            Applied {
+                value: (),
+                effect: project(store),
+            }
         };
         let written = writer.write(self.grants, &mut change);
         if matches!(

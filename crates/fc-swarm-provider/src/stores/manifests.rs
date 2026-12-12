@@ -1210,6 +1210,23 @@ impl ManifestStore {
         Ok(true)
     }
 
+    /// The projections site `key`'s record lists in `managed`, as the
+    /// store holds them now: nothing replayed, nothing written. None when
+    /// it has no record or the store isn't loaded.
+    pub fn managed_projections(&self, key: &JsString) -> Vec<Projection> {
+        let Ok(Some(record)) = self.record::<()>(key) else {
+            return Vec::new();
+        };
+        let Some(JsValue::Object(managed)) = record.get("managed") else {
+            return Vec::new();
+        };
+        managed
+            .iter()
+            .filter(|(_, owners)| owners.truthy())
+            .filter_map(|(projection, _)| Projection::from_key(projection.as_str()))
+            .collect()
+    }
+
     /// `getRecord(key)`: a copy of the site's record, or `null`.
     pub fn get_record<W: World>(
         &mut self,
@@ -1424,6 +1441,24 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
         Projection::MessagingGrant => reads.messaging(key),
         Projection::AutoApprove(capability) => reads.auto_approve(key, capability),
     }
+}
+
+/// What takes `projection` back from site `key`, where it still grants:
+/// the effect of a manifest's own `enabled: false` for it
+/// ([`effect_of`]), none where it grants nothing now. The identity has
+/// none: `enabled: false` makes nothing of it.
+pub fn take_back(reads: &impl Reads, key: &JsString, projection: Projection) -> Option<Effect> {
+    if !current_value(reads, key, projection) {
+        return None;
+    }
+    effect_of(
+        reads,
+        key,
+        Operation {
+            projection,
+            enabled: false,
+        },
+    )
 }
 
 /// `applyProjectionValue(origin, projection, enabled)`: the effect, if any,

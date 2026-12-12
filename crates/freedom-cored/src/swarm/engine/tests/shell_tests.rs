@@ -2129,6 +2129,62 @@ fn the_loops_numbers_go_with_the_entries_a_disconnect_takes() {
     assert_eq!(file.connects.len(), 0);
 }
 
+/// D17, the combined stack's review: a disconnect whose detach keeps a
+/// connect the loop made after the user's change still takes back every
+/// projection the record listed. The user's `decide allow` waits on the
+/// swarm thread; the user disconnects the site, and the page connects it
+/// again at once, numbered after the change; the older decision then
+/// projects the publish rule into that fresh entry; then the detach runs.
+/// In the reference the decision comes first, the user's disconnect next
+/// and the page's connect last, so the site ends connected with the rule
+/// off. The record goes, and main is told of the rule.
+#[test]
+fn a_later_connect_stands_without_what_an_older_decision_projected_into_it() {
+    use crate::grants::Grants;
+    use fc_approval::stores::StoreKind;
+    use fc_swarm_provider::stores::manifests::Projection;
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(MemoryWriter));
+    shared.connects = file.connects.clone();
+    shared
+        .manifests
+        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .unwrap();
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let connected = |grants: &Grants| grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some();
+    let publish = |grants: &Grants| {
+        grants
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    };
+    grants.connect_swarm(SITE_BZZ, 1).unwrap();
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    // The user's disconnect and the page's connect, on the loop, while the
+    // decision that came before them waits.
+    grants
+        .write::<SwarmStore, _>(|store| store.revoke(SITE_BZZ))
+        .unwrap();
+    let since = grants.swarm_connected();
+    grants.connect_swarm(SITE_BZZ, 2).unwrap();
+    decide_allow(&mut engine, &mut io, 2, &token);
+    assert!(publish(&grants), "the older decision projected the rule");
+    assert!(saved_record(&io, SITE_BZZ).is_some());
+    io.changed.clear();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    assert!(connected(&grants), "the page's connect stands");
+    assert!(!publish(&grants), "the rule the decision projected is gone");
+    assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went");
+    assert_eq!(io.changed, [SITE_BZZ]);
+}
+
 /// D17, #686's numbers with #689's narrowing: what a detach makes sure of
 /// after its transaction leaves a connect the loop made after the user's
 /// change, as the transaction does, but still takes back a rule an older

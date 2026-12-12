@@ -1855,7 +1855,7 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
     );
     // Made sure of all the same: the feed grant goes, though the grants'
     // file can't be settled, so the files don't hold it all yet.
-    ops::close(&mut stores, &key("a"), Projection::Connection);
+    ops::close(&mut stores, &key("a"), Projection::Connection, &[]);
     assert!(!ops::settle(&mut stores));
     assert_eq!(
         world.disk.dir.get(manifests::FILE_NAME),
@@ -1867,7 +1867,12 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
         ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection),
         Detached::Done
     );
-    ops::close(&mut world.stores(T0), &key("a"), Projection::Connection);
+    ops::close(
+        &mut world.stores(T0),
+        &key("a"),
+        Projection::Connection,
+        &[],
+    );
     assert!(ops::settle(&mut world.stores(T0)));
     let file = js(&world.disk.dir[manifests::FILE_NAME]);
     assert_eq!(file.get("records").and_then(|r| r.get("a")), None);

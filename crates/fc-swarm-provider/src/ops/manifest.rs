@@ -407,35 +407,43 @@ pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projec
     }
 }
 
+/// The projections site `key`'s record lists, read before its detach
+/// ([`super::managed`]).
+pub(crate) fn managed(stores: &mut Stores<'_>, key: &JsString) -> Vec<Projection> {
+    if ensure_loaded(stores).is_err() {
+        return Vec::new();
+    }
+    stores.manifests.managed_projections(key)
+}
+
 /// The user's narrowing that a detach of `projection` makes sure of
-/// ([`super::close`]), made again wherever it still grants.
-pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+/// ([`super::close`]), made again wherever it still grants: the
+/// projection taken back as a manifest's own `enabled: false` takes it
+/// back. A disconnect takes the feed grant too, and every projection
+/// `listed` (the record's, before the detach).
+pub(crate) fn close(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    listed: &[Projection],
+) {
     let (_, mut world) = split(stores);
     world.through_hold = true;
-    let effects: &[Effect] = match projection {
-        Projection::Connection => &[Effect::FeedGrant(false), Effect::Disconnect],
-        Projection::AutoApprove(capability) => &[Effect::Flag {
-            capability,
-            enabled: false,
-        }],
-        Projection::MessagingGrant => &[Effect::Messaging(false)],
-        Projection::FeedGrant | Projection::Identity => &[],
-    };
-    for effect in effects {
-        // Only where it still grants: a narrowing that finds nothing
-        // writes nothing. One whose write fails stands in memory all the
-        // same, its file left behind for the caller's settlement.
-        let grants = match *effect {
-            Effect::Disconnect => manifests::Reads::connected(&world, key),
-            Effect::Flag { capability, .. } => {
-                manifests::Reads::auto_approve(&world, key, capability)
+    let mut projections = vec![projection];
+    if projection == Projection::Connection {
+        projections.insert(0, Projection::FeedGrant);
+        for listed in listed {
+            if !projections.contains(listed) {
+                projections.push(*listed);
             }
-            Effect::Messaging(_) => manifests::Reads::messaging(&world, key),
-            Effect::FeedGrant(_) => manifests::Reads::feeds(&world).has_feed_grant(key),
-            _ => false,
-        };
-        if grants {
-            let _ = manifests::World::apply(&mut world, key, *effect);
+        }
+    }
+    for projection in projections {
+        // Only where it still grants: one that finds nothing writes
+        // nothing. One whose write fails stands in memory all the same,
+        // its file left behind for the caller's settlement.
+        if let Some(effect) = manifests::take_back(&world, key, projection) {
+            let _ = manifests::World::apply(&mut world, key, effect);
         }
     }
 }
