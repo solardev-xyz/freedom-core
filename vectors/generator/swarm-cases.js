@@ -1487,6 +1487,11 @@ function methodCases(env) {
   oa('granted-custody-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { custody: true } });
   oa('granted-revoked-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { act: 'revoked' } });
   oa('prompt-custody-before-open', () => actParams, { at_execute: { custody: true } });
+  // The site disconnected after the dispatcher's checks, as the request
+  // reaches the service: executeSwarmMethod's getPermission refuses it
+  // before handleOpenAct, whatever answered it.
+  oa('disconnected-at-service', () => actParams, { at_execute: { connection: 'revoked' } });
+  oa('granted-disconnected-at-service', () => actParams, { grants: actGrant([PUB]), at_execute: { connection: 'revoked' } });
   // What the node is asked: the compressed key whatever the page's spelling,
   // the timestamp when given, a path's segments each encoded.
   oa('whole-key', () => ({ ...actParams, publisher: PUB_WHOLE }));

@@ -1331,6 +1331,55 @@ fn open_act_reads_custody_and_the_grant_again_before_the_share() {
     }
 }
 
+/// `openAct` reads the site's connection, as every permissioned method
+/// does: main's `executeSwarmMethod` reads `getPermission(origin)` before
+/// `handleOpenAct`, so a site disconnected before the request starts is
+/// 4100 `not_connected` with nothing asked, whatever answered it (the
+/// vectors' `open-act-disconnected-at-service` cases play main's answer).
+/// One disconnected while the probe ran is refused at the guard, in every
+/// guard's order: the prompt's request `not_connected`, after the key; a
+/// request the grant answered `act_not_granted`, since the grant goes with
+/// the connection and is read where a rule is (as a rule's request of the
+/// other methods answers `not_auto_approved` there). Either way the node is
+/// asked nothing.
+#[test]
+fn open_act_reads_the_connection_at_its_start_and_at_its_guard() {
+    let auto = Some(Approval::Auto);
+    let user = Some(Approval::User);
+    for approval in [user, auto, None] {
+        let mut main = act_main();
+        main.world.grants.remove(&key());
+        let outcome = main.honest(&open_act(approval));
+        assert_eq!(answered(&outcome), "not_connected", "{approval:?}");
+        assert!(main.log.is_empty(), "{approval:?}: asked {:?}", main.log);
+    }
+    for (approval, want) in [
+        (user, "not_connected"),
+        (auto, "act_not_granted"),
+        (None, "act_not_granted"),
+    ] {
+        let mut main = act_main();
+        let outcome = main.play(&open_act(approval), &mut |_, world| {
+            world.grants.remove(&key());
+            facts(true, true, false)
+        });
+        assert_eq!(answered(&outcome), want, "{approval:?}");
+        assert_eq!(main.lives(), 1, "{approval:?}");
+        let after = main.after_live(0);
+        assert!(
+            after.is_empty(),
+            "{approval:?}: asked past the refusal: {after:?}"
+        );
+    }
+    // The key before the connection, as at every guard.
+    let mut main = act_main();
+    let outcome = main.play(&open_act(user), &mut |_, world| {
+        world.grants.remove(&key());
+        facts(true, false, false)
+    });
+    assert_eq!(answered(&outcome), "no_address");
+}
+
 // ---------------------------------------------------------------------------
 // The ask under the framework's rules.
 

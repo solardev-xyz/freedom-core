@@ -5,7 +5,9 @@
 //! names the share and the publisher, and the node finds its own grantee
 //! entry, or answers 404.
 //!
-//! The order: main's check of the params, then the user's consent for this
+//! The order: the site's connection (main's `executeSwarmMethod` reads
+//! `getPermission(origin)` before `handleOpenAct`: 4100 `not_connected`),
+//! main's check of the params, then the user's consent for this
 //! (site, publisher) pair, either the prompt's (`approval: user`) or the
 //! site's ACT grant for exactly this publisher (0012, "A page's ACT
 //! grants"), then one request charged to the read budget, the reachability
@@ -16,7 +18,8 @@
 //! The guard reads the live facts asked after the reachability check, just
 //! before the call, in every guard's order (design 0015, "Name checks"):
 //! the name; for a request the grant answered, Agent custody and the grant
-//! for exactly this publisher, read again; the document's key. Main's
+//! for exactly this publisher, read again; the document's key; the site's
+//! connection, as every permissioned method's guard reads it last. Main's
 //! dispatcher reads custody once, before it hands the request over, and a
 //! grant never answers in custody: custody taken or the grant removed
 //! while the request waits for admission or for the probe is refused here,
@@ -34,7 +37,7 @@ use crate::machine::{
     Abort, Approval, AskId, Cx, Event, Failed, Failure, Live, NodeCall, Outcome, ReadyCheck, Reply,
     Step, World, done, fail,
 };
-use crate::methods::{live_of, no_address};
+use crate::methods::{live_of, no_address, permitted};
 use crate::value::{Value, encode_base64};
 
 /// act-request.js's `ACT_MAX_PATH_BYTES`: a path is capped like a URL's.
@@ -87,6 +90,7 @@ impl OpenAct {
         params: &Value,
         approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
+        permitted(cx)?;
         let share = validate(params)?;
         // The prompt names the publisher; anything else needs the site's
         // grant for exactly this one.
@@ -228,7 +232,9 @@ impl OpenAct {
 /// (anything but the user's prompt, as main's `agentCustodyRefusal` reads
 /// it), the agent doesn't hold the tab (`agent_custody`) and the grant
 /// still stands (`act_not_granted`, main's answer for no grant); the
-/// document is still under the key.
+/// document is still under the key; the site is still connected
+/// (`not_connected`), for the prompt's request too, as every permissioned
+/// method's guard reads it after the key.
 fn guard<W: World>(
     cx: &Cx<'_, W>,
     live: Live,
@@ -248,6 +254,9 @@ fn guard<W: World>(
     }
     if !live.live {
         return Err(no_address());
+    }
+    if !cx.connected() {
+        return Err(Failure::not_connected());
     }
     Ok(())
 }

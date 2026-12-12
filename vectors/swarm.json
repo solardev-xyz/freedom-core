@@ -132548,6 +132548,217 @@
       }
     },
     {
+      "id": "open-act-disconnected-at-service",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "at_execute": {
+        "connection": "revoked"
+      },
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4100,
+            "message": "The origin is not authorized for this operation",
+            "data": {
+              "reason": "not_connected"
+            }
+          },
+          "requests": [],
+          "events": [
+            {
+              "prompt": {
+                "kind": "swarm.act",
+                "view": {
+                  "method": "swarm_openAct",
+                  "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                  "address": "0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf",
+                  "granted": false,
+                  "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "historyAddress": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                },
+                "answer": {
+                  "approve": true,
+                  "choices": {}
+                }
+              }
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "user"
+              }
+            },
+            {
+              "world": {
+                "connection": "revoked"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "open-act-granted-disconnected-at-service",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "act": {
+            "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798": {
+              "grantedAt": 1767225599123
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "at_execute": {
+        "connection": "revoked"
+      },
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "act": [
+          {
+            "reference": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "publisher": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            "history": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+            "body": "shared with you"
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_openAct",
+          "params": {
+            "object": [
+              [
+                "reference",
+                {
+                  "string": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+                }
+              ],
+              [
+                "publisher",
+                {
+                  "string": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
+                }
+              ],
+              [
+                "historyAddress",
+                {
+                  "string": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+                }
+              ]
+            ]
+          },
+          "error": {
+            "code": 4100,
+            "message": "The origin is not authorized for this operation",
+            "data": {
+              "reason": "not_connected"
+            }
+          },
+          "requests": [],
+          "events": [
+            {
+              "custody": false
+            },
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true,
+                "approval": "auto"
+              }
+            },
+            {
+              "world": {
+                "connection": "revoked"
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
       "id": "open-act-whole-key",
       "origin": "https://app.example",
       "grants": {
