@@ -271,6 +271,9 @@ pub const METHODS: &[Method] = &[
     // freedom-browser #1095: an account at a path the user chose.
     row("accounts.preview_path", CS, false, VAULT),
     row("accounts.add_at_path", CS, true, VAULT),
+    // freedom-browser #1037: an account list file, which main reads.
+    row("accounts.preview_import", SHELL, false, VAULT),
+    row("accounts.import", SHELL, true, VAULT),
     row("accounts.add_ledger", SHELL, true, VAULT),
     row("accounts.add_remote", SHELL, true, VAULT),
     row("accounts.record_address_check", SHELL, true, VAULT),
@@ -715,6 +718,8 @@ mod tests {
             ("accounts.add_mnemonic", true),
             ("accounts.preview_path", true),
             ("accounts.add_at_path", true),
+            ("accounts.preview_import", false),
+            ("accounts.import", false),
             ("accounts.add_ledger", false),
             ("accounts.add_remote", false),
             ("accounts.record_address_check", false),

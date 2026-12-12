@@ -450,6 +450,7 @@ jobs:
         run: |
           node vectors/generator/wallet-seed.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
           node vectors/generator/wallet-paths.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
+          node vectors/generator/account-list.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
       - name: Check every vector against the reference
         env:
           FREEDOM_BROWSER_CHECKOUT: ${{ github.workspace }}/reference

@@ -55,6 +55,16 @@ fn every_method() -> Vec<(&'static str, Value, bool)> {
             true,
         ),
         (
+            "accounts.preview_import",
+            json!({ "accounts": [{ "type": "remote", "name": "Phone", "address": SAFE }] }),
+            false,
+        ),
+        (
+            "accounts.import",
+            json!({ "accounts": [{ "type": "remote", "name": "Phone", "address": SAFE }] }),
+            false,
+        ),
+        (
             "accounts.add_ledger",
             json!({ "address": "0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1", "path": "44'/60'/0'/0/0" }),
             false,
@@ -452,12 +462,15 @@ fn every_vault_meta_vector_through_the_daemon() {
             *replayed.entry(method).or_default() += 1;
         }
     }
-    // Every method has steps, but the reads' `accounts.meta` and #1095's
-    // two, which the vectors' reference predates (tests/wallet_paths.rs).
+    // Every method has steps, but the reads' `accounts.meta`, and #1095's
+    // two and #1037's, which the vectors' reference predates
+    // (tests/wallet_paths.rs).
     let without = [
         "accounts.meta",
         "accounts.preview_path",
         "accounts.add_at_path",
+        "accounts.preview_import",
+        "accounts.import",
     ];
     for method in every_method().iter().map(|(m, _, _)| *m) {
         if !without.contains(&method) {
@@ -543,6 +556,7 @@ fn callers_and_not_moved() {
                 "accounts.meta",
                 "accounts.active",
                 "accounts.preview_path",
+                "accounts.preview_import",
             ]
             .contains(&method)
             {

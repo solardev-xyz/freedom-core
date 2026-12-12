@@ -61,13 +61,16 @@
 use std::path::PathBuf;
 
 use fc_approval::standing::AccountKind;
+use fc_evm::checksum_address;
 use fc_json::JsValue;
 use fc_keys::{Secp256k1Key, WalletPath, WalletPathError};
 use fc_ledger::LedgerPath;
 use fc_protocol::error::{ErrorBody, ErrorCode};
+use fc_safe::{Setup, parse_salt};
 use fc_store::file::{Read, read_file, set_aside, write_file};
 use fc_store::fsx::{self, Done};
 use fc_vault::state::VaultState;
+use fc_wallet_state::account_list::{self, PathError};
 use fc_wallet_state::value_address_bytes;
 use fc_wallet_state::vault_meta::{
     self, Device, Failed, MnemonicAccount, Refusal, SafeParams, VaultMeta,
@@ -90,6 +93,8 @@ pub const METHODS: &[&str] = &[
     "accounts.add_mnemonic",
     "accounts.preview_path",
     "accounts.add_at_path",
+    "accounts.preview_import",
+    "accounts.import",
     "accounts.add_ledger",
     "accounts.add_remote",
     "accounts.record_address_check",
@@ -107,6 +112,7 @@ const READS: &[&str] = &[
     "accounts.meta",
     "accounts.active",
     "accounts.preview_path",
+    "accounts.preview_import",
 ];
 
 /// `previewWalletAtPath`'s refusal while the vault is locked, and
@@ -128,6 +134,12 @@ pub enum Op {
     AddAtPath {
         name: JsValue,
         path: JsValue,
+    },
+    /// An account list file's `accounts` (#1037): what importing them would
+    /// do, or that done.
+    Import {
+        accounts: JsValue,
+        preview: bool,
     },
     AddLedger {
         name: JsValue,
@@ -194,7 +206,11 @@ impl Op {
     fn writes(&self) -> bool {
         !matches!(
             self,
-            Op::List | Op::Meta | Op::Active | Op::PreviewPath { .. }
+            Op::List
+                | Op::Meta
+                | Op::Active
+                | Op::PreviewPath { .. }
+                | Op::Import { preview: true, .. }
         )
     }
 
@@ -459,6 +475,13 @@ impl Store {
                     path: any(&p, "path"),
                 }
             }
+            "accounts.preview_import" | "accounts.import" => {
+                let p = members(raw, &["accounts"])?;
+                Op::Import {
+                    accounts: any(&p, "accounts"),
+                    preview: method == "accounts.preview_import",
+                }
+            }
             "accounts.add_ledger" => {
                 let p = members(raw, &["name", "address", "path"])?;
                 Op::AddLedger {
@@ -674,6 +697,18 @@ impl Store {
                     .map_err(refused)?;
                 answer.set("wallet", changed.value);
                 changed.wrote
+            }
+            Op::Import { accounts, preview } => {
+                let accounts = account_list::parse(&accounts, list_path).map_err(refused)?;
+                let listed = meta.listed(|accounts| derive_all(state, accounts))?;
+                let changed = meta
+                    .import_accounts(&accounts, &listed, &Importer(state))
+                    .map_err(|failed| match failed {
+                        Failed::Refused(refusal) => refused(refusal),
+                        Failed::Derive(body) => body,
+                    })?;
+                answer.set("rows", JsValue::Array(changed.value));
+                changed.wrote && !preview
             }
             Op::AddLedger {
                 name,
@@ -1257,6 +1292,44 @@ fn at_path(
         path: text,
         listed,
     })
+}
+
+/// An account list's path, canonical (`normalizeWalletPath`), where an
+/// account may sit on it.
+fn list_path(text: &str) -> Result<String, PathError> {
+    match text.parse::<WalletPath>() {
+        Ok(path) => Ok(path.to_string()),
+        Err(WalletPathError::Malformed) => Err(PathError::Malformed),
+        Err(WalletPathError::SwarmNode | WalletPathError::Reserved) => Err(PathError::Reserved),
+    }
+}
+
+/// What an account list's import asks of the vault, and of a Safe's
+/// parameters.
+struct Importer<'a>(&'a VaultState);
+
+impl account_list::Vault for Importer<'_> {
+    type Error = ErrorBody;
+
+    fn unlocked(&self) -> bool {
+        self.0.is_unlocked()
+    }
+
+    fn address_at(&self, path: &str) -> Result<String, ErrorBody> {
+        let path = path.parse().map_err(|_| crate::vault::internal())?;
+        address_of(self.0, &VaultKey::Path(path))
+    }
+
+    fn safe_address(&self, safe: &account_list::Safe) -> Option<String> {
+        let owners = safe
+            .owners
+            .iter()
+            .map(|owner| fc_wallet_state::address_bytes(owner))
+            .collect::<Option<Vec<_>>>()?;
+        let salt = parse_salt(&safe.salt_nonce).ok()?;
+        let setup = Setup::new(owners, safe.threshold).ok()?;
+        Some(checksum_address(&setup.address(&salt)))
+    }
 }
 
 #[cfg(test)]
