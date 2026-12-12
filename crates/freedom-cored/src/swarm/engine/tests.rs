@@ -1834,13 +1834,18 @@ fn a_chain_reads_reply_is_its_data_or_its_errors_text() {
 /// Request `id`, a `readChunk` main cancelled at once, its readiness check
 /// still out: its machine has its answer and drops what the engine hands it
 /// after, so the asks a test makes on its slot run in the engine alone, as
-/// a sign-in's machine would make them (no method makes one yet).
-fn answered_request(core: &mut Engine, io: &mut Fake, id: u64) {
+/// a sign-in's machine would make them (no method makes one yet). Main's
+/// ID for the readiness check, which keeps the request until main answers
+/// it.
+fn answered_request(core: &mut Engine, io: &mut Fake, id: u64) -> u64 {
     let (_, reference) = chunk();
     core.request(io, 0, id, read_chunk(&reference, None), Some(page(None)))
         .unwrap();
+    let (ready, method, _) = io.last();
+    assert_eq!(method, "shell.swarm_ready");
     core.cancel(io, 0, id).unwrap();
     assert_eq!(io.answer_of(id), cancelled());
+    ready
 }
 
 /// The bytes of the storage sign-in messages the engine and the vault hold:
@@ -1903,6 +1908,97 @@ fn a_sign_in_goes_to_the_vault_with_its_page() {
         (0, BASE + room)
     );
     assert_eq!(messages_held(&core, &io), 0);
+}
+
+/// Every other path of a sign-in's room: one smaller than its message, by a
+/// byte, refuses the sign-in and gives the room back; two sign-ins of one
+/// request, each after its own room, each keep their own until the vault
+/// answers; a waiting room withdrawn (its machine's cancel) is never
+/// granted; and a granted room no sign-in took goes when its request does.
+#[test]
+fn a_sign_ins_room_is_released_on_every_path() {
+    use fc_swarm_provider::machine::{Approval, SignInAsk};
+    let sign_in = || SignInAsk {
+        message: "storage.example wants you to sign in".to_owned(),
+        approval: Approval::User,
+        agent: false,
+    };
+    let room = sign_in().charge();
+    let drive = |core: &mut Engine, io: &mut Fake| core.drive(io, 0).unwrap();
+
+    // Too small by a byte: refused, nothing to the vault, the room back.
+    let mut core = engine(Bounds::default());
+    let mut io = Fake::default();
+    answered_request(&mut core, &mut io, 1);
+    core.ask(&mut io, 0, 1, AskId(79), Need::SignInRoom, room - 1);
+    drive(&mut core, &mut io);
+    assert_eq!(core.memory_used(), BASE + room - 1);
+    core.ask(&mut io, 0, 1, AskId(80), Need::SignIn(sign_in()), 0);
+    drive(&mut core, &mut io);
+    assert!(io.vaults.is_empty());
+    assert!(!core.slots[&1].asks.contains_key(&AskId(80)));
+    assert_eq!((core.memory_used(), core.slots[&1].sign_in_room), (BASE, 0));
+
+    // Two sign-ins, each after its own room: each holds its own until the
+    // vault answers it.
+    for k in [81, 83] {
+        core.ask(&mut io, 0, 1, AskId(k), Need::SignInRoom, room);
+        drive(&mut core, &mut io);
+        core.ask(&mut io, 0, 1, AskId(k + 1), Need::SignIn(sign_in()), 0);
+        drive(&mut core, &mut io);
+    }
+    assert_eq!(io.vaults.len(), 2);
+    assert_eq!(core.memory_used(), BASE + 2 * room);
+    assert_eq!(messages_held(&core, &io), 2 * sign_in().message.capacity());
+    let (tag, _) = io.vaults.remove(0);
+    core.vaulted(
+        &mut io,
+        0,
+        tag,
+        VaultAnswer::Event(Event::SignedIn(Ok([1; 65]))),
+    )
+    .unwrap();
+    assert_eq!(core.memory_used(), BASE + room);
+    let (tag, _) = io.vaults.remove(0);
+    core.vaulted(
+        &mut io,
+        0,
+        tag,
+        VaultAnswer::Event(Event::SignedIn(Ok([1; 65]))),
+    )
+    .unwrap();
+    assert_eq!(core.memory_used(), BASE);
+
+    // Room for one: the second's waits, and its cancel withdraws it.
+    let mut core = engine(Bounds {
+        memory: 2 * BASE + room,
+        ..Bounds::default()
+    });
+    let mut io = Fake::default();
+    let ready = answered_request(&mut core, &mut io, 1);
+    answered_request(&mut core, &mut io, 2);
+    core.ask(&mut io, 0, 1, AskId(79), Need::SignInRoom, room);
+    core.ask(&mut io, 0, 2, AskId(79), Need::SignInRoom, room);
+    drive(&mut core, &mut io);
+    assert_eq!(core.slots[&1].sign_in_room, room);
+    assert!(stages(&core, 2).contains("Memory"));
+    core.cancel_ask(&mut io, 0, 2, AskId(79));
+    drive(&mut core, &mut io);
+    assert!(!stages(&core, 2).contains("Memory"));
+    // The first's room, granted and never taken, goes when its request
+    // does: main answers its readiness check, and its answer is written.
+    core.response(
+        &mut io,
+        0,
+        ready,
+        Err(r#"{"code":"cancelled","message":"Cancelled"}"#),
+    )
+    .unwrap();
+    core.written(&mut io, 0, 1).unwrap();
+    assert!(!core.slots.contains_key(&1));
+    assert_eq!(core.memory_used(), BASE);
+    // Nothing waits: the withdrawn room was never granted.
+    assert_eq!(core.slots[&2].sign_in_room, 0);
 }
 
 /// A storage sign-in reserves its message's room before the message exists,
