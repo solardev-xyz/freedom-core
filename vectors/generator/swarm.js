@@ -437,6 +437,8 @@ const SWARM_FORMATS = {
     + '(core-sdk), chunk (POST /chunks: span ‖ payload and the address), pss (the request; the body is the message).',
   trees: 'core-sdk\'s ChunkSplitter: root, span, root payload, and every chunk\'s count and SHA-256 over address ‖ u64_le(span) ‖ payload by address.',
   stamps: 'mapped: bee-js\'s stamp.getAll over one raw batch (the fields Freedom reads, or the error), and swarm-service.js\'s classification; '
+    + 'kept, for a mapped batch, the raw relay and stampedChunks as main\'s batch model keeps them (stamp-service.js\'s normalizeBatch, #1416 '
+    + 'and #1444: a string, a non-negative safe integer, else null); '
     + 'select: selectBestBatch(size, options) over a /stamps answer, its batch or error, and how many /stamps reads it made; where it made '
     + 'two, deviation stamps-one-read, and `core` gives the core\'s one read, with the same batch or error. A mapped batch with a fractional depth '
     + 'or bucketDepth is deviation batch-depth: `core` is the core\'s refusal.',
@@ -474,8 +476,8 @@ const SWARM_FORMATS = {
     + 'answer | answer_typed }, the IPC handler main keeps around the core\'s answer (freedom://publish\'s history wrap, `{ success }`); answer, '
     + 'the core\'s, always typed (D5): { result_typed } or { error_typed }: a node method\'s error is the error its service throws as main\'s callers '
     + 'read it { message, code?, status?, capacity? }, a store op\'s { name, message, code? }; swarm.publish answers normalizeUploadResult\'s '
-    + '{ reference, tag_uid, batch, bytes }, swarm.stamps mapPostageBatch\'s fields then the raw batch\'s exists and propagating (booleans) and '
-    + 'batchTTL (a finite number); requests, every node request (as in `methods`, with its row\'s verdict) and reply { status, status_text, '
+    + '{ reference, tag_uid, batch, bytes }, swarm.stamps mapPostageBatch\'s fields then the raw batch\'s exists and propagating (booleans), '
+    + 'batchTTL (a finite number), and relay and stampedChunks where main\'s batch model keeps them (#1416, #1444); requests, every node request (as in `methods`, with its row\'s verdict) and reply { status, status_text, '
     + 'headers, body { bytes, base64 } up to 8 KiB else { bytes, sha256 } }; fetches [{ url, answer }], D6\'s shell.swarm_manifest asks for a '
     + 'check in order (swarm-manifest.json, then freedom-manifest.json while the lookup goes on: #1160), each with main\'s answer ({ status, '
     + 'body_base64 } with at most 8 KiB + 1 bytes, or { failed: true }); files { feeds, manifests } as the step answered. A '

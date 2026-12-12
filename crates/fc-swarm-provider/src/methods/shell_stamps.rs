@@ -8,8 +8,11 @@
 //! `mapPostageBatch` gives it (its sizes in bytes, its duration in seconds,
 //! a fractional depth refused: deviation `batch-depth`), with the raw
 //! fields bee-js drops that Freedom reads: `exists` and `propagating`
-//! (where the node sent a boolean), and the node's own `batchTTL`
-//! (`isPendingStamp` reads it where `propagating` is absent).
+//! (where the node sent a boolean), the node's own `batchTTL`
+//! (`isPendingStamp` reads it where `propagating` is absent), and, as main's
+//! batch model keeps them (stamp-service.js's `normalizeBatch`), `relay`
+//! where a string (#1416) and `stampedChunks` where a non-negative safe
+//! integer (#1444).
 
 use fc_json::JsString;
 
@@ -87,8 +90,8 @@ fn batches_of(stamps: &Stamps, batches: &[PostageBatch]) -> Vec<Value> {
         .collect()
 }
 
-/// `mapPostageBatch`'s fields, then `exists`, `propagating` and the node's
-/// `batchTTL`.
+/// `mapPostageBatch`'s fields, then `exists`, `propagating`, the node's
+/// `batchTTL`, `relay` and `stampedChunks`.
 pub(crate) fn batch_value(batch: &PostageBatch, raw: RawBatchView<'_>) -> Value {
     let mut members: Vec<(JsString, Value)> = vec![
         ("batchID".into(), Value::str(&hex(&batch.batch_id.0))),
@@ -118,6 +121,12 @@ pub(crate) fn batch_value(batch: &PostageBatch, raw: RawBatchView<'_>) -> Value 
     }
     if let Some(ttl) = raw.batch_ttl() {
         members.push(("batchTTL".into(), Value::Number(ttl)));
+    }
+    if let Some(relay) = raw.relay() {
+        members.push(("relay".into(), Value::String(relay)));
+    }
+    if let Some(chunks) = raw.stamped_chunks() {
+        members.push(("stampedChunks".into(), Value::Number(chunks)));
     }
     Value::Object(members)
 }

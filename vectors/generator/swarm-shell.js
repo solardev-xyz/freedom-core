@@ -218,8 +218,11 @@ const publishAnswer = (result) => ({ reference: result.reference, tag_uid: resul
 
 /**
  * mapPostageBatch's fields Freedom reads (as `stamps.mapped` writes them),
- * then the raw batch's `exists` and `propagating` where booleans and the
- * node's own `batchTTL` where a finite number: swarm.stamps' answer.
+ * then the raw batch's `exists` and `propagating` where booleans, the
+ * node's own `batchTTL` where a finite number, and its `relay` and
+ * `stampedChunks` where main's batch model keeps them (stamp-service.js's
+ * normalizeBatch, #1416 and #1444: a string; a non-negative safe integer):
+ * swarm.stamps' answer.
  */
 function mappedFields(batch) {
   return {
@@ -230,11 +233,14 @@ function mappedFields(batch) {
   };
 }
 
-function stampAnswer(batch, raw) {
+function stampAnswer(ref, batch, raw) {
   const out = mappedFields(batch);
   if (typeof raw.exists === 'boolean') out.exists = raw.exists;
   if (typeof raw.propagating === 'boolean') out.propagating = raw.propagating;
   if (typeof raw.batchTTL === 'number' && Number.isFinite(raw.batchTTL)) out.batchTTL = raw.batchTTL;
+  const model = ref.load('./stamp-service.js').normalizeBatch(batch, raw);
+  if (model.relay !== null) out.relay = model.relay;
+  if (model.stampedChunks !== null) out.stampedChunks = model.stampedChunks;
   return out;
 }
 
@@ -595,22 +601,60 @@ function stampCases(env) {
   const list = (id, nodeSpec, raws) => ({
     id: `stamps-${id}`, method: 'swarm.stamps', row: 'swarm.stamps', caller: 'chrome', node: nodeSpec, params: {},
     run: (ref) => service('stamp.getAll', [], async () => ref.swarmService.getBee().stamp.getAll(),
-      (batches) => batches.map((b, k) => stampAnswer(b, raws[k])), (batches) => batches.map(mappedFields)),
+      (batches) => batches.map((b, k) => stampAnswer(ref, b, raws[k])), (batches) => batches.map(mappedFields)),
   });
   out.push(list('list', { stamps: { stamps: listed } }, listed));
   out.push(list('list-empty', { stamps: C.STAMPS.none }, []));
   out.push(list('list-node-500', { stamps: STAMPS, rules: [{ match: { method: 'GET', path: '/stamps' }, reply: { status: 500, json: { code: 500, message: 'stamps failed' } } }] }, []));
+  // A relay batch and the chunks the node stamped (#1416, #1444), each
+  // kept only in the type main's batch model keeps.
+  const id = (n) => n.repeat(32);
+  const relays = [
+    C.batch({ relay: 'wss://relay.example/chunks/stream', stampedChunks: 28 }),
+    C.batch({ batchID: id('b2'), relay: '', stampedChunks: 0 }),
+    C.batch({ batchID: id('c3'), relay: 7, stampedChunks: '28' }),
+    C.batch({ batchID: id('d4'), relay: null, stampedChunks: null }),
+    C.batch({ batchID: id('e5'), relay: { href: 'wss://relay.example' }, stampedChunks: 1.5 }),
+    C.batch({ batchID: id('f6'), relay: 'wss://relä.example/ü', stampedChunks: -1 }),
+    C.batch({ batchID: id('a7'), stampedChunks: 2 ** 53 - 1 }),
+    C.batch({ batchID: id('b8'), stampedChunks: 2 ** 53 }),
+    C.batch({ batchID: id('c9'), relay: ['wss://relay.example'], stampedChunks: true }),
+  ];
+  out.push(list('list-relay-chunks', { stamps: { stamps: relays } }, relays));
+  // The same as text JSON.stringify can't write: -0, an exponent, past
+  // the doubles, escapes and repeated keys (the last one counts, as
+  // JSON.parse keeps it). A lone surrogate is stamps.mapped's: the pipe's
+  // test reads frames with serde_json, which refuses one.
+  const head = (n) => JSON.stringify(C.batch({ batchID: id(n) })).slice(0, -1);
+  const text = `{"stamps":[${[
+    `${head('a1')},"relay":"wss:\\/\\/r.example\\/\\u0061b","stampedChunks":-0}`,
+    `${head('b2')},"stampedChunks":1e3,"relay":"x","relay":7}`,
+    `${head('c3')},"relay":7,"relay":"\\u00e4\\ud83d\\ude00","stampedChunks":28,"stampedChunks":"28"}`,
+    `${head('d4')},"stampedChunks":"28","stampedChunks":28,"relay":"wss://a.example","relay":null,"relay":"wss://b.example"}`,
+    `${head('e5')},"stampedChunks":1e400}`,
+    `${head('f6')},"stampedChunks":9007199254740993}`,
+    `${head('a7')},"stampedChunks":-0.0e0,"relay":"\\u0000"}`,
+  ].join(',')}]}`;
+  out.push(list('list-relay-chunks-text', { rules: [{ match: { method: 'GET', path: '/stamps' },
+    reply: { status: 200, body: text, headers: { 'content-type': 'application/json' } } }] }, JSON.parse(text).stamps));
   const one = C.batch({ batchTTL: 4000 });
   out.push({
     id: 'stamps-one', method: 'swarm.stamps', row: 'swarm.stamps', node: { rules: [{ match: { method: 'GET', path: `/stamps/${C.BATCH_A}` }, reply: { status: 200, json: one } }] },
     params: { id: C.BATCH_A },
-    run: (ref) => service('stamp.get', [C.BATCH_A], async () => ref.swarmService.getBee().stamp.get(C.BATCH_A), (b) => stampAnswer(b, one), mappedFields),
+    run: (ref) => service('stamp.get', [C.BATCH_A], async () => ref.swarmService.getBee().stamp.get(C.BATCH_A), (b) => stampAnswer(ref, b, one), mappedFields),
+  });
+  const oneRelay = C.batch({ batchTTL: 4000, relay: 'wss://relay.example/chunks/stream', stampedChunks: 1024 });
+  out.push({
+    id: 'stamps-one-relay-chunks', method: 'swarm.stamps', row: 'swarm.stamps',
+    node: { rules: [{ match: { method: 'GET', path: `/stamps/${C.BATCH_A}` }, reply: { status: 200, json: oneRelay } }] },
+    params: { id: C.BATCH_A },
+    run: (ref) => service('stamp.get', [C.BATCH_A], async () => ref.swarmService.getBee().stamp.get(C.BATCH_A), (b) => stampAnswer(ref, b, oneRelay), mappedFields),
   });
   out.push({
     id: 'stamps-one-not-found', method: 'swarm.stamps', row: 'swarm.stamps', node: { rules: [{ match: { method: 'GET', path: `/stamps/${C.BATCH_B}` },
       reply: { status: 404, json: { code: 404, message: 'issuer does not exist' } } }] },
     params: { id: C.BATCH_B },
-    run: (ref) => service('stamp.get', [C.BATCH_B], async () => ref.swarmService.getBee().stamp.get(C.BATCH_B), (b) => stampAnswer(b, {}), mappedFields),
+    run: (ref) => service('stamp.get', [C.BATCH_B], async () => ref.swarmService.getBee().stamp.get(C.BATCH_B), (b) => stampAnswer(ref, b, {}), mappedFields),
   });
   return out;
 }
