@@ -371,5 +371,5 @@ fn describes() {
             }
         }
     }
-    assert_eq!((described, chain_reads, deviated), (96, 200, 5));
+    assert_eq!((described, chain_reads, deviated), (98, 203, 5));
 }

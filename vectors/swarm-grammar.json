@@ -1365,8 +1365,8 @@
       "form addresses": 11
     },
     "addBatch": {
-      "form addresses": 72,
-      "form health": 53,
+      "form addresses": 74,
+      "form health": 54,
       "form stamps": 45
     }
   },
@@ -43829,6 +43829,42 @@
       ]
     },
     {
+      "id": "add-batch-owner-chain-capability/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-owner-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
       "id": "add-batch-verified/describe",
       "row": "swarm.describe",
       "from": "methods/add-batch-verified",
@@ -45846,6 +45882,60 @@
           ],
           "reply": {
             "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-health-chain-capability/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-health-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 503
           }
         }
       ]

@@ -502,7 +502,7 @@ fn every_served_case_plays() {
         "steps played, main's own, uploads seeded and later cases"
     );
     assert_eq!(scenarios_used.len(), 253);
-    assert_eq!((described, chained), (26, 70));
+    assert_eq!((described, chained), (27, 71));
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.

@@ -1701,6 +1701,8 @@ function methodCases(env) {
   ab('locked', p(), { vault: 'locked' });
   ab('owner-mismatch', p(), { node: addNode({ addresses: nodeAddresses(env.otherBee.address) }) });
   ab('owner-500', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] }) });
+  ab('owner-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500,
+    json: { code: 500, message: `/ant-chain/${CHAIN_CAPABILITY} unreachable` } } }] }) });
   // The batch on chain.
   ab('verified', p({ relay: RELAY }));
   ab('not-on-chain', p(), { chain: { batches: {}, lastPrice: String(PRICE) } });
@@ -1752,6 +1754,10 @@ function methodCases(env) {
   ab('scan-missing-bee', p(), { node: scan({ walletScan: undefined, version: '2.6.0-bee' }) });
   ab('scan-missing-no-version', p(), { node: scan({ walletScan: undefined, version: undefined }) });
   ab('health-500', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 500, json: { message: 'starting' } } }] }) });
+  // main's #992: the chain bridge's capability redacted from /health's
+  // message, as from every Ant answer antRequest reads.
+  ab('health-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 503,
+    json: { message: `rpc: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY.toUpperCase()})` } } }] }) });
   ab('health-404', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 404, body_utf8: 'Not Found' } }] }) });
   ab('health-hangs-up', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { hangUp: true } }] }) });
   ab('health-not-json', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 200, body_utf8: 'ok' } }] }) });
