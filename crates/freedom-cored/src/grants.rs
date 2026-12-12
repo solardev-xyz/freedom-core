@@ -166,6 +166,14 @@ pub struct Written<T> {
     pub durable: bool,
 }
 
+impl SwarmFile {
+    /// Whether the file is behind memory: a narrowing whose write failed,
+    /// and no write since.
+    pub fn behind(&self) -> bool {
+        self.behind.load(Ordering::SeqCst)
+    }
+}
+
 /// `swarm-permissions.json` once the core writes it, for the swarm
 /// thread's writes ([`write_swarm`], D2): its path, and whether it is
 /// behind memory (a narrowing applied in memory whose write failed, and no

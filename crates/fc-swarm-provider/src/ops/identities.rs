@@ -471,6 +471,11 @@ impl Run {
         }
     }
 
+    /// Whether it only takes access away: the chrome's `revoke-feed-access`.
+    pub(crate) fn narrows(&self) -> bool {
+        matches!(self.op, Op::RevokeFeedAccess { .. })
+    }
+
     pub(crate) fn start(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         if !matches!(self.phase, Phase::Start) {
             return Step::Ended;

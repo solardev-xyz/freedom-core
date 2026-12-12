@@ -219,6 +219,8 @@ pub enum In {
         key: String,
         projection: fc_swarm_provider::stores::manifests::Projection,
         since: u64,
+        /// It took access away.
+        narrowed: bool,
     },
     /// `test.swarm_world` (D11).
     #[cfg(feature = "testhooks")]
@@ -695,9 +697,10 @@ impl Thread {
                 key,
                 projection,
                 since,
+                narrowed,
             } => self
                 .engine
-                .grant_changed(&mut self.wire, now, &key, projection, since),
+                .grant_changed(&mut self.wire, now, &key, projection, since, narrowed),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]
@@ -1585,6 +1588,10 @@ impl GrantsWriter for GrantsFile {
         crate::grants::settle_swarm(grants, &self.file)
             .err()
             .map(|_| fc_json::JsString::from(GRANTS_WRITE_FAILED))
+    }
+
+    fn behind(&self) -> bool {
+        self.file.behind()
     }
 }
 

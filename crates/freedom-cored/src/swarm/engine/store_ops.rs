@@ -56,6 +56,11 @@
 
 use super::*;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
+
+/// How long a store op waits at most for SW-1's hold (design 0015, "SW-1
+/// in the core"): well inside main's 15 s hang watchdog for the immediate
+/// `swarm.identities` and `swarm.manifest`.
+pub const HOLD_WAIT_MS: Ms = 10_000;
 use fc_swarm_provider::stores::manifests::{Effect as Projected, Projection};
 
 /// `shell.swarm_manifest`'s body at most: the manifest's 8 KiB and a byte,
@@ -86,6 +91,13 @@ pub(super) struct OpSlot {
     gated: bool,
     phase: OpPhase,
     arrived: Ms,
+    /// A gated op's whole life, from its coming: its D13 waits
+    /// ([`ops::Call::waits`]), within main's watchdog for it, whatever else
+    /// it waits for (a detach of its site, SW-1's hold).
+    budget: Option<Ms>,
+    /// When it began to wait for SW-1's hold ([`Waiting::Change`],
+    /// [`Waiting::Hold`]).
+    held: Option<Ms>,
     placed: bool,
     pub(super) base: usize,
     pub(super) answered: bool,
@@ -121,6 +133,26 @@ pub(super) struct Detach {
     /// The number of the event loop's last Swarm connect when the change
     /// stood: a site the loop connected after it is left alone.
     since: u64,
+    /// The user's change took access away: taken back first, on disk
+    /// before the transaction runs, and again after it ([`ops::close`]).
+    narrowed: bool,
+    /// Its take-back isn't on disk yet: it waits for the thread's
+    /// settlement ([`Engine::settle_files`]).
+    pub(super) settling: bool,
+    /// The manifest store couldn't be read, or its journal replayed, for
+    /// it: it waits for the thread's next try ([`Engine::reread`]).
+    unread: bool,
+}
+
+/// The detaches the swarm thread works on in one turn, at most: one site's
+/// transaction and its narrowing's writes each.
+pub(super) const DETACH_STEPS: usize = 16;
+
+/// How long the thread waits before it writes again a file a failed write
+/// left behind memory: 1 s, doubling, at most a minute. It keeps trying
+/// while the core runs; memory holds the narrowing meanwhile.
+pub(super) fn settle_after(tries: u32) -> Ms {
+    (1_000u64 << tries.saturating_sub(1).min(6)).min(60_000)
 }
 
 struct OpAsk {
@@ -197,6 +229,7 @@ impl Engine {
             }
         };
         let gated = call.gated();
+        let waits = Ms::from(call.waits());
         if gated
             && self.running >= self.bounds.running
             && self.admission.len() >= self.bounds.waiting
@@ -213,6 +246,9 @@ impl Engine {
                 gated,
                 phase: OpPhase::Waiting,
                 arrived: now,
+                budget: (waits > 0)
+                    .then(|| now.saturating_add(waits.saturating_mul(self.bounds.wait_ms))),
+                held: None,
                 placed: false,
                 base: 0,
                 answered: false,
@@ -256,6 +292,22 @@ impl Engine {
             .ops
             .get(&id)
             .is_some_and(|op| self.detach_before(op.op.manifest_key(), op.op.ticket().0));
+        if blocked {
+            if let Some(op) = self.ops.get_mut(&id).filter(|op| {
+                matches!(
+                    op.phase,
+                    OpPhase::Waiting | OpPhase::Base | OpPhase::Blocked
+                )
+            }) {
+                op.phase = OpPhase::Blocked;
+            }
+            return Ok(());
+        }
+        self.op_run(io, now, id)
+    }
+
+    /// Runs the op as far as it goes, whatever waits before it.
+    fn op_run(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
         let Engine { ops, shared, .. } = self;
         let Some(op) = ops.get_mut(&id) else {
             return Ok(());
@@ -264,10 +316,6 @@ impl Engine {
             op.phase,
             OpPhase::Waiting | OpPhase::Base | OpPhase::Blocked
         ) {
-            return Ok(());
-        }
-        if blocked {
-            op.phase = OpPhase::Blocked;
             return Ok(());
         }
         op.phase = OpPhase::Running;
@@ -320,6 +368,7 @@ impl Engine {
             Step::Asks(asks) => {
                 if let Some(op) = self.ops.get_mut(&id) {
                     op.waiting = Some(Waiting::Answers);
+                    op.held = None;
                 }
                 for ask in asks {
                     self.op_ask(io, now, id, ask);
@@ -330,6 +379,11 @@ impl Engine {
                     return;
                 };
                 op.waiting = Some(waiting);
+                if matches!(waiting, Waiting::Change | Waiting::Hold) {
+                    op.held.get_or_insert(now);
+                } else {
+                    op.held = None;
+                }
                 if waiting == Waiting::Change {
                     self.tickets.insert(op.op.ticket(), Asker::Op(id));
                 }
@@ -642,16 +696,94 @@ impl Engine {
     /// for the wait's bound ends `busy`. Whether one ended.
     pub(super) fn op_deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<bool, Fault> {
         let wait = self.bounds.wait_ms;
-        let due: Vec<u64> = self
+        let due: Vec<(u64, OpPhase, bool)> = self
             .ops
             .iter()
             .filter(|(_, op)| !op.answered && op.due(wait).is_some_and(|due| due <= now))
-            .map(|(id, _)| *id)
+            .map(|(id, op)| {
+                let held = matches!(op.waiting, Some(Waiting::Change | Waiting::Hold))
+                    && op.phase == OpPhase::Running;
+                (*id, op.phase, held)
+            })
             .collect();
-        for id in &due {
-            self.op_cancel(io, *id, protocol_busy());
+        for (id, phase, held) in &due {
+            if *phase == OpPhase::Blocked {
+                self.op_blocked_out(io, now, *id)?;
+            } else if *held {
+                self.op_held_out(io, now, *id)?;
+            } else {
+                self.op_cancel(io, *id, protocol_busy());
+            }
         }
         Ok(!due.is_empty())
+    }
+
+    /// Op `id`, an immediate method's (`swarm.manifest`'s `get`,
+    /// `decide`, `use-individual` or `disconnect`), has waited for a
+    /// detach of its site past [`HOLD_WAIT_MS`] (D17), within main's 15 s
+    /// hang watchdog. The chrome's `disconnect` only takes access away: it
+    /// runs now, through SW-1's hold if one stands. Nothing that came before
+    /// it can give that access back: the detach only narrows, the site's
+    /// earlier immediate ops have had their own bound, and an earlier check
+    /// only removes (it may write back the record it read, which then
+    /// grants nothing). Anything else ends `busy`, having made nothing.
+    fn op_blocked_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
+        if !self.ops.get(&id).is_some_and(|op| op.op.narrows()) {
+            self.op_cancel(io, id, protocol_busy());
+            return Ok(());
+        }
+        self.op_run(io, now, id)?;
+        if self
+            .ops
+            .get(&id)
+            .is_some_and(|op| !op.answered && op.waiting == Some(Waiting::Hold))
+        {
+            self.op_held_out(io, now, id)?;
+        }
+        Ok(())
+    }
+
+    /// Op `id`'s wait for SW-1's hold has run out ([`HOLD_WAIT_MS`]):
+    /// `swarm.identities` and `swarm.manifest` are immediate methods, which
+    /// main's hang watchdog gives 15 s before it kills the core. A
+    /// narrowing (the chrome's `revoke-feed-access`, its manifest
+    /// `disconnect`) is made now through the hold and answered: the
+    /// signature the hold covers was authorized before it and may finish,
+    /// and the upload's guard then refuses the upload, as it refuses one
+    /// signed just before a revoke. Anything else ends `busy`, its deferred
+    /// change taken back, so nothing of it is made.
+    fn op_held_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
+        let Some(op) = self.ops.get(&id) else {
+            return Ok(());
+        };
+        let (narrows, waiting, ticket) = (op.op.narrows(), op.waiting, op.op.ticket());
+        match waiting {
+            Some(Waiting::Change) => {
+                self.tickets.remove(&ticket);
+                let change = self.shared.keeper.take_deferred(ticket);
+                if let Some(change) = change.filter(|_| narrows) {
+                    let wall = io.wall_ms();
+                    let mut durable = |text: &str| io.write_feeds(text);
+                    let made = self
+                        .shared
+                        .keeper
+                        .apply_through(&change, wall, &mut durable);
+                    return self.op_input(io, now, id, OpInput::Changed(made));
+                }
+                self.op_cancel(io, id, protocol_busy());
+            }
+            Some(Waiting::Hold) if narrows => {
+                let Engine { ops, shared, .. } = self;
+                let Some(op) = ops.get_mut(&id) else {
+                    return Ok(());
+                };
+                let OpSlot { op, changed, .. } = op;
+                let step = with_stores(shared, io, changed, None, |stores| op.through_hold(stores));
+                self.op_step(io, now, id, step);
+            }
+            _ => self.op_cancel(io, id, protocol_busy()),
+        }
+        Ok(())
     }
 
     /// The ops' fetches past their bound in all (D13): cancelled at main,
@@ -718,16 +850,36 @@ impl Engine {
         key: &str,
         projection: Projection,
         since: u64,
+        narrowed: bool,
     ) -> Result<(), Fault> {
         self.deadlines(io, now)?;
         if self.shared.stores_moved {
-            self.next_ticket += 1;
-            self.detaches.push_back(Detach {
-                seq: self.next_ticket,
-                key: JsString::from(key),
-                projection,
-                since,
-            });
+            let key = JsString::from(key);
+            // One pending detach per site and projection: a later change of
+            // the same projection is folded into it, the latest change's
+            // number and direction kept, so repeated changes while it waits
+            // can't grow the queue.
+            if let Some(pending) = self
+                .detaches
+                .iter_mut()
+                .find(|d| d.key == key && d.projection == projection)
+            {
+                pending.since = since;
+                pending.narrowed = narrowed;
+                pending.settling = false;
+                pending.unread = false;
+            } else {
+                self.next_ticket += 1;
+                self.detaches.push_back(Detach {
+                    seq: self.next_ticket,
+                    key,
+                    projection,
+                    since,
+                    narrowed,
+                    settling: false,
+                    unread: false,
+                });
+            }
             self.detach_due = true;
         }
         self.drive(io, now)
@@ -758,32 +910,107 @@ impl Engine {
         let mut moved = false;
         let mut waiting: Vec<JsString> = Vec::new();
         let mut at = 0;
+        let mut steps = 0;
+        self.detach_backlog = false;
         while let Some(detach) = self.detaches.get(at).cloned() {
-            if waiting.contains(&detach.key) || self.manifest_op_before(&detach.key, detach.seq) {
+            if waiting.contains(&detach.key)
+                || self.manifest_op_before(&detach.key, detach.seq)
+                || (detach.settling && self.settle_due.is_some())
+                || (detach.unread && self.reread.is_some())
+            {
                 waiting.push(detach.key);
                 at += 1;
                 continue;
             }
-            let Engine { shared, .. } = self;
+            // A bounded share of the work per turn of the thread: once it is
+            // done, what can go waits for the next turn, which the thread
+            // takes at once, after its mailbox ([`Engine::next_due`]). A
+            // detach SW-1's hold defers does no work, and counts for nothing.
+            if steps == DETACH_STEPS {
+                self.detach_backlog = true;
+                break;
+            }
             let mut changed = Vec::new();
-            let done = with_stores(shared, io, &mut changed, Some(detach.since), |stores| {
-                ops::detach(stores, &detach.key, detach.projection)
-            });
-            if !done {
-                // SW-1's hold defers its feed-store change: tried again at
-                // the hold's end.
-                waiting.push(detach.key);
-                at += 1;
-                continue;
-            }
-            self.detaches.remove(at);
-            moved = true;
-            // A disconnect that narrowed a grant (one a manifest op that came
-            // before the detach gave again since the user's revoke) tells
-            // main, as a projection does.
+            let step = with_stores(
+                &mut self.shared,
+                io,
+                &mut changed,
+                Some(detach.since),
+                |stores| detach_step(stores, &detach),
+            );
+            // A narrowing that took a grant (one an older decision gave
+            // again) tells main, as a projection does; it stands in memory
+            // whether written or not.
             for key in changed {
                 io.changed(key.as_str());
             }
+            let detached = match step {
+                DetachStep::Held => {
+                    // SW-1's hold defers its feed-store change: tried again
+                    // at the hold's end.
+                    waiting.push(detach.key);
+                    at += 1;
+                    continue;
+                }
+                DetachStep::Unread => {
+                    // The manifest store can't be read, or its journal
+                    // replayed: the take-back stands, and the detach waits,
+                    // tried again after 1 s, doubling to a minute (D17).
+                    steps += 1;
+                    if let Some(entry) = self.detaches.get_mut(at) {
+                        entry.unread = true;
+                    }
+                    if self.reread.is_none() {
+                        self.reread_tries = self.reread_tries.saturating_add(1);
+                        let wait = settle_after(self.reread_tries);
+                        crate::log::warn(
+                            "the Swarm manifest store can't be read or its journal replayed: a user's narrowing is taken back, and its detach waits",
+                            serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
+                        );
+                        self.reread = Some(now.saturating_add(wait));
+                    }
+                    waiting.push(detach.key);
+                    at += 1;
+                    continue;
+                }
+                DetachStep::Unsettled => {
+                    // The take-back isn't on disk: the record stays, and the
+                    // detach waits for the thread's settlement, which brings
+                    // it back once the files are written.
+                    steps += 1;
+                    self.reread_tries = 0;
+                    crate::log::warn(
+                        "a user's Swarm narrowing could not be written: its detach waits for it",
+                        serde_json::json!({ "projection": detach.projection.key() }),
+                    );
+                    if let Some(entry) = self.detaches.get_mut(at) {
+                        entry.settling = true;
+                        entry.unread = false;
+                    }
+                    if self.settle_due.is_none() {
+                        self.settle_due = Some((now.saturating_add(settle_after(1)), 1));
+                    }
+                    waiting.push(detach.key);
+                    at += 1;
+                    continue;
+                }
+                DetachStep::Ran(detached) => detached,
+            };
+            steps += 1;
+            if detach.narrowed {
+                self.reread_tries = 0;
+            }
+            if detached == ops::Detached::Failed {
+                // The manifest store can't be read or written: the record
+                // stays as it was, and grants nothing, the take-back on
+                // disk before it.
+                crate::log::warn(
+                    "a user's Swarm grant change could not detach",
+                    serde_json::json!({ "projection": detach.projection.key() }),
+                );
+            }
+            self.detaches.remove(at);
+            moved = true;
         }
         let mut blocked: Vec<(u64, u64)> = self
             .ops
@@ -812,7 +1039,8 @@ impl OpSlot {
     /// waits for a place or its base, or after a fetch began to wait for
     /// its charge.
     fn due(&self, wait: Ms) -> Option<Ms> {
-        match self.phase {
+        let budget = self.budget.filter(|_| self.phase != OpPhase::Ended);
+        let own = match self.phase {
             OpPhase::Waiting | OpPhase::Base if self.gated => {
                 Some(self.arrived.saturating_add(wait))
             }
@@ -823,9 +1051,24 @@ impl OpSlot {
                     OpStage::Memory(since) => Some(since.saturating_add(wait)),
                     _ => None,
                 })
+                .chain(self.held_due())
                 .min(),
+            OpPhase::Blocked if !self.gated => Some(self.arrived.saturating_add(HOLD_WAIT_MS)),
             _ => None,
-        }
+        };
+        own.into_iter().chain(budget).min()
+    }
+
+    /// When its wait for SW-1's hold runs out: [`HOLD_WAIT_MS`] after it
+    /// began, or for an op that takes no place (an immediate method's,
+    /// with main's 15 s), after it came, so its wait for a detach and its
+    /// wait for the hold share the one bound. A gated op's longer budget
+    /// (main's 75 s and 195 s) covers its admission and fetches first.
+    fn held_due(&self) -> Option<Ms> {
+        self.held
+            .filter(|_| matches!(self.waiting, Some(Waiting::Change | Waiting::Hold)))
+            .map(|since| if self.gated { since } else { self.arrived })
+            .map(|since| since.saturating_add(HOLD_WAIT_MS))
     }
 }
 
@@ -884,6 +1127,64 @@ fn with_stores<R>(
     f(&mut stores)
 }
 
+/// Where one try of a detach got to.
+enum DetachStep {
+    /// SW-1's hold would defer a feed-store change it makes: nothing made.
+    Held,
+    /// Its take-back is made in memory but isn't on disk: no transaction.
+    Unsettled,
+    /// The manifest store can't be read, or its pending journal replayed:
+    /// the take-back is made, and no transaction runs.
+    Unread,
+    /// Its transaction ran, or failed.
+    Ran(ops::Detached),
+}
+
+/// One try of `detach` (D17). A narrowing is taken back first, and only
+/// once that is on disk does the transaction run that lets the record go,
+/// so a crash between the two leaves the record on disk beside grants
+/// already narrowed, and a crash after leaves nothing to take back. A
+/// disconnect takes back everything but a connection the loop made after
+/// the user's change, whatever the manifest store says. A pending journal
+/// is replayed and committed before the take-back, so nothing it replays
+/// lands after it; while it can't be, the take-back stands and the detach
+/// waits, as a journal replayed later could give back what it took. After
+/// the transaction the narrowing is made again, for a journal the
+/// transaction replayed after all.
+fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
+    if ops::detach_held(stores, &detach.key, detach.projection) {
+        return DetachStep::Held;
+    }
+    if detach.narrowed {
+        let replayed = ops::recover(stores);
+        ops::close(stores, &detach.key, detach.projection);
+        if !replayed {
+            return DetachStep::Unread;
+        }
+        if !ops::settle(stores) {
+            return DetachStep::Unsettled;
+        }
+    }
+    let detached = ops::detach(stores, &detach.key, detach.projection);
+    if detached == ops::Detached::Held {
+        return DetachStep::Held;
+    }
+    if detach.narrowed {
+        ops::close(stores, &detach.key, detach.projection);
+    }
+    DetachStep::Ran(detached)
+}
+
+/// The files a failed write left behind memory, written as memory holds
+/// them ([`ops::settle`]): whether both are now.
+pub(super) fn settle_with(
+    shared: &mut Shared,
+    io: &mut impl Io,
+    changed: &mut Vec<JsString>,
+) -> bool {
+    with_stores(shared, io, changed, None, ops::settle)
+}
+
 /// The Swarm grants as a manifest's projections read and write them (D2).
 struct GrantsWorld<'a> {
     grants: &'a Mutex<SwarmStore>,
@@ -934,18 +1235,8 @@ impl ops::Grants for GrantsWorld<'_> {
         let site = key.as_str();
         let now = self.now_ms;
         let (connects, detach) = (self.connects, self.detach);
-        let mut change = |store: &mut SwarmStore| -> Applied<()> {
-            // D17: the reference's detach runs inside the user's change, so
-            // a site the loop connected after it (a page's connect that
-            // came next) is left as the loop wrote it. Read under the
-            // store's lock, as the loop sets it.
-            if detach.is_some_and(|since| connects.after(site, since)) {
-                return Applied {
-                    value: (),
-                    effect: GrantEffect::Unchanged,
-                };
-            }
-            let effect = match effect {
+        let project = |store: &mut SwarmStore| -> GrantEffect {
+            match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
                 Projected::Connect => store.connect(site, now).effect,
                 // The site's number goes with its entry.
@@ -964,8 +1255,43 @@ impl ops::Grants for GrantsWorld<'_> {
                 Projected::Messaging(false) => store.revoke_messaging(site).effect,
                 // The feed store's, which the op makes through the keeper.
                 Projected::FeedGrant(_) | Projected::CreateIdentity => GrantEffect::Unchanged,
-            };
-            Applied { value: (), effect }
+            }
+        };
+        let mut change = |store: &mut SwarmStore| -> Applied<()> {
+            // D17: the reference's detach runs inside the user's change, so
+            // a site the loop connected after it (a page's connect that
+            // came next) keeps that connection, and nothing is widened on
+            // it. Read under the store's lock, as the loop sets it. Any
+            // other narrowing still goes: the loop's connect turns nothing
+            // on but the connection, so in the reference's order (the
+            // change, then the connect) what a manifest op that came
+            // before the change projected since is gone (#689).
+            if detach.is_some_and(|since| connects.after(site, since)) {
+                if matches!(effect, Projected::Disconnect) {
+                    return Applied {
+                        value: (),
+                        effect: GrantEffect::Unchanged,
+                    };
+                }
+                // Only a narrowing, as the store itself classes the change.
+                let mut next = store.clone();
+                let made = project(&mut next);
+                if made != GrantEffect::Narrowing {
+                    return Applied {
+                        value: (),
+                        effect: GrantEffect::Unchanged,
+                    };
+                }
+                *store = next;
+                return Applied {
+                    value: (),
+                    effect: made,
+                };
+            }
+            Applied {
+                value: (),
+                effect: project(store),
+            }
         };
         let written = writer.write(self.grants, &mut change);
         if matches!(
