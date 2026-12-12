@@ -53,10 +53,13 @@ FILES.push('colibri.json', 'generator/colibri.js', 'generator/colibri-cases.js',
   'generator/colibri-capture.js', 'fixtures/colibri/sessions.json',
   ...fs.readdirSync(path.join(SOURCE, 'fixtures/colibri/bodies')).map((name) => `fixtures/colibri/bodies/${name}`));
 
-FILES.push('swarm.json', 'swarm-grammar.json', 'dweb-verify.json', 'generator/swarm.js', 'generator/swarm-cases.js', 'generator/swarm-run.js',
-  'generator/swarm-node.js', 'generator/swarm-world.js', 'generator/swarm-typed.js', 'generator/swarm-sections.js', 'generator/swarm-grammar.js',
-  'generator/swarm-grammar-file.js', 'generator/swarm-worker.js', 'generator/swarm-gsoc-worker.js', 'generator/swarm-shell.js',
-  'generator/swarm-patches.js', ...fs.readdirSync(path.join(SOURCE, 'generator/swarm-patches')).map((name) => `generator/swarm-patches/${name}`));
+// Every module of the swarm generator (`swarm.js` and each `swarm-*.js`, its
+// workers and helpers included), read from the directory so a new one can't
+// be left out of the copy, and main's patches it applies.
+FILES.push('swarm.json', 'swarm-grammar.json', 'dweb-verify.json',
+  ...fs.readdirSync(path.join(SOURCE, 'generator')).filter((name) => /^swarm(-[a-z]+)*\.js$/.test(name)).sort()
+    .map((name) => `generator/${name}`),
+  ...fs.readdirSync(path.join(SOURCE, 'generator/swarm-patches')).map((name) => `generator/swarm-patches/${name}`));
 
 FILES.push('ledger.json', 'ledger-grammar.json', 'generator/ledger.js', 'generator/ledger-device.js', 'generator/ledger-cases.js',
   'generator/ledger-grammar.js', 'generator/ledger-grammar-file.js');
