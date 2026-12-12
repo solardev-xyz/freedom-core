@@ -50381,10 +50381,10 @@
     {
       "id": "https-port-expiry/bee-wallet",
       "keyId": "bee-wallet",
-      "message": "app.storage.example:8443 wants you to sign in with your Ethereum account:\n0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\n\nSign in with the key that owns your Swarm storage.\n\nURI: https://app.storage.example:8443\nVersion: 1\nChain ID: 100\nNonce: ABCDefgh12345678\nIssued At: 2026-11-29T12:00:00Z\nExpiration Time: 2026-11-29T12:05:00.5+01:00\nResources:\n- urn:swarm-provider:storage-owner",
+      "message": "app.storage.example:8443 wants you to sign in with your Ethereum account:\n0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0\n\nSign in with the key that owns your Swarm storage.\n\nURI: https://app.storage.example:8443\nVersion: 1\nChain ID: 100\nNonce: ABCDefgh12345678\nIssued At: 2026-11-29T12:00:00Z\nExpiration Time: 2026-11-29T13:05:00.5+01:00\nResources:\n- urn:swarm-provider:storage-owner",
       "result": {
         "status": "success",
-        "signature": "0xef92cd903ecaaf734972e6285565d8eeaa25615d81fdc37c1202ea8b977dda6e1ac9b1deba7a6fb5832dcb487d8b5681c4469c73164591bbb1da8c02977e13d31b"
+        "signature": "0x3834dd92c0356d77571569d073f6aeb40f580c869f9a3d89e37f8b913308048806d162b2d9298fa011067e796a89b3b5ca8eec2851a86853e503397076d7dca31b"
       }
     },
     {

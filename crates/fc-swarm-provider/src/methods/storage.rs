@@ -153,7 +153,8 @@ pub(crate) fn node_owner(
 }
 
 /// What main's `antRequest` keeps of a JSON answer it reads (`data =
-/// text ? JSON.parse(text) : null`): `data.message` where a string, and
+/// text ? JSON.parse(text) : null`): `data.message` where a string, the
+/// chain bridge's capability redacted from it ([`ant_message`]), and
 /// `data.ethereum` where a string. A text `JSON.parse` refuses, or nested
 /// past the reader's bound (deviation `reply-bounds`), gives neither.
 #[derive(Debug, Default)]
@@ -163,7 +164,65 @@ struct AntJson {
 }
 
 fn read_ant_json(body: &[u8]) -> AntJson {
-    read_members(crate::js::strip_bom(body)).unwrap_or_default()
+    let mut data = read_members(crate::js::strip_bom(body)).unwrap_or_default();
+    data.message = data.message.map(|text| ant_message(&text));
+    data
+}
+
+/// `CHAIN_BRIDGE_CAPABILITY`'s path, as the regex spells it.
+const CHAIN_BRIDGE_PATH: &[u8] = b"/ant-chain/";
+
+/// The capability's hex digits after the path.
+const CHAIN_BRIDGE_HEX: usize = 64;
+
+/// What each capability becomes.
+const CHAIN_BRIDGE_REDACTED: &str = "/ant-chain/[redacted]";
+
+/// The `message` of an Ant answer as main's `antRequest` hands it on (main's
+/// #992, ant-storage-api.js's `redactChainBridgeCapability`): every
+/// `/\/ant-chain\/[0-9a-f]{64}/gi` becomes `/ant-chain/[redacted]`. antd's
+/// chain errors quote the RPC URL a request failed on ("error sending
+/// request for url (…)"), and the URL Freedom gives antd is the chain
+/// bridge's per-start capability, `/ant-chain/<64 hex>`. Without the `u`
+/// flag, `i` folds ASCII letters only, so the match is all ASCII: the path in
+/// either case and 64 hex digits in either case, each match taken from
+/// where the last ended, as `replace` with `g` takes them. Every other unit,
+/// a lone surrogate included, stays as it is.
+pub(crate) fn ant_message(text: &JsString) -> JsString {
+    let units: Vec<u16> = text.units().collect();
+    let ascii = |at: usize| {
+        units
+            .get(at)
+            .and_then(|&unit| u8::try_from(unit).ok())
+            .filter(u8::is_ascii)
+    };
+    let capability = |at: usize| {
+        CHAIN_BRIDGE_PATH
+            .iter()
+            .enumerate()
+            .all(|(k, b)| ascii(at + k).is_some_and(|c| c.eq_ignore_ascii_case(b)))
+            && (0..CHAIN_BRIDGE_HEX).all(|k| {
+                ascii(at + CHAIN_BRIDGE_PATH.len() + k).is_some_and(|c| c.is_ascii_hexdigit())
+            })
+    };
+    let mut out = Vec::with_capacity(units.len());
+    let mut redacted = false;
+    let mut at = 0;
+    while let Some(&unit) = units.get(at) {
+        if capability(at) {
+            out.extend(CHAIN_BRIDGE_REDACTED.encode_utf16());
+            at += CHAIN_BRIDGE_PATH.len() + CHAIN_BRIDGE_HEX;
+            redacted = true;
+        } else {
+            out.push(unit);
+            at += 1;
+        }
+    }
+    if redacted {
+        JsString::from_units(&out)
+    } else {
+        text.clone()
+    }
 }
 
 fn read_members(text: &[u8]) -> Result<AntJson, ReplyError> {
@@ -664,6 +723,80 @@ mod tests {
         assert_eq!(
             read(&format!(r#"{{"x":{deep},"ethereum":"a"}}"#)).ethereum,
             None
+        );
+    }
+
+    /// Main's `redactChainBridgeCapability` (#992), as `antRequest` applies
+    /// it to every Ant answer's `message`:
+    /// `text.replace(/\/ant-chain\/[0-9a-f]{64}/gi, '/ant-chain/[redacted]')`.
+    #[test]
+    fn the_chain_bridges_capability_is_redacted_from_ants_messages() {
+        let hex = "0123456789abcdef".repeat(4);
+        let upper = hex.to_uppercase();
+        let redact = |text: &str| ant_message(&JsString::from(text)).into_string();
+        for (text, want) in [
+            (
+                format!(
+                    "http: error sending request for url (http://127.0.0.1:43210/ant-chain/{hex})"
+                ),
+                "http: error sending request for url (http://127.0.0.1:43210/ant-chain/[redacted])"
+                    .to_owned(),
+            ),
+            // `i`: the path and the digits in either case; `g`: every one.
+            (
+                format!("/ANT-Chain/{upper} and /ant-chain/{hex}"),
+                "/ant-chain/[redacted] and /ant-chain/[redacted]".to_owned(),
+            ),
+            (
+                format!("/ant-chain/{hex}/ant-chain/{hex}"),
+                "/ant-chain/[redacted]/ant-chain/[redacted]".to_owned(),
+            ),
+            // Exactly 64 digits: a 65th stays, 63 aren't one.
+            (
+                format!("/ant-chain/{hex}f"),
+                "/ant-chain/[redacted]f".to_owned(),
+            ),
+            (
+                format!("/ant-chain/{}", &hex[1..]),
+                format!("/ant-chain/{}", &hex[1..]),
+            ),
+            (
+                format!("/ant-chain/{}g{}", &hex[..63], &hex[63..]),
+                format!("/ant-chain/{}g{}", &hex[..63], &hex[63..]),
+            ),
+            // No other path, and no slash dropped.
+            (format!("ant-chain/{hex}"), format!("ant-chain/{hex}")),
+            (format!("/ant_chain/{hex}"), format!("/ant_chain/{hex}")),
+            (
+                format!("//ant-chain/{hex}"),
+                "//ant-chain/[redacted]".to_owned(),
+            ),
+            // A letter that folds to an ASCII one only with `u` stays.
+            (format!("/ant-chaın/{hex}"), format!("/ant-chaın/{hex}")),
+            ("no".to_owned(), "no".to_owned()),
+            (String::new(), String::new()),
+        ] {
+            assert_eq!(redact(&text), want, "{text}");
+        }
+        // A lone surrogate around it stays as it is.
+        let mut units = vec![0xd800];
+        units.extend(format!("/ant-chain/{hex}").encode_utf16());
+        units.push(0xdc00);
+        let redacted = ant_message(&JsString::from_units(&units));
+        let mut want = vec![0xd800];
+        want.extend("/ant-chain/[redacted]".encode_utf16());
+        want.push(0xdc00);
+        assert_eq!(redacted.units().collect::<Vec<_>>(), want);
+        // And through the reader: the message only.
+        let body = format!(r#"{{"message":"x /ant-chain/{hex}","ethereum":"/ant-chain/{hex}"}}"#);
+        let data = read_ant_json(body.as_bytes());
+        assert_eq!(
+            data.message,
+            Some(JsString::from("x /ant-chain/[redacted]"))
+        );
+        assert_eq!(
+            data.ethereum,
+            Some(JsString::from(format!("/ant-chain/{hex}")))
         );
     }
 }

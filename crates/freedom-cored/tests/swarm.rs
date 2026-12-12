@@ -498,10 +498,10 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (782, 57, 7, 0),
+        (784, 57, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 251);
+    assert_eq!(scenarios_used.len(), 253);
     assert_eq!((described, chained), (26, 70));
 }
 

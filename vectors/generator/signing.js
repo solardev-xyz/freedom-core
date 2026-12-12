@@ -82,7 +82,7 @@ const STORAGE_SIGN_INS = [
     lines: (a) => [...signInHead('storage.example', a, 'https://storage.example', '8f3a2c1d9e7b4a60', '2026-11-29T12:00:00Z'), ...SIGN_IN_TAIL] },
   { id: 'https-port-expiry/bee-wallet', keyId: 'bee-wallet',
     lines: (a) => [...signInHead('app.storage.example:8443', a, 'https://app.storage.example:8443', 'ABCDefgh12345678', '2026-11-29T12:00:00Z'),
-      'Expiration Time: 2026-11-29T12:05:00.5+01:00', ...SIGN_IN_TAIL] },
+      'Expiration Time: 2026-11-29T13:05:00.5+01:00', ...SIGN_IN_TAIL] },
   { id: 'http-localhost-expiry/bee-wallet', keyId: 'bee-wallet',
     lines: (a) => [...signInHead('http://localhost:8787', a, 'http://localhost:8787', 'abcdefgh', '2026-11-29T12:00:00Z'),
       'Expiration Time: 2026-11-30T00:00:00Z', ...SIGN_IN_TAIL] },
@@ -452,6 +452,14 @@ async function buildSigning(reference, mnemonicFor, meta) {
   for (const { id, privateKey, keyId, lines } of STORAGE_SIGN_INS) {
     const wallet = privateKey ? new ethers.Wallet(privateKey) : byId[keyId].wallet;
     const message = lines(wallet.address).join('\n');
+    // Main signs no expiry at or before its clock, `Issued At`'s here
+    // (storage-service.js: `Date.parse(expirationTime) <= Date.now()` is
+    // invalid_params).
+    const expiry = /^Expiration Time: (.*)$/m.exec(message);
+    if (expiry) {
+      assert.ok(Date.parse(expiry[1]) > Date.parse(/^Issued At: (.*)$/m.exec(message)[1]),
+        `STOP: main refuses ${id}'s expiry`);
+    }
     const signature = await wallet.signMessage(message);
     if (id === 'swip') assert.equal(signature, SWIP_SIGNATURE, "STOP: ethers doesn't give the SWIP's signature");
     storageSignIns.push({
