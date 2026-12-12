@@ -7,7 +7,8 @@
 //! feed and SOC writes (`createFeed`, `updateFeed`, `writeFeedEntry`,
 //! `writeSingleOwnerChunk`, `getSigningIdentity`), the site's encryption
 //! key (`getEncryptionKey`, `deriveSharedSecrets`) and Messaging
-//! (`getMessagingIdentity`, `sendPss`, `sendGsoc`, `subscribe`); and main's
+//! (`getMessagingIdentity`, `sendPss`, `sendGsoc`, `subscribe`), the
+//! storage extension's reads (`getStorageOwner`, `getStorageStatus`); and main's
 //! own node methods, the shell parents ([`crate::machine::shell`]):
 //! `swarm.publish`, `swarm.feed`, `swarm.stamps` and `swarm.upload_status`.
 
@@ -37,6 +38,7 @@ pub(crate) mod shell_status;
 pub mod signing;
 pub mod soc_publish;
 pub mod soc_write;
+pub mod storage;
 pub mod upload_status;
 pub(crate) mod writes;
 
@@ -83,6 +85,8 @@ pub mod limits {
     pub const MAX_SUBSCRIPTIONS: u64 = 32;
     /// shared-secrets-request.js's `MAX_SHARED_SECRET_KEYS`.
     pub const MAX_SHARED_SECRET_KEYS: u64 = 256;
+    /// storage-service.js's `MAX_STORAGE_BATCHES_PER_ORIGIN` (#1416).
+    pub const MAX_STORAGE_BATCHES_PER_ORIGIN: u64 = super::storage::MAX_STORAGE_BATCHES_PER_ORIGIN;
 }
 
 impl From<Failure> for Outcome {

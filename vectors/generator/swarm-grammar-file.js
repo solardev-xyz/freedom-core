@@ -42,7 +42,8 @@ const mainHeaders = (extra = []) => [['accept', MAIN_HEADERS.accept], ['accept-e
 
 /** A recorded request turned into the core's call (headers as main sends them). */
 function coreCall(r, form) {
-  const own = r.headers.filter(([n]) => n !== 'accept' && n !== 'accept-encoding');
+  // A request with no header of the caller's (main's own antRequest) records none.
+  const own = (r.headers || []).filter(([n]) => n !== 'accept' && n !== 'accept-encoding');
   const out = { form, method: r.method, path: r.path };
   if (r.query?.length) out.query = r.query;
   out.headers = mainHeaders(own);

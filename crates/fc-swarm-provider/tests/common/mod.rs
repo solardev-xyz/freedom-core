@@ -28,9 +28,9 @@ use fc_swarm::verify;
 use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::node::WINDOW;
 use fc_swarm_provider::machine::{
-    Abort, Ask, AskId, Call, Effect, Encryption, Event, Failed, Failure, Form, Head, Live, Need,
-    NodeCall, OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request, SharedSecrets,
-    TagOwners, World, whole_charge,
+    Abort, Ask, AskId, Call, ClaimedBatch, Effect, Encryption, Event, Failed, Failure, Form, Head,
+    Live, Need, NodeCall, OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request,
+    SharedSecrets, SignKey, TagOwners, World, whole_charge,
 };
 use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::feeds::FeedStore;
@@ -379,6 +379,12 @@ pub struct TestWorld {
     pub storage: BTreeSet<JsString>,
     /// Each site's ACT grants (a grant's `act`): (key, compressed key).
     pub act: BTreeSet<(JsString, String)>,
+    /// Each site's batch claims (a grant's `storage.batches`), as
+    /// `getStorageBatches` gives them: oldest first.
+    pub claims: BTreeMap<JsString, Vec<ClaimedBatch>>,
+    /// The vault's Bee wallet, `None` while it is locked: what the vault
+    /// answers its owner ask.
+    pub bee_wallet: Option<[u8; 20]>,
 }
 
 impl TestWorld {
@@ -399,6 +405,8 @@ impl TestWorld {
             messaging: BTreeSet::new(),
             storage: BTreeSet::new(),
             act: BTreeSet::new(),
+            claims: BTreeMap::new(),
+            bee_wallet: None,
         }
     }
 
@@ -449,11 +457,16 @@ impl TestWorld {
                     .unwrap_or_default()
             })
             .collect();
+        let claims = get(case, "grants")
+            .members()
+            .map(|(k, g)| (js(k), claims_of(g)))
+            .collect();
         TestWorld {
             rules,
             messaging,
             storage,
             act,
+            claims,
             custody: case.get("custody").is_some_and(|c| c.kind() == Kind::True),
             grants: get(case, "grants").members().map(|(k, _)| js(k)).collect(),
             feeds: match &feeds {
@@ -463,6 +476,47 @@ impl TestWorld {
             ..TestWorld::new(number(get(case, "clock")) as u64)
         }
     }
+}
+
+/// A grant's batch claims as #1416's `getStorageBatches` reads them:
+/// `storage?.batches || {}`, each `{ batchId, relay: entry?.relay || null,
+/// addedAt: Number(entry?.addedAt) || 0 }`, sorted by `addedAt` (stably,
+/// as V8's sort is). `Number` of a string is read for the decimal texts the
+/// vectors use.
+fn claims_of(grant: V<'_, '_>) -> Vec<ClaimedBatch> {
+    let Some(batches) = grant
+        .get("storage")
+        .and_then(|s| s.get("batches"))
+        .filter(|b| b.kind() == Kind::Object)
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<(f64, ClaimedBatch)> = batches
+        .members()
+        .map(|(id, entry)| {
+            let relay = entry.get("relay").map_or(Value::Null, |r| match r.kind() {
+                Kind::String if !string(r).is_empty() => Value::String(js(r)),
+                Kind::Number if number(r) != 0.0 => Value::Number(number(r)),
+                Kind::True => Value::Bool(true),
+                _ => Value::Null,
+            });
+            let added_at = entry.get("addedAt").map_or(0.0, |a| match a.kind() {
+                Kind::Number => number(a),
+                Kind::String => string(a).trim().parse::<f64>().unwrap_or(0.0),
+                _ => 0.0,
+            });
+            let added_at = if added_at.is_nan() { 0.0 } else { added_at };
+            (
+                added_at,
+                ClaimedBatch {
+                    batch_id: js(id),
+                    relay,
+                },
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, c)| c).collect()
 }
 
 impl Reads for TestWorld {
@@ -498,6 +552,9 @@ impl World for TestWorld {
     }
     fn tags(&mut self) -> &mut TagOwners {
         &mut self.tags
+    }
+    fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
+        Ok(self.claims.get(key).cloned().unwrap_or_default())
     }
 }
 
@@ -546,6 +603,15 @@ impl TestWorld {
             "act" => {
                 assert_eq!(value, "revoked");
                 self.act.retain(|(k, _)| k != key);
+            }
+            // The storage grant (#1416): its claims kept.
+            "storage" => {
+                assert_eq!(value, "revoked");
+                self.storage.remove(key);
+            }
+            "vault" => {
+                assert_eq!(value, "locked");
+                self.bee_wallet = None;
             }
             other => panic!("a world change this harness doesn't make: {other}"),
         }
@@ -1396,6 +1462,13 @@ pub fn run(world: &mut TestWorld, node: &Node, call: &Call) -> Ran {
                     assert_eq!(ask.charge, expected, "{}", node_call.path);
                 }
                 let (abort_page, events) = main_answer(node, &node_call);
+                // The world changes as the rule's request arrives (the
+                // name moved, a grant revoked).
+                if let Some(rule) = node.matching(node_call.method(), &node_call.path) {
+                    for (what, value) in rule.world.clone() {
+                        world.apply(&call.key, &what, &value);
+                    }
+                }
                 let body = events.iter().find_map(|e| match e {
                     Event::Reply(r) if r.ok() => Some(r.body.clone()),
                     _ => None,
@@ -1455,6 +1528,12 @@ pub fn run(world: &mut TestWorld, node: &Node, call: &Call) -> Ran {
                 assert_eq!(ask.charge, 0);
                 let live = world.live();
                 request.answer(world, ask.id, Event::Live(live));
+                queue.extend(take_effects(&mut request, &mut open, &mut most_open));
+            }
+            // The storage methods' node wallet (#1416).
+            Need::Owner(SignKey::BeeWallet) => {
+                assert_eq!(ask.charge, 0);
+                request.answer(world, ask.id, Event::Owner(Ok(world.bee_wallet)));
                 queue.extend(take_effects(&mut request, &mut open, &mut most_open));
             }
             other => panic!("an ask this part's machines don't make: {other:?}"),
@@ -1734,6 +1813,9 @@ pub fn handoff(step: V<'_, '_>, origin: &JsString, world: &mut TestWorld) -> Opt
                 world.grants.insert(key);
             } else if get(change, "op").is_str("messaging") {
                 world.messaging.insert(key);
+            } else if get(change, "op").is_str("storage") {
+                // The storage grant (#1416), its claims kept.
+                world.storage.insert(key);
             } else if get(change, "op").is_str("flag") {
                 // "Always allow": the site's rule for the flag's type.
                 let flag = Capability::from_key(&string(get(change, "flag"))).unwrap();

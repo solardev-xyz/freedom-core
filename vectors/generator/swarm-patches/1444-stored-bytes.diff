@@ -1,10 +1,12 @@
-freedom-browser main's #1444 (db39f17f5): a batch's `stampedChunks`, the
-chunks the node stamped with it (Ant's count, freedom-hq/ant#367), kept only
-when a non-negative safe integer, and its `fullness`, bee-js's `usage`
-clamped to 0..1. main's own diff of stamp-service.js, after #1416's; the
-context lines are the swarm reference's. Its `usedBytes` (storage-service.js)
-and `swarm-provider-ipc.js`'s `fullness: 0` come with the storage methods;
-main's docs and tests are left out.
+freedom-browser main's #1444 (db39f17f5): what a site's batch stored. A
+batch's `stampedChunks`, the chunks the node stamped with it (Ant's count,
+freedom-hq/ant#367), kept only when a non-negative safe integer, and its
+`fullness`, bee-js's `usage` clamped to 0..1; swarm_getStorageStatus's
+`usedBytes` is `stampedChunks` × 4096 where the node counts them, else the
+fullest bucket's figure as before, and it answers `fullness`. main's own
+diffs of stamp-service.js, storage-service.js and swarm-provider-ipc.js,
+after #1416's; the context lines are the swarm reference's as #1416's patch
+leaves them, nothing written by hand. main's docs and tests are left out.
 
 diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
 index 9f74bcd7b..3448a04a2 100644
@@ -29,3 +31,52 @@ index 9f74bcd7b..3448a04a2 100644
    };
  }
  
+diff --git a/src/main/swarm/storage-service.js b/src/main/swarm/storage-service.js
+index b7c183f2a..92a52172d 100644
+--- a/src/main/swarm/storage-service.js
++++ b/src/main/swarm/storage-service.js
+@@ -336,6 +336,22 @@ async function connectBatch({ batchId, relay }) {
+   return fail(-32603, 'internal_error', res.message || 'The node could not adopt the batch');
+ }
+ 
++/** Bytes per chunk: what a stamp covers. */
++const CHUNK_BYTES = 4096;
++
++/**
++ * What the node stored with a batch, as the SWIP has it: the chunks it
++ * stamped × 4096, each chunk once (freedom-hq/pinnow#17); a mutable
++ * batch reads low once a bucket wraps, as its count starts over. A node that
++ * doesn't count them (an Ant before `stampedChunks`, or bee) leaves the
++ * older figure from the fullest bucket, which overstates a small upload
++ * many times over: 40 kB read as 43 MB of a depth-20 batch.
++ */
++function usedBytes(s) {
++  if (Number.isSafeInteger(s.stampedChunks)) return s.stampedChunks * CHUNK_BYTES;
++  return Math.max(0, s.sizeBytes - s.remainingBytes);
++}
++
+ /**
+  * The batches an origin added, as the node reports them now.
+  * @param {Array<{ batchId: string, relay: string|null }>} added
+@@ -364,7 +380,8 @@ function storageStatus(added, stamps, owner) {
+       owner,
+       depth: s?.depth ?? null,
+       capacityBytes: s?.sizeBytes ?? 0,
+-      usedBytes: s ? Math.max(0, s.sizeBytes - s.remainingBytes) : 0,
++      usedBytes: s ? usedBytes(s) : 0,
++      fullness: s?.fullness ?? 0,
+       expiresAt: expired ? null : (s?.expiresApprox ?? null),
+       relay: s?.relay ?? relay ?? null,
+       usable,
+diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
+index 13a7dc197..9ad7568ab 100644
+--- a/src/main/swarm/swarm-provider-ipc.js
++++ b/src/main/swarm/swarm-provider-ipc.js
+@@ -818,6 +818,7 @@ async function addBatchLocked(params, origin, meta) {
+         depth: described.value.depth,
+         capacityBytes: 0,
+         usedBytes: 0,
++        fullness: 0,
+         expiresAt: described.value.expiresAt,
+         relay,
+         usable: false,

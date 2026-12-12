@@ -157,6 +157,12 @@ impl World for WriteWorld {
     fn tags(&mut self) -> &mut TagOwners {
         &mut self.tags
     }
+    fn storage_batches(
+        &self,
+        _key: &JsString,
+    ) -> Result<Vec<fc_swarm_provider::machine::ClaimedBatch>, JsString> {
+        Ok(Vec::new())
+    }
 }
 
 impl WriteWorld {
