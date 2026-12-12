@@ -371,15 +371,6 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
         .map_err(|Unreadable| Thrown::error(Unreadable.to_string()))
 }
 
-/// The journal the last run left, replayed now ([`super::recover`]).
-pub(crate) fn recover(stores: &mut Stores<'_>) {
-    if ensure_loaded(stores).is_err() {
-        return;
-    }
-    let (store, mut world) = split(stores);
-    let _ = store.recover_pending(&mut world);
-}
-
 /// The user changed a projection a manifest manages (the feed store's
 /// report, `detachManagedLater`): the record lets go of it. Like the
 /// reference's, it doesn't fail its caller: a store that can't be read or

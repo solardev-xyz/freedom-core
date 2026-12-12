@@ -20,9 +20,7 @@
 //! - **The user's Swarm grant changes** (D17): the event loop, which
 //!   writes them, tells the thread each one after its reply
 //!   ([`In::GrantChanged`]); the manifest store detaches it
-//!   ([`Engine::grant_changed`]), and the thread tells the loop once it
-//!   has ([`Event::SwarmDetached`]), which lets the site's grant writes
-//!   that waited for it go.
+//!   ([`Engine::grant_changed`]).
 //! - **Its streams are one [`Duplex`]** ([`Duplex::swarm`]), as the dweb
 //!   thread's are: the `swarm.body` answers it sends main, under main's
 //!   request IDs, ending only with an upload's codes; and the parts and
@@ -214,10 +212,13 @@ pub enum In {
     },
     /// The event loop wrote a user's change of site `key`'s Swarm grant
     /// (design 0015, D17): the manifest store detaches `projection`, in
-    /// order with its other changes.
+    /// order with its other changes, leaving alone a site the loop
+    /// connected after its connect numbered `since`
+    /// ([`crate::grants::LoopConnects`]).
     GrantChanged {
         key: String,
         projection: fc_swarm_provider::stores::manifests::Projection,
+        since: u64,
     },
     /// `test.swarm_world` (D11).
     #[cfg(feature = "testhooks")]
@@ -360,6 +361,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             };
             let mut shared = Shared::new(grants, bindings);
             if let Some(file) = grants_file {
+                shared.connects = file.connects.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
@@ -426,9 +428,6 @@ fn read(frame: &Frame) -> Result<StreamFrame<'_>, Fault> {
 
 /// The thread's loop, until it has to stop.
 fn run(rx: &Receiver<Mail>, mut thread: Thread) -> Stop {
-    // D17: the journal the last run left, replayed before anything else;
-    // the first turn writes what it told main.
-    thread.engine.recover(&mut thread.wire);
     let stop = loop {
         if let Err(stop) = thread.turn() {
             break stop;
@@ -692,10 +691,13 @@ impl Thread {
             In::Written(id) => self.engine.written(&mut self.wire, now, id),
             In::Drained => self.engine.room(&mut self.wire, now),
             In::Mined { lane, ran } => self.engine.mined(&mut self.wire, now, lane, *ran),
-            In::GrantChanged { key, projection } => {
-                self.engine
-                    .grant_changed(&mut self.wire, now, &key, projection)
-            }
+            In::GrantChanged {
+                key,
+                projection,
+                since,
+            } => self
+                .engine
+                .grant_changed(&mut self.wire, now, &key, projection, since),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]
@@ -1532,17 +1534,6 @@ impl Io for Wire {
         } else {
             self.large.push_back((Reply::Whole(frame), None));
         }
-    }
-
-    fn detached(&mut self, key: &str) {
-        // The event loop outlives this thread: it drops the thread first.
-        let _ = self.events.send(Event::SwarmDetached {
-            key: key.to_owned(),
-        });
-    }
-
-    fn recovered(&mut self) {
-        let _ = self.events.send(Event::SwarmRecovered);
     }
 }
 

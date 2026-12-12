@@ -52,10 +52,6 @@ struct Fake {
     vaults: Vec<(u64, VaultAsk)>,
     /// `approval.changed`'s keys, in order.
     changed: Vec<String>,
-    /// The sites whose user's change has detached, in order.
-    detached: Vec<String>,
-    /// The journal the last run left was replayed at the start.
-    recovered: bool,
     /// `swarm-manifest-grants.json`'s texts saved, in order.
     manifest_saves: Vec<String>,
     /// The mining batches handed out, with their lane thread.
@@ -157,14 +153,6 @@ impl Io for Fake {
     }
     fn changed(&mut self, key: &str) {
         self.changed.push(key.to_owned());
-    }
-
-    fn detached(&mut self, key: &str) {
-        self.detached.push(key.to_owned());
-    }
-
-    fn recovered(&mut self) {
-        self.recovered = true;
     }
 }
 

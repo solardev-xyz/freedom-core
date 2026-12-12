@@ -329,15 +329,6 @@ pub trait Io {
     /// after everything the thread answered before it: a manifest's
     /// projection widened or narrowed the site's Swarm grant (D2).
     fn changed(&mut self, key: &str);
-    /// A user's change of site `key`'s Swarm grant that the event loop
-    /// sent ([`Engine::grant_changed`]) has detached, or there is nothing
-    /// to detach (D17): the event loop lets the site's grant writes that
-    /// wait for it go, in order.
-    fn detached(&mut self, key: &str);
-    /// The manifest store's journal the last run left has been replayed as
-    /// the thread started ([`Engine::recover`]): the event loop lets the
-    /// Swarm connects it held meanwhile go (D17).
-    fn recovered(&mut self);
 }
 
 /// The swarm thread's writes of the shared Swarm grants (D2): a permission
@@ -512,6 +503,10 @@ pub struct Shared {
     /// The Swarm grants' writer for a manifest's projections, once they
     /// have moved (D2); `None` before.
     pub grants_writer: Option<Box<dyn GrantsWriter>>,
+    /// The event loop's Swarm connects, which a user's change's detach
+    /// leaves alone (D17): the loop's own once the grants have moved, read
+    /// under the grants' lock.
+    pub connects: crate::grants::LoopConnects,
 }
 
 impl Shared {
@@ -527,6 +522,7 @@ impl Shared {
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),
             grants_writer: None,
+            connects: crate::grants::LoopConnects::default(),
         }
     }
 }
@@ -1026,6 +1022,10 @@ pub struct Engine {
     op_ready: VecDeque<(u64, OpInput)>,
     /// The user's Swarm grant changes waiting to detach (D17), in order.
     detaches: VecDeque<store_ops::Detach>,
+    /// The number of the event loop's last Swarm connect that the latest
+    /// of them carried (D17): any that comes later carries one at least as
+    /// high.
+    detach_since: u64,
     /// Something that can let a detach go happened since they were last
     /// tried: one came, an op answered, a hold ended.
     detach_due: bool,
@@ -1088,6 +1088,7 @@ impl Engine {
             ops: BTreeMap::new(),
             op_ready: VecDeque::new(),
             detaches: VecDeque::new(),
+            detach_since: 0,
             detach_due: false,
             mining: Mining::new(),
             mine_queue: VecDeque::new(),

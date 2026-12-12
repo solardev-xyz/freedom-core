@@ -762,9 +762,6 @@ pub struct Vault {
     /// `sign.*` checks an authorization against them inline. A lock leaves
     /// them: a token presented while locked is burnt, as today.
     approvals: Approvals,
-    /// The Swarm grant writes held until a user's disconnect of their site
-    /// has detached (design 0015, D17).
-    swarm_writes: crate::approvals::swarm_writes::SwarmWrites,
     /// Phone jobs and the payments' records (design 0012, PHN-1).
     phone: crate::phone::Phone,
     /// The `safe.*` requests in flight and the Safes reported deployed for
@@ -1159,7 +1156,6 @@ impl Vault {
             auto_lock_ms,
             clock: Clock::new(),
             approvals: Approvals::new(),
-            swarm_writes: Default::default(),
             phone: crate::phone::Phone::new(),
             safes: crate::safe::methods::Safes::new(),
             queue: VecDeque::new(),
@@ -2001,28 +1997,12 @@ impl Vault {
                     .request(method, raw, wall_ms)
                     .map(|result| json_result(id, &result))
             }
-            // A Swarm grant write of a site whose disconnect waits to
-            // detach is held, and answered once it has (design 0015, D17).
             _ if Approvals::handles(method) => {
-                use crate::approvals::swarm_writes::Admit;
                 let clocks = self.clocks();
-                match fc_evm::parse_json(raw.unwrap_or("{}")) {
-                    Err(_) => Err(ErrorBody::new(
-                        ErrorCode::InvalidArgument,
-                        "Invalid parameters",
-                    )),
-                    Ok(params) => match self.swarm_writes.admit(id, method, params, context) {
-                        Admit::Now(params) => self
-                            .approvals
-                            .request(id, method, &params, context, clocks)
-                            .map(Some),
-                        Admit::Held => return out,
-                        Admit::Busy => Err(ErrorBody::new(
-                            ErrorCode::Busy,
-                            "Too many Swarm grant changes wait for a disconnect",
-                        )),
-                    },
-                }
+                fc_evm::parse_json(raw.unwrap_or("{}"))
+                    .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
+                    .and_then(|params| self.approvals.request(id, method, &params, context, clocks))
+                    .map(Some)
             }
             // Design 0016, SAFE-2: the Safe methods that read the chain or
             // the pending store run here; `safe.create` writes the record on
@@ -2061,48 +2041,6 @@ impl Vault {
         out
     }
 
-    /// A user's change of site `key`'s Swarm grant has detached on the
-    /// swarm thread (design 0015, D17): the site's writes that waited for
-    /// it, handled in order, each with its reply and what follows it.
-    pub fn swarm_detached(&mut self, key: &str) -> Vec<Out> {
-        self.swarm_writes.detached(key);
-        self.held_swarm_writes(key)
-    }
-
-    /// The swarm thread starts (design 0015, D17): the Swarm connects wait
-    /// until it has replayed the manifest store's journal the last run left.
-    pub fn swarm_starting(&mut self) {
-        self.swarm_writes.starting();
-    }
-
-    /// It has: the writes that waited go, each site's in order.
-    pub fn swarm_recovered(&mut self) -> Vec<Out> {
-        let mut out = Vec::new();
-        for site in self.swarm_writes.recovered() {
-            out.extend(self.held_swarm_writes(&site));
-        }
-        out
-    }
-
-    /// Site `key`'s held Swarm grant writes that can go now, handled in
-    /// order: one that sends a disconnect of its own holds a connect after
-    /// it again.
-    fn held_swarm_writes(&mut self, key: &str) -> Vec<Out> {
-        let mut out = Vec::new();
-        while let Some(held) = self.swarm_writes.next(key) {
-            let clocks = self.clocks();
-            match self
-                .approvals
-                .request(held.id, &held.method, &held.params, &held.context, clocks)
-            {
-                Ok(payload) => out.push(Out::Send(payload)),
-                Err(error) => self.reply_error(&mut out, held.id, error),
-            }
-            self.after_request(&mut out);
-        }
-        out
-    }
-
     /// What follows a request's reply: the events and changes its
     /// approvals made.
     fn after_request(&mut self, out: &mut Vec<Out>) {
@@ -2110,12 +2048,13 @@ impl Vault {
         // reply that made it.
         out.extend(self.approvals.take_events().into_iter().map(Out::Send));
         // Design 0015's D17: a user's Swarm grant change goes to the swarm
-        // thread after them, in order, and the site's writes that come
-        // while a disconnect waits to detach wait for it.
-        for change in self.approvals.take_swarm_changes() {
-            self.swarm_writes.sent(&change);
-            out.push(Out::SwarmChange(change));
-        }
+        // thread after them, in order.
+        out.extend(
+            self.approvals
+                .take_swarm_changes()
+                .into_iter()
+                .map(Out::SwarmChange),
+        );
         // A dApp revoke or a deleted account: the phone payments' waiting
         // rules it names go.
         for narrowed in self.approvals.take_narrowed() {
@@ -2186,12 +2125,6 @@ impl Vault {
     /// committed. A committed one replies with its success.
     pub fn cancel(&mut self, id: u64) -> Vec<Out> {
         let mut out = self.safes.cancel(id);
-        // A Swarm grant write held for a detach (design 0015, D17): the
-        // site's writes behind it may go now.
-        if let Some(site) = self.swarm_writes.cancel(id) {
-            self.reply_error(&mut out, id, cancelled());
-            out.extend(self.held_swarm_writes(&site));
-        }
         // A hand-off not yet claimed: its file, if written, goes again.
         if let Some(running) = self.bee_jobs.get_mut(&id)
             && !running.answered

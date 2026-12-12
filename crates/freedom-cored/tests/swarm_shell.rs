@@ -2522,41 +2522,14 @@ fn a_detach_waits_for_a_check_in_flight() {
     main.settled();
 }
 
-/// The site's pending disconnect, as a crash in its detach leaves it in
-/// `swarm-manifest-grants.json`: the record still there, the journal saved
-/// and not committed.
-fn pending_disconnect() -> String {
-    format!(
-        r#"{{"version":1,"records":{{"{SITE}":{MANAGED}}},"pending":{{"origin":"{SITE}","record":null,"operations":[{{"projection":"feedGrant","enabled":false}},{{"projection":"connection","enabled":false}}]}}}}"#
-    )
-}
-
-/// The responses to `ids`, in any order, events set aside; `each` sees
-/// each as it comes.
-fn responses(main: &mut Main, ids: &[u64], mut each: impl FnMut(u64)) -> BTreeMap<u64, Value> {
-    let mut got = BTreeMap::new();
-    while got.len() < ids.len() {
-        let message = main.recv();
-        assert_eq!(message["type"], "response", "{message}");
-        let id = message["id"].as_u64().unwrap();
-        assert!(ids.contains(&id), "{message}");
-        each(id);
-        got.insert(id, message);
-    }
-    got
-}
-
 /// D17 and a page's connect right after the chrome's disconnect (found by
-/// the browser's storage work, where it answered `{ grant: null }`, or was
-/// taken back a moment later, by timing). The reference's detach runs
-/// inside the revoke, so the page's connect comes after it and stands.
-/// Here the disconnect's detach waits for a check whose fetch main holds;
-/// the page's connect waits for the detach, unanswered, and the site's
-/// next manifest op waits too. Once main answers the fetch, the detach
-/// removes the record and commits its journal, and only then is the
-/// connect written: no journal is left that a crash's replay could turn
-/// on it. Main hears only the loop's two `approval.changed`, the revoke's
-/// and the connect's.
+/// the browser's storage work, where it answered `{ grant: null }` or was
+/// taken back a moment later, depending on timing). The reference's detach
+/// runs inside the revoke, so the page's connect comes after it and stands.
+/// Here the detach waits for a check whose fetch main holds, so it runs,
+/// every time, once the loop has written the page's connect: it removes
+/// the record and leaves the connection, and main hears only the loop's
+/// two `approval.changed`, the revoke's and the connect's.
 #[test]
 fn a_page_s_connect_after_a_disconnect_stands() {
     let mut main = swarm_world::main();
@@ -2577,45 +2550,22 @@ fn a_page_s_connect_after_a_disconnect_stands() {
         approval(&mut main, "approval.revoke", revoke, chrome()),
         json!({ "revoked": true })
     );
-    let connect = main.id();
-    main.core.send(&json!({
-        "type": "request", "id": connect, "method": "approval.grant",
-        "params": { "store": "swarm", "change": { "op": "connect" } },
-        "context": { "caller": "page", "page": swarm_world::page(SITE) },
-    }));
+    let page = json!({ "caller": "page", "page": swarm_world::page(SITE) });
+    let connect = json!({ "store": "swarm", "change": { "op": "connect" } });
+    let granted = approval(&mut main, "approval.grant", connect, page);
+    assert_eq!(granted["grant"]["origin"], SITE, "{granted}");
     let get = main.own_request(
         "swarm.manifest",
         &op_params("get", &[("origin", JsValue::string(SITE))]),
         "shell",
     );
-    // Neither answers while the fetch is out.
-    let quiet = std::time::Instant::now() + std::time::Duration::from_millis(300);
-    while let Some(wire) = main
-        .core
-        .recv_wire_within(quiet.saturating_duration_since(std::time::Instant::now()))
-    {
-        match wire {
-            common::Wire::Message(message) if message["type"] == "event" => {
-                main.core.events.push(message);
-            }
-            other => panic!("while the fetch is out: {other:?}"),
-        }
-    }
     main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
-    let file = root.join(manifests::FILE_NAME);
-    let answers = responses(&mut main, &[check_id, connect, get], |id| {
-        if id == connect {
-            let text = std::fs::read_to_string(&file).unwrap();
-            assert!(!text.contains(r#""pending""#), "{text}");
-            assert!(!text.contains(SITE), "the detach went first: {text}");
-        }
-    });
-    assert_eq!(answers[&connect]["result"]["grant"]["origin"], SITE);
-    assert_eq!(
-        value_of(got(&answers[&get])),
-        JsValue::Null,
-        "the record went"
-    );
+    let first = main.recv();
+    assert_eq!(first["id"], check_id, "{first}");
+    // The site's next op answers once the detach has run.
+    let second = main.recv();
+    assert_eq!(second["id"], get, "{second}");
+    assert_eq!(value_of(got(&second)), JsValue::Null, "the record went");
     assert!(
         grants_read(&mut main).contains_key(SITE),
         "the page's connect stands"
@@ -2628,88 +2578,6 @@ fn a_page_s_connect_after_a_disconnect_stands() {
     main.settled();
     let changed = json!({ "type": "event", "event": "approval.changed", "data": { "store": "swarm", "key": SITE } });
     assert_eq!(main.core.events(), [changed.clone(), changed]);
-}
-
-/// D17: main's cancel of a connect held for a disconnect's detach answers
-/// it `cancelled` at once, and the site's write held behind it goes on;
-/// nothing of the connect is written.
-#[test]
-fn a_held_connect_is_cancelled_and_the_writes_behind_it_go() {
-    let mut main = swarm_world::main();
-    let mut dir = Dir::new();
-    dir.insert(
-        manifests::FILE_NAME.to_owned(),
-        format!(r#"{{"version":1,"records":{{"{SITE}":{MANAGED}}}}}"#),
-    );
-    set_up(&mut main, &dir, &connected(&[SITE]), T0);
-    let check_id = main.own_request("swarm.manifest", &check(), "shell");
-    let message = main.recv();
-    assert_eq!(message["method"], "shell.swarm_manifest", "{message}");
-    let fetch = message["id"].as_u64().unwrap();
-    let revoke = |what: Value| json!({ "store": "swarm", "key": SITE, "what": what });
-    approval(
-        &mut main,
-        "approval.revoke",
-        revoke(json!("grant")),
-        chrome(),
-    );
-    let connect = main.id();
-    main.core.send(&json!({
-        "type": "request", "id": connect, "method": "approval.grant",
-        "params": { "store": "swarm", "change": { "op": "connect" } },
-        "context": { "caller": "page", "page": swarm_world::page(SITE) },
-    }));
-    let behind = main.id();
-    main.core.send(&json!({
-        "type": "request", "id": behind, "method": "approval.revoke",
-        "params": revoke(json!("messaging")), "context": { "caller": "chrome" },
-    }));
-    main.core.send(&json!({ "type": "cancel", "id": connect }));
-    let answers = responses(&mut main, &[connect, behind], |_| {});
-    assert_eq!(
-        answers[&connect]["error"]["code"], "cancelled",
-        "{answers:?}"
-    );
-    assert_eq!(answers[&behind]["result"], json!({ "revoked": false }));
-    main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
-    assert_eq!(main.recv()["id"], check_id);
-    assert_eq!(record_of(&mut main, SITE), JsValue::Null);
-    assert!(!grants_read(&mut main).contains_key(SITE));
-    main.settled();
-}
-
-/// D17 and a crash in a disconnect's detach: the journal it saved and
-/// didn't commit is replayed as the next run starts, before the page's
-/// connect is written, as the reference's `recoverPending()` runs before it
-/// takes any change. The connect, sent as soon as the core is up, stands:
-/// the replay took the record and the feed grant, and the site's next
-/// manifest op finds nothing left to replay.
-#[test]
-fn a_crash_s_journal_can_t_take_back_a_connect_after_the_restart() {
-    let mut main = swarm_world::main();
-    let root = main.core.grant_root.clone();
-    let mut dir = Dir::new();
-    dir.insert(manifests::FILE_NAME.to_owned(), pending_disconnect());
-    dir.insert(feeds::FILE_NAME.to_owned(), site_feeds());
-    dir.insert("swarm-permissions.json".to_owned(), "{}".to_owned());
-    set_up(&mut main, &dir, &connected(&[]), T0);
-    let mut main = main.restart(&[]);
-    let granted = approval(
-        &mut main,
-        "approval.grant",
-        json!({ "store": "swarm", "change": { "op": "connect" } }),
-        json!({ "caller": "page", "page": swarm_world::page(SITE) }),
-    );
-    assert_eq!(granted["grant"]["origin"], SITE, "{granted}");
-    assert_eq!(record_of(&mut main, SITE), JsValue::Null);
-    let file = std::fs::read_to_string(root.join(manifests::FILE_NAME)).unwrap();
-    assert!(!file.contains(r#""pending""#), "{file}");
-    assert!(!feeds_on_disk(&root).has_feed_grant(&JsString::from(SITE)));
-    assert!(
-        grants_read(&mut main).contains_key(SITE),
-        "the connect after the restart stands"
-    );
-    main.settled();
 }
 
 // --- D12's recorded cases: the `shell` section ---------------------------------------

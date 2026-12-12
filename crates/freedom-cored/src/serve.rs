@@ -204,14 +204,6 @@ pub enum Event {
         tag: u64,
         ask: Box<crate::swarm::engine::VaultAsk>,
     },
-    /// A user's change of site `key`'s Swarm grant has detached (design
-    /// 0015, D17): the site's grant writes that waited for it go.
-    SwarmDetached {
-        key: String,
-    },
-    /// The swarm thread has replayed the manifest store's journal the last
-    /// run left (D17): the Swarm connects held meanwhile go.
-    SwarmRecovered,
 }
 
 // A stream mark's slot here is within what the reader charges its entry.
@@ -916,20 +908,6 @@ pub fn run(options: &Options) -> Exit {
             Ok(Event::SwarmVault { tag, ask }) => {
                 if !core.swarm_ask(tag, ask) {
                     break Exit::Internal;
-                }
-            }
-            // A user's Swarm grant change has detached (D17): the site's
-            // writes that waited for it, answered in order.
-            Ok(Event::SwarmDetached { key }) => {
-                let outs = core.vault.swarm_detached(&key);
-                if let Flow::Exit(exit) = core.dispatch(outs) {
-                    break exit;
-                }
-            }
-            Ok(Event::SwarmRecovered) => {
-                let outs = core.vault.swarm_recovered();
-                if let Flow::Exit(exit) = core.dispatch(outs) {
-                    break exit;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -2504,9 +2482,7 @@ impl Core {
         }
         // The swarm thread, beside it, once the grants are configured: it
         // reads the Swarm grants through their shared handle (design 0015,
-        // D2). Until it has replayed the manifest store's journal, the
-        // Swarm connects wait (D17).
-        self.vault.swarm_starting();
+        // D2).
         match swarm::spawn(swarm_start) {
             Ok(handle) => self.swarm = Some(handle),
             Err(_) => {
@@ -2641,26 +2617,22 @@ impl Core {
                 }
                 // A user's Swarm grant change (design 0015, D17), after the
                 // reply and the events that made it: the swarm thread, which
-                // holds the manifest store, detaches it, and tells this loop
-                // once it has. With no thread there is nothing to detach.
+                // holds the manifest store, detaches it. With no thread
+                // (protocol 1) the core holds no manifest store.
                 Out::SwarmChange(change) => match self.swarm.as_ref() {
-                    Some(thread) => {
-                        if thread.send(
+                    Some(thread)
+                        if !thread.send(
                             swarm::In::GrantChanged {
                                 key: change.key,
                                 projection: change.projection,
+                                since: change.since,
                             },
                             None,
-                        ) {
-                            Flow::Continue
-                        } else {
-                            Flow::Exit(Exit::Internal)
-                        }
+                        ) =>
+                    {
+                        Flow::Exit(Exit::Internal)
                     }
-                    None => {
-                        let outs = self.vault.swarm_detached(&change.key);
-                        self.dispatch(outs)
-                    }
+                    _ => Flow::Continue,
                 },
                 Out::ChainRead(read) => {
                     if self.chain.send(
