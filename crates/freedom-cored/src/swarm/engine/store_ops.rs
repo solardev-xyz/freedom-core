@@ -130,34 +130,16 @@ pub(super) struct Detach {
     /// The user's change took access away: made sure of once the
     /// transaction has run or failed ([`ops::close`]).
     narrowed: bool,
-    /// Its transaction has run, or failed.
-    transacted: bool,
-    /// Its narrowing didn't stand on disk yet: tried again then.
-    retry_at: Option<Ms>,
-    /// How many times its narrowing has failed to stand on disk.
-    tries: u32,
-}
-
-impl Detach {
-    /// When it tries again to make its narrowing stand on disk.
-    pub(super) fn retry_at(&self) -> Option<Ms> {
-        self.retry_at
-    }
-
-    /// Whether that time has come by `now`.
-    pub(super) fn due(&self, now: Ms) -> bool {
-        self.retry_at.is_some_and(|due| due <= now)
-    }
 }
 
 /// The detaches the swarm thread works on in one turn, at most: one site's
 /// transaction and its narrowing's writes each.
 pub(super) const DETACH_STEPS: usize = 16;
 
-/// How long a detach whose narrowing didn't stand on disk waits before it
-/// tries again: 1 s, doubling, at most a minute. It keeps trying while the
-/// core runs; the narrowing stands in memory meanwhile.
-fn retry_after(tries: u32) -> Ms {
+/// How long the thread waits before it writes again a file a failed write
+/// left behind memory: 1 s, doubling, at most a minute. It keeps trying
+/// while the core runs; memory holds the narrowing meanwhile.
+pub(super) fn settle_after(tries: u32) -> Ms {
     (1_000u64 << tries.saturating_sub(1).min(6)).min(60_000)
 }
 
@@ -858,18 +840,15 @@ impl Engine {
         if self.shared.stores_moved {
             let key = JsString::from(key);
             // One pending detach per site and projection: a later change of
-            // the same projection is folded into it, its transaction run
-            // again for the latest change, that change's direction kept and
-            // due at once, so repeated changes under a failing write can't
-            // grow the queue.
+            // the same projection is folded into it, the latest change's
+            // direction kept, so repeated changes while it waits can't grow
+            // the queue.
             if let Some(pending) = self
                 .detaches
                 .iter_mut()
                 .find(|d| d.key == key && d.projection == projection)
             {
                 pending.narrowed = narrowed;
-                pending.transacted = false;
-                pending.retry_at = None;
             } else {
                 self.next_ticket += 1;
                 self.detaches.push_back(Detach {
@@ -877,9 +856,6 @@ impl Engine {
                     key,
                     projection,
                     narrowed,
-                    transacted: false,
-                    retry_at: None,
-                    tries: 0,
                 });
             }
             self.detach_due = true;
@@ -915,73 +891,53 @@ impl Engine {
         let mut steps = 0;
         self.detach_backlog = false;
         while let Some(detach) = self.detaches.get(at).cloned() {
-            // A bounded share of the work per turn of the thread: the rest
-            // stays due, and the thread comes back to it once it has taken
-            // what waits in its mailbox ([`Engine::next_due`]).
+            if waiting.contains(&detach.key) || self.manifest_op_before(&detach.key, detach.seq) {
+                waiting.push(detach.key);
+                at += 1;
+                continue;
+            }
+            // A bounded share of the work per turn of the thread: once it is
+            // done, what can go waits for the next turn, which the thread
+            // takes at once, after its mailbox ([`Engine::next_due`]). A
+            // detach SW-1's hold defers does no work, and counts for nothing.
             if steps == DETACH_STEPS {
                 self.detach_backlog = true;
                 break;
             }
-            if waiting.contains(&detach.key)
-                || self.manifest_op_before(&detach.key, detach.seq)
-                || detach.retry_at.is_some_and(|due| due > now)
-            {
+            let mut changed = Vec::new();
+            let detached = with_stores(&mut self.shared, io, &mut changed, |stores| {
+                ops::detach(stores, &detach.key, detach.projection)
+            });
+            if detached == ops::Detached::Held {
+                // SW-1's hold defers its feed-store change: tried again at
+                // the hold's end.
                 waiting.push(detach.key);
                 at += 1;
                 continue;
             }
             steps += 1;
-            let mut changed = Vec::new();
-            if !detach.transacted {
-                let detached = with_stores(&mut self.shared, io, &mut changed, |stores| {
-                    ops::detach(stores, &detach.key, detach.projection)
-                });
-                if detached == ops::Detached::Held {
-                    // SW-1's hold defers its feed-store change: tried again
-                    // at the hold's end.
-                    waiting.push(detach.key);
-                    at += 1;
-                    continue;
-                }
-                if detached == ops::Detached::Failed {
-                    // The manifest store can't be read or written: the
-                    // record stays as it was, and grants nothing once the
-                    // narrowing below stands.
-                    crate::log::warn(
-                        "a user's Swarm grant change could not detach",
-                        serde_json::json!({ "projection": detach.projection.key() }),
-                    );
-                }
-                if let Some(entry) = self.detaches.get_mut(at) {
-                    entry.transacted = true;
-                }
+            if detached == ops::Detached::Failed {
+                // The manifest store can't be read or written: the record
+                // stays as it was, and grants nothing once the narrowing
+                // below stands.
+                crate::log::warn(
+                    "a user's Swarm grant change could not detach",
+                    serde_json::json!({ "projection": detach.projection.key() }),
+                );
             }
             // The user's narrowing, made sure of: again wherever a decision
-            // that came before it gave it back, and on disk.
-            let durable = !detach.narrowed
-                || with_stores(&mut self.shared, io, &mut changed, |stores| {
+            // that came before it gave it back. It stands in memory whether
+            // its write succeeded or not; a file left behind is the thread's
+            // settlement to finish ([`Engine::settle_files`]).
+            if detach.narrowed {
+                with_stores(&mut self.shared, io, &mut changed, |stores| {
                     ops::close(stores, &detach.key, detach.projection)
                 });
+            }
             // A narrowing that took a grant (one an older decision gave
-            // again) tells main, as a projection does; it stands in memory
-            // whether written or not.
+            // again) tells main, as a projection does.
             for key in changed {
                 io.changed(key.as_str());
-            }
-            if !durable {
-                let tries = detach.tries.saturating_add(1);
-                let wait = retry_after(tries);
-                crate::log::warn(
-                    "a user's Swarm narrowing could not be written: it stands in memory, and is tried again",
-                    serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
-                );
-                if let Some(entry) = self.detaches.get_mut(at) {
-                    entry.tries = tries;
-                    entry.retry_at = Some(now.saturating_add(wait));
-                }
-                waiting.push(detach.key);
-                at += 1;
-                continue;
             }
             self.detaches.remove(at);
             moved = true;
@@ -1095,6 +1051,16 @@ fn with_stores<R>(
         io: &mut files,
     };
     f(&mut stores)
+}
+
+/// The files a failed write left behind memory, written as memory holds
+/// them ([`ops::settle`]): whether both are now.
+pub(super) fn settle_with(
+    shared: &mut Shared,
+    io: &mut impl Io,
+    changed: &mut Vec<JsString>,
+) -> bool {
+    with_stores(shared, io, changed, ops::settle)
 }
 
 /// The Swarm grants as a manifest's projections read and write them (D2).

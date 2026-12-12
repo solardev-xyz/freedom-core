@@ -1584,6 +1584,10 @@ impl GrantsWriter for GrantsFile {
             .err()
             .map(|_| fc_json::JsString::from(GRANTS_WRITE_FAILED))
     }
+
+    fn behind(&self) -> bool {
+        self.file.behind()
+    }
 }
 
 impl Wire {

@@ -497,13 +497,24 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// connection; a rule, the rule; the messaging grant, the grant and its
 /// rule.
 ///
-/// Whether it all stands on disk, files a failed write left behind written
-/// too (the feed store's and the grants'). `false` when a write failed:
-/// the narrowing stands in memory all the same, so nothing reads what it
-/// took away, and the caller tries again; a crash before a write succeeds
-/// reloads the files as they were.
-pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
-    manifest::close(stores, key, projection)
+/// A narrowing always stands in memory, whether its write succeeded or not
+/// (the grants' and the feed store's keep a failed narrowing), so nothing
+/// reads what it took away. A file a failed write left behind is the
+/// caller's to write again ([`Keeper::settle`], [`Grants::settle`]); a
+/// crash before it is written reloads the file as it was.
+pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+    manifest::close(stores, key, projection);
+}
+
+/// The files a failed write left behind memory written: the feed store's
+/// and the grants'. Whether both now hold what memory does.
+pub fn settle(stores: &mut Stores<'_>) -> bool {
+    let io = &mut *stores.io;
+    let feeds = stores
+        .keeper
+        .settle(&mut |text: &str| io.write_feeds(text))
+        .is_ok();
+    feeds & stores.grants.settle().is_ok()
 }
 
 /// What [`detach`] did.

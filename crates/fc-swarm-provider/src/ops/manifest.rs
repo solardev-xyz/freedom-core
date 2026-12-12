@@ -408,9 +408,8 @@ pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projec
 }
 
 /// The user's narrowing that a detach of `projection` makes sure of
-/// ([`super::close`]), made again on the stores it narrows and written:
-/// whether it stands on disk.
-pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+/// ([`super::close`]), made again wherever it still grants.
+pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
     let (_, mut world) = split(stores);
     world.through_hold = true;
     let effects: &[Effect] = match projection {
@@ -422,10 +421,10 @@ pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Project
         Projection::MessagingGrant => &[Effect::Messaging(false)],
         Projection::FeedGrant | Projection::Identity => &[],
     };
-    let mut durable = true;
     for effect in effects {
         // Only where it still grants: a narrowing that finds nothing
-        // writes nothing.
+        // writes nothing. One whose write fails stands in memory all the
+        // same, its file left behind for the caller's settlement.
         let grants = match *effect {
             Effect::Disconnect => manifests::Reads::connected(&world, key),
             Effect::Flag { capability, .. } => {
@@ -436,17 +435,9 @@ pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Project
             _ => false,
         };
         if grants {
-            durable &= manifests::World::apply(&mut world, key, *effect).is_ok();
+            let _ = manifests::World::apply(&mut world, key, *effect);
         }
     }
-    // A file a failed write left behind, this time or an earlier one.
-    let io = &mut *world.io;
-    durable &= world
-        .keeper
-        .settle(&mut |text: &str| io.write_feeds(text))
-        .is_ok();
-    durable &= world.grants.settle().is_ok();
-    durable
 }
 
 /// Whether SW-1's hold would defer a feed-store change [`detach`] makes
@@ -601,9 +592,16 @@ impl manifests::World for World<'_> {
         }
     }
 
-    /// The grants' file first, where it is behind memory ([`Grants::settle`]).
+    /// The grants' file and the feed store's first, where a narrowing's
+    /// failed write left them behind memory ([`Grants::settle`],
+    /// [`Keeper::settle`]): the manifest store never commits a change while
+    /// a file still holds a grant memory no longer does.
     fn save(&mut self, save: &manifests::Save) -> Result<(), WorldError> {
         self.grants.settle().map_err(WorldError::Write)?;
+        let io = &mut *self.io;
+        self.keeper
+            .settle(&mut |text: &str| io.write_feeds(text))
+            .map_err(|error| WorldError::Write(JsString::from(error.to_string())))?;
         self.io.save_manifests(save).map_err(WorldError::Write)
     }
 }

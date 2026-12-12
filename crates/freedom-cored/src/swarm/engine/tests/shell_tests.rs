@@ -1102,6 +1102,10 @@ impl GrantsWriter for FlakyWriter {
         self.behind = false;
         None
     }
+
+    fn behind(&self) -> bool {
+        self.behind
+    }
 }
 
 fn connected(engine: &mut Engine) -> bool {
@@ -1582,15 +1586,15 @@ fn a_manifest_disconnect_waiting_for_a_detach_is_made_at_its_bound() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
-/// D17: the narrowing a disconnect's detach makes sure of stands on disk
-/// before the detach goes. Its transaction fails (the manifest store can't
-/// be saved), and the feed store's writes fail too, or the grants', or
-/// both: the site's feed grant and connection go in memory all the same,
-/// so nothing reads them, and main is told; the detach stays, tried again
-/// 1 s later, then 2 s after that while writes still fail. Once they work,
-/// the files are written as memory holds them, and the detach goes.
+/// D17: the narrowing a disconnect's detach makes sure of stands on disk.
+/// Its transaction fails (the manifest store can't be saved), and the feed
+/// store's writes fail too, or the grants', or both: the site's feed grant
+/// and connection go in memory all the same, so nothing reads them, main
+/// is told, and the detach goes. The files left behind are the thread's own
+/// to write again, 1 s later, then 2 s after that while writes still fail;
+/// once they work, the files hold what memory does.
 #[test]
-fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_tried_again() {
+fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_written_later() {
     use fc_swarm_provider::machine::keeper::Keeper;
     use fc_swarm_provider::stores::manifests::Projection;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1621,21 +1625,23 @@ fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_tried_ag
         assert!(!connected(&mut engine), "{case}");
         assert!(!feed_granted(&mut engine), "{case}");
         assert_eq!(io.changed, [SITE_BZZ], "{case}");
-        assert_eq!(engine.detaches.len(), 1, "kept: {case}");
-        engine.tick(&mut io, 999).unwrap();
-        assert_eq!(engine.detaches.len(), 1, "{case}");
+        assert!(engine.detaches.is_empty(), "{case}");
+        assert_eq!(
+            engine.next_due(),
+            Some(1_000),
+            "written again in 1 s: {case}"
+        );
         let mut now = 1_000;
         if feeds_down && grants_down {
-            // Still failing: kept, the next try 2 s later.
+            // Still failing: the next try 2 s later.
             engine.tick(&mut io, now).unwrap();
-            assert_eq!(engine.detaches.len(), 1, "{case}");
             assert_eq!(engine.next_due(), Some(3_000), "{case}");
             now = 3_000;
         }
         io.fail_feeds = false;
         down.store(false, Ordering::SeqCst);
         engine.tick(&mut io, now).unwrap();
-        assert!(engine.detaches.is_empty(), "written: {case}");
+        assert_eq!(engine.next_due(), None, "written: {case}");
         assert!(!engine.shared_mut().keeper.behind(), "{case}");
         if feeds_down {
             let file: serde_json::Value =
@@ -1644,6 +1650,78 @@ fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_tried_ag
         }
         assert!(!connected(&mut engine), "{case}");
     }
+}
+
+/// D17, Codex's third review of #689: a file a failed write left behind is
+/// written again whatever happens to the detaches. The chrome's
+/// `revoke-feed-access` reaches SW-1's bound while the feed file can't be
+/// written: the grant goes in memory, the file is behind. The user turns a
+/// rule off and back on, each a detach of its own, neither touching the
+/// feed store. The feed file is still written once it can be, and a
+/// restart reading it finds the feed grant gone.
+#[test]
+fn a_feed_file_left_behind_is_written_whatever_the_later_detaches_do() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::feeds::FeedStore;
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = managed();
+    let mut io = Fake {
+        fail_feeds: true,
+        ..Fake::default()
+    };
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+    assert!(io.answers.iter().any(|(id, _)| *id == 1));
+    assert!(!feed_granted(&mut engine));
+    assert!(engine.shared_mut().keeper.behind());
+    let rule = Projection::AutoApprove(Capability::Publish);
+    let _ =
+        engine
+            .shared_mut()
+            .grants
+            .lock()
+            .unwrap()
+            .set_flag(SITE_BZZ, SwarmFlag::Publish, false);
+    engine
+        .grant_changed(&mut io, HOLD_WAIT_MS, SITE_BZZ, rule, true)
+        .unwrap();
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(SITE_BZZ, SwarmFlag::Publish, true);
+    engine
+        .grant_changed(&mut io, HOLD_WAIT_MS, SITE_BZZ, rule, false)
+        .unwrap();
+    assert!(engine.detaches.is_empty());
+    assert!(engine.shared_mut().keeper.behind(), "still behind");
+    let due = engine.next_due().unwrap();
+    io.fail_feeds = false;
+    engine.tick(&mut io, due).unwrap();
+    assert!(!engine.shared_mut().keeper.behind());
+    let reloaded =
+        FeedStore::load(Some(io.feed_texts.last().unwrap().as_bytes()), 0, |_| false).store;
+    assert!(
+        !reloaded.has_feed_grant(&JsString::from(SITE_BZZ)),
+        "a restart reads it revoked"
+    );
+    engine.release_hold(&mut io, HoldId(7));
+    engine.written(&mut io, due, 1).unwrap();
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
 /// A manifest asking for feeds.
@@ -1798,19 +1876,26 @@ fn a_check_not_blocked_keeps_its_own_waits() {
 }
 
 /// The detach queue stays bounded: changes of one site's projection fold
-/// into its one pending detach, its latest change's direction kept. Under
-/// a feed file that can't be written, fifty connect and disconnect rounds
-/// and fifty rule changes leave two pending detaches, one per projection.
+/// into its one pending detach, its latest change's direction kept. While
+/// a check's fetch holds the site's detaches back, fifty connect and
+/// disconnect rounds and fifty rule changes leave two pending detaches, one
+/// per projection; once the check answers, both go.
 #[test]
 fn repeated_changes_keep_one_pending_detach_per_site_and_projection() {
-    use fc_swarm_provider::machine::keeper::Keeper;
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
     let mut engine = managed();
-    engine.shared_mut().keeper = Keeper::new(site_feeds());
-    let mut io = Fake {
-        fail_feeds: true,
-        ..Fake::default()
-    };
+    let mut io = Fake::default();
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
     let rule = Projection::AutoApprove(Capability::Publish);
     for round in 0..50u64 {
         {
@@ -1827,12 +1912,56 @@ fn repeated_changes_keep_one_pending_detach_per_site_and_projection() {
         assert!(engine.detaches.len() <= 2, "round {round}");
     }
     assert_eq!(engine.detaches.len(), 2);
-    assert!(!feed_granted(&mut engine));
-    assert!(!connected(&mut engine));
-    // The feed file writable again: both go.
-    io.fail_feeds = false;
-    engine.tick(&mut io, 120_000).unwrap();
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+    })
+    .to_string();
+    engine.response(&mut io, 100, fetch, Ok(&reply)).unwrap();
     assert!(engine.detaches.is_empty());
+    engine.written(&mut io, 100, 1).unwrap();
+}
+
+/// `count` sites on the Bee wallet with their feed grant, each connected,
+/// held by SW-1 (hold `n` for site `n`) when `held`, with a disconnect's
+/// detach waiting: the sites.
+fn held_disconnects(engine: &mut Engine, io: &mut Fake, count: u64, held: bool) -> Vec<String> {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::Projection;
+    let sites: Vec<String> = (0..count)
+        .map(|n| format!("https://s{n}.example"))
+        .collect();
+    let origins: Vec<String> = sites
+        .iter()
+        .map(|site| {
+            format!(
+                r#""{site}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}"#
+            )
+        })
+        .collect();
+    let feeds = format!(
+        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{{}}}}}"#,
+        origins.join(",")
+    );
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(
+        fc_swarm_provider::stores::feeds::FeedStore::load(Some(feeds.as_bytes()), 0, |_| false)
+            .store,
+    );
+    for (n, site) in sites.iter().enumerate() {
+        if held {
+            shared
+                .keeper
+                .hold(HoldId(n as u64), JsString::from(site.as_str()));
+        }
+        let _ = shared.grants.lock().unwrap().connect(site, 1);
+    }
+    for site in &sites {
+        engine
+            .grant_changed(io, 0, site, Projection::Connection, true)
+            .unwrap();
+    }
+    sites
 }
 
 /// One turn of the thread works on a bounded share of the detaches that
@@ -1841,27 +1970,21 @@ fn repeated_changes_keep_one_pending_detach_per_site_and_projection() {
 #[test]
 fn a_turn_works_on_a_bounded_share_of_the_due_detaches() {
     use super::super::store_ops::DETACH_STEPS;
-    use fc_swarm_provider::stores::manifests::Projection;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let down = Arc::new(AtomicBool::new(true));
-    let mut engine = managed();
-    engine.shared_mut().grants_writer = Some(Box::new(FlakyWriter {
-        down: Arc::clone(&down),
-        behind: false,
-    }));
+    use fc_swarm_provider::machine::keeper::HoldId;
+    let mut engine = moved(Bounds::default());
     let mut io = Fake::default();
-    let sites: Vec<String> = (0..40).map(|n| format!("https://s{n}.example")).collect();
-    for site in &sites {
-        let _ = engine.shared_mut().grants.lock().unwrap().connect(site, 1);
-        engine
-            .grant_changed(&mut io, 0, site, Projection::Connection, true)
-            .unwrap();
+    let sites = held_disconnects(&mut engine, &mut io, 40, true);
+    assert_eq!(
+        engine.detaches.len(),
+        sites.len(),
+        "each waits for its hold"
+    );
+    for n in 0..sites.len() {
+        engine.release_hold(&mut io, HoldId(n as u64));
     }
-    assert_eq!(engine.detaches.len(), sites.len(), "each waits to write");
-    down.store(false, Ordering::SeqCst);
     let mut left = sites.len();
     while left > 0 {
-        engine.tick(&mut io, 1_000).unwrap();
+        engine.tick(&mut io, 0).unwrap();
         let now = engine.detaches.len();
         assert_eq!(now, left.saturating_sub(DETACH_STEPS));
         if now > 0 {
@@ -1869,6 +1992,37 @@ fn a_turn_works_on_a_bounded_share_of_the_due_detaches() {
         }
         left = now;
     }
+}
+
+/// A detach SW-1's hold defers takes no share of a turn: behind sixteen
+/// held ones, a seventeenth that can go goes in the same turn, and while
+/// only held ones wait the thread doesn't come back to them at once, but
+/// at a hold's end.
+#[test]
+fn held_detaches_take_no_share_of_a_turn() {
+    use super::super::store_ops::DETACH_STEPS;
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake::default();
+    let held = held_disconnects(&mut engine, &mut io, DETACH_STEPS as u64, true);
+    assert_eq!(engine.detaches.len(), held.len());
+    assert_eq!(engine.next_due(), None, "no turn while all are held");
+    let free = "https://free.example";
+    let _ = engine.shared_mut().grants.lock().unwrap().connect(free, 1);
+    engine
+        .grant_changed(&mut io, 0, free, Projection::Connection, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), held.len(), "the free one went");
+    assert!(
+        engine
+            .shared_mut()
+            .grants
+            .lock()
+            .unwrap()
+            .entry(free)
+            .is_none()
+    );
+    assert_eq!(engine.next_due(), None);
 }
 
 /// An `invalid_argument`'s text is at most 256 bytes, its ellipsis within

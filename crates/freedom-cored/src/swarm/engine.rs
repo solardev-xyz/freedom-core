@@ -348,6 +348,11 @@ pub trait GrantsWriter: Send {
     fn settle(&mut self, _grants: &Mutex<SwarmStore>) -> Option<JsString> {
         None
     }
+    /// Whether the file is behind memory: a narrowing whose write failed,
+    /// and no write since.
+    fn behind(&self) -> bool {
+        false
+    }
 }
 
 /// What a write of the Swarm grants did.
@@ -1020,6 +1025,10 @@ pub struct Engine {
     /// More detaches can go than one turn works on: the thread comes back
     /// to them at once.
     detach_backlog: bool,
+    /// A file a failed write left behind memory (the feed store's, the
+    /// grants'): when the thread writes it again, and how many times it
+    /// has failed (D17).
+    settle_due: Option<(Ms, u32)>,
     /// Something that can let a detach go happened since they were last
     /// tried: one came, an op answered, a hold ended.
     detach_due: bool,
@@ -1083,6 +1092,7 @@ impl Engine {
             op_ready: VecDeque::new(),
             detaches: VecDeque::new(),
             detach_backlog: false,
+            settle_due: None,
             detach_due: false,
             mining: Mining::new(),
             mine_queue: VecDeque::new(),
@@ -1665,9 +1675,12 @@ impl Engine {
             self.expire(io, now, id, ask_id)?;
         }
         self.op_tick(io, now)?;
-        // A detach whose narrowing didn't stand on disk tries again (D17),
-        // and the detaches one turn left go on.
-        self.detach_due |= self.detach_backlog || self.detaches.iter().any(|d| d.due(now));
+        // The detaches one turn left go on, and the files a failed write
+        // left behind are written again when that falls due (D17).
+        self.detach_due |= self.detach_backlog;
+        if self.settle_due.is_some_and(|(due, _)| due <= now) {
+            self.settle_files(io, now);
+        }
         self.watchdog(now);
         self.drive(io, now)
     }
@@ -1743,7 +1756,7 @@ impl Engine {
             .chain(self.closes.values().copied())
             .chain(self.retiring.values().copied())
             .chain(self.op_next_due())
-            .chain(self.detaches.iter().filter_map(store_ops::Detach::retry_at))
+            .chain(self.settle_due.map(|(due, _)| due))
             .chain(self.detach_backlog.then_some(0))
             .chain(self.mining.due())
             .min()
@@ -1808,8 +1821,49 @@ impl Engine {
             {
                 continue;
             }
+            self.owe_settlement(now);
             return Ok(());
         }
+    }
+
+    /// A file a failed write left behind memory (the feed store's, the
+    /// grants'), with no write of it planned: written again 1 s from now
+    /// (D17). The narrowing stands in memory meanwhile.
+    fn owe_settlement(&mut self, now: Ms) {
+        if self.settle_due.is_some() {
+            return;
+        }
+        let writer = self
+            .shared
+            .grants_writer
+            .as_ref()
+            .is_some_and(|writer| writer.behind());
+        if self.shared.keeper.behind() || writer {
+            self.settle_due = Some((now.saturating_add(store_ops::settle_after(1)), 1));
+        }
+    }
+
+    /// The files a failed write left behind memory, written again (D17),
+    /// whatever happened to the detaches meanwhile; while a write still
+    /// fails, tried again after twice as long, at most a minute, for as
+    /// long as the core runs. A crash before it succeeds reloads the file
+    /// as it was.
+    pub(super) fn settle_files(&mut self, io: &mut impl Io, now: Ms) {
+        let Some((_, tries)) = self.settle_due.take() else {
+            return;
+        };
+        let mut changed = Vec::new();
+        let written = store_ops::settle_with(&mut self.shared, io, &mut changed);
+        if written {
+            return;
+        }
+        let tries = tries.saturating_add(1);
+        let wait = store_ops::settle_after(tries);
+        crate::log::warn(
+            "a Swarm grant narrowing could not be written: it stands in memory, and is tried again",
+            serde_json::json!({ "retry_ms": wait }),
+        );
+        self.settle_due = Some((now.saturating_add(wait), tries));
     }
 
     fn release(&mut self, amount: usize) {
