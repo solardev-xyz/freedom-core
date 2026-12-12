@@ -163,6 +163,9 @@ impl World for WriteWorld {
     ) -> Result<Vec<fc_swarm_provider::machine::ClaimedBatch>, JsString> {
         Ok(Vec::new())
     }
+    fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
+        None
+    }
 }
 
 impl WriteWorld {

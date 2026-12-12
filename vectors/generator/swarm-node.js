@@ -66,7 +66,7 @@ function fixedDate(clock) {
  * - `chunks`: address → the bytes the node stores (span ‖ payload, or a SOC);
  * - `blobs`: root address → the bytes `/bytes` joins;
  * - `feeds`: `[{ owner, topic, latest }]`: `latest` is GET /feeds' answer;
- * - `stamps`, `addresses`, `tags`, `node`: JSON answers;
+ * - `stamps`, `addresses`, `health`, `tags`, `node`: JSON answers;
  * - `act`: `[{ reference, publisher, history, timestamp?, path?, body,
  *   contentType? }]`, the shares ACT opens for this node, as Ant answers a
  *   GET with `swarm-act-*` headers (#1187): the share whose reference,
@@ -85,6 +85,9 @@ class FakeNode {
     this.feeds = world.feeds || [];
     this.stamps = world.stamps;
     this.addresses = world.addresses;
+    // GET /health's JSON (Ant's, with its wallet scan and version), when
+    // the case gives it.
+    this.health = world.health;
     this.tags = world.tags || {};
     this.act = world.act || [];
     this.nodeInfo = world.node || { beeMode: 'light', chequebookEnabled: true, swapEnabled: true };
@@ -363,6 +366,7 @@ class FakeNode {
     if (method === 'GET' && path === '/node') return { status: 200, json: this.nodeInfo };
     if (method === 'GET' && path === '/stamps') return { status: 200, json: this.stamps ?? { stamps: [] } };
     if (method === 'GET' && path === '/addresses' && this.addresses) return { status: 200, json: this.addresses };
+    if (method === 'GET' && path === '/health' && this.health) return { status: 200, json: this.health };
     if (method === 'GET' && path.startsWith('/tags/')) {
       const tag = this.tags[path.slice('/tags/'.length)];
       return tag ? { status: 200, json: tag } : notFound;

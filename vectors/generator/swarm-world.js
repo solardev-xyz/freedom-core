@@ -130,6 +130,11 @@ function loadReference(checkout, world) {
   const grantStore = () => ({
     get: (key) => (world.grants[key] ? structuredClone(world.grants[key]) : null),
     all: () => Object.values(world.grants).map((g) => structuredClone(g)),
+    // The entries by key in the file's order, and the parked batch claims
+    // (swarm-storage-claims.json, #1416): what the core's claimant lookup
+    // reads.
+    entries: () => Object.entries(world.grants).map(([key, g]) => [key, structuredClone(g)]),
+    claims: () => structuredClone(world.parked ?? {}),
     whenLoaded: async () => world.grantsLoaded !== false,
     grant: async (change, caller) => {
       const key = change.key ?? caller?.origin;
@@ -250,6 +255,9 @@ function loadReference(checkout, world) {
   const identityManager = path.join(checkout, 'src', 'main', 'identity-manager.js');
   const stubs = {
     'src/main/service-registry.js': { getAntApiUrl: () => world.nodeUrl },
+    // main's chain-data router (#1416's chain reads), which the pin lacks:
+    // the world's PostageStamp contract, each read noted.
+    'src/main/networks/chain-data-router.js': { request: (chainId, method, params) => world.chainRequest(chainId, method, params) },
     'src/main/swarm/publish-setup-service.js': {
       getPublishReadiness: async () => {
         events.push({ readiness: 'publish', after_requests: world.requestCount ? world.requestCount() : 0 });
@@ -304,6 +312,8 @@ function loadReference(checkout, world) {
         // have: compiled from the patch, once.
         const added = path.resolve(path.dirname(parent.filename), request.endsWith('.js') ? request : `${request}.js`);
         const addedRel = path.relative(checkout, added).split(path.sep).join('/');
+        // A module main has that the pin doesn't, scripted by the world.
+        if (!fs.existsSync(added) && Object.hasOwn(stubs, addedRel)) return stubs[addedRel];
         if (!fs.existsSync(added) && sources.has(addedRel)) {
           if (!Module._cache[added]) {
             const module = new Module(added, parent);

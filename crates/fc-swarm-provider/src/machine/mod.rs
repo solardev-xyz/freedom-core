@@ -138,6 +138,10 @@ pub trait World: Reads {
     /// first, kept across a storage revoke (the caller checks the grant);
     /// or the text of what an `addedAt` throws as `Number` reads it.
     fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString>;
+    /// `findStorageBatchOrigin(batchId)` (#1416): the site that claims the
+    /// batch (64 lowercase hex), live or parked, a revoked grant's
+    /// included.
+    fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString>;
 }
 
 pub use methods::storage::ClaimedBatch;
@@ -310,6 +314,14 @@ pub enum Need {
     /// [`Event::Chain`]. No main request carries it, and it can't be
     /// called back: a cancelled read's answer is dropped when it comes.
     Chain(EthCall),
+    /// The site's turn among its storage adds and their descriptions
+    /// (#1416's per-origin add queue, which the core's descriptions share:
+    /// deviation `storage-describe-serial`): answered [`Event::Locked`] once
+    /// no other request of the site holds it, which this request then
+    /// holds until it ends. The key is the site's (the SHA-256 of its
+    /// origin's UTF-16), in a table of its own, so no feed topic can stand
+    /// for it.
+    StorageTurn([u8; 32]),
     /// The vault: the Bee wallet's signature over a storage sign-in
     /// ([`crate::sign_in`]), which the vault reads again and signs only as
     /// one for the page's own origin and the Bee wallet's own address,
@@ -909,7 +921,7 @@ impl Asks {
             Need::Owner(_) => Kind::Owner,
             Need::Ownership(_) => Kind::Ownership,
             Need::Encryption { .. } => Kind::Encryption,
-            Need::Lock(_) => Kind::Lock,
+            Need::Lock(_) | Need::StorageTurn(_) => Kind::Lock,
             Need::Live => Kind::Live,
             Need::Subscribe(_) => Kind::Subscribe,
             Need::Unsubscribe { .. } => Kind::Unsubscribe,
@@ -1282,10 +1294,6 @@ impl<W: World> Cx<'_, W> {
     }
 
     /// One of the core's own chain reads: an `eth_call` ([`Need::Chain`]).
-    #[expect(
-        dead_code,
-        reason = "swarm_addBatch's describe step is its first caller, in the next PR"
-    )]
     pub fn chain(&mut self, call: EthCall) -> AskId {
         self.asks.push(Need::Chain(call), 0)
     }
@@ -1325,6 +1333,18 @@ impl<W: World> Cx<'_, W> {
     )]
     pub fn sign_in(&mut self, ask: SignInAsk) -> AskId {
         self.asks.push(Need::SignIn(ask), 0)
+    }
+
+    /// The site's turn among its storage adds and descriptions
+    /// ([`Need::StorageTurn`]).
+    pub fn storage_turn(&mut self) -> AskId {
+        use sha2::Digest;
+        let mut hash = sha2::Sha256::new();
+        for unit in self.origin.units() {
+            hash.update(unit.to_be_bytes());
+        }
+        let key: [u8; 32] = hash.finalize().into();
+        self.asks.push(Need::StorageTurn(key), 0)
     }
 
     /// The topic's turn among the writes to it.
@@ -1370,6 +1390,7 @@ enum Running {
     Subscribe(methods::messaging::Subscribe),
     StorageOwner(methods::storage::StorageOwner),
     StorageStatus(methods::storage::StorageStatus),
+    Describe(methods::add_batch::Describe),
 }
 
 impl Running {
@@ -1653,6 +1674,35 @@ impl Request {
         Ok(request)
     }
 
+    /// `swarm.describe` (design 0015's amendment "an add's description"):
+    /// main's description of a page's `swarm_addBatch` before its prompt,
+    /// under the call's key and params. Main sends it for that method
+    /// alone; any other is main's bug, answered -32603 `Internal error`.
+    pub fn describe<W: World>(call: &Call, world: &mut W) -> Request {
+        let mut request = Request {
+            origin: JsString::from(normalize_origin(call.key.as_str())),
+            running: None,
+            asks: Asks::default(),
+            outcome: None,
+            after: None,
+        };
+        if !matches!(&call.method, Value::String(s) if *s == "swarm_addBatch") {
+            request.outcome = Some(Outcome::Error(Failure::internal_error()));
+            return request;
+        }
+        let origin = request.origin.clone();
+        let mut cx = Cx {
+            world,
+            origin: &origin,
+            asks: &mut request.asks,
+        };
+        match methods::add_batch::Describe::start(&mut cx, &call.params) {
+            Ok(machine) => request.running = Some(Running::Describe(machine)),
+            Err(outcome) => request.finish(outcome),
+        }
+        request
+    }
+
     /// Hands the request main's answer (or a part of it) to ask `id`.
     pub fn answer<W: World>(&mut self, world: &mut W, id: AskId, event: Event) {
         if self.outcome.is_some() {
@@ -1714,6 +1764,7 @@ impl Request {
             Running::Subscribe(m) => m.on(&mut cx, id, event),
             Running::StorageOwner(m) => m.on(&mut cx, id, event),
             Running::StorageStatus(m) => m.on(&mut cx, id, event),
+            Running::Describe(m) => m.on(&mut cx, id, event),
         };
         if let Step::Done(outcome) = step {
             self.finish(outcome);
@@ -1834,6 +1885,9 @@ mod tests {
         }
         fn storage_batches(&self, _key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
             Ok(Vec::new())
+        }
+        fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
+            None
         }
     }
 

@@ -12,6 +12,7 @@ const { FakeNode, fixedDate, splitTree, sha256 } = require('./swarm-node');
 const { loadReference, scratchDir } = require('./swarm-world');
 const { encode, answer } = require('./swarm-typed');
 const { checkStep } = require('./swarm-grammar');
+const { chainWorld } = require('./swarm-chain');
 
 // A request body is written whole up to this length, else as its length and
 // SHA-256.
@@ -54,7 +55,7 @@ function bodyRecord(body) {
 
 /**
  * The node's world from a case's declarative `node`:
- * - `stamps`, `addresses`, `tags`, `node`: JSON answers;
+ * - `stamps`, `addresses`, `health`, `tags`, `node`: JSON answers;
  * - `data`: `[{ seed, length } | { utf8 }]`: each stored as its whole chunk
  *   tree (ChunkSplitter's) and served joined from `/bytes/<root>`;
  * - `chunks`: `[{ address, ...spec }]`: raw bytes served at an address;
@@ -71,6 +72,7 @@ async function nodeWorld(env, spec = {}, keyOf) {
     // `stamps_label_bytes`: the usable batch, its label that many bytes of `l`.
     stamps: spec.stamps_label_bytes ? { stamps: [require('./swarm-cases').batch({ label: 'l'.repeat(spec.stamps_label_bytes) })] } : spec.stamps,
     addresses: spec.addresses,
+    health: spec.health,
     tags: spec.tags,
     node: spec.node,
     chunks: {},
@@ -338,6 +340,19 @@ function dispatchersFor(ref, world, events) {
       return world.custody;
     },
     routeToSetup: (requester, reason) => events.push({ route_to_setup: reason }),
+    // `swarm.describe` (#1416's describeAddBatch), observed: the key it was
+    // handed, the step's requests it made ([from, to)), and its answer as
+    // main's renderer reads it.
+    describeAddBatch: async (key, params) => {
+      const mark = { key, requests: [world.requestCount() - world.stepStart] };
+      events.push({ describe: mark });
+      const out = await ref.permissions.describeStorageBatch(key, params);
+      mark.requests.push(world.requestCount() - world.stepStart);
+      mark.outcome = out?.ok ? answer('result', out.value)
+        : answer('error', { code: out?.code ?? -32602, message: out?.message || 'Invalid parameters',
+          data: { reason: out?.reason || 'invalid_params', ...(out?.option && { option: out.option }) } });
+      return out;
+    },
     execute: (method, params, key, meta) => {
       const handed = { key };
       if (meta?.page) {
@@ -421,6 +436,8 @@ async function withReference(env, spec, fn) {
     guard: null,
     manifest: spec.manifest,
     swarmManifest: spec.swarm_manifest,
+    // Disconnected sites' batch claims (swarm-storage-claims.json, #1416).
+    parked: structuredClone(spec.parked ?? {}),
     readiness: spec.readiness ?? { ok: true },
     ant: spec.ant ?? 'own',
     ...(spec.document_gone_after !== undefined ? { deliveries: spec.document_gone_after } : {}),
@@ -441,6 +458,8 @@ async function withReference(env, spec, fn) {
     ...(spec.tokens ? { tokenCrypto: counterCrypto('swarm vectors token') } : {}),
   };
   world.requestCount = () => node.requests.length;
+  // The Gnosis PostageStamp contract main's chain-data router reads (#1416).
+  world.chainRequest = chainWorld(env.ethers, spec.chain, events);
   // A reply marked abortPage aborts the page's request (pageContext). The
   // world changes (Agent custody taken; the site's rule, its messaging grant,
   // its connection, its feed access, its ACT grants or its storage grant
@@ -526,6 +545,7 @@ async function runMethodCase(env, spec) {
       const parts = [];
       const typed = encode(params, { dataAt: dataPositions(step.method), parts, seeds: env.seeds });
       const before = node.requests.length;
+      world.stepStart = before;
       const eventsBefore = events.length;
       if (step.clock !== undefined) clock.now = step.clock;
       // A page's request goes through main's dispatcher; a method it has no

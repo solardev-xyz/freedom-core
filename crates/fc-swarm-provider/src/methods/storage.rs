@@ -77,7 +77,7 @@ fn granted<W: World>(cx: &Cx<'_, W>) -> Result<(), Outcome> {
 }
 
 /// `storageError` of a 4900 failure: `{ code, message, data: { reason } }`.
-fn unavailable(reason: &str, message: impl Into<JsString>) -> Failure {
+pub(crate) fn unavailable(reason: &str, message: impl Into<JsString>) -> Failure {
     Failure {
         code: NODE_UNAVAILABLE,
         message: message.into(),
@@ -87,7 +87,7 @@ fn unavailable(reason: &str, message: impl Into<JsString>) -> Failure {
 
 /// `getStorageOwner`'s `vault_locked`, through `storageError`: -32603 with
 /// its reason.
-fn vault_locked() -> Failure {
+pub(crate) fn vault_locked() -> Failure {
     Failure {
         code: errors::INTERNAL_ERROR,
         message: JsString::from(VAULT_LOCKED_MESSAGE),
@@ -108,7 +108,10 @@ fn vault_owner(event: Event) -> Result<Result<Option<[u8; 20]>, JsString>, Failu
 /// `getStorageOwner` past the vault: Ant's `GET /addresses` as main's
 /// `antRequest` answers it, held against the vault's address `owner`.
 /// `Ok` is the checksummed owner; `Err` the 4900 failure.
-fn node_owner(owner: &[u8; 20], event: Event) -> Result<Result<String, Failure>, Failure> {
+pub(crate) fn node_owner(
+    owner: &[u8; 20],
+    event: Event,
+) -> Result<Result<String, Failure>, Failure> {
     let reply = match event {
         Event::Reply(reply) => reply,
         // `res.unreachable || res.notSent`: no answer from a node, or none

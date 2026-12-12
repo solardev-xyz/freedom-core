@@ -385,6 +385,10 @@ pub struct TestWorld {
     /// The vault's Bee wallet, `None` while it is locked: what the vault
     /// answers its owner ask.
     pub bee_wallet: Option<[u8; 20]>,
+    /// Every site's batch claims as `findStorageBatchOrigin` reads them:
+    /// the grants' entries in the file's order (`storage?.batches ||
+    /// batches`), then the parked claims (the case's `parked`).
+    pub claimants: Vec<(JsString, BTreeSet<String>)>,
 }
 
 impl TestWorld {
@@ -407,6 +411,7 @@ impl TestWorld {
             act: BTreeSet::new(),
             claims: BTreeMap::new(),
             bee_wallet: None,
+            claimants: Vec::new(),
         }
     }
 
@@ -461,12 +466,32 @@ impl TestWorld {
             .members()
             .map(|(k, g)| (js(k), claims_of(g)))
             .collect();
+        fn claimed(record: V<'_, '_>) -> BTreeSet<String> {
+            record
+                .get("storage")
+                .and_then(|s| s.get("batches"))
+                .filter(|b| b.kind() == Kind::Object)
+                .or_else(|| record.get("batches").filter(|b| b.kind() == Kind::Object))
+                .map(|b| b.members().map(|(k, _)| string(k)).collect())
+                .unwrap_or_default()
+        }
+        let claimants = get(case, "grants")
+            .members()
+            .chain(
+                case.get("parked")
+                    .map(|p| p.members())
+                    .into_iter()
+                    .flatten(),
+            )
+            .map(|(k, record)| (js(k), claimed(record)))
+            .collect();
         TestWorld {
             rules,
             messaging,
             storage,
             act,
             claims,
+            claimants,
             custody: case.get("custody").is_some_and(|c| c.kind() == Kind::True),
             grants: get(case, "grants").members().map(|(k, _)| js(k)).collect(),
             feeds: match &feeds {
@@ -555,6 +580,12 @@ impl World for TestWorld {
     }
     fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
         Ok(self.claims.get(key).cloned().unwrap_or_default())
+    }
+    fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
+        self.claimants
+            .iter()
+            .find(|(_, batches)| batches.contains(batch_id))
+            .map(|(key, _)| key.clone())
     }
 }
 
@@ -785,6 +816,8 @@ pub struct Node {
     pub uploaded: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
     /// GET /addresses' JSON, when the case gives it.
     pub addresses: Option<Vec<u8>>,
+    /// GET /health's JSON (Ant's), when the case gives it.
+    pub health: Option<Vec<u8>>,
     /// The ACT shares the node opens (#1187), as swarm-node.js's `act`.
     pub act: Vec<ActShareSpec>,
 }
@@ -997,6 +1030,7 @@ impl Node {
             bzz_tag: std::cell::Cell::new(101),
             uploaded: std::cell::RefCell::new(BTreeMap::new()),
             addresses: None,
+            health: None,
             act: Vec::new(),
         }
     }
@@ -1080,6 +1114,7 @@ impl Node {
                 "addresses" => {
                     node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes());
                 }
+                "health" => node.health = Some(v.stringify(KeyOrder::Property).into_bytes()),
                 // The usable batch, its label that many bytes of `l`
                 // (swarm-run.js's nodeWorld).
                 "stamps_label_bytes" => {
@@ -1209,6 +1244,12 @@ impl Node {
         if method == "GET"
             && path == "/addresses"
             && let Some(body) = &self.addresses
+        {
+            return ReplySpec::ok(body.clone(), "application/json; charset=utf-8");
+        }
+        if method == "GET"
+            && path == "/health"
+            && let Some(body) = &self.health
         {
             return ReplySpec::ok(body.clone(), "application/json; charset=utf-8");
         }

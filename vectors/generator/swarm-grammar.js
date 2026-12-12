@@ -32,6 +32,9 @@ const FORMS = {
     reply: { whole: 4201, read: 'headers' } },
   tag: { method: 'GET', path: '/tags/<uid>', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
   addresses: { method: 'GET', path: '/addresses', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
+  // Ant's own health (#1416's claim check: its wallet scan and version), an
+  // Ant-only route (design 0015's D2).
+  health: { method: 'GET', path: '/health', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
   stamps: { method: 'GET', path: '/stamps', query: [], headers: [], body: null, reply: { whole: 1048576, json: true } },
   stamp: { method: 'GET', path: '/stamps/<b>', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
   bzz_file: { method: 'POST', path: '/bzz', query: ['name'], headers: [['content-type', '<content-type>'], ['swarm-postage-batch-id', '<b>'],
@@ -76,6 +79,7 @@ const PATHS = {
   feed: new RegExp(`^/feeds/(${HEX40})/(${HEX64})$`),
   tag: /^\/tags\/([1-9][0-9]{0,15})$/,
   addresses: /^\/addresses$/,
+  health: /^\/health$/,
   stamps: /^\/stamps$/,
   stamp: new RegExp(`^/stamps/(${HEX64})$`),
   bzz: /^\/bzz$/,
@@ -125,6 +129,16 @@ const ROWS = {
   getStorageOwner: { ready: null, calls: [{ forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }] },
   getStorageStatus: { ready: null, calls: [{ forms: ['stamps'], count: [1, 1], binds: '' },
     { forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }] },
+  // swarm_addBatch's own calls come with the add; its description is
+  // swarm.describe's, below.
+  addBatch: { ready: null, calls: [] },
+  // swarm_addBatch's description before its prompt (main's describeAddBatch,
+  // the core's swarm.describe): the owner, then the claim check's health and
+  // batches, each only once the one before allows it.
+  'swarm.describe': { ready: null, calls: [
+    { forms: ['addresses'], count: [0, 1], when: 'the params are valid and the vault is unlocked', binds: '' },
+    { forms: ['health'], count: [0, 1], when: 'the chain answered the batch as the node wallet\'s and funded, and no site claims it', binds: '' },
+    { forms: ['stamps'], count: [0, 1], when: 'the node\'s wallet scan is done', binds: '' }] },
   publishData: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['bzz_file'], count: [1, 1],
     binds: '<n> = params.name, else data; content-type = params.contentType; swarm-deferred-upload: false; the body exactly the data\'s length' }] },
   publishFiles: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['bzz_tar'], count: [1, 1],
@@ -256,6 +270,7 @@ function formOf(req) {
     if (PATHS.feed.test(p)) return req.headers.some(([n]) => n === 'swarm-only-root-chunk') ? 'feed_head' : null;
     if (PATHS.tag.test(p)) return 'tag';
     if (PATHS.addresses.test(p)) return 'addresses';
+    if (PATHS.health.test(p)) return 'health';
     if (PATHS.stamps.test(p)) return 'stamps';
     if (PATHS.stamp.test(p)) return 'stamp';
   } else if (method === 'POST') {
@@ -391,6 +406,22 @@ function checkStep(ctx, requests) {
       assertForm(ctx, r, 'addresses');
       checkHeaders(ctx, r, []);
       take({ form: 'addresses' });
+      break;
+    }
+    case 'addBatch': {
+      // The description (swarm.describe), its requests as the dispatcher's
+      // hand-off noted them.
+      const described = ctx.events.find((e) => e.describe)?.describe;
+      if (!described) break;
+      const [, to] = described.requests;
+      const describeCtx = { ...ctx, row: 'swarm.describe' };
+      for (const form of ['addresses', 'health', 'stamps']) {
+        if (i < to && peek() && formOf(peek()) === form) {
+          checkHeaders(describeCtx, peek(), []);
+          take({ form });
+        }
+      }
+      if (i < to) fail(describeCtx, requests[i], 'a call past the row');
       break;
     }
     case 'getStorageOwner':

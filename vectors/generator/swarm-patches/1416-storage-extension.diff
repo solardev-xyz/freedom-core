@@ -29,19 +29,25 @@ hand, where the pin's code is its own:
   messaging grant's are;
 - and all by hand, since the pin's store is the core's: swarm-permissions.js's
   storage functions over the core's grant store, as far as
-  permission-manifests.js and the two reads call them (grantStorage and
-  revokeStorage send `approval.grant { op: 'storage' }` and
-  `approval.revoke { what: 'storage' }`; hasStorageGrant and
-  getStorageBatches are main's own over the entry; `storage` joins the rule
+  permission-manifests.js, the two reads and the add's description call
+  them (grantStorage and revokeStorage send `approval.grant { op: 'storage' }`
+  and `approval.revoke { what: 'storage' }`; hasStorageGrant,
+  getStorageBatches and findStorageBatchOrigin are main's own over the
+  core's store, its entries and its parked claims; describeStorageBatch is
+  main's `swarm:describe-storage-batch` handler; `storage` joins the rule
   types). In the core a manifest's projection is the core's own write
   (design 0015's D17), never main's `shell` op, which the core refuses
-  for storage. recordStorageBatch, removeStorageBatch and
-  findStorageBatchOrigin, which only swarm_addBatch calls, come with it;
-- the storage tier of integration's page dispatcher (page-swarm.js), so far
-  for swarm_getStorageOwner and swarm_getStorageStatus: the manifest, the
-  connection, the storage grant or main's grant prompt (`swarm.storage`,
-  as main's renderer asks it, written under `page`), and the answer only
-  while the name holds; page-methods.js: their class and #1416's 300 s.
+  for storage. recordStorageBatch and removeStorageBatch, which only the
+  add calls, come with it;
+- the storage tier of integration's page dispatcher (page-swarm.js): the
+  manifest, the connection, the storage grant or main's grant prompt
+  (`swarm.storage`, as main's renderer asks it, written under `page`); for
+  swarm_addBatch, main's description (the core's `swarm.describe`) and a
+  refusal of it as main's renderer answers it, then the add's prompt
+  (`swarm.storage`, showing the description) unless the site's rule
+  answers a re-add outside Agent custody, "Always allow" setting the rule;
+  and the answer only while the name holds; page-methods.js: their class
+  and #1416's 300 s.
 main's docs, changelog fragment and tests are left out.
 
 diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
@@ -1089,7 +1095,7 @@ diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissi
 @@ -186,1 +196,1 @@
 -const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging']);
 +const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging', 'storage']);
-@@ -254,4 +264,53 @@
+@@ -254,4 +264,93 @@
  function hasMessagingGrant(origin) {
    const permission = getPermission(origin);
    return !!permission?.messaging;
@@ -1143,12 +1149,54 @@ diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissi
 +    .map(([batchId, entry]) => ({ batchId, relay: entry?.relay || null, addedAt: Number(entry?.addedAt) || 0 }))
 +    .sort((a, b) => a.addedAt - b.addedAt);
 +}
-@@ -422,2 +470,6 @@
++
++/**
++ * The origin that added a batch (swarm_addBatch), or null. Every origin's
++ * record counts, a revoked grant's and a disconnected origin's too: its
++ * batch is still bound to its relay. Main's own, over the core's store:
++ * its entries in the file's order, then its parked claims.
++ * @param {string} batchId - lower-case hex, no 0x
++ * @returns {string|null}
++ */
++function findStorageBatchOrigin(batchId) {
++  const stores = [Object.fromEntries(store().entries()), store().claims()];
++  for (const store of stores) {
++    for (const [origin, record] of Object.entries(store)) {
++      const batches = record?.storage?.batches || record?.batches;
++      if (batches && Object.prototype.hasOwnProperty.call(batches, batchId)) return origin;
++    }
++  }
++  return null;
++}
++
++/**
++ * Main's description of a swarm_addBatch before its prompt
++ * (storage-service.js's describeAddBatch), as main's
++ * `swarm:describe-storage-batch` handler gives it: only under the storage
++ * grant. In the core this is `swarm.describe`.
++ */
++function describeStorageBatch(origin, params) {
++  if (typeof origin !== 'string' || !hasStorageGrant(origin)) {
++    return {
++      ok: false,
++      code: 4100,
++      reason: 'storage_not_granted',
++      message: 'The origin has no storage grant',
++    };
++  }
++  return require('./storage-service').describeAddBatch(params, {
++    origin: normalizeOrigin(origin),
++    claimedBy: findStorageBatchOrigin,
++  });
++}
+@@ -422,2 +470,8 @@
    hasMessagingGrant,
 +  grantStorage,
 +  revokeStorage,
 +  hasStorageGrant,
 +  getStorageBatches,
++  findStorageBatchOrigin,
++  describeStorageBatch,
    grantActPublisher,
 diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
 --- a/src/main/swarm/swarm-provider-ipc.js
@@ -1408,31 +1456,39 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
 diff --git a/src/main/page/page-methods.js b/src/main/page/page-methods.js
 --- a/src/main/page/page-methods.js
 +++ b/src/main/page/page-methods.js
-@@ -98,6 +98,8 @@
+@@ -98,6 +98,9 @@
    ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getUploadStatus'], SHORT_MS],
    // Waits on the ACT prompt, then on the node's ACT lookup.
    ['swarm', CLASS.NAME_REVALIDATED, ['swarm_openAct'], LONG_MS],
-+  // Waits on the storage grant's prompt (#1416's webview preload: 300 s).
-+  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getStorageOwner', 'swarm_getStorageStatus'], LONG_MS],
++  // Waits on the storage prompts, the chain and the node (#1416's webview
++  // preload: 300 s).
++  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus'], LONG_MS],
    [
      'swarm',
      CLASS.NAME_REVALIDATED,
 diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 --- a/src/main/page/page-swarm.js
 +++ b/src/main/page/page-swarm.js
-@@ -134,6 +134,20 @@
+@@ -134,6 +134,27 @@
   *     and that grant, read again, then the document's key;
   *   - the content goes out only while the name still answers.
   *
 + * freedom-browser #1416: the storage extension, a site's storage grant
-+ * (`swarm.storage`, its grant mode), so far for `swarm_getStorageOwner`
-+ * and `swarm_getStorageStatus`:
++ * (`swarm.storage`, its grant mode), for `swarm_getStorageOwner`,
++ * `swarm_getStorageStatus` and `swarm_addBatch`:
 + *
 + *   - the manifest checked first; a site that isn't connected is refused;
 + *   - a site without the storage grant is asked for it (`swarm.storage`,
 + *     grant mode), and main writes it (`approval.grant { op: 'storage' }`
 + *     under `page`), under the key's lock once the name answers again, as
 + *     for messaging;
++ *   - `swarm_addBatch` is described first (`swarm.describe` in the core,
++ *     main's describeAddBatch: its chain reading of the batch and the
++ *     claim check), and a request it refuses gets its error and no
++ *     prompt; then main prompts (`swarm.storage`, add mode, showing that
++ *     description), unless the site's storage rule answers a re-add of a
++ *     batch it added before, which it never does for a tab in Agent
++ *     custody; "Always allow" sets the rule, by main;
 + *   - what the answer reveals (the node wallet's address, the site's
 + *     batches) goes out only while the name still answers: keyless once it
 + *     has moved. The storage service checks the grant again, as main's
@@ -1441,16 +1497,24 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
   * With PRQ-7d every window.swarm method is main's: the chrome's route
   * (`swarm:provider-execute`) and its manifest check and decide are gone,
   * and none of its channels writes a Swarm grant.
-@@ -160,7 +174,13 @@
+@@ -160,7 +174,21 @@
    message: 'The origin is not authorized for this operation',
    data: Object.freeze({ reason: 'act_not_granted' }),
  });
  
 +/** freedom-browser #1416: the storage extension, under the storage grant. */
-+const SWARM_STORAGE_METHODS = Object.freeze(['swarm_getStorageOwner', 'swarm_getStorageStatus']);
++const SWARM_STORAGE_METHODS = Object.freeze(['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus']);
 +
 +// The storage grant prompt's one answer: no choices.
 +const noChoices = (raw) => (Object.keys(raw).length === 0 ? {} : null);
++
++// A description main refuses (swarm.describe), as main's renderer answers
++// it: its code, else -32602, and its reason and option.
++const describedError = (described) => ({
++  code: described?.code ?? -32602,
++  message: described?.message || 'Invalid parameters',
++  data: { reason: described?.reason || 'invalid_params', ...(described?.option && { option: described.option }) },
++});
 +
  /** PRQ-7b: messaging. */
  const SWARM_MESSAGING_METHODS = Object.freeze([
@@ -1463,33 +1527,36 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
  ]);
  
  // The permission-free ones: the key is a rate, never authority.
-@@ -516,6 +538,8 @@
+@@ -516,6 +538,10 @@
      hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
      grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
      revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
 +    hasStorageGrant: (key) => permissions().hasStorageGrant(key),
 +    grantStorage: (key, page) => permissions().grantStorage(key, { page }),
++    // `swarm.describe` in the core (freedom-core design 0015).
++    describeAddBatch: (key, params) => permissions().describeStorageBatch(key, params),
      getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
      setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
      lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
-@@ -567,6 +591,8 @@
+@@ -567,6 +591,9 @@
      hasActGrant,
      grantActPublisher,
      revokeActPublisher,
 +    hasStorageGrant,
 +    grantStorage,
++    describeAddBatch,
      getAutoApprove,
      setAutoApprove,
      lockOrigin,
-@@ -1018,7 +1044,51 @@
+@@ -1018,7 +1044,82 @@
      if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
      return out;
    }
  
 +  /**
-+   * The storage extension (#1416), so far its reads (`swarm_getStorageOwner`,
-+   * `swarm_getStorageStatus`): the manifest, the connection, then the
-+   * storage grant or main's grant prompt, and the answer only while the
++   * The storage extension (#1416): the manifest, the connection, then the
++   * storage grant or main's grant prompt; for an add, main's description
++   * and the add's prompt or the site's rule; and the answer only while the
 +   * name still answers.
 +   */
 +  async function storage(context) {
@@ -1516,13 +1583,44 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 +      }
 +      if (!written) return error(NO_ADDRESS);
 +    }
++    let ruled = false;
++    if (method === 'swarm_addBatch') {
++      // Main's own description, before any per-call prompt; the prompt
++      // shows it, never the page's text.
++      const described = await describeAddBatch(key, params);
++      if (!described?.ok) return { error: describedError(described) };
++      if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
++      // The rule answers only a re-add, and only outside Agent custody,
++      // read live now.
++      ruled = described.value.addedBefore === true && getAutoApprove(key, 'storage') === true && !custody(requester.guest);
++      if (!ruled) {
++        const decision = await context.prompt({
++          kind: 'swarm.storage',
++          view: { method, grantMode: false, batch: described.value },
++          choices: alwaysAllowChoice,
++        });
++        if (decision.error) return { error: decision.error };
++        if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
++        if (decision.choices.alwaysAllow) {
++          let written;
++          try {
++            written = await writeUnderKey(context, keyless, (page) => setAutoApprove(key, 'storage', true, page));
++          } catch (err) {
++            return { error: failure(err, 'Failed to save the storage rule') };
++          }
++          if (!written) return error(NO_ADDRESS);
++        }
++      }
++    }
 +    // The site's last use, as the chrome marked it before each call.
 +    try {
 +      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
 +    } catch {
 +      // The request stands; the timestamp didn't change.
 +    }
-+    const out = await execute(method, params, key, { page: { document: documentKeyOf(requester) } });
++    const page = { document: documentKeyOf(requester) };
++    if (method === 'swarm_addBatch') page.storage = { approval: ruled ? 'auto' : 'user' };
++    const out = await execute(method, params, key, { page });
 +    if (out.error) return out;
 +    // After the node's wait: what it reveals goes out only while the name
 +    // still answers.

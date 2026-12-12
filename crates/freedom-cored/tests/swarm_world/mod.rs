@@ -20,7 +20,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use base64::Engine as _;
 use fc_json::JsString;
@@ -122,7 +124,7 @@ pub fn named_page(navigation: u64) -> Value {
 /// The id main gives every subscription it opens: the reference's.
 pub const SUBSCRIPTION_ID: &str = "59820d1a24fddf7bceaad40b518018f0";
 
-const FORMS: [Form; 16] = [
+const FORMS: [Form; 17] = [
     Form::Chunk,
     Form::Bytes,
     Form::FeedHead,
@@ -139,6 +141,8 @@ const FORMS: [Form; 16] = [
     Form::PssSend,
     Form::ActBytes,
     Form::ActBzz,
+    // Ant's own (D2): an add's description.
+    Form::Health,
 ];
 
 /// A stream's window (design 0007): 128 KiB.
@@ -171,6 +175,9 @@ pub struct Main {
     pub expected: BTreeSet<u64>,
     pub answers: BTreeMap<u64, Value>,
     last_request: u64,
+    /// Main's requests go as `swarm.describe` (#1416's description of an
+    /// add before its prompt), not `swarm.request`.
+    pub describe: bool,
 }
 
 /// A body the core streams for one of its calls.
@@ -239,6 +246,7 @@ pub fn main_in(
         expected: BTreeSet::new(),
         answers: BTreeMap::new(),
         last_request: 0,
+        describe: false,
     }
 }
 
@@ -297,6 +305,91 @@ impl Played {
     }
 }
 
+/// The chain thread's Gnosis endpoints in a test that reads the chain
+/// (chain 100): a quorum of three, the first also Direct's.
+pub const CHAIN_ENDPOINTS: [&str; 3] = ["g1", "g2", "g3"];
+
+/// Gnosis (chain 100) for `chain.configure`, reading through `read`
+/// (`quorum`: the three agreeing is verified; `direct`: `g1`, unverified).
+pub fn gnosis(read: &[&str]) -> Value {
+    json!({
+        "chain_id": 100,
+        "display_name": "Gnosis",
+        "read_order": read,
+        "broadcast_order": ["direct"],
+        "quorum": { "k": 3, "m": 2, "timeout_ms": 60_000 },
+        "rpc": CHAIN_ENDPOINTS
+            .iter()
+            .map(|e| json!({ "endpoint": e, "user_configured": false }))
+            .collect::<Vec<_>>(),
+        "prover": null,
+        "myotis": false,
+        "blockscout": null,
+    })
+}
+
+/// Main's RPC for the chain thread's Gnosis reads (`shell.rpc` to
+/// [`CHAIN_ENDPOINTS`]): an `eth_call`'s result by its data, another
+/// method's by its name. Shared with a test's `idle`, which answers what
+/// it held.
+#[derive(Debug, Default)]
+pub struct ChainScript {
+    pub calls: BTreeMap<String, String>,
+    pub methods: BTreeMap<String, String>,
+    /// The `eth_call` data whose requests main holds, unanswered.
+    pub hold: Option<String>,
+    /// Those held, as they came.
+    pub held: Vec<Value>,
+    /// Each request as it came: its endpoint, and its `eth_call` data or
+    /// its method.
+    pub asked: Vec<(String, String)>,
+}
+
+impl ChainScript {
+    /// Main's answer to the chain thread's `shell.rpc` `message`, or `None`
+    /// for one it holds.
+    fn serve(&mut self, message: &Value) -> Option<Value> {
+        let params = &message["params"];
+        let endpoint = params["endpoint"].as_str().unwrap().to_owned();
+        let body: Value = serde_json::from_str(params["body"].as_str().unwrap()).unwrap();
+        let method = body["method"].as_str().unwrap();
+        let (what, result) = if method == "eth_call" {
+            let data = body["params"][0]["data"].as_str().unwrap().to_owned();
+            if self.hold.as_deref() == Some(data.as_str()) {
+                self.asked.push((endpoint, data));
+                self.held.push(message.clone());
+                return None;
+            }
+            let result = self
+                .calls
+                .get(&data)
+                .unwrap_or_else(|| panic!("an unscripted call: {message}"))
+                .clone();
+            (data, result)
+        } else {
+            let result = self
+                .methods
+                .get(method)
+                .unwrap_or_else(|| panic!("an unscripted read: {message}"))
+                .clone();
+            (method.to_owned(), result)
+        };
+        self.asked.push((endpoint, what));
+        Some(rpc_reply(message, &result))
+    }
+}
+
+/// Main's answer to a `shell.rpc` `message`: the endpoint's JSON-RPC
+/// `result`, under the request's own `id`.
+pub fn rpc_reply(message: &Value, result: &str) -> Value {
+    let body: Value = serde_json::from_str(message["params"]["body"].as_str().unwrap()).unwrap();
+    let answer = json!({ "jsonrpc": "2.0", "id": body["id"], "result": result });
+    json!({
+        "status": 200,
+        "body": base64::engine::general_purpose::STANDARD.encode(answer.to_string()),
+    })
+}
+
 /// Main's side of a case: the world it reads, the node it reaches, its
 /// readiness and its subscribe check.
 pub struct Script {
@@ -320,6 +413,10 @@ pub struct Script {
     /// The feed and SOC writes' node, when the case plays one: it answers
     /// every call in `node`'s place.
     pub write_node: Option<WriteNode>,
+    /// Main's RPC for the chain thread's Gnosis reads, when the case plays
+    /// them through the chain thread: shared with the test, which answers
+    /// what it holds.
+    pub chain: Option<Rc<RefCell<ChainScript>>>,
 }
 
 impl Main {
@@ -602,8 +699,13 @@ impl Main {
     pub fn request(&mut self, page: &Value, params: &str) -> u64 {
         let id = self.id();
         self.last_request = id;
+        let method = if self.describe {
+            "swarm.describe"
+        } else {
+            "swarm.request"
+        };
         let frame = format!(
-            r#"{{"type":"request","id":{id},"method":"swarm.request","params":{params},"context":{{"caller":"page","page":{page}}}}}"#
+            r#"{{"type":"request","id":{id},"method":"{method}","params":{params},"context":{{"caller":"page","page":{page}}}}}"#
         );
         self.core
             .send_raw(&crate::common::raw_frame(0x01, frame.as_bytes()));
@@ -896,6 +998,18 @@ impl Main {
         let params = &message["params"];
         assert_eq!(message["context"]["caller"], "shell");
         match message["method"].as_str().unwrap() {
+            // The chain thread's read of Gnosis (a description's).
+            "shell.rpc"
+                if params["endpoint"]
+                    .as_str()
+                    .is_some_and(|e| CHAIN_ENDPOINTS.contains(&e)) =>
+            {
+                let chain = script.chain.clone().expect("a case that reads the chain");
+                let answer = chain.borrow_mut().serve(message);
+                if let Some(answer) = answer {
+                    self.answer(id, answer);
+                }
+            }
             "shell.rpc" => {
                 let mut naming = script.naming.take().expect("a name-keyed document");
                 self.serve_rpc(&mut naming, message);

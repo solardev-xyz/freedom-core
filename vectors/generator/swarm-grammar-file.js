@@ -101,6 +101,17 @@ function honestFromMethods(env, methods, nodeBodies) {
         walkable = false;
       });
       if (!walkable || (calls.length === 0 && !ready)) return;
+      // swarm_addBatch: its description (swarm.describe) is a parent of its
+      // own, its requests the ones the dispatcher's hand-off noted.
+      const described = (step.events || []).find((e) => e.describe)?.describe;
+      if (described) {
+        const [from, to] = described.requests;
+        const owned = step.requests.slice(from, to).filter((r) => r.form).length;
+        out.push({ id: `${c.id}${c.steps.length > 1 ? `/${k}` : ''}/describe`, row: 'swarm.describe', from: `methods/${c.id}`,
+          key: c.origin, params: step.params, calls: calls.slice(0, owned) });
+        calls.splice(0, owned);
+        if (calls.length === 0) return;
+      }
       out.push({
         id: `${c.id}${c.steps.length > 1 ? `/${k}` : ''}`,
         row: rowOf(step),

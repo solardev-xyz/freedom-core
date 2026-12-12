@@ -1649,6 +1649,134 @@ function methodCases(env) {
   ss('name-moved', { node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
     rules: [{ match: { path: '/addresses' }, world: { name: 'moved' }, reply: { status: 200, json: nodeAddresses() } }] } });
   ss('later-clock', { clock: T0 + 86400000 });
+
+  // swarm_addBatch's description before its prompt (#1416's describeAddBatch,
+  // the core's swarm.describe): the params, the owner, the batch on chain,
+  // the claim check, and what the prompt shows. The user rejects the add.
+  const ADD = 'a7'.repeat(32);
+  const PRICE = 24000n;
+  // 30 days at today's price: remaining / price blocks of 5 s.
+  const THIRTY_DAYS = PRICE * 17280n * 30n;
+  const onChain = (over = {}) => ({ owner: NODE_WALLET, depth: 22, bucketDepth: 16, immutable: true, normalisedBalance: '5000000000',
+    lastUpdated: '40000000', remaining: String(THIRTY_DAYS), ...over });
+  const chain = (over = {}, batch = {}) => ({ batches: { [ADD]: onChain(batch) }, lastPrice: String(PRICE), ...over });
+  const health = { status: 'ok', version: 'antd/0.5.81', walletScan: { state: 'done', from: 1, scannedThrough: 10, head: 10 } };
+  const addNode = (over = {}) => ({ addresses: nodeAddresses(), health, stamps: STAMPS.usable, ...over });
+  const rejected = [{ kind: 'swarm.storage', approve: false }];
+  const ab = (id, params, over = {}) => add({ id: `add-batch-${id}`, method: 'swarm_addBatch', params, grants: storageGrant(),
+    chain: chain(), node: addNode(), prompts: rejected, ...over });
+  const p = (over = {}) => () => ({ batchId: ADD, ...over });
+  // The params, in main's order.
+  ab('params-null', () => null);
+  ab('params-string', () => 'x');
+  ab('unknown-key', () => ({ batchId: ADD, expires: 1 }));
+  ab('unknown-key-first', () => ({ expires: 1, batchId: 7 }));
+  ab('batch-id-missing', () => ({}));
+  ab('batch-id-number', () => ({ batchId: 7 }));
+  ab('batch-id-short', () => ({ batchId: ADD.slice(2) }));
+  ab('batch-id-non-hex', () => ({ batchId: `${ADD.slice(2)}zz` }));
+  ab('batch-id-0X', () => ({ batchId: `0X${ADD}` }));
+  ab('batch-id-0x', () => ({ batchId: `0x${ADD}` }));
+  ab('batch-id-upper', () => ({ batchId: ADD.toUpperCase() }));
+  ab('batch-id-invalid-relay-bad', () => ({ batchId: 'x', relay: 5 }));
+  // The relay, as WHATWG's URL reads it.
+  const relays = [
+    ['relay-null', null], ['relay-number', 5], ['relay-not-url', 'not a url'], ['relay-empty', ''],
+    ['relay-https', 'https://relay.example/chunks/stream'], ['relay-ws-public', 'ws://relay.example/chunks/stream'],
+    ['relay-ws-localhost', 'ws://localhost:8080/chunks/stream'], ['relay-ws-sub-localhost', 'ws://relay.localhost/chunks/stream'],
+    ['relay-ws-127', 'ws://127.0.0.1/chunks/stream'], ['relay-ws-ipv6', 'ws://[::1]:9/chunks/stream'],
+    ['relay-ws-hex-ipv4', 'ws://0x7f.1/chunks/stream'], ['relay-ws-127-2', 'ws://127.0.0.2/chunks/stream'],
+    ['relay-path', 'wss://relay.example/other'], ['relay-trailing-slash', 'wss://relay.example/chunks/stream/'],
+    ['relay-query', 'wss://relay.example/chunks/stream?x=1'], ['relay-lone-query', 'wss://relay.example/chunks/stream?'],
+    ['relay-hash', 'wss://relay.example/chunks/stream#x'], ['relay-lone-hash', 'wss://relay.example/chunks/stream#'],
+    ['relay-userinfo', 'wss://u:p@relay.example/chunks/stream'], ['relay-user', 'wss://u@relay.example/chunks/stream'],
+    ['relay-default-port', 'wss://relay.example:443/chunks/stream'], ['relay-port', 'wss://relay.example:8443/chunks/stream'],
+    ['relay-dot-segment', 'wss://RELAY.Example/a/../chunks/stream'], ['relay-idn', 'wss://bücher.example/chunks/stream'],
+    ['relay-percent', 'wss://relay.example/ch%75nks/stream'], ['relay-spaces', '  wss://relay.example/chunks/stream\n'],
+    ['relay-upper-scheme', 'WSS://relay.example/chunks/stream'], ['relay-deep', 'wss://relay.example/v1/chunks/stream'],
+    ['relay-backslash', 'wss:\\\\relay.example\\chunks\\stream'],
+  ];
+  for (const [id, relay] of relays) ab(id, p({ relay }));
+  // The owner.
+  ab('locked', p(), { vault: 'locked' });
+  ab('owner-mismatch', p(), { node: addNode({ addresses: nodeAddresses(env.otherBee.address) }) });
+  ab('owner-500', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] }) });
+  ab('owner-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500,
+    json: { code: 500, message: `/ant-chain/${CHAIN_CAPABILITY} unreachable` } } }] }) });
+  // The batch on chain.
+  ab('verified', p({ relay: RELAY }));
+  ab('not-on-chain', p(), { chain: { batches: {}, lastPrice: String(PRICE) } });
+  ab('another-owner', p(), { chain: chain({}, { owner: env.otherBee.address }) });
+  ab('run-out', p(), { chain: chain({}, { remaining: '0' }) });
+  ab('no-price', p(), { chain: chain({ lastPrice: '0' }) });
+  ab('one-unverified', p(), { chain: chain({ unverified: ['remainingBalance'] }) });
+  ab('all-unverified', p(), { chain: chain({ unverified: ['batches', 'remainingBalance', 'lastPrice'] }) });
+  ab('depth-outside-table', p(), { chain: chain({}, { depth: 16, bucketDepth: 16 }) });
+  ab('mutable', p(), { chain: chain({}, { immutable: false, depth: 34 }) });
+  ab('ttl-rounds', p(), { chain: chain({}, { remaining: String(PRICE * 3n + 7n) }) });
+  ab('ttl-past-dates', p(), { chain: chain({}, { remaining: String(PRICE * 10n ** 15n) }) });
+  ab('router-throws', p(), { chain: chain({ throws: { batches: 'No chain source answered' } }) });
+  ab('router-throws-price', p(), { chain: chain({ throws: { lastPrice: 'All sources failed' } }) });
+  // Return data as ethers reads it: extra words ignored, a uint8 and the
+  // flag read from the whole word.
+  const word = (hex) => hex.padStart(64, '0');
+  const tuple = (owner, depth, bucket, flag) => `0x${word(owner.slice(2).toLowerCase())}${word(depth)}${word(bucket)}${word(flag)}${word('1')}${word('2')}`;
+  ab('raw-extra-words', p(), { chain: chain({ raw: { batches: `${tuple(NODE_WALLET, '16', '10', '1')}${word('ff')}` } }) });
+  ab('raw-wide-uint8', p(), { chain: chain({ raw: { batches: tuple(NODE_WALLET, '116', '210', '100') } }) });
+  ab('raw-wide-price', p(), { chain: chain({ raw: { lastPrice: `0x${'ff'.repeat(24)}${word('5dc0').slice(48)}` } }) });
+  // Return data ethers refuses: one fixed text (chain-reply-text).
+  const undecoded = { error: { code: 4900, message: 'Could not read the batch from Gnosis: the reply could not be decoded', data: { reason: 'node-not-ready' } } };
+  const chainText = { id: 'chain-reply-text', core: undecoded };
+  ab('raw-empty', p(), { chain: chain({ raw: { batches: '0x' } }), deviation: chainText });
+  ab('raw-short', p(), { chain: chain({ raw: { batches: tuple(NODE_WALLET, '16', '10', '1').slice(0, -64) } }), deviation: chainText });
+  ab('raw-ragged', p(), { chain: chain({ raw: { remainingBalance: `0x${word('5')}00` } }), deviation: chainText });
+  ab('raw-wide-owner', p(), { chain: chain({ raw: { batches: `0x01${tuple(NODE_WALLET, '16', '10', '1').slice(4)}` } }), deviation: chainText });
+  ab('raw-odd-hex', p(), { chain: chain({ raw: { lastPrice: '0xabc' } }), deviation: chainText });
+  // The claim check: the site's own claim (a re-add), another's, a parked one.
+  const claimed = { [ADD]: claim(RELAY, T0 - 1000) };
+  ab('own-claim', p(), { grants: storageGrant(claimed) });
+  ab('own-claim-rule-in-custody', p(), { grants: storageGrant(claimed, { autoApprove: { publish: false, feeds: false, signing: false,
+    messaging: false, storage: true } }), custody: true });
+  ab('other-site-claim', p(), { grants: { ...storageGrant(), ...connected(OTHER, { storage: { batches: claimed } }) } });
+  ab('other-site-top-level-claim', p(), { grants: { ...storageGrant(), ...connected(OTHER, { batches: claimed }) } });
+  ab('parked-claim', p(), { parked: { [OTHER]: { batches: claimed } } });
+  ab('own-parked-claim', p(), { parked: { [ORIGIN]: { batches: claimed } } });
+  // Ant's wallet scan: the node's listing is whole only once it is done.
+  const scan = (over) => addNode({ health: { ...health, ...over } });
+  ab('scan-scanning', p(), { node: scan({ walletScan: { state: 'scanning', from: 1, scannedThrough: 5, head: 10 } }) });
+  ab('scan-confirming', p(), { node: scan({ walletScan: { state: 'confirming' } }) });
+  ab('scan-state-number', p(), { node: scan({ walletScan: { state: 1 } }) });
+  ab('scan-array', p(), { node: scan({ walletScan: ['done'], version: 'antd/0.5.81' }) });
+  ab('scan-missing-0-5-58', p(), { node: scan({ walletScan: undefined, version: 'antd/0.5.58' }) });
+  ab('scan-missing-v0-5-57', p(), { node: scan({ walletScan: undefined, version: 'antd/v0.5.57' }) });
+  ab('scan-missing-dev', p(), { node: scan({ walletScan: undefined, version: 'antd/dev' }) });
+  ab('scan-missing-spaces', p(), { node: scan({ walletScan: undefined, version: ' antd/0.5.58-rc1 ' }) });
+  ab('scan-missing-bee', p(), { node: scan({ walletScan: undefined, version: '2.6.0-bee' }) });
+  ab('scan-missing-no-version', p(), { node: scan({ walletScan: undefined, version: undefined }) });
+  ab('health-500', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 500, json: { message: 'starting' } } }] }) });
+  // main's #992: the chain bridge's capability redacted from /health's
+  // message, as from every Ant answer antRequest reads.
+  ab('health-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 503,
+    json: { message: `rpc: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY.toUpperCase()})` } } }] }) });
+  ab('health-404', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 404, body_utf8: 'Not Found' } }] }) });
+  ab('health-hangs-up', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { hangUp: true } }] }) });
+  ab('health-not-json', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 200, body_utf8: 'ok' } }] }) });
+  // The node's own batches: one it lists is the node's.
+  const listing = (stamps) => addNode({ stamps: { stamps } });
+  ab('on-node', p(), { node: listing([batch({ batchID: ADD })]) });
+  ab('on-node-spelled', p(), { node: listing([batch(), { batchID: ` 0X${ADD.toUpperCase()} ` }]) });
+  ab('on-node-array-id', p(), { node: listing([{ batchID: [ADD] }]) });
+  ab('on-node-odd-entries', p(), { node: listing([null, 5, 'x', { batchID: null }, { batchID: 7 }, { batchID: { id: ADD } }]) });
+  ab('stamps-500', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, reply: { status: 500, json: { message: 'boom' } } }] }) });
+  ab('stamps-not-json', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, reply: { status: 200, body_utf8: '[' } }] }) });
+  ab('stamps-not-list', p(), { node: addNode({ stamps: { stamps: {} } }) });
+  ab('stamps-hangs-up', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, reply: { hangUp: true } }] }) });
+  // The grant first: its prompt, then the description and the add's prompt.
+  ab('no-storage-grant', p(), { grants: connected(ORIGIN), prompts: [{ kind: 'swarm.storage', approve: true }, ...rejected] });
+  ab('no-storage-grant-rejected', p(), { grants: connected(ORIGIN), prompts: rejected });
+  ab('not-connected', p(), { grants: {} });
+  ab('add-prompt-closed', p(), { prompts: [{ kind: 'swarm.storage', closed: 'document' }] });
+  ab('name-moved', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, world: { name: 'moved' }, reply: { status: 200, json: STAMPS.usable } }] }) });
   return cases;
 }
 

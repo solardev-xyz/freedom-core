@@ -46,6 +46,9 @@ pub struct Params {
     /// The page's own timer (60 s or 300 s by today's list), which the
     /// `swarm` deadline kind takes when shorter.
     pub deadline_ms: Option<u64>,
+    /// `swarm.describe`: main's description of the method's request
+    /// before its prompt (#1416's `swarm_addBatch`), not the request.
+    pub describe: bool,
 }
 
 /// Reads `swarm.request`'s params: their message names what is wrong, a
@@ -92,6 +95,21 @@ pub fn request_params(text: Option<&str>) -> Result<Params, &'static str> {
         params: params.ok_or("swarm.request needs params")?,
         approval,
         deadline_ms,
+        describe: false,
+    })
+}
+
+/// `swarm.describe { method, params, deadline_ms }`, read as
+/// `swarm.request`'s are; it has no approval of its own: main describes a
+/// request before its prompt.
+pub fn describe_params(text: Option<&str>) -> Result<Params, &'static str> {
+    let params = request_params(text)?;
+    if params.approval.is_some() {
+        return Err("swarm.describe takes no approval");
+    }
+    Ok(Params {
+        describe: true,
+        ..params
     })
 }
 
