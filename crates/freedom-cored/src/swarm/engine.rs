@@ -26,10 +26,11 @@
 //!   once main's terminal answer has been read and dropped (D13: the ask
 //!   keeps its charge and its slot among main's 256 until then, and the
 //!   transport ends the connection if main doesn't answer within 60 s of
-//!   the cancel); a storage sign-in's once the vault has answered, a
-//!   cancelled one's too, since the vault holds its message until then; a
-//!   request's base at its end, once its answer has been written
-//!   ([`Engine::written`], the reply hold's guard).
+//!   the cancel); a storage sign-in's room once the vault has answered, a
+//!   cancelled one's too, since the vault holds its message until then, or
+//!   with its request's answer when no sign-in took it; a request's base at
+//!   its end, once its answer has been written ([`Engine::written`], the
+//!   reply hold's guard).
 //! - **Node calls:** at most [`API_CALLS`] `shell.swarm_api` are
 //!   outstanding at once, a cancelled one included until main's answer;
 //!   the rest wait in order. Every ask of main goes through the core's one
@@ -82,10 +83,12 @@
 //!   changes the hold defers apply then, in order, before the machine takes
 //!   the signature, and their callers are answered. A late signature is
 //!   dropped. The sign ask carries D15's inputs: the page's key and the
-//!   site's feed grant in the keeper's store. A storage sign-in goes once
-//!   its charge (its message, [`SignInAsk::charge`]) is reserved, in the
-//!   order the charges were, its message moved into the vault's ask, so
-//!   the thread keeps no copy of it.
+//!   site's feed grant in the keeper's store. A storage sign-in's message
+//!   is built only once its room is reserved ([`Need::SignInRoom`], first
+//!   in, first out as any charge): the sign-in takes that room over and
+//!   goes to the vault at once, its message moved into the vault's ask, so
+//!   the thread never holds a message its memory doesn't count. One past
+//!   its room is refused, and its message dropped.
 //! - **Main's own methods** (design 0015, "Methods main calls"; D5): the
 //!   shell parents (`swarm.publish`, `swarm.feed`, `swarm.stamps`,
 //!   `swarm.upload_status`, [`Engine::shell`]) run here as a page's
@@ -126,7 +129,8 @@ use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimedBatch, Effect, EthCall, Event,
     Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol,
     REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets,
-    SignInAsk, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World, whole_charge,
+    SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World,
+    whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -181,6 +185,11 @@ pub const CHAIN_TAG: u64 = 1 << 61;
 /// request's own deadline cuts it shorter, and the chain machine's bounds
 /// cut both.
 const CHAIN_READ_MS: Ms = 30_000;
+
+/// A storage sign-in whose message is past the room its request reserved
+/// for it ([`Need::SignInRoom`]): refused, as the machine's contract
+/// ([`fc_swarm_provider::machine::Need::SignIn`]) never sends.
+const SIGN_IN_WITHOUT_ROOM: &str = "the storage sign-in's memory wasn't reserved first";
 
 /// The room a small answer of main's takes, serialized: a readiness
 /// answer, a recheck, a subscription's id or its failure, a close.
@@ -755,8 +764,6 @@ enum Stage {
     /// Main's head for the core's request `core` came: its stream is open
     /// (or, cancelled, retiring until main's terminal).
     Open(u64),
-    /// Its charge held, a storage sign-in waiting to go to the vault.
-    ToVault,
     /// Asked of the vault under this tag.
     Vault(u64),
     /// Its charge held, a search on the mining lane.
@@ -909,6 +916,10 @@ struct Slot {
     /// list), until its answer: taken from the pool's own budget, and given
     /// back to it ([`memory::OWN_BUDGET`]).
     reserved: usize,
+    /// The room it reserved for a storage sign-in's message
+    /// ([`Need::SignInRoom`]), until the sign-in takes it over or its
+    /// answer goes.
+    sign_in_room: usize,
     answered: bool,
     written: bool,
     /// When its upload's streams, idle since, end (D13): while a part or a
@@ -1103,8 +1114,6 @@ pub struct Engine {
     closed_bodies: VecDeque<u64>,
     /// Vault asks out, by tag.
     vaults: BTreeMap<u64, (u64, AskId)>,
-    /// Storage sign-ins with their charge, to go to the vault in order.
-    vault_queue: VecDeque<(u64, AskId)>,
     next_vault: u64,
     next_hold: u64,
     next_ticket: u64,
@@ -1175,7 +1184,6 @@ impl Engine {
             body_of: BTreeMap::new(),
             closed_bodies: VecDeque::new(),
             vaults: BTreeMap::new(),
-            vault_queue: VecDeque::new(),
             next_vault: 0,
             next_hold: 0,
             next_ticket: 0,
@@ -1330,6 +1338,7 @@ impl Engine {
                 base: 0,
                 turn: 0,
                 reserved: 0,
+                sign_in_room: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1422,6 +1431,7 @@ impl Engine {
                 base: 0,
                 turn: 0,
                 reserved: 0,
+                sign_in_room: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1944,7 +1954,6 @@ impl Engine {
                 || self.pump_streams()
                 || self.pump_outbox(io, now)?
                 || self.pump_mining(io, now)
-                || self.pump_vault(io)
                 || self.pump_admission(io, now)?
             {
                 continue;
@@ -1988,7 +1997,7 @@ impl Engine {
     }
 
     /// An ask's charge is reserved: it holds it, and goes on to its slot,
-    /// its upload's turn, the mining lane or the vault.
+    /// its upload's turn or the mining lane, or the request holds it.
     fn charged(&mut self, id: u64, ask_id: AskId) {
         let ask = self
             .slots
@@ -2013,9 +2022,15 @@ impl Engine {
         } else if matches!(ask.need, Need::Mine(_)) {
             ask.stage = Stage::Mine;
             self.mine_queue.push_back((id, ask_id));
-        } else if matches!(ask.need, Need::SignIn(_)) {
-            ask.stage = Stage::ToVault;
-            self.vault_queue.push_back((id, ask_id));
+        } else if matches!(ask.need, Need::SignInRoom) {
+            // The request's from now on, until its sign-in takes it over or
+            // its answer goes.
+            if let Some(slot) = self.slots.get_mut(&id)
+                && let Some(ask) = slot.asks.remove(&ask_id)
+            {
+                slot.sign_in_room += ask.held;
+            }
+            self.ready.push_back((id, ask_id, Event::Reserved));
         } else {
             ask.stage = Stage::Slot;
             self.api_queue.push_back((id, ask_id));
@@ -2196,6 +2211,9 @@ impl Engine {
             return;
         };
         self.forget_bodies(io, id);
+        // A room granted after its answer (never: the machine withdraws its
+        // asks as it ends) goes with it.
+        self.release(slot.sign_in_room);
         let held = slot.base.saturating_add(slot.kept);
         if held == 0 {
             return;
@@ -2230,6 +2248,10 @@ impl Engine {
         };
         let mut hold = None;
         let need = match need {
+            Need::SignIn(sign_in) => {
+                self.sign_in(io, now, id, ask_id, sign_in);
+                return;
+            }
             // The thread's own pool (D9): the request stays until it's back.
             Need::Hash(job) => {
                 slot.hashing += 1;
@@ -2278,9 +2300,8 @@ impl Engine {
                     .insert((id, ask_id), now.saturating_add(*answer_within_ms));
                 Stage::Outbox
             }
-            // A storage sign-in's message is charged before it goes to the
-            // vault ([`Engine::pump_vault`]).
-            Need::Node(_) | Need::Upload | Need::Reserve | Need::Mine(_) | Need::SignIn(_) => {
+            // A storage sign-in's room, before its message is built.
+            Need::Node(_) | Need::Upload | Need::Reserve | Need::Mine(_) | Need::SignInRoom => {
                 Stage::Memory
             }
             // A part's bytes are held under its upload's turn: it needs only
@@ -2396,7 +2417,7 @@ impl Engine {
                 self.vaults.insert(tag, (id, ask_id));
                 Stage::Vault(tag)
             }
-            Need::Write(_) => return,
+            Need::Write(_) | Need::SignIn(_) => return,
         };
         // D13, under a parent with no total deadline: the ask's own bound.
         let (total, idle_watch) = match slot.bound {
@@ -2551,6 +2572,12 @@ impl Engine {
             let granted = self.memory.release_own(reserved);
             self.grant(granted);
         }
+        // A sign-in's room no sign-in took.
+        let room = self
+            .slots
+            .get_mut(&id)
+            .map_or(0, |slot| std::mem::take(&mut slot.sign_in_room));
+        self.release(room);
         self.release_locks(id);
     }
 
@@ -2646,12 +2673,7 @@ impl Engine {
             // Only its own wait ends: the job stops at its batch's answer
             // when it was the last.
             Stage::Mine => self.mining.cancel(&(id, ask_id)),
-            Stage::Slot
-            | Stage::Outbox
-            | Stage::Lock(_)
-            | Stage::Turn
-            | Stage::Streams
-            | Stage::ToVault => {}
+            Stage::Slot | Stage::Outbox | Stage::Lock(_) | Stage::Turn | Stage::Streams => {}
         }
         if let Some(ask) = self.take_ask(id, ask_id) {
             self.release(ask.held);
@@ -2705,44 +2727,73 @@ impl Engine {
         }
     }
 
-    /// Storage sign-ins with their charge go to the vault, in order. Only a
-    /// page signs in: main's own methods ask for none, and one with no page
-    /// names no key the vault's floor covers. The message moves into the
-    /// vault's ask: the slot keeps the ask, not a second copy of it.
-    fn pump_vault(&mut self, io: &mut impl Io) -> bool {
-        let mut moved = false;
-        while let Some((id, ask_id)) = self.vault_queue.pop_front() {
-            let Some(slot) = self.slots.get_mut(&id) else {
-                continue;
-            };
-            let Some(ask) = slot
-                .asks
-                .get_mut(&ask_id)
-                .filter(|ask| ask.stage == Stage::ToVault)
-            else {
-                continue;
-            };
-            let Need::SignIn(kept) = &mut ask.need else {
-                continue;
-            };
-            let sign_in = SignInAsk {
-                message: std::mem::take(&mut kept.message),
-                ..*kept
-            };
-            let origin = slot.page.as_ref().map_or("", |page| page.origin.as_str());
-            let vault_ask = SignInVaultAsk {
-                key: origin.to_owned(),
-                ask: sign_in,
-                cancelled: slot.cancelled.clone(),
-            };
-            self.next_vault += 1;
-            let tag = self.next_vault;
-            ask.stage = Stage::Vault(tag);
-            io.vault(tag, VaultAsk::SignIn(Box::new(vault_ask)));
-            self.vaults.insert(tag, (id, ask_id));
-            moved = true;
+    /// A storage sign-in ([`Need::SignIn`]) goes to the vault at once, in
+    /// the room its request reserved for its message
+    /// ([`Need::SignInRoom`]), which it takes over until the vault answers:
+    /// the message moves into the vault's ask, and the slot keeps the ask,
+    /// not a second copy of it. One whose message is past that room is
+    /// refused, its message dropped and the room released, so the thread
+    /// holds no message its memory doesn't count. Only a page signs in:
+    /// main's own methods ask for none, and one with no page names no key
+    /// the vault's floor covers.
+    fn sign_in(&mut self, io: &mut impl Io, now: Ms, id: u64, ask_id: AskId, sign_in: SignInAsk) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        let room = std::mem::take(&mut slot.sign_in_room);
+        if room == 0 || sign_in.charge() > room {
+            drop(sign_in);
+            self.release(room);
+            let refused = SignInRefusal::Refused(JsString::from(SIGN_IN_WITHOUT_ROOM));
+            self.ready
+                .push_back((id, ask_id, Event::SignedIn(Err(refused))));
+            return;
         }
-        moved
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        let SignInAsk {
+            message,
+            approval,
+            agent,
+        } = sign_in;
+        let origin = slot.page.as_ref().map_or("", |page| page.origin.as_str());
+        let vault_ask = SignInVaultAsk {
+            key: origin.to_owned(),
+            ask: SignInAsk {
+                message,
+                approval,
+                agent,
+            },
+            cancelled: slot.cancelled.clone(),
+        };
+        self.next_vault += 1;
+        let tag = self.next_vault;
+        io.vault(tag, VaultAsk::SignIn(Box::new(vault_ask)));
+        self.vaults.insert(tag, (id, ask_id));
+        slot.asks.insert(
+            ask_id,
+            Ask {
+                need: Need::SignIn(SignInAsk {
+                    message: String::new(),
+                    approval,
+                    agent,
+                }),
+                charge: room,
+                held: room,
+                api: false,
+                stage: Stage::Vault(tag),
+                cancelled: false,
+                stream: false,
+                closed: false,
+                body_ended: false,
+                hold: None,
+                total: None,
+                due: None,
+                idle_watch: false,
+                since: now,
+            },
+        );
     }
 
     /// Node calls with their charge take free slots, in order.
