@@ -158,7 +158,8 @@ pub const WAITING_REQUESTS: usize = 256;
 /// where the reference does (page-swarm.js's `guardEffect`), so custody
 /// taken or the rule turned off between main's check and the hand-off
 /// answer `agent_custody` or `not_auto_approved` there (design 0015,
-/// "Methods main calls").
+/// "Methods main calls"). `openAct`'s rule is the site's grant for the
+/// share's publisher, read again at the read's guard (`act_not_granted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
     User,
