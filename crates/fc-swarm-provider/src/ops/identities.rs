@@ -476,6 +476,15 @@ impl Run {
         self.op.key()
     }
 
+    /// Its change, if it only takes access away: the chrome's
+    /// `revoke-feed-access`.
+    pub(crate) fn narrowing(&self) -> Option<FeedChange> {
+        match self.op {
+            Op::RevokeFeedAccess { .. } => self.op.change(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn start(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         if !matches!(self.phase, Phase::Start) {
             return Step::Ended;

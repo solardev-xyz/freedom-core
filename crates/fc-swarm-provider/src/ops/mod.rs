@@ -51,6 +51,7 @@ pub mod manifest;
 pub use crate::machine::AskId;
 use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Keeper, STORE_FULL_MESSAGE, Ticket};
+use crate::stores::feeds::FeedChange;
 use crate::stores::history::{Row, Statement};
 use crate::stores::manifests::{Capability, Effect, ManifestStore, Projection, Save};
 use crate::stores::{StoreError, Thrown};
@@ -124,6 +125,15 @@ impl Call {
             Call::Manifest(op) => matches!(op, manifest::Op::Check { .. }),
         }
     }
+}
+
+/// An op that only takes access away ([`Op::narrowing`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Narrowing {
+    /// Its feed-store change (`revokeFeedAccess`).
+    Feed(FeedChange),
+    /// `disconnect(key)`, as a disconnect's detach makes it.
+    Disconnect,
 }
 
 /// What the Swarm grants (design 0012's handle, D2) answer and take for a
@@ -314,6 +324,19 @@ impl Op {
         match &self.run {
             Run::Manifest(run) => run.key(),
             Run::Identities(run) => run.key(),
+            Run::History(_) => None,
+        }
+    }
+
+    /// What it does if it only takes access away (D17): the chrome's
+    /// `revoke-feed-access`, its feed-store change, and its manifest
+    /// `disconnect`. A user's narrowing never fails for waiting: once its
+    /// wait for a detach has run out, it is made, and made again in its
+    /// place, after that detach. `None` for every other op.
+    pub fn narrowing(&self) -> Option<Narrowing> {
+        match &self.run {
+            Run::Identities(run) => run.narrowing().map(Narrowing::Feed),
+            Run::Manifest(run) => run.disconnects().then_some(Narrowing::Disconnect),
             Run::History(_) => None,
         }
     }

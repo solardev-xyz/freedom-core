@@ -176,6 +176,12 @@ impl Run {
         }
     }
 
+    /// Whether it is the chrome's `disconnect`, which only takes access
+    /// away.
+    pub(crate) fn disconnects(&self) -> bool {
+        matches!(self.op, Op::Disconnect { .. })
+    }
+
     /// The site whose record the op reads or changes; `None` for
     /// `release`, which reads none.
     pub(crate) fn key(&self) -> Option<&JsString> {

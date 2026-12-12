@@ -2682,9 +2682,9 @@ fn a_held_connect_is_cancelled_and_the_writes_behind_it_go() {
 /// are immediate methods, which main kills the core over after 15 s. A
 /// connect held for a detach that doesn't come (a check's fetch main
 /// holds) is answered `busy` at its bound (shortened here) and writes
-/// nothing; the revoke held behind it goes on at once, in order, and the
-/// core stays up. A connect made later still waits for the detach, and
-/// stands once it has run.
+/// nothing; the revoke held behind it, a narrowing, never fails: it is
+/// applied then, in order, and the core stays up. A connect made after it
+/// still waits for the detach, and stands once it has run.
 #[test]
 fn a_held_connect_past_its_bound_is_busy_and_the_core_stays_up() {
     let env = [("FREEDOM_CORED_TEST_HELD_WRITE_MS", "1000")];
@@ -2732,6 +2732,19 @@ fn a_held_connect_past_its_bound_is_busy_and_the_core_stays_up() {
         "nothing written"
     );
     let later = send(&mut main, "approval.grant", connect, page);
+    // It waits for the detach.
+    let quiet = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    while let Some(wire) = main
+        .core
+        .recv_wire_within(quiet.saturating_duration_since(std::time::Instant::now()))
+    {
+        match wire {
+            common::Wire::Message(message) if message["type"] == "event" => {
+                main.core.events.push(message);
+            }
+            other => panic!("while the detach waits: {other:?}"),
+        }
+    }
     main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
     let answers = responses(&mut main, &[check_id, later], |_| {});
     assert_eq!(answers[&later]["result"]["grant"]["origin"], SITE);
