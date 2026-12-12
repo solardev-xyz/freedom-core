@@ -2339,11 +2339,13 @@ fn stack_race_pending() -> (
     (dir, grants, engine, io, since, before)
 }
 
-/// D17, the re-check of d5e8710: a manifest store that can't be read makes
-/// what the record lists unknown, not empty. The disconnect's detach then
-/// takes back every grant the entry holds but the connection (the older
-/// decision's rule with them), and waits, the store read again after 1 s,
-/// then 2 s more; once it reads, the normal path runs and the record goes.
+/// D17, the re-check of d5e8710, a regression test of the simpler rule: the
+/// manifest store can't be read, so the older decision's journal can't be
+/// replayed. The disconnect's detach takes back every grant the entry
+/// holds but the page's later connection (the decision's rule with them)
+/// and waits, as that journal replayed later could give the rule back; it
+/// tries again after 1 s, then 2 s more; once the store reads, the journal
+/// is replayed, the take-back made again, and the record goes.
 #[test]
 fn an_unreadable_manifest_takes_back_every_grant_but_the_later_connect() {
     use fc_swarm_provider::stores::manifests::Projection;
@@ -2378,10 +2380,8 @@ fn an_unreadable_manifest_takes_back_every_grant_but_the_later_connect() {
     assert_eq!(engine.next_due(), None);
 }
 
-/// The same with the store unreadable only at the start of the detach
-/// (its hold check, its replay, its list: three reads), readable by its
-/// transaction: what the replayed journal gives is still taken back, as the
-/// detach waits for a read that sees it.
+/// The same with the store unreadable for the detach's first reads, then
+/// readable: what the replayed journal gives is still taken back.
 #[test]
 fn a_manifest_read_that_fails_then_works_still_takes_back_the_journals_rule() {
     use fc_swarm_provider::stores::manifests::Projection;
@@ -2410,15 +2410,14 @@ fn a_manifest_read_that_fails_then_works_still_takes_back_the_journals_rule() {
     );
 }
 
-/// D17, the re-check of 040b54f: a document the manifest store loaded from
-/// its backup, the file unreadable, or from nothing, the file missing
-/// beside a backup, doesn't say what the site lists. The backup holds the
-/// document before the older decision's transaction, which doesn't name
-/// the rule that transaction made. The disconnect's detach takes back
-/// every grant but the connection and waits; once the file reads (or
-/// neither file is there), the normal path runs and the record goes.
+/// D17, the re-check of 040b54f, a regression test of the simpler rule: the
+/// manifest store loads a document from its backup, the file unreadable,
+/// or from nothing, the file missing beside a backup. Neither names the
+/// rule the older decision's transaction made. The disconnect takes back
+/// everything but the page's later connection all the same, as it asks
+/// the store nothing; the record goes.
 #[test]
-fn a_manifest_backup_is_no_complete_list_for_a_disconnects_take_back() {
+fn a_manifest_backup_or_a_missing_file_still_loses_the_older_rule() {
     use fc_swarm_provider::stores::manifests::Projection;
     for missing in [false, true] {
         let (_dir, grants, mut engine, mut io, since, before) = stack_race_pending();
@@ -2446,13 +2445,6 @@ fn a_manifest_backup_is_no_complete_list_for_a_disconnects_take_back() {
             !publish(&grants),
             "the older decision's rule is gone: {case}"
         );
-        assert_eq!(engine.detaches.len(), 1, "the detach waits: {case}");
-        // The file reads again; a missing one stays missing, its backup gone.
-        if missing {
-            io.backup = None;
-        } else {
-            io.fail_reads = 0;
-        }
         let mut now = 0;
         while let Some(due) = engine.next_due() {
             assert!(due < 200_000, "it ends: {case}");
@@ -2467,6 +2459,62 @@ fn a_manifest_backup_is_no_complete_list_for_a_disconnects_take_back() {
         );
         assert!(!publish(&grants), "{case}");
     }
+}
+
+/// D17, Codex's eighth review of #689: the older decision's journal is
+/// pending and the manifest file unreadable; SW-1's hold on the site holds
+/// the disconnect's detach after the store loaded its backup (the document
+/// before the decision's transaction); another site's manifest op saves
+/// that document as the file; then the hold ends. The detach takes back
+/// everything but the page's later connection whatever the store now
+/// says, so the decision's rule goes.
+#[test]
+fn a_backup_saved_as_the_file_while_a_detach_is_held_still_loses_the_older_rule() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::Projection;
+    let (_dir, grants, mut engine, mut io, since, before) = stack_race_pending();
+    let publish = |grants: &crate::grants::Grants| {
+        grants
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    };
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    io.backup = Some(before);
+    io.fail_reads = u32::MAX;
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "held by SW-1");
+    assert!(publish(&grants));
+    // Another site's op saves the backup's document as the file.
+    let saves = io.manifest_saves.len();
+    let other = r#"{"op":"disconnect","origin":{"string":"https://b.example"}}"#;
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(other),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    engine.written(&mut io, 0, 3).unwrap();
+    assert!(
+        io.manifest_saves.len() > saves,
+        "the backup's document is the file now"
+    );
+    engine.release_hold(&mut io, HoldId(7));
+    engine.tick(&mut io, 0).unwrap();
+    assert!(engine.detaches.is_empty());
+    assert!(
+        grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some(),
+        "the page's connect"
+    );
+    assert!(!publish(&grants), "the older decision's rule is gone");
+    assert!(!feed_granted(&mut engine));
 }
 
 /// D17, the re-check of the stack fix: the take-back is on disk before the

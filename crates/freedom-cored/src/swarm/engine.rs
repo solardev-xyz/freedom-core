@@ -1034,8 +1034,8 @@ pub struct Engine {
     /// grants'): when the thread writes it again, and how many times it
     /// has failed (D17).
     settle_due: Option<(Ms, u32)>,
-    /// A narrowing's detach found the manifest store unreadable: when the
-    /// thread reads it again (D17).
+    /// A narrowing's detach couldn't read the manifest store or replay its
+    /// journal: when the thread tries again (D17).
     reread: Option<Ms>,
     /// How many reads in a row have failed so.
     reread_tries: u32,

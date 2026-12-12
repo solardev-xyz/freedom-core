@@ -440,20 +440,6 @@ struct Backoff {
     retry_at: u64,
 }
 
-/// Where the loaded document came from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Source {
-    /// The file, read, or written since.
-    File,
-    /// The backup, the file unreadable: the document before the file's
-    /// last transaction, which may have made grants it doesn't name.
-    Backup,
-    /// Nothing: the file missing, taken as an empty store without looking
-    /// at a backup.
-    #[default]
-    Missing,
-}
-
 /// The manifest store, and the consents and backoff the reference keeps in
 /// memory.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -462,8 +448,6 @@ pub struct ManifestStore {
     /// failed write.
     doc: Option<JsValue>,
     loaded_from_backup: bool,
-    /// Where `doc` came from.
-    source: Source,
     tokens: Vec<(String, Pending)>,
     completed: Vec<(String, JsValue)>,
     page_tokens: Vec<(String, Pending)>,
@@ -585,28 +569,6 @@ impl ManifestStore {
         self.doc.is_some()
     }
 
-    /// Where the loaded document came from: the file (read, or written
-    /// since), its backup, or nothing.
-    pub fn source(&self) -> Source {
-        self.source
-    }
-
-    /// The document let go when it isn't the file's (loaded from the
-    /// backup, or from nothing, and not written since), so the next use
-    /// reads the files again; nothing of it is lost, as nothing of it was
-    /// written. A document the file holds stays.
-    pub fn forget_unwritten(&mut self) {
-        if self.source == Source::File {
-            return;
-        }
-        if self.source == Source::Backup {
-            // That load's mark goes with it: the next load says where it
-            // reads from.
-            self.loaded_from_backup = false;
-        }
-        self.doc = None;
-    }
-
     /// `loadStore()`: the file (`None` when there is none: an empty store,
     /// its backup unread), or where it isn't readable its backup, which
     /// `backup` reads (`None` when there is none).
@@ -617,19 +579,16 @@ impl ManifestStore {
     ) -> Result<(), Unreadable> {
         let Some(bytes) = file else {
             self.doc = Some(empty_doc());
-            self.source = Source::Missing;
             return Ok(());
         };
         if let Some(doc) = read_doc(bytes) {
             self.doc = Some(doc);
-            self.source = Source::File;
             return Ok(());
         }
         match backup().and_then(|bytes| read_doc(&bytes)) {
             Some(doc) => {
                 self.doc = Some(doc);
                 self.loaded_from_backup = true;
-                self.source = Source::Backup;
                 Ok(())
             }
             None => Err(Unreadable),
@@ -677,7 +636,6 @@ impl ManifestStore {
             return Err(ManifestError::World(e));
         }
         self.loaded_from_backup = false;
-        self.source = Source::File;
         Ok(())
     }
 
@@ -1254,53 +1212,6 @@ impl ManifestStore {
             ],
         )?;
         Ok(true)
-    }
-
-    /// The projections site `key`'s record lists in `managed`, with those
-    /// a pending journal of the site would give it as recovery replays it
-    /// (the journal's record's `managed`, and the projections its
-    /// operations turn on), as the store holds them now: nothing replayed,
-    /// nothing written. None when the store isn't loaded.
-    pub fn managed_projections(&self, key: &JsString) -> Vec<Projection> {
-        let mut out: Vec<Projection> = Vec::new();
-        let mut add = |projection: Projection| {
-            if !out.contains(&projection) {
-                out.push(projection);
-            }
-        };
-        let listed = |record: Option<&JsValue>| -> Vec<Projection> {
-            match record.and_then(|record| record.get("managed")) {
-                Some(JsValue::Object(managed)) => managed
-                    .iter()
-                    .filter(|(_, owners)| owners.truthy())
-                    .filter_map(|(projection, _)| Projection::from_key(projection.as_str()))
-                    .collect(),
-                _ => Vec::new(),
-            }
-        };
-        if let Ok(Some(record)) = self.record::<()>(key) {
-            listed(Some(record)).into_iter().for_each(&mut add);
-        }
-        let pending = self
-            .doc::<()>()
-            .ok()
-            .and_then(|doc| doc.get("pending"))
-            .filter(|pending| pending.truthy())
-            .filter(
-                |pending| matches!(pending.get("origin"), Some(JsValue::String(o)) if o == key),
-            );
-        if let Some(pending) = pending {
-            listed(pending.get("record")).into_iter().for_each(&mut add);
-            pending
-                .get("operations")
-                .and_then(JsValue::as_array)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(read_operation)
-                .filter(|operation| operation.enabled)
-                .for_each(|operation| add(operation.projection));
-        }
-        out
     }
 
     /// `getRecord(key)`: a copy of the site's record, or `null`.

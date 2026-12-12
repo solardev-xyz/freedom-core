@@ -139,8 +139,8 @@ pub(super) struct Detach {
     /// Its take-back isn't on disk yet: it waits for the thread's
     /// settlement ([`Engine::settle_files`]).
     pub(super) settling: bool,
-    /// The manifest store couldn't be read for it: it waits for the
-    /// thread's next read ([`Engine::reread`]).
+    /// The manifest store couldn't be read, or its journal replayed, for
+    /// it: it waits for the thread's next try ([`Engine::reread`]).
     unread: bool,
 }
 
@@ -952,11 +952,10 @@ impl Engine {
                     at += 1;
                     continue;
                 }
-                DetachStep::Unknown => {
-                    // The manifest store can't be read: every grant but the
-                    // connection is taken back, and the detach waits, read
-                    // again after 1 s, doubling to a minute, until the
-                    // record's list is known (D17).
+                DetachStep::Unread => {
+                    // The manifest store can't be read, or its journal
+                    // replayed: the take-back stands, and the detach waits,
+                    // tried again after 1 s, doubling to a minute (D17).
                     steps += 1;
                     if let Some(entry) = self.detaches.get_mut(at) {
                         entry.unread = true;
@@ -965,7 +964,7 @@ impl Engine {
                         self.reread_tries = self.reread_tries.saturating_add(1);
                         let wait = settle_after(self.reread_tries);
                         crate::log::warn(
-                            "the Swarm manifest store can't be read: a user's narrowing takes back every grant but the connection, and its detach waits",
+                            "the Swarm manifest store can't be read or its journal replayed: a user's narrowing is taken back, and its detach waits",
                             serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
                         );
                         self.reread = Some(now.saturating_add(wait));
@@ -1134,52 +1133,34 @@ enum DetachStep {
     Held,
     /// Its take-back is made in memory but isn't on disk: no transaction.
     Unsettled,
-    /// The manifest store can't be read, or a pending journal replayed:
-    /// what the record lists is unknown, so every grant but the connection
-    /// is taken back, and no transaction runs.
-    Unknown,
+    /// The manifest store can't be read, or its pending journal replayed:
+    /// the take-back is made, and no transaction runs.
+    Unread,
     /// Its transaction ran, or failed.
     Ran(ops::Detached),
 }
 
 /// One try of `detach` (D17). A narrowing is taken back first, and only
 /// once that is on disk does the transaction run that lets the record go,
-/// so a crash between the two leaves the record on disk, listing what it
-/// projected, beside grants already narrowed; a crash after leaves
-/// nothing to take back. A pending journal is replayed and committed
-/// before the take-back, so nothing it replays lands after it; what a
-/// journal that can't be committed would give is taken back with the
-/// record's. After the transaction the narrowing is made again, for a
-/// journal the transaction replayed after all.
+/// so a crash between the two leaves the record on disk beside grants
+/// already narrowed, and a crash after leaves nothing to take back. A
+/// disconnect takes back everything but a connection the loop made after
+/// the user's change, whatever the manifest store says. A pending journal
+/// is replayed and committed before the take-back, so nothing it replays
+/// lands after it; while it can't be, the take-back stands and the detach
+/// waits, as a journal replayed later could give back what it took. After
+/// the transaction the narrowing is made again, for a journal the
+/// transaction replayed after all.
 fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
     if ops::detach_held(stores, &detach.key, detach.projection) {
         return DetachStep::Held;
     }
-    let mut listed = Vec::new();
     if detach.narrowed {
-        // A disconnect takes back what the record lists, the connection
-        // aside where the loop connected the site since (#686). What it
-        // lists is known only once a pending journal is replayed and the
-        // store read: until then, every projection is taken back that the
-        // stores find granting, and the detach waits.
-        let known = if !ops::recover(stores) {
-            None
-        } else if detach.projection == Projection::Connection {
-            ops::managed(stores, &detach.key)
-        } else {
-            Some(Vec::new())
-        };
-        let Some(known) = known else {
-            let every: Vec<Projection> = if detach.projection == Projection::Connection {
-                Projection::all().collect()
-            } else {
-                Vec::new()
-            };
-            ops::close(stores, &detach.key, detach.projection, &every);
-            return DetachStep::Unknown;
-        };
-        listed = known;
-        ops::close(stores, &detach.key, detach.projection, &listed);
+        let replayed = ops::recover(stores);
+        ops::close(stores, &detach.key, detach.projection);
+        if !replayed {
+            return DetachStep::Unread;
+        }
         if !ops::settle(stores) {
             return DetachStep::Unsettled;
         }
@@ -1189,7 +1170,7 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
         return DetachStep::Held;
     }
     if detach.narrowed {
-        ops::close(stores, &detach.key, detach.projection, &listed);
+        ops::close(stores, &detach.key, detach.projection);
     }
     DetachStep::Ran(detached)
 }

@@ -416,50 +416,21 @@ pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
     }
 }
 
-/// The projections site `key`'s record lists, read before its detach
-/// ([`super::managed`]).
-pub(crate) fn managed(stores: &mut Stores<'_>, key: &JsString) -> Option<Vec<Projection>> {
-    ensure_loaded(stores).ok()?;
-    // Only the file itself, or no file and no backup, says what the site
-    // lists. A backup is the document before the file's last transaction,
-    // which may have made grants it doesn't name; a missing file beside a
-    // backup may have held such a transaction too. Either is unknown, and
-    // let go, so the next try reads the files again; the store's own
-    // fallback for every other op is as it was.
-    let complete = match stores.manifests.source() {
-        manifests::Source::File => true,
-        manifests::Source::Backup => false,
-        manifests::Source::Missing => stores.io.read_manifests_backup().is_none(),
-    };
-    if !complete {
-        stores.manifests.forget_unwritten();
-        return None;
-    }
-    Some(stores.manifests.managed_projections(key))
-}
-
 /// The user's narrowing that a detach of `projection` makes sure of
 /// ([`super::close`]), made again wherever it still grants: the
 /// projection taken back as a manifest's own `enabled: false` takes it
-/// back. A disconnect takes the feed grant too, and every projection
-/// `listed` (the record's, before the detach).
-pub(crate) fn close(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    listed: &[Projection],
-) {
+/// back. A disconnect takes back every projection a manifest can manage
+/// (the feed grant first), so all but a connection the caller keeps goes.
+pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
     let (_, mut world) = split(stores);
     world.through_hold = true;
-    let mut projections = vec![projection];
-    if projection == Projection::Connection {
-        projections.insert(0, Projection::FeedGrant);
-        for listed in listed {
-            if !projections.contains(listed) {
-                projections.push(*listed);
-            }
-        }
-    }
+    let projections: Vec<Projection> = if projection == Projection::Connection {
+        std::iter::once(Projection::FeedGrant)
+            .chain(Projection::all().filter(|p| *p != Projection::FeedGrant))
+            .collect()
+    } else {
+        vec![projection]
+    };
     for projection in projections {
         // Only where it still grants: one that finds nothing writes
         // nothing. One whose write fails stands in memory all the same,

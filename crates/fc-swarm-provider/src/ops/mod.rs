@@ -503,19 +503,16 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// caller's to write again ([`Keeper::settle`], [`Grants::settle`]); a
 /// crash before it is written reloads the file as it was.
 ///
-/// A disconnect takes back, besides, every projection the site's record
-/// listed before its detach (`listed`, from [`managed`]), each as a
-/// manifest's own `enabled: false` would: the event loop may have
-/// connected the site again after the user's disconnect, a connection the
-/// caller keeps (D17's numbers), and a manifest op that came before the
-/// disconnect may have projected into that entry since.
-pub fn close(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    listed: &[Projection],
-) {
-    manifest::close(stores, key, projection, listed);
+/// A disconnect takes back every projection a manifest can manage
+/// ([`Projection::all`]), each as a manifest's own `enabled: false` would,
+/// wherever the stores find it granting, without asking the manifest store
+/// what the record lists: the event loop may have connected the site again
+/// after the user's disconnect, a connection the caller keeps (D17's
+/// numbers), and a manifest op that came before the disconnect may have
+/// projected into that entry since, which a record, its journal or its
+/// backup can each fail to name.
+pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+    manifest::close(stores, key, projection);
 }
 
 /// Whether SW-1's hold would defer a feed-store change the detach of
@@ -528,18 +525,10 @@ pub fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projecti
 /// A pending journal, any site's, replayed and committed now, as the next
 /// manifest op would (`recoverPending`): whether it stands, or there was
 /// none. A narrowing's detach runs it before its take-back (design 0015,
-/// D17), so nothing it replays comes after the take-back on disk.
+/// D17), so nothing it replays comes after the take-back, and waits while
+/// it can't, as a journal replayed later could give back what it took.
 pub fn recover(stores: &mut Stores<'_>) -> bool {
     manifest::recover(stores)
-}
-
-/// The projections site `key`'s record lists in `managed` now, with those a
-/// pending journal of the site would give it, read as the store holds them:
-/// nothing replayed, nothing written. Empty when the site has neither;
-/// `None` when the store can't be read, which is not the same: what the
-/// site's record lists is then unknown.
-pub fn managed(stores: &mut Stores<'_>, key: &JsString) -> Option<Vec<Projection>> {
-    manifest::managed(stores, key)
 }
 
 /// The files a failed write left behind memory written: the feed store's
