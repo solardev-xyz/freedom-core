@@ -960,6 +960,7 @@ dependencies = [
  "fc-evm",
  "fc-json",
  "fc-swarm",
+ "fc-wallet-state",
  "k256",
  "rusqlite",
  "sha2",

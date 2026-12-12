@@ -86,7 +86,10 @@ use crate::stores::origin::normalize_origin;
 use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
-pub const KNOWN_METHODS: [&str; 25] = [
+///
+/// #1416's `swarm_getStorageOwner` and `swarm_getStorageStatus` are here;
+/// its `swarm_addBatch` and `swarm_signIn` join with their machines.
+pub const KNOWN_METHODS: [&str; 27] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -112,6 +115,8 @@ pub const KNOWN_METHODS: [&str; 25] = [
     "swarm_sendPss",
     "swarm_sendGsoc",
     "swarm_openAct",
+    "swarm_getStorageOwner",
+    "swarm_getStorageStatus",
 ];
 
 pub use methods::upload_status::TagOwners;
@@ -129,7 +134,13 @@ pub trait World: Reads {
     /// Which site owns each upload's tag (`tagOwnership`, session-scoped,
     /// at most 4,096: deviation `tag-owners-bound`).
     fn tags(&mut self) -> &mut TagOwners;
+    /// `getStorageBatches(key)` (#1416): the batches the site added, oldest
+    /// first, kept across a storage revoke (the caller checks the grant);
+    /// or the text of what an `addedAt` throws as `Number` reads it.
+    fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString>;
 }
+
+pub use methods::storage::ClaimedBatch;
 
 /// What a streaming upload's turn reserves in the swarm thread's memory:
 /// one incoming and one outgoing window, the chunker's state and a tar
@@ -1357,6 +1368,8 @@ enum Running {
     Pss(methods::messaging::SendPss),
     Gsoc(methods::messaging::SendGsoc),
     Subscribe(methods::messaging::Subscribe),
+    StorageOwner(methods::storage::StorageOwner),
+    StorageStatus(methods::storage::StorageStatus),
 }
 
 impl Running {
@@ -1625,6 +1638,12 @@ impl Request {
             "swarm_subscribe" => {
                 messaging::Subscribe::start(&mut cx, params, call.approval).map(Running::Subscribe)
             }
+            "swarm_getStorageOwner" => {
+                methods::storage::StorageOwner::start(&mut cx).map(Running::StorageOwner)
+            }
+            "swarm_getStorageStatus" => {
+                methods::storage::StorageStatus::start(&mut cx).map(Running::StorageStatus)
+            }
             other => return Err(NotBuilt(other.to_owned())),
         };
         match started {
@@ -1693,6 +1712,8 @@ impl Request {
             Running::Pss(m) => m.on(&mut cx, id, event),
             Running::Gsoc(m) => m.on(&mut cx, id, event),
             Running::Subscribe(m) => m.on(&mut cx, id, event),
+            Running::StorageOwner(m) => m.on(&mut cx, id, event),
+            Running::StorageStatus(m) => m.on(&mut cx, id, event),
         };
         if let Step::Done(outcome) = step {
             self.finish(outcome);
@@ -1810,6 +1831,9 @@ mod tests {
         }
         fn tags(&mut self) -> &mut TagOwners {
             &mut self.tags
+        }
+        fn storage_batches(&self, _key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
+            Ok(Vec::new())
         }
     }
 

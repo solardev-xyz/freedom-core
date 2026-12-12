@@ -170,7 +170,7 @@ function methodCases(env) {
   for (const method of ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_publishSingleOwnerChunk', 'swarm_getUploadStatus',
     'swarm_createFeed', 'swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_writeSingleOwnerChunk',
     'swarm_getSigningIdentity', 'swarm_getEncryptionKey', 'swarm_deriveSharedSecrets', 'swarm_getMessagingIdentity', 'swarm_sendPss',
-    'swarm_sendGsoc', 'swarm_subscribe', 'swarm_openAct']) {
+    'swarm_sendGsoc', 'swarm_subscribe', 'swarm_openAct', 'swarm_getStorageOwner', 'swarm_getStorageStatus']) {
     add({ id: `not-connected-${method.slice(6)}`, method, params: () => null, grants: {} });
   }
   add({ id: 'not-connected-unsubscribe-without-page', method: 'swarm_unsubscribe', params: () => null, grants: {}, steps: [
@@ -1507,6 +1507,148 @@ function methodCases(env) {
   oa('node-redirect', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
     reply: { status: 302, headers: { location: 'http://elsewhere.example/' } } }] } });
   oa('unreachable', () => actParams, { node: { act: [actShare()], rules: [{ match: { path: '/node' }, reply: { status: 500 } }] } });
+
+  // -------------------------------------------------------------------------
+  // The storage extension (#1416, #1444): getStorageOwner, getStorageStatus.
+  // The node wallet is the test vault's Bee wallet; Ant's GET /addresses
+  // must report it.
+  const NODE_WALLET = env.keys.bee.address;
+  const storageGrant = (batches = {}, over = {}) => connected(ORIGIN, { storage: { grantedAt: T0 - 30000, batches }, ...over });
+  const nodeAddresses = (ethereum = NODE_WALLET) => ({ ...addresses, ethereum });
+  const ownerRule = (reply) => ({ addresses: nodeAddresses(), rules: [{ match: { path: '/addresses' }, reply }] });
+  // The chain bridge's per-start capability, as antd quotes it in an error.
+  const CHAIN_CAPABILITY = `${'c0ffee'.repeat(10)}c0de`;
+  const so = (id, over = {}) => add({ id: `storage-owner-${id}`, method: 'swarm_getStorageOwner', params: () => undefined,
+    grants: storageGrant(), node: { addresses: nodeAddresses() }, ...over });
+  so('granted');
+  // ethers' getAddress, as main compares the node's address with the vault's.
+  so('lowercase', { node: { addresses: nodeAddresses(NODE_WALLET.toLowerCase()) } });
+  so('no-0x', { node: { addresses: nodeAddresses(NODE_WALLET.slice(2).toLowerCase()) } });
+  so('upper-case', { node: { addresses: nodeAddresses(`0x${NODE_WALLET.slice(2).toUpperCase()}`) } });
+  so('icap', { node: { addresses: nodeAddresses(env.ethers.getIcapAddress(NODE_WALLET)) } });
+  so('bad-checksum', { node: { addresses: nodeAddresses(NODE_WALLET.replace(/[a-f]/, (c) => c.toUpperCase())) } });
+  so('0X', { node: { addresses: nodeAddresses(`0X${NODE_WALLET.slice(2)}`) } });
+  so('other-address', { node: { addresses: nodeAddresses(env.otherBee.address) } });
+  so('no-ethereum', { node: { addresses: (({ ethereum, ...rest }) => rest)(nodeAddresses()) } });
+  so('ethereum-number', { node: { addresses: nodeAddresses(7) } });
+  so('not-json', { node: ownerRule({ status: 200, body_utf8: 'not json' }) });
+  so('array', { node: ownerRule({ status: 200, json: [NODE_WALLET] }) });
+  so('empty-body', { node: ownerRule({ status: 200, body_utf8: '' }) });
+  // JSON.parse keeps a repeated key's last value.
+  so('repeated-key', { node: ownerRule({ status: 200, body_utf8: `{"ethereum":"${NODE_WALLET}","ethereum":"${env.otherBee.address}"}` }) });
+  so('repeated-key-last', { node: ownerRule({ status: 200, body_utf8: `{"ethereum":"${env.otherBee.address}","ethereum":"${NODE_WALLET}"}` }) });
+  so('escaped', { node: ownerRule({ status: 200, body_utf8: `﻿{"ethereum":"\\u0030x${NODE_WALLET.slice(2)}"}` }) });
+  so('node-500', { node: ownerRule({ status: 500, json: { code: 500, message: 'boom' } }) });
+  // main's #992: antRequest redacts the chain bridge's capability from
+  // every Ant answer's message, here an RPC error antd quotes; the path and
+  // the digits in either case, every one, exactly 64 digits.
+  so('node-500-chain-capability', { node: ownerRule({ status: 500, json: { code: 500,
+    message: `http: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY}): connection closed` } }) });
+  so('node-502-chain-capabilities', { node: ownerRule({ status: 502, json: { code: 502,
+    message: `/ANT-Chain/${CHAIN_CAPABILITY.toUpperCase()} /ant-chain/${CHAIN_CAPABILITY}f /ant-chain/${CHAIN_CAPABILITY.slice(1)}` } }) });
+  so('node-500-no-message', { node: ownerRule({ status: 500, body_utf8: '' }) });
+  so('node-404-empty-message', { node: ownerRule({ status: 404, json: { code: 404, message: '' } }) });
+  so('node-503-message-number', { node: ownerRule({ status: 503, json: { message: 503 } }) });
+  so('node-hangs-up', { node: ownerRule({ hangUp: true }) });
+  so('node-stopped', { nodeStopped: true });
+  so('locked', { vault: 'locked' });
+  // No readiness: the owner is read whatever the node's publish setup.
+  so('not-ready', { readiness: { ok: false, reason: 'node-stopped' } });
+  so('no-storage-grant', { grants: connected(ORIGIN) });
+  so('no-storage-grant-rejected', { grants: connected(ORIGIN), prompts: [{ kind: 'swarm.storage', approve: false }] });
+  so('no-storage-grant-closed', { grants: connected(ORIGIN), prompts: [{ kind: 'swarm.storage', closed: 'document' }] });
+  so('revoked-grant', { grants: connected(ORIGIN, { storage: { batches: {} } }) });
+  so('revoked-at-service', { at_execute: { storage: 'revoked' } });
+  so('locked-at-service', { at_execute: { vault: 'locked' } });
+  // The answer goes out only while the name holds.
+  so('name-moved', { node: { addresses: nodeAddresses(), rules: [{ match: { path: '/addresses' }, world: { name: 'moved' },
+    reply: { status: 200, json: nodeAddresses() } }] } });
+  so('keyless', { keyless: true });
+  so('identity-wallet-off', { identity_wallet: false });
+
+  // getStorageStatus: the site's batches as the node reports them.
+  const STORE_A = 'd4'.repeat(32);
+  const STORE_B = 'e5'.repeat(32);
+  const STORE_C = 'f6'.repeat(32);
+  const STORE_D = '17'.repeat(32);
+  const STORE_E = '28'.repeat(32);
+  const STORE_F = '39'.repeat(32);
+  const STORE_G = '4a'.repeat(32);
+  const STORE_H = '5b'.repeat(32);
+  const STORE_I = '6c'.repeat(32);
+  const STORE_J = '7d'.repeat(32);
+  const RELAY = 'wss://relay.example/chunks/stream';
+  const claim = (relay, addedAt) => ({ relay, addedAt });
+  const claims = {
+    [STORE_B]: claim(null, T0 - 5000),
+    [STORE_A]: claim(RELAY, T0 - 9000),
+    [STORE_C]: claim(null, T0 - 4000),
+    [STORE_D]: claim(null, T0 - 3000),
+    [STORE_E]: claim('wss://other.example/chunks/stream', T0 - 2000),
+    [STORE_F]: claim(null, T0 - 1000),
+    [STORE_G]: claim(RELAY, T0 - 8000),
+    [STORE_H]: claim(null, T0 - 7000),
+    [STORE_I]: claim(null, T0 - 6000),
+    [STORE_J]: claim(null, T0 - 500),
+  };
+  const nodeBatches = [
+    // Stamped 10 chunks through a relay: 40,960 bytes stored.
+    batch({ batchID: STORE_A, depth: 20, utilization: 3, relay: RELAY, stampedChunks: 10 }),
+    // No count: the fullest bucket's figure, of the table's 7.73 GB.
+    batch({ batchID: STORE_B, utilization: 4 }),
+    // Gone from the chain.
+    batch({ batchID: STORE_C, usable: false, exists: false }),
+    // Every bucket full: nothing left.
+    batch({ batchID: STORE_D, usable: false, utilization: 64 }),
+    // On its way, through another relay than the claim's.
+    batch({ batchID: STORE_E, usable: false, propagating: true, relay: RELAY }),
+    // Not usable, and the node says nothing more.
+    batch({ batchID: STORE_F, usable: false, batchTTL: 1000 }),
+    // Out of balance.
+    batch({ batchID: STORE_G, usable: false, batchTTL: 0 }),
+    // A depth outside the table: bee-js's own size.
+    batch({ batchID: STORE_H, depth: 16, bucketDepth: 16, utilization: 0, stampedChunks: 0 }),
+    // An expiry past what a Date holds.
+    batch({ batchID: STORE_I, batchTTL: 1e13 }),
+    // Another site's batch, and the user's own: never listed.
+    batch({ batchID: BATCH_B }),
+  ];
+  const ss = (id, over = {}) => add({ id: `storage-status-${id}`, method: 'swarm_getStorageStatus', params: () => undefined,
+    grants: storageGrant(claims), node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches } }, ...over });
+  ss('batches');
+  ss('empty', { grants: storageGrant() });
+  ss('no-batches-member', { grants: connected(ORIGIN, { storage: { grantedAt: T0 - 30000 } }) });
+  ss('none-on-node', { node: { addresses: nodeAddresses(), stamps: STAMPS.none } });
+  ss('locked', { vault: 'locked' });
+  ss('owner-mismatch', { node: { addresses: nodeAddresses(env.otherBee.address), stamps: { stamps: nodeBatches } } });
+  ss('addresses-500', { node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
+    rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
+  // The batches can't be read: the node's error. main's getStamps reads
+  // /stamps twice at once (bee-js's and its own) and answers on bee-js's
+  // failure, the other read perhaps still on its way: the step is recorded
+  // once it has arrived (FakeNode.settle). The vault is locked, so the
+  // owner isn't read.
+  ss('stamps-500', { vault: 'locked', node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
+    rules: [{ match: { path: '/stamps' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
+  ss('stamps-malformed', { vault: 'locked', node: { addresses: nodeAddresses(), stamps: STAMPS.missingLabel } });
+  // V8's SyntaxError text, which the core gives as one fixed text (reply-syntax).
+  ss('stamps-not-json', { vault: 'locked', node: { addresses: nodeAddresses(),
+    rules: [{ match: { path: '/stamps' }, reply: { status: 200, body_utf8: 'not json' } }] },
+  deviation: { id: 'reply-syntax', core: { error: { code: 4900, message: 'Swarm node reply is not valid JSON', data: { reason: 'node-stopped' } } } } });
+  ss('stamps-hang-up', { vault: 'locked', node: { addresses: nodeAddresses(), rules: [{ match: { path: '/stamps' }, reply: { hangUp: true } }] } });
+  ss('node-stopped', { nodeStopped: true });
+  // The same batch twice: the node's last entry for it.
+  ss('repeated-batch', { grants: storageGrant({ [STORE_A]: claim(null, T0 - 1000) }), node: { addresses: nodeAddresses(),
+    stamps: { stamps: [batch({ batchID: STORE_A, stampedChunks: 1 }), batch({ batchID: STORE_A.toUpperCase(), usable: false, exists: false })] } } });
+  // Claims as no writer leaves them: a relay that isn't a string, an
+  // addedAt that isn't a number.
+  ss('foreign-claims', { grants: storageGrant({ [STORE_J]: { relay: 5, addedAt: 'x' }, [STORE_A]: { relay: '', addedAt: '7' } }) });
+  // A revoked grant's claims, back with the grant the prompt gives.
+  ss('no-storage-grant', { grants: connected(ORIGIN, { storage: { batches: { [STORE_A]: claim(RELAY, T0 - 9000) } } }) });
+  ss('revoked-at-service', { at_execute: { storage: 'revoked' } });
+  ss('name-moved', { node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
+    rules: [{ match: { path: '/addresses' }, world: { name: 'moved' }, reply: { status: 200, json: nodeAddresses() } }] } });
+  ss('later-clock', { clock: T0 + 86400000 });
   return cases;
 }
 

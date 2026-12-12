@@ -259,6 +259,7 @@ async function buildFeeds(env, methods) {
     const result = await withReference(env, { node: nodeSpec, clock: u.clock ?? C.T0 }, async (ref, node, world) => {
       const swarmSigner = await signerFor(ref, env, signer.key);
       let value;
+      let error;
       try {
         if (u.form === 'reference') value = await ref.feedService.updateFeed(swarmSigner, u.topic, u.reference);
         else {
@@ -266,8 +267,10 @@ async function buildFeeds(env, methods) {
           value = await ref.feedService.writeFeedPayload(swarmSigner, u.topic, payload, u.index !== undefined ? { index: u.index } : {});
         }
       } catch (err) {
-        return { error: errorRecord(err, node), requests: node.requests, events: world.events };
+        error = err;
       }
+      await node.settle();
+      if (error) return { error: errorRecord(error, node), requests: node.requests, events: world.events };
       return { value, requests: node.requests, events: world.events };
     });
     if (u.form === 'reference') {
@@ -535,12 +538,14 @@ async function buildStamps(env) {
   for (const [setId, stamps] of SELECT_SETS) {
     for (const [callId, size, options] of SELECT_CALLS) {
       const record = await withReference(env, { node: { stamps } }, async (ref, node) => {
+        let outcome;
         try {
-          const batch = await ref.swarmService.selectBestBatch(size, options);
-          return { result: batch, stamps_reads: node.requests.length };
+          outcome = { result: await ref.swarmService.selectBestBatch(size, options) };
         } catch (err) {
-          return { error: errorRecord(err), stamps_reads: node.requests.length };
+          outcome = { error: errorRecord(err) };
         }
+        await node.settle();
+        return { ...outcome, stamps_reads: node.requests.length };
       });
       // The core reads /stamps once per write (stamps-one-read): where the
       // reference reads it twice, the core gives the same answer from one.

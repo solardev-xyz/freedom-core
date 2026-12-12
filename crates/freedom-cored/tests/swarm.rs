@@ -13,8 +13,11 @@
 //! entry streamed; a feed by name from the case's feed store),
 //! `getUploadStatus`, `getMessagingIdentity`, `subscribe` (D16's open and
 //! close inside the request, a GSOC topic's signer mined on the lane),
-//! `sendPss` and `sendGsoc` (its signer mined on the lane, PR 8), and the
-//! method dispatch's own cases. A `getUploadStatus` case's `publishFiles`
+//! `sendPss` and `sendGsoc` (its signer mined on the lane, PR 8),
+//! `openAct`, the storage extension's reads (`getStorageOwner`,
+//! `getStorageStatus`, #1416: the vault's own Bee wallet, of the test
+//! mnemonic, locked where a case says so), and the method dispatch's own
+//! cases. A `getUploadStatus` case's `publishFiles`
 //! steps aren't played (`tests/swarm_writes.rs` plays them with their
 //! uploads): the tag each gave the site is set in the thread's world
 //! instead, as the reference's upload recorded it. Not played, and
@@ -44,7 +47,7 @@ use swarm_world::{
 };
 
 /// The methods whose cases this step plays.
-const PLAYED: [&str; 13] = [
+const PLAYED: [&str; 15] = [
     "swarm_requestAccess",
     "swarm_listFeeds",
     "swarm_getCapabilities",
@@ -58,6 +61,8 @@ const PLAYED: [&str; 13] = [
     "swarm_sendPss",
     "swarm_sendGsoc",
     "swarm_openAct",
+    "swarm_getStorageOwner",
+    "swarm_getStorageStatus",
 ];
 
 /// Cases of those methods not played, each with why.
@@ -90,6 +95,8 @@ fn row_of(method: &str, params: fc_json::index::Value<'_, '_>) -> &'static str {
         "swarm_sendPss" => "sendPss",
         "swarm_sendGsoc" => "sendGsoc",
         "swarm_openAct" => "openAct",
+        "swarm_getStorageOwner" => "getStorageOwner",
+        "swarm_getStorageStatus" => "getStorageStatus",
         other => panic!("{other}"),
     }
 }
@@ -172,6 +179,10 @@ fn every_served_case_plays() {
     let scenarios = logic::scenarios(grammar);
 
     let mut main = swarm_world::main();
+    // The storage methods' node wallet: the vault's own Bee wallet, of the
+    // test mnemonic, locked where a case says so.
+    main.import_vault();
+    let mut unlocked = true;
     let (mut played, mut main_answered, mut seeded) = (0usize, 0usize, 0usize);
     let mut later = 0usize;
     let mut scenarios_used = std::collections::BTreeSet::new();
@@ -255,6 +266,11 @@ fn every_served_case_plays() {
             world["feeds"] = json!(logic::string(feeds));
         }
         main.world(world);
+        let locked = logic::get(case, "vault").is_str("locked");
+        if unlocked == locked {
+            main.set_vault(!locked);
+            unlocked = !locked;
+        }
         for (k, step) in steps.iter().enumerate() {
             let sid = if steps.len() > 1 {
                 format!("{id}/{k}")
@@ -295,6 +311,11 @@ fn every_served_case_plays() {
             }
             if let Some(change) = case.get("at_execute") {
                 script.world.change(&handoff.key, change);
+                // The vault's auto-lock as the request reaches the core.
+                if change.get("vault").is_some_and(|v| v.is_str("locked")) && unlocked {
+                    main.set_vault(false);
+                    unlocked = false;
+                }
             }
             main.world(json!({ "grants": grants_json(&script.world) }));
             script.key = handoff.key.clone();
@@ -373,8 +394,10 @@ fn every_served_case_plays() {
                     }
                     scenarios_used.insert(sid.clone());
                 }
+                // A stopped node: the storage reads ask main, which has no
+                // node to dial, and the reference made no request.
                 None => assert!(
-                    ran.calls.is_empty() || want == Want::Transport,
+                    ran.calls.is_empty() || want == Want::Transport || script.node.stopped,
                     "{sid}: calls, and no honest scenario"
                 ),
             }
@@ -406,6 +429,8 @@ fn every_served_case_plays() {
             "subscribe",
             "sendPss",
             "sendGsoc",
+            "getStorageOwner",
+            "getStorageStatus",
         ];
         if skipped.contains(case_id) || !played_row.contains(&row.as_str()) {
             continue;
@@ -417,10 +442,10 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (735, 49, 7, 0),
+        (784, 55, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 210);
+    assert_eq!(scenarios_used.len(), 253);
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.

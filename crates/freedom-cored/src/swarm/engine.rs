@@ -126,10 +126,11 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, ChainAnswer, Effect, EthCall, Event, Failed, Failure,
-    Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE,
-    RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets, SignInAsk,
-    SignInRefusal, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World, whole_charge,
+    AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimedBatch, Effect, EthCall, Event,
+    Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol,
+    REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets,
+    SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World,
+    whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -660,6 +661,22 @@ impl World for StepWorld<'_> {
     }
     fn tags(&mut self) -> &mut TagOwners {
         self.tags
+    }
+    fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
+        // `Number(entry?.addedAt)` throws as V8's does for an object it
+        // can't convert.
+        self.grants
+            .storage_batches(key.as_str())
+            .map(|batches| {
+                batches
+                    .into_iter()
+                    .map(|batch| ClaimedBatch {
+                        batch_id: batch.batch_id,
+                        relay: Value::from_js(&batch.relay),
+                    })
+                    .collect()
+            })
+            .map_err(|_| JsString::from("Cannot convert object to primitive value"))
     }
 }
 

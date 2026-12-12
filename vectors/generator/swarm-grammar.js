@@ -120,6 +120,11 @@ const ROWS = {
   ] },
   getUploadStatus: { ready: null, calls: [{ forms: ['tag'], count: [1, 1], binds: '<uid> = params.tagUid' }] },
   getMessagingIdentity: { ready: 'reachable', calls: [{ forms: ['addresses'], count: [1, 1], binds: '' }] },
+  // The storage extension (#1416): no ready check; the node's address only
+  // once the vault gave the Bee wallet's.
+  getStorageOwner: { ready: null, calls: [{ forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }] },
+  getStorageStatus: { ready: null, calls: [{ forms: ['stamps'], count: [1, 1], binds: '' },
+    { forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }] },
   publishData: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['bzz_file'], count: [1, 1],
     binds: '<n> = params.name, else data; content-type = params.contentType; swarm-deferred-upload: false; the body exactly the data\'s length' }] },
   publishFiles: { ready: 'publish', calls: [{ forms: ['stamps'], count: [1, 1], binds: '' }, { forms: ['bzz_tar'], count: [1, 1],
@@ -386,6 +391,18 @@ function checkStep(ctx, requests) {
       assertForm(ctx, r, 'addresses');
       checkHeaders(ctx, r, []);
       take({ form: 'addresses' });
+      break;
+    }
+    case 'getStorageOwner':
+    case 'getStorageStatus': {
+      // The status reads the batches and the owner at once: the vault's
+      // answer comes after the batches' reads have gone.
+      if (ctx.row === 'getStorageStatus') stamps();
+      if (peek()) {
+        assertForm(ctx, peek(), 'addresses');
+        checkHeaders(ctx, peek(), []);
+        take({ form: 'addresses' });
+      }
       break;
     }
     case 'publishData': {

@@ -4,16 +4,18 @@
     "nodeVersion": "v24.15.0",
     "generator": "vectors/generator/generate.js",
     "patches": {
+      "992-chain-bridge-redaction.diff": "3db3311adab82663b9d34d896ad1dbbdcd6ad32ea251ffbd996ee0359cfad638",
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
       "1187-open-act.diff": "1d041f729bc92baf504a8769186529e01892fec78ba4ee082e4403fa9cff3baf",
+      "1257-batch-sizes.diff": "802e783312a6f4840ad577db60919e1a36be9078b09b0dd22537ba0a53424d78",
       "1160-swarm-manifest-name.diff": "7881e7cadd55c559e62cb1b4bbbabc741ed1483cb85ff4e62fbf9c6f7327c7f9",
       "1153-site-encryption-key.diff": "13c59822cbdff256e60389da054944ec0a9e92539d7d0ead71b8d94314962441",
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
       "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89",
-      "1416-storage-extension.diff": "bb99743ddb35fb8ee8c5509745a20a7a3ec4ba8f3987508f24b0faae0da36b8c",
-      "1444-stored-bytes.diff": "abd863e29628e8c828a95419d5e0f74cf48421d6efd48fe70219f4057e7cb001"
+      "1416-storage-extension.diff": "2132752f3a1ceb4855226199795db0a0e07ecec807193feac5e0c3c0a53bea8b",
+      "1444-stored-bytes.diff": "7faccab363e8ee25ce4ed963146e07e3097baf417037a58a0790bfef697da9b0"
     },
     "packages": {
       "@ethersphere/bee-js": "13.2.0",
@@ -617,6 +619,48 @@
             1,
             1
           ],
+          "binds": ""
+        }
+      ]
+    },
+    "getStorageOwner": {
+      "ready": null,
+      "calls": [
+        {
+          "forms": [
+            "addresses"
+          ],
+          "count": [
+            0,
+            1
+          ],
+          "when": "the vault is unlocked",
+          "binds": ""
+        }
+      ]
+    },
+    "getStorageStatus": {
+      "ready": null,
+      "calls": [
+        {
+          "forms": [
+            "stamps"
+          ],
+          "count": [
+            1,
+            1
+          ],
+          "binds": ""
+        },
+        {
+          "forms": [
+            "addresses"
+          ],
+          "count": [
+            0,
+            1
+          ],
+          "when": "the vault is unlocked",
           "binds": ""
         }
       ]
@@ -1258,6 +1302,14 @@
       "ready reachable": 20,
       "form act_bytes": 16,
       "form act_bzz": 2
+    },
+    "getStorageOwner": {
+      "form addresses": 27
+    },
+    "getStorageStatus": {
+      "form stamps": 16,
+      "deviation stamps-one-read": 16,
+      "form addresses": 11
     }
   },
   "scenarios_checked": {
@@ -40808,6 +40860,1451 @@
         "ok": true
       },
       "calls": []
+    },
+    {
+      "id": "storage-owner-granted",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-granted",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-lowercase",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-lowercase",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-no-0x",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-no-0x",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-upper-case",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-upper-case",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-icap",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-icap",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-bad-checksum",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-bad-checksum",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-0X",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-0X",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-other-address",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-other-address",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-no-ethereum",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-no-ethereum",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-ethereum-number",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-ethereum-number",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-not-json",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-not-json",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-array",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-array",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-empty-body",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-empty-body",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-repeated-key",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-repeated-key",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-repeated-key-last",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-repeated-key-last",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-escaped",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-escaped",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-500",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-500",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-500-chain-capability",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-500-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-502-chain-capabilities",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-502-chain-capabilities",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 502
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-500-no-message",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-500-no-message",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-404-empty-message",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-404-empty-message",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 404
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-503-message-number",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-503-message-number",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 503
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-hangs-up",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-hangs-up",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-not-ready",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-not-ready",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-no-storage-grant",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-no-storage-grant",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-revoked-grant",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-revoked-grant",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-name-moved",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-name-moved",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-batches",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-batches",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-empty",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-empty",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-no-batches-member",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-no-batches-member",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-none-on-node",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-none-on-node",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-locked",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-locked",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-owner-mismatch",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-owner-mismatch",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-addresses-500",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-addresses-500",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-stamps-500",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-stamps-500",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-stamps-malformed",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-stamps-malformed",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-stamps-not-json",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-stamps-not-json",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-stamps-hang-up",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-stamps-hang-up",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-repeated-batch",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-repeated-batch",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-foreign-claims",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-foreign-claims",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-no-storage-grant",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-no-storage-grant",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-name-moved",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-name-moved",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-status-later-clock",
+      "row": "getStorageStatus",
+      "from": "methods/storage-status-later-clock",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
     },
     {
       "id": "readData-walk-file-4097-rs0",

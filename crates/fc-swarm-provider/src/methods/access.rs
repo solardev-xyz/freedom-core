@@ -73,9 +73,19 @@ fn capabilities(can_publish: bool, reason: Value, pss_history: bool) -> Value {
             "publisherIdentityModes",
             Value::array([Value::str("app-scoped"), Value::str("bee-wallet")]),
         ),
+        // The storage extension (#1416): the node stamps with one key, its
+        // wallet, so a site's batches are owned by it.
+        (
+            "storageOwnerModes",
+            Value::array([Value::str("bee-wallet")]),
+        ),
         (
             "features",
-            Value::array([Value::str("messaging"), Value::str("encryption-key")]),
+            Value::array([
+                Value::str("messaging"),
+                Value::str("encryption-key"),
+                Value::str("storage"),
+            ]),
         ),
         (
             "extensions",
@@ -106,6 +116,10 @@ fn capabilities(can_publish: bool, reason: Value, pss_history: bool) -> Value {
                 (
                     "maxSharedSecretKeys",
                     Value::int(limits::MAX_SHARED_SECRET_KEYS),
+                ),
+                (
+                    "maxStorageBatchesPerOrigin",
+                    Value::int(limits::MAX_STORAGE_BATCHES_PER_ORIGIN),
                 ),
             ]),
         ),

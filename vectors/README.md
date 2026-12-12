@@ -141,7 +141,8 @@ freedom-browser's `integration/rust-core` at commit `dea09d2f58c18c5ffe5baef464f
 `feedEntryExists`, `publishFiles` through `publishCollection`) and #1062 (the PSS recipient
 sent as the compressed key). What freedom-browser's main changed in those modules after that
 commit, and the core took, is applied to their source in memory (`generator/swarm-patches/`,
-main's own diffs; both files' `meta.patches` names each by its SHA-256): #1056's empty feed
+main's own diffs; both files' `meta.patches` names each by its SHA-256): #992's redaction
+of the chain bridge's capability from Ant's messages (ant-storage-api.js), #1056's empty feed
 write, #1181's page-signed SOC (`publishSingleOwnerChunk`), #1187's ACT shares (`openAct`;
 its `act-*.js` modules loaded from the patch), #1160's manifest names (`swarm-manifest.json`
 first, then `freedom-manifest.json`), #1153's encryption key, #1170's

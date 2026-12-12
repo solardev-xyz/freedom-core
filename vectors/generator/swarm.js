@@ -63,7 +63,8 @@ function loadPackages(checkout) {
   const beeJs = ref('@ethersphere/bee-js');
   const core = ref('@ethersphere/core-sdk');
   assert.equal(beeJs.ChunkSplitter, core.ChunkSplitter, 'bee-js and the generator must load one core-sdk');
-  return { beeJs, core, packages };
+  // ethers, as the storage cases spell the node wallet's address (an ICAP).
+  return { beeJs, core, ethers: ref('ethers'), packages };
 }
 
 /**
@@ -117,7 +118,7 @@ function shippedAddons(root) {
 
 /** The environment every section shares. */
 async function environment(checkout, keysJson) {
-  const { beeJs, core, packages } = loadPackages(checkout);
+  const { beeJs, core, ethers, packages } = loadPackages(checkout);
   const keys = testKeys(keysJson);
   // Another vault's Bee wallet (keys.json's abandon-24), the owner main
   // showed before the vault was replaced: feed-owner's cases (core PR K2).
@@ -138,7 +139,7 @@ async function environment(checkout, keysJson) {
   };
   const roots = new Map();
   const env = {
-    checkout, beeJs, core, packages, keys, keyOf, otherBee, seeds, seeded, trees: new Map(), loadedElsewhere: [],
+    checkout, beeJs, core, ethers, packages, keys, keyOf, otherBee, seeds, seeded, trees: new Map(), loadedElsewhere: [],
     T0: cases.T0,
     ORIGIN: cases.ORIGIN,
     connected: (origin) => cases.connected(origin),
@@ -339,12 +340,15 @@ const NO_CASE = {
     + 'freedom-cored\'s a_detach_waits_for_a_check_in_flight (tests/swarm_shell.rs) holds the fetch and turns a rule off',
   'vault-soc-recheck': 'no case: it needs the site disconnected between the guard and the signature, where no world change lands; '
     + 'freedom-cored\'s the_vault_decides_a_page_soc_again (tests/swarm_writes.rs) holds the vault\'s owner and revokes the connection',
+  'storage-read-bounds': 'no case: it needs a node that holds a storage read past main\'s 5 s, and the world answers at once; the core\'s '
+    + 'reads have the request\'s deadline and main\'s idle bound',
 };
 const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'reference-check', 'read-data-verified',
   'index-probe', 'index-allocation', 'stamps-one-read', 'deadlines', 'busy', 'reply-bounds', 'reply-syntax', 'batch-depth', 'error-body-bound', 'session-transport',
   'transport-error-text', 'subscribe-proxy', 'history-bound', 'history-blobs', 'store-shapes', 'store-refusal', 'store-error-text', 'own-keys',
   'history-retry', 'legacy-dates', 'identity-references-bound', 'collation', 'owner-read-order', 'detach-timing', 'grant-check-order',
-  'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner', 'signed-soc-low-s'];
+  'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner', 'signed-soc-low-s',
+  'storage-read-bounds'];
 
 function deviationsOf(swarm) {
   const where = Object.fromEntries(DEVIATION_IDS.map((id) => [id, []]));
@@ -411,7 +415,10 @@ const SWARM_FORMATS = {
     + 'effect { custody, outcome: ran | refused }, the guard just before the effect, with its custody reads when a rule answered; world, a change '
     + 'the case scripts), the identity core\'s calls (grant, revoke, touch: the grant mirror\'s writes; sign_soc: the request, its PageContext '
     + 'and authorization), readiness (after_requests node requests in), vault_timer_reset, route_to_setup, page_event (connect) and delivered (a '
-    + 'subscription\'s message), manifest_fetch. `after`: swarm-feeds.json\'s text, its backups, the publish history (getEntries()), and for a '
+    + 'subscription\'s message), manifest_fetch. A step is recorded once none of the node requests the reference sent is on its way (each '
+    + 'has reached the node, or its call ended without reaching it), so a request sent alongside the one whose reply decided the answer '
+    + '(getStorageStatus\'s two GET /stamps at once, under Promise.all) is in the step on every machine, however soon that answer came. '
+    + '`after`: swarm-feeds.json\'s text, its backups, the publish history (getEntries()), and for a '
     + 'manifest case swarm-manifest-grants.json\'s text. A case marked deviation '
     + 'records the reference\'s outcome, and `core` the design\'s (own-keys\' create-feed case: the core\'s { result, requests, after }, the '
     + 'reference\'s own new-feed path for that name).',

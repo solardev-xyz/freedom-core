@@ -1432,6 +1432,30 @@ pub fn grants_json(world: &TestWorld) -> Value {
         if !act.is_empty() {
             entry["act"] = Value::Object(act);
         }
+        // Its storage grant and its batch claims (#1416), the claims in
+        // their order, oldest first, as `addedAt`s that keep it.
+        let claims = world.claims.get(key).map(Vec::as_slice).unwrap_or_default();
+        if world.storage.contains(key) || !claims.is_empty() {
+            let batches: serde_json::Map<String, Value> = claims
+                .iter()
+                .zip(1u64..)
+                .map(|(claim, at)| {
+                    let relay = serde_json::from_str::<Value>(
+                        &claim.relay.stringify().unwrap_or_else(|| "null".to_owned()),
+                    )
+                    .unwrap();
+                    (
+                        claim.batch_id.as_str().to_owned(),
+                        json!({ "relay": relay, "addedAt": at }),
+                    )
+                })
+                .collect();
+            entry["storage"] = if world.storage.contains(key) {
+                json!({ "grantedAt": 1, "batches": batches })
+            } else {
+                json!({ "batches": batches })
+            };
+        }
         grants.insert(key.as_str().to_owned(), entry);
     }
     Value::Object(grants)
