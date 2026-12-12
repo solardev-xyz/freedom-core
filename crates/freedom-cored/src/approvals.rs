@@ -740,6 +740,11 @@ pub enum Narrowed {
 pub struct SwarmChange {
     pub key: String,
     pub projection: Projection,
+    /// The change took access away (a revoke, a rule turned off, the
+    /// messaging grant revoked): its detach makes it again on the grants,
+    /// whatever a manifest decision that came before it and ran after it
+    /// projected (D17).
+    pub narrowed: bool,
 }
 
 /// A Swarm rule's projection (`autoApprove.<rule>`).
@@ -2214,11 +2219,13 @@ impl Approvals {
         change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
     ) -> Result<Written<bool>, ErrorBody> {
         let found = std::cell::Cell::new(false);
+        let narrowed = std::cell::Cell::new(false);
         self.write_then::<SwarmStore, _>(
             key,
             |store| {
                 let applied = change(store);
                 found.set(applied.value);
+                narrowed.set(applied.effect == Effect::Narrowing);
                 applied
             },
             |this| {
@@ -2226,6 +2233,7 @@ impl Approvals {
                     this.swarm_changes.push(SwarmChange {
                         key: key.to_owned(),
                         projection,
+                        narrowed: narrowed.get(),
                     });
                 }
             },
@@ -3430,7 +3438,7 @@ mod tests {
     /// rule off and messaging revoke, each for a site that had its entry
     /// (the messaging revoke, its grant). A connect, main's own writes
     /// (`shell`: a manifest's projection) and a change that found nothing
-    /// report nothing.
+    /// report nothing. Each says whether it took access away.
     #[test]
     fn a_users_swarm_grant_change_is_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -3458,10 +3466,11 @@ mod tests {
                 .unwrap();
             approvals.take_swarm_changes()
         };
-        let change = |projection| {
+        let change = |projection, narrowed| {
             vec![SwarmChange {
                 key: site.to_owned(),
                 projection,
+                narrowed,
             }]
         };
         let grant = |change: Value| json!({ "store": "swarm", "change": change });
@@ -3492,11 +3501,11 @@ mod tests {
                 grant(json!({ "op": "flag", "flag": "publish" })),
                 &page
             ),
-            change(publish)
+            change(publish, false)
         );
         assert_eq!(
             run("approval.grant", grant(json!({ "op": "messaging" })), &page),
-            change(Projection::MessagingGrant)
+            change(Projection::MessagingGrant, false)
         );
         // Main's own writes are a manifest's projections.
         let keyed = |mut change: Value| {
@@ -3526,7 +3535,7 @@ mod tests {
                 revoke(json!({ "flag": "publish" })),
                 &Context::chrome()
             ),
-            change(publish)
+            change(publish, true)
         );
         assert_eq!(
             run(
@@ -3534,7 +3543,7 @@ mod tests {
                 revoke(json!("messaging")),
                 &Context::chrome()
             ),
-            change(Projection::MessagingGrant)
+            change(Projection::MessagingGrant, true)
         );
         // The messaging grant gone, its revoke finds nothing.
         assert!(
@@ -3547,7 +3556,7 @@ mod tests {
         );
         assert_eq!(
             run("approval.revoke", revoke(json!("grant")), &page),
-            change(Projection::Connection)
+            change(Projection::Connection, true)
         );
         // Main's revoke of a connection is a manifest's projection.
         run("approval.grant", grant(json!({ "op": "connect" })), &page);
@@ -3580,7 +3589,7 @@ mod tests {
         let gone = json!({ "store": "swarm", "key": site, "what": "grant" });
         assert_eq!(
             failing(&mut approvals, "approval.revoke", gone, &Context::chrome()),
-            (json!(true), change(Projection::Connection))
+            (json!(true), change(Projection::Connection, true))
         );
     }
 }

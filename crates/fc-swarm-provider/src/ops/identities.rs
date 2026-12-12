@@ -537,7 +537,9 @@ impl Run {
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
-            super::manifest::detach(stores, key, projection);
+            // The feed store's own change, made here in the ops' order:
+            // nothing to make again.
+            super::manifest::detach(stores, key, projection, false);
         }
         match &self.op {
             Op::CreateAppScopedIdentity { .. }

@@ -216,6 +216,8 @@ pub enum In {
     GrantChanged {
         key: String,
         projection: fc_swarm_provider::stores::manifests::Projection,
+        /// It took access away.
+        narrowed: bool,
     },
     /// `test.swarm_world` (D11).
     #[cfg(feature = "testhooks")]
@@ -687,10 +689,13 @@ impl Thread {
             In::Written(id) => self.engine.written(&mut self.wire, now, id),
             In::Drained => self.engine.room(&mut self.wire, now),
             In::Mined { lane, ran } => self.engine.mined(&mut self.wire, now, lane, *ran),
-            In::GrantChanged { key, projection } => {
-                self.engine
-                    .grant_changed(&mut self.wire, now, &key, projection)
-            }
+            In::GrantChanged {
+                key,
+                projection,
+                narrowed,
+            } => self
+                .engine
+                .grant_changed(&mut self.wire, now, &key, projection, narrowed),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]

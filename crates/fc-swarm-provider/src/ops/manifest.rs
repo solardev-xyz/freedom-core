@@ -403,11 +403,37 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
 /// a disconnect is made all the same on the stores it narrows (the site's
 /// feed grant and connection), through SW-1's hold if one stands
 /// ([`super::detach`]: it fails closed).
-pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+pub(crate) fn detach(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    narrowed: bool,
+) -> bool {
     let ran = ensure_loaded(stores).is_ok() && {
         let (store, mut world) = split(stores);
         store.detach_managed(key, projection, &mut world).is_ok()
     };
+    if narrowed {
+        // The user's narrowing of a rule or the messaging grant, again.
+        let (_, mut world) = split(stores);
+        let again = match projection {
+            Projection::AutoApprove(capability)
+                if manifests::Reads::auto_approve(&world, key, capability) =>
+            {
+                Some(Effect::Flag {
+                    capability,
+                    enabled: false,
+                })
+            }
+            Projection::MessagingGrant if manifests::Reads::messaging(&world, key) => {
+                Some(Effect::Messaging(false))
+            }
+            _ => None,
+        };
+        if let Some(effect) = again {
+            let _ = manifests::World::apply(&mut world, key, effect);
+        }
+    }
     if !ran && projection == Projection::Connection {
         let (_, mut world) = split(stores);
         world.through_hold = true;

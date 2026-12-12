@@ -464,11 +464,22 @@ impl Cx<'_> {
 /// 0015's deviation `grant-check-order`), so the site's connection and
 /// feed grant are turned off all the same, and the record is left to grant
 /// nothing.
-pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> Detached {
+///
+/// `narrowed`: the user's change took access away (a rule turned off, the
+/// messaging grant revoked, a revoke). The change is made again on the
+/// grants, whatever a manifest decision that came before it and ran after
+/// it projected: in the reference the decision comes first, under the
+/// site's lock, and the user's change last.
+pub fn detach(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    narrowed: bool,
+) -> Detached {
     if manifest::detach_held(stores, key, projection) {
         return Detached::Held;
     }
-    if manifest::detach(stores, key, projection) {
+    if manifest::detach(stores, key, projection, narrowed) {
         Detached::Done
     } else {
         Detached::Failed

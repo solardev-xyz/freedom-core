@@ -3,6 +3,7 @@
 //! asks (the vault's, D6's `shell.swarm_manifest` and its bound) and the
 //! `approval.changed` a projection sends after its answer.
 
+use super::super::store_ops::HOLD_WAIT_MS;
 use super::*;
 use fc_swarm_provider::machine::shell::{MEMORY_WAIT_MS, WHOLE_REPLY_MS};
 
@@ -846,7 +847,9 @@ fn a_users_grant_change_detaches_its_projection() {
     let mut engine = managed();
     let mut io = Fake::default();
     let publish = Projection::AutoApprove(Capability::Publish);
-    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, publish, false)
+        .unwrap();
     // The journal, then the commit.
     assert_eq!(io.manifest_saves.len(), 2);
     assert!(io.manifest_saves[0].contains(r#""pending""#));
@@ -859,14 +862,14 @@ fn a_users_grant_change_detaches_its_projection() {
     assert_eq!(engine.requests(), 0);
     // A site with no record: nothing saved.
     engine
-        .grant_changed(&mut io, 0, "https://b.example", publish)
+        .grant_changed(&mut io, 0, "https://b.example", publish, false)
         .unwrap();
     assert_eq!(io.manifest_saves.len(), 2);
     // The connection, which the event loop revoked first: the record goes,
     // and nothing is told (the revoke finds no grant left).
     let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, true)
         .unwrap();
     assert_eq!(io.manifest_saves.len(), 4);
     assert_eq!(saved_record(&io, SITE_BZZ), None);
@@ -878,7 +881,9 @@ fn a_users_grant_change_detaches_its_projection() {
         true,
     );
     let mut io = Fake::default();
-    unmoved.grant_changed(&mut io, 0, SITE, publish).unwrap();
+    unmoved
+        .grant_changed(&mut io, 0, SITE, publish, false)
+        .unwrap();
     assert!(io.manifest_saves.is_empty());
     assert!(!unmoved.shared_mut().manifests.is_loaded());
 }
@@ -905,7 +910,9 @@ fn a_detach_keeps_its_place_among_the_sites_ops() {
     let (fetch, method, _) = io.last();
     assert_eq!(method, "shell.swarm_manifest");
     let publish = Projection::AutoApprove(Capability::Publish);
-    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, publish, false)
+        .unwrap();
     assert!(
         io.manifest_saves.is_empty(),
         "the detach waits for the check"
@@ -995,7 +1002,7 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
     let _ = shared.grants.lock().unwrap().revoke(SITE_BZZ);
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, true)
         .unwrap();
     assert!(io.manifest_saves.is_empty());
     assert!(io.feed_texts.is_empty());
@@ -1076,7 +1083,7 @@ fn a_disconnects_detach_that_cant_save_still_disconnects() {
     }
     io.fail_manifests = true;
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, true)
         .unwrap();
     assert!(!connected(&mut engine), "the disconnect stands");
     assert!(!feed_granted(&mut engine));
@@ -1092,7 +1099,9 @@ fn a_disconnects_detach_that_cant_save_still_disconnects() {
     };
     let publish =
         Projection::AutoApprove(fc_swarm_provider::stores::manifests::Capability::Publish);
-    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, publish, false)
+        .unwrap();
     assert!(connected(&mut engine));
     assert!(io.changed.is_empty());
 }
@@ -1105,7 +1114,6 @@ fn a_disconnects_detach_that_cant_save_still_disconnects() {
 /// guard refuses its upload. The hold's end makes nothing more.
 #[test]
 fn a_feed_revoke_waiting_on_a_hold_is_made_at_its_bound() {
-    use super::super::store_ops::HOLD_WAIT_MS;
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
     let mut engine = moved(Bounds::default());
     let mut io = Fake::default();
@@ -1145,7 +1153,6 @@ fn a_feed_revoke_waiting_on_a_hold_is_made_at_its_bound() {
 /// the connection and the feed grant gone.
 #[test]
 fn a_manifest_disconnect_waiting_on_a_hold_is_made_at_its_bound() {
-    use super::super::store_ops::HOLD_WAIT_MS;
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
     let mut engine = managed();
     let mut io = Fake::default();
@@ -1184,7 +1191,6 @@ fn a_manifest_disconnect_waiting_on_a_hold_is_made_at_its_bound() {
 /// its deferred change taken back: the hold's end makes nothing of it.
 #[test]
 fn a_widening_waiting_on_a_hold_ends_busy_at_its_bound_and_makes_nothing() {
-    use super::super::store_ops::HOLD_WAIT_MS;
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
     let mut engine = moved(Bounds::default());
     let mut io = Fake::default();
@@ -1212,6 +1218,307 @@ fn a_widening_waiting_on_a_hold_ends_busy_at_its_bound_and_makes_nothing() {
     assert!(io.feed_texts.is_empty(), "nothing made");
     assert_eq!(engine.shared_mut().keeper.store(), &store);
     engine.written(&mut io, HOLD_WAIT_MS, 1).unwrap();
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// A manifest asking for messaging.
+const MESSAGING_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Chat","description":"Chat on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"}}}}"#;
+
+/// A first check of `SITE_BZZ` with `manifest`, answered: its consent's
+/// token, the check answered and written.
+fn consent_token(engine: &mut Engine, io: &mut Fake, manifest: &str) -> String {
+    engine
+        .op(
+            io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, method, _) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(manifest.as_bytes()),
+    })
+    .to_string();
+    engine.response(io, 0, fetch, Ok(&reply)).unwrap();
+    let text = result_of(io.answer_of(1));
+    assert!(text.contains(r#"["kind",{"string":"consent"}]"#), "{text}");
+    engine.written(io, 0, 1).unwrap();
+    text.split(r#"["token",{"string":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_owned()
+}
+
+/// `decide` `allow` of `token` for `SITE_BZZ`, as request `id`, answered.
+fn decide_allow(engine: &mut Engine, io: &mut Fake, id: u64, token: &str) {
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(io, 0, id, ops::MANIFEST, Some(&decide), ops::Caller::Shell)
+        .unwrap();
+    let text = result_of(io.answer_of(id));
+    assert!(text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
+    engine.written(io, 0, id).unwrap();
+}
+
+/// D17 fails closed for a rule. The user allows a manifest's consent (its
+/// decision queued on the swarm thread), then turns the publish rule on and
+/// off again in the chrome; the event loop writes both at once, so the
+/// decision runs after them and turns the rule back on. In the reference
+/// the decision comes first, under the site's lock, and the user's off
+/// last. The rule's detach turns it off again on the grants, whatever the
+/// decision projected; the "on" before it, a widening, makes nothing.
+#[test]
+fn a_rules_detach_turns_the_rule_off_again_after_an_older_decision() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake::default();
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .connect(SITE_BZZ, 1);
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    let flag =
+        |engine: &mut Engine, on: bool| {
+            let _ = engine.shared_mut().grants.lock().unwrap().set_flag(
+                SITE_BZZ,
+                SwarmFlag::Publish,
+                on,
+            );
+        };
+    flag(&mut engine, true);
+    flag(&mut engine, false);
+    decide_allow(&mut engine, &mut io, 2, &token);
+    let publish = |engine: &mut Engine| {
+        engine
+            .shared_mut()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    };
+    assert!(publish(&mut engine), "the decision turned it back on");
+    let rule = Projection::AutoApprove(Capability::Publish);
+    // The "on", a widening, then the "off".
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, false)
+        .unwrap();
+    assert!(publish(&mut engine));
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, true)
+        .unwrap();
+    assert!(!publish(&mut engine), "the user's off stands");
+}
+
+/// The same for the messaging grant: the user grants it and revokes it
+/// while a decision allowed before runs after both and grants it again; the
+/// revoke's detach revokes it again, the messaging rule with it, as the
+/// reference's revoke after the decision does.
+#[test]
+fn a_messaging_revokes_detach_revokes_it_again_after_an_older_decision() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake::default();
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .connect(SITE_BZZ, 1);
+    let token = consent_token(&mut engine, &mut io, MESSAGING_MANIFEST);
+    {
+        let mut grants = engine.shared_mut().grants.lock().unwrap();
+        let _ = grants.grant_messaging(SITE_BZZ, 2);
+        let _ = grants.revoke_messaging(SITE_BZZ);
+    }
+    decide_allow(&mut engine, &mut io, 2, &token);
+    let messaging = |engine: &mut Engine| {
+        let grants = engine.shared_mut().grants.lock().unwrap();
+        (
+            grants.has_messaging(SITE_BZZ),
+            grants.flag(SITE_BZZ, SwarmFlag::Messaging),
+        )
+    };
+    assert_eq!(
+        messaging(&mut engine),
+        (true, true),
+        "the decision granted it"
+    );
+    let grant = Projection::MessagingGrant;
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, false)
+        .unwrap();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, true)
+        .unwrap();
+    assert_eq!(
+        messaging(&mut engine),
+        (false, false),
+        "the user's revoke stands"
+    );
+}
+
+/// D17 and main's hang watchdog: `swarm.manifest`'s `get`, `decide`,
+/// `use-individual` and `disconnect` are immediate methods (main's 15 s).
+/// One of a site's that waits for a detach (itself waiting for a check's
+/// fetch, up to D13's 60 s) waits at most `HOLD_WAIT_MS` from its coming:
+/// then a `get` or a `use-individual` ends `busy`, having made nothing.
+#[test]
+fn a_manifest_op_waiting_for_a_detach_ends_busy_at_its_bound() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = managed();
+    let mut io = Fake::default();
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    let rule = Projection::AutoApprove(Capability::Publish);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, false)
+        .unwrap();
+    let get = get_params(SITE_BZZ);
+    let individual = format!(
+        r#"{{"op":"use-individual","origin":{{"string":"{SITE_BZZ}"}},"capability":{{"string":"publish"}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            1_000,
+            2,
+            ops::MANIFEST,
+            Some(&get),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    engine
+        .op(
+            &mut io,
+            1_000,
+            3,
+            ops::MANIFEST,
+            Some(&individual),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    engine.tick(&mut io, 1_000 + HOLD_WAIT_MS - 1).unwrap();
+    assert!(io.answers.is_empty());
+    let saves = io.manifest_saves.len();
+    engine.tick(&mut io, 1_000 + HOLD_WAIT_MS).unwrap();
+    assert_eq!(error_of(io.answer_of(2)).code, ErrorCode::Busy);
+    assert_eq!(error_of(io.answer_of(3)).code, ErrorCode::Busy);
+    assert_eq!(io.manifest_saves.len(), saves, "nothing made");
+    assert!(connected(&mut engine));
+    // The check and the detach go on.
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+    })
+    .to_string();
+    engine
+        .response(&mut io, 1_000 + HOLD_WAIT_MS, fetch, Ok(&reply))
+        .unwrap();
+    assert!(result_of(io.answer_of(1)).contains("ready"));
+    let record: serde_json::Value =
+        serde_json::from_str(&saved_record(&io, SITE_BZZ).unwrap()).unwrap();
+    assert_eq!(record["detached"]["autoApprove.publish"], true);
+    for id in 1..=3 {
+        engine.written(&mut io, 1_000 + HOLD_WAIT_MS, id).unwrap();
+    }
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// The chrome's `disconnect` waiting for that detach only takes access
+/// away: at `HOLD_WAIT_MS` from its coming it runs, through SW-1's hold on
+/// the site too, the time being out, and answers: the record, the
+/// connection and the feed grant gone. Nothing before it gives that access
+/// back: the check in flight writes back the record it read, which grants
+/// nothing, and the detach only marks it.
+#[test]
+fn a_manifest_disconnect_waiting_for_a_detach_is_made_at_its_bound() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = managed();
+    let mut io = Fake::default();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    // The user turned the publish rule off: its detach waits for the check.
+    let _ =
+        engine
+            .shared_mut()
+            .grants
+            .lock()
+            .unwrap()
+            .set_flag(SITE_BZZ, SwarmFlag::Publish, false);
+    let rule = Projection::AutoApprove(Capability::Publish);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, true)
+        .unwrap();
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&disconnect),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    engine.tick(&mut io, HOLD_WAIT_MS - 1).unwrap();
+    assert!(io.answers.is_empty());
+    engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+    assert_eq!(
+        result_of(io.answer_of(2)),
+        r#"{"result_typed":{"boolean":true}}"#
+    );
+    assert_eq!(saved_record(&io, SITE_BZZ), None);
+    assert!(!connected(&mut engine));
+    assert!(!feed_granted(&mut engine));
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+    })
+    .to_string();
+    engine
+        .response(&mut io, HOLD_WAIT_MS, fetch, Ok(&reply))
+        .unwrap();
+    assert!(io.answers.iter().any(|(id, _)| *id == 1));
+    // The record the check read is back, and grants nothing.
+    assert!(saved_record(&io, SITE_BZZ).is_some());
+    assert!(!connected(&mut engine));
+    assert!(!feed_granted(&mut engine));
+    engine.release_hold(&mut io, HoldId(7));
+    for id in 1..=2 {
+        engine.written(&mut io, HOLD_WAIT_MS, id).unwrap();
+    }
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 

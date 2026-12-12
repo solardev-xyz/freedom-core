@@ -123,6 +123,8 @@ pub(super) struct Detach {
     seq: u64,
     key: JsString,
     projection: Projection,
+    /// The user's change took access away: made again on the grants.
+    narrowed: bool,
 }
 
 struct OpAsk {
@@ -259,6 +261,22 @@ impl Engine {
             .ops
             .get(&id)
             .is_some_and(|op| self.detach_before(op.op.manifest_key(), op.op.ticket().0));
+        if blocked {
+            if let Some(op) = self.ops.get_mut(&id).filter(|op| {
+                matches!(
+                    op.phase,
+                    OpPhase::Waiting | OpPhase::Base | OpPhase::Blocked
+                )
+            }) {
+                op.phase = OpPhase::Blocked;
+            }
+            return Ok(());
+        }
+        self.op_run(io, now, id)
+    }
+
+    /// Runs the op as far as it goes, whatever waits before it.
+    fn op_run(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
         let Engine { ops, shared, .. } = self;
         let Some(op) = ops.get_mut(&id) else {
             return Ok(());
@@ -267,10 +285,6 @@ impl Engine {
             op.phase,
             OpPhase::Waiting | OpPhase::Base | OpPhase::Blocked
         ) {
-            return Ok(());
-        }
-        if blocked {
-            op.phase = OpPhase::Blocked;
             return Ok(());
         }
         op.phase = OpPhase::Running;
@@ -651,20 +665,47 @@ impl Engine {
     /// for the wait's bound ends `busy`. Whether one ended.
     pub(super) fn op_deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<bool, Fault> {
         let wait = self.bounds.wait_ms;
-        let due: Vec<(u64, bool)> = self
+        let due: Vec<(u64, OpPhase, bool)> = self
             .ops
             .iter()
             .filter(|(_, op)| !op.answered && op.due(wait).is_some_and(|due| due <= now))
-            .map(|(id, op)| (*id, op.held_due().is_some_and(|due| due <= now)))
+            .map(|(id, op)| (*id, op.phase, op.held_due().is_some_and(|due| due <= now)))
             .collect();
-        for (id, held) in &due {
-            if *held {
+        for (id, phase, held) in &due {
+            if *phase == OpPhase::Blocked {
+                self.op_blocked_out(io, now, *id)?;
+            } else if *held {
                 self.op_held_out(io, now, *id)?;
             } else {
                 self.op_cancel(io, *id, protocol_busy());
             }
         }
         Ok(!due.is_empty())
+    }
+
+    /// Op `id`, an immediate method's (`swarm.manifest`'s `get`,
+    /// `decide`, `use-individual` or `disconnect`), has waited for a
+    /// detach of its site past [`HOLD_WAIT_MS`] (D17), within main's 15 s
+    /// hang watchdog. The chrome's `disconnect` only takes access away: it
+    /// runs now, through SW-1's hold if one stands. Nothing that came before
+    /// it can give that access back: the detach only narrows, the site's
+    /// earlier immediate ops have had their own bound, and an earlier check
+    /// only removes (it may write back the record it read, which then
+    /// grants nothing). Anything else ends `busy`, having made nothing.
+    fn op_blocked_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
+        if !self.ops.get(&id).is_some_and(|op| op.op.narrows()) {
+            self.op_cancel(io, id, protocol_busy());
+            return Ok(());
+        }
+        self.op_run(io, now, id)?;
+        if self
+            .ops
+            .get(&id)
+            .is_some_and(|op| !op.answered && op.waiting == Some(Waiting::Hold))
+        {
+            self.op_held_out(io, now, id)?;
+        }
+        Ok(())
     }
 
     /// Op `id`'s wait for SW-1's hold has run out ([`HOLD_WAIT_MS`]):
@@ -770,6 +811,7 @@ impl Engine {
         now: Ms,
         key: &str,
         projection: Projection,
+        narrowed: bool,
     ) -> Result<(), Fault> {
         self.deadlines(io, now)?;
         if self.shared.stores_moved {
@@ -778,6 +820,7 @@ impl Engine {
                 seq: self.next_ticket,
                 key: JsString::from(key),
                 projection,
+                narrowed,
             });
             self.detach_due = true;
         }
@@ -818,7 +861,7 @@ impl Engine {
             let Engine { shared, .. } = self;
             let mut changed = Vec::new();
             let detached = with_stores(shared, io, &mut changed, |stores| {
-                ops::detach(stores, &detach.key, detach.projection)
+                ops::detach(stores, &detach.key, detach.projection, detach.narrowed)
             });
             if detached == ops::Detached::Held {
                 // SW-1's hold defers its feed-store change: tried again at
@@ -887,15 +930,20 @@ impl OpSlot {
                 })
                 .chain(self.held_due())
                 .min(),
+            OpPhase::Blocked if !self.gated => Some(self.arrived.saturating_add(HOLD_WAIT_MS)),
             _ => None,
         }
     }
 
     /// When its wait for SW-1's hold runs out: [`HOLD_WAIT_MS`] after it
-    /// began.
+    /// began, or for an op that takes no place (an immediate method's,
+    /// with main's 15 s), after it came, so its wait for a detach and its
+    /// wait for the hold share the one bound. A gated op's longer budget
+    /// (main's 75 s and 195 s) covers its admission and fetches first.
     fn held_due(&self) -> Option<Ms> {
         self.held
             .filter(|_| matches!(self.waiting, Some(Waiting::Change | Waiting::Hold)))
+            .map(|since| if self.gated { since } else { self.arrived })
             .map(|since| since.saturating_add(HOLD_WAIT_MS))
     }
 }
