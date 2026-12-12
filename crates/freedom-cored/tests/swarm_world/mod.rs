@@ -324,7 +324,6 @@ pub fn gnosis(read: &[&str]) -> Value {
             .collect::<Vec<_>>(),
         "prover": null,
         "myotis": false,
-        "blockscout": null,
     })
 }
 

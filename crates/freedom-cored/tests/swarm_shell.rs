@@ -2613,6 +2613,16 @@ fn a_page_s_connect_after_a_disconnect_stands() {
         &op_params("get", &[("origin", JsValue::string(SITE))]),
         "shell",
     );
+    // No swarm-manifest.json: the check asks for freedom-manifest.json
+    // (#1160), and the detach still waits for it.
+    main.answer(fetch, fetched(404, b"Not Found"));
+    let message = main.recv();
+    assert_eq!(
+        message["params"]["url"],
+        format!("{SITE}/freedom-manifest.json"),
+        "{message}"
+    );
+    let fetch = message["id"].as_u64().unwrap();
     main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
     let first = main.recv();
     assert_eq!(first["id"], check_id, "{first}");
