@@ -11,7 +11,13 @@ integration's code is its own:
   window's request before any dispatcher (page-documents.js);
 - AUTO_APPROVABLE_METHODS and agentCustodyRefusal aren't the pin's:
   custody is the dispatcher's, which reads it live before a grant may
-  answer;
+  answer, and again, with the grant itself, in the read's guard
+  (`meta.page.effect`, as the pin's guard does for every request a rule
+  answers) after the reachability check, just before the node opens the
+  share: custody taken while the request waited is `agent_custody`, as
+  main's agentCustodyRefusal answers it, and a grant gone
+  `act_not_granted`, as main's handleOpenAct answers it. A prompt's
+  request is the user's: its guard reads the name and the key only;
 - the capabilities gain `actShares` without main's other extensions.
 And all by hand, since the pin's stores and prompts are the core's and
 main's own: swarm-permissions.js's ACT functions over the core's grant
@@ -423,7 +429,7 @@ diff --git a/src/main/page/page-methods.js b/src/main/page/page-methods.js
 diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 --- a/src/main/page/page-swarm.js
 +++ b/src/main/page/page-swarm.js
-@@ -116,6 +116,20 @@
+@@ -116,6 +116,23 @@
   *     identity, which discloses the site's owner, answers keyless once the
   *     name has moved.
   *
@@ -439,22 +445,32 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 + *     at a time per key, so an "always allow" answers the requests queued
 + *     behind it. "Always allow" writes the grant for that publisher only,
 + *     by main; unticking it on the prompt removes one the site held;
++ *   - the read's guard (`meta.page.effect`), just before the node opens
++ *     the share: the name, then for a request the grant answered custody
++ *     and that grant, read again, then the document's key;
 + *   - the content goes out only while the name still answers.
 + *
   * With PRQ-7d every window.swarm method is main's: the chrome's route
   * (`swarm:provider-execute`) and its manifest check and decide are gone,
   * and none of its channels writes a Swarm grant.
-@@ -133,6 +147,9 @@
+@@ -133,6 +150,16 @@
  
  /** PRQ-7b: connecting. */
  const SWARM_CONNECT_METHODS = Object.freeze(['swarm_requestAccess']);
 +
 +/** freedom-browser #1187: ACT shares, consented per publisher. */
 +const SWARM_ACT_METHODS = Object.freeze(['swarm_openAct']);
++// A read its grant answered whose grant went before the node opened the
++// share: main's answer for no grant (handleOpenAct).
++const ACT_NOT_GRANTED = Object.freeze({
++  code: 4100,
++  message: 'The origin is not authorized for this operation',
++  data: Object.freeze({ reason: 'act_not_granted' }),
++});
  
  /** PRQ-7b: messaging. */
  const SWARM_MESSAGING_METHODS = Object.freeze([
-@@ -175,6 +192,7 @@
+@@ -175,6 +202,7 @@
    ...SWARM_MESSAGING_METHODS,
    ...SWARM_PUBLISH_METHODS,
    ...SWARM_FEED_METHODS,
@@ -462,7 +478,7 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
  ]);
  
  // The permission-free ones: the key is a rate, never authority.
-@@ -330,6 +348,30 @@
+@@ -330,6 +358,30 @@
    return view;
  }
  
@@ -493,27 +509,29 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
  // "Always allow", where a prompt offers it, and nothing else.
  const alwaysAllowChoice = (raw) =>
    Object.keys(raw).every((name) => name === 'alwaysAllow') &&
-@@ -429,6 +471,9 @@
+@@ -429,6 +481,10 @@
      updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
      hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
      grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
 +    describeActRequest: (key, params) => permissions().describeActRequest(key, params),
++    hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
 +    grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
 +    revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
      getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
      setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
      lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
-@@ -476,6 +521,9 @@
+@@ -476,6 +532,10 @@
      updateLastUsed,
      hasMessagingGrant,
      grantMessaging,
 +    describeActRequest,
++    hasActGrant,
 +    grantActPublisher,
 +    revokeActPublisher,
      getAutoApprove,
      setAutoApprove,
      lockOrigin,
-@@ -817,8 +865,90 @@
+@@ -817,8 +877,105 @@
      }
      return out;
    }
@@ -542,6 +560,7 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 +    const tail = previous.then(() => new Promise((resolve) => { release = resolve; }));
 +    actConsents.set(key, tail);
 +    let ruled;
++    let publisher;
 +    try {
 +      await previous;
 +      // Main's own check, before any prompt: a request main would refuse
@@ -556,7 +575,9 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 +          },
 +        };
 +      }
-+      // The grant answers only outside Agent custody, read live now.
++      publisher = described.publicKey;
++      // The grant answers only outside Agent custody, read live now; the
++      // read's guard reads both again just before the node opens the share.
 +      ruled = described.granted && !custody(requester.guest);
 +      if (!ruled) {
 +        const decision = await context.prompt({ kind: 'swarm.act', view: actView(described), choices: actChoice });
@@ -590,8 +611,20 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 +    } catch {
 +      // The request stands; the timestamp didn't change.
 +    }
++    // The read's guard (`meta.page.effect`), after the service's last wait:
++    // the name, then, for a request the grant answered, Agent custody and
++    // that grant, read live (the rule guardEffect reads), then the
++    // document's key, and the read in the same run. A prompt's request is
++    // the user's one answer: no custody, no grant.
++    const effect = async (run) => {
++      if (!(await context.nameHolds(keyless))) return { refused: error(NO_ADDRESS).error };
++      if (ruled && custody(requester.guest)) return { refused: error(AGENT_CUSTODY).error };
++      if (ruled && hasActGrant(key, publisher) !== true) return { refused: error(ACT_NOT_GRANTED).error };
++      if (!context.holdsKey()) return { refused: error(NO_ADDRESS).error };
++      return { value: await run() };
++    };
 +    const out = await execute(method, params, key, {
-+      page: { document: documentKeyOf(requester), act: { approval: ruled ? 'auto' : 'user' } },
++      page: { document: documentKeyOf(requester), act: { approval: ruled ? 'auto' : 'user' }, effect },
 +    });
 +    if (out.error) return out;
 +    // After the node's wait: what the share holds goes out only while the
@@ -604,7 +637,7 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
     * An upload (PRQ-7c): the manifest, the connection, then the site's
     * publish rule or main's prompt, and the upload under the effect's guard.
     */
-@@ -1066,6 +1196,7 @@
+@@ -1066,6 +1223,7 @@
      dispatchers[`swarm:${method}`] = serve(UPLOAD_METHODS.has(method) ? publish : uploadStatus);
    }
    for (const method of SWARM_FEED_METHODS) dispatchers[`swarm:${method}`] = serve(feed);
@@ -793,7 +826,7 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
        },
        limits: {
          maxDataBytes: LIMITS.maxDataBytes,
-@@ -1374,6 +1383,80 @@
+@@ -1374,6 +1383,84 @@
  }
  
  /**
@@ -811,7 +844,10 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
 + *   the user.
 + *
 + * A private window's request never reaches this handler: the page layer
-+ * refuses it first (page-documents.js).
++ * refuses it first (page-documents.js). A page's read runs under its guard
++ * (meta.page.effect), after the reachability check: Agent custody and the
++ * grant, for a request the grant answered, are read again there, where
++ * main reads custody once as the request arrives (agentCustodyRefusal).
 + *
 + * The bytes are charged to the origin's read budget (connected origins only
 + * reach this method, so 5 MiB per 60 s window): a declared length is
@@ -839,7 +875,7 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
 +  }
 +
 +  try {
-+    const result = await openActShare(
++    const opened = await guardedEffect(meta, () => openActShare(
 +      {
 +        reference: share.reference,
 +        publisher: share.publisher,
@@ -848,8 +884,9 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
 +        path: share.path,
 +      },
 +      permissionFreeReadMeter(origin)
-+    );
-+    return { result };
++    ));
++    if (opened.refused) return { error: opened.refused };
++    return { result: opened.value };
 +  } catch (err) {
 +    if (err.reason === 'refused') return err.refusal;
 +    if (err.reason === 'data_too_large') {
