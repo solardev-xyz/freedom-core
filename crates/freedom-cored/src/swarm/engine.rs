@@ -578,6 +578,7 @@ fn flag(capability: Capability) -> SwarmFlag {
         Capability::Feeds => SwarmFlag::Feeds,
         Capability::Signing => SwarmFlag::Signing,
         Capability::Messaging => SwarmFlag::Messaging,
+        Capability::Storage => SwarmFlag::Storage,
     }
 }
 
@@ -587,6 +588,9 @@ impl Reads for StepWorld<'_> {
     }
     fn messaging(&self, key: &JsString) -> bool {
         self.grants.has_messaging(key.as_str())
+    }
+    fn storage(&self, key: &JsString) -> bool {
+        self.grants.has_storage(key.as_str())
     }
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
         self.grants.flag(key.as_str(), flag(capability))

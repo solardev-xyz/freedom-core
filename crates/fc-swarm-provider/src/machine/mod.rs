@@ -1644,6 +1644,9 @@ mod tests {
         fn messaging(&self, _key: &JsString) -> bool {
             false
         }
+        fn storage(&self, _key: &JsString) -> bool {
+            false
+        }
         fn auto_approve(&self, _key: &JsString, _capability: Capability) -> bool {
             false
         }

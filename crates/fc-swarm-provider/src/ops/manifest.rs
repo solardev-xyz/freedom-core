@@ -460,7 +460,11 @@ fn feed_change(key: &JsString, effect: Effect) -> Option<FeedChange> {
                 source,
             })
         }
-        Effect::Connect | Effect::Disconnect | Effect::Flag { .. } | Effect::Messaging(_) => None,
+        Effect::Connect
+        | Effect::Disconnect
+        | Effect::Flag { .. }
+        | Effect::Messaging(_)
+        | Effect::Storage(_) => None,
     }
 }
 
@@ -493,6 +497,10 @@ impl manifests::Reads for World<'_> {
 
     fn messaging(&self, key: &JsString) -> bool {
         self.grants.messaging(key)
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        self.grants.storage(key)
     }
 
     fn auto_approve(&self, key: &JsString, capability: manifests::Capability) -> bool {
@@ -577,6 +585,10 @@ impl manifests::Reads for Probe<'_> {
 
     fn messaging(&self, key: &JsString) -> bool {
         self.grants.messaging(key)
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        self.grants.storage(key)
     }
 
     fn auto_approve(&self, key: &JsString, capability: manifests::Capability) -> bool {

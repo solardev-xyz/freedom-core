@@ -390,6 +390,8 @@ impl Owners for Vault<'_> {
 /// the key's record if it has none; `revoke` changes only a record it has.
 struct GrantMirror {
     grants: JsValue,
+    /// The clock of the step under way: a storage grant's `grantedAt`.
+    now: u64,
 }
 
 fn grant_record(key: &JsString) -> JsValue {
@@ -397,9 +399,6 @@ fn grant_record(key: &JsString) -> JsValue {
     for capability in Capability::ALL {
         auto.set(capability.key(), JsValue::Bool(false));
     }
-    // The store's DEFAULT_AUTO_APPROVE has #1416's storage rule too, which
-    // no manifest capability manages yet.
-    auto.set("storage", JsValue::Bool(false));
     let mut record = JsValue::Object(Vec::new());
     record.set("origin", JsValue::String(key.clone()));
     record.set("connectedAt", JsValue::Number(T0 as f64));
@@ -425,6 +424,13 @@ impl Grants for GrantMirror {
     fn messaging(&self, key: &JsString) -> bool {
         self.of(key)
             .and_then(|g| g.get("messaging"))
+            .is_some_and(JsValue::truthy)
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        self.of(key)
+            .and_then(|g| g.get("storage"))
+            .and_then(|s| s.get("grantedAt"))
             .is_some_and(JsValue::truthy)
     }
 
@@ -463,6 +469,44 @@ impl Grants for GrantMirror {
                 if enabled || record.is_some() {
                     let mut record = record.unwrap_or_else(|| grant_record(key));
                     record.set("messaging", JsValue::Bool(enabled));
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(true) => {
+                // `grantStorage`: a connected site's, its claims kept.
+                if let Some(mut record) = record {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("grantedAt", JsValue::Number(self.now as f64));
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(false) => {
+                // `revokeStorage`: the grant and its rule go, the claims stay.
+                if let Some(mut record) = record.filter(|r| {
+                    r.get("storage")
+                        .and_then(|s| s.get("grantedAt"))
+                        .is_some_and(JsValue::truthy)
+                }) {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    let mut auto = record.get("autoApprove").cloned().unwrap();
+                    auto.set("storage", JsValue::Bool(false));
+                    record.set("autoApprove", auto);
                     self.grants.set(key.clone(), record);
                 }
             }
@@ -571,13 +615,14 @@ impl World {
         World {
             keeper: Keeper::new(feeds),
             manifests: ManifestStore::new(),
-            grants: GrantMirror { grants },
+            grants: GrantMirror { grants, now: T0 },
             disk: Disk::new(dir),
             tickets: 0,
         }
     }
 
     fn stores(&mut self, now_ms: u64) -> Stores<'_> {
+        self.grants.now = now_ms;
         Stores {
             now_ms,
             keeper: &mut self.keeper,
@@ -672,7 +717,7 @@ fn every_stores_case_through_the_ops() {
         *played.entry(kind.to_owned()).or_default() += 1;
     }
     let counts: Vec<(&str, usize)> = played.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 22)]);
 }
 
 /// The index-allocation case's core side: index 1.
@@ -1841,6 +1886,34 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     assert!(!world.grants.connected(&key("a")));
 }
 
+/// D17 for #1416's `storage` capability: the user's storage grant change
+/// detaches `storageGrant` alone, the connection and the rule still
+/// managed, and the detach itself writes no grant.
+#[test]
+fn a_users_storage_revoke_detaches_the_storage_grant() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let managed = r#"{"version":1,"records":{"a":{"managed":{"connection":["storage"],"storageGrant":["storage"],"autoApprove.storage":["storage"]},"acknowledged":{"storage":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":3}}}"#;
+    let grants = r#"{"a":{"origin":"a","connectedAt":1,"lastUsed":1,"autoApprove":{"publish":false,"feeds":false,"signing":false,"messaging":false,"storage":true},"storage":{"grantedAt":1,"batches":{}}}}"#;
+    let mut world = feeds_world(HELD_FEEDS, grants, Some(managed));
+    let record = |world: &World| {
+        let file = js(&world.disk.dir[manifests::FILE_NAME]);
+        file.get("records").and_then(|r| r.get("a")).cloned()
+    };
+    assert!(world.grants.storage(&key("a")));
+    assert!(ops::detach(
+        &mut world.stores(T0),
+        &key("a"),
+        Projection::StorageGrant
+    ));
+    assert_eq!(
+        record(&world).unwrap().stringify(),
+        r#"{"managed":{"connection":["storage"],"autoApprove.storage":["storage"]},"acknowledged":{"storage":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":4,"detached":{"storageGrant":true}}"#
+    );
+    // The detach writes no grant: the user's revoke is the loop's.
+    assert!(world.grants.storage(&key("a")));
+    assert!(world.grants.auto_approve(&key("a"), Capability::Storage));
+}
+
 /// D17: the manifest store saves only once the grants' file holds what
 /// memory does (`Grants::settle`): a settle that fails fails the save, so a
 /// detach's disconnect commits nothing, its journal included, and the
@@ -1855,6 +1928,9 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
         }
         fn messaging(&self, key: &JsString) -> bool {
             self.0.messaging(key)
+        }
+        fn storage(&self, key: &JsString) -> bool {
+            self.0.storage(key)
         }
         fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
             self.0.auto_approve(key, capability)
@@ -2987,6 +3063,7 @@ fn main_s_history_ops_refuse_and_fail() {
     let mut manifests = ManifestStore::new();
     let mut grants = GrantMirror {
         grants: JsValue::Null,
+        now: T0,
     };
     let mut io = Failing;
     let mut stores = Stores {
@@ -3370,7 +3447,7 @@ fn every_shell_case_through_the_ops() {
         [
             ("swarm.history", 4),
             ("swarm.identities", 21),
-            ("swarm.manifest", 24)
+            ("swarm.manifest", 27)
         ]
     );
     let deviations: Vec<&str> = deviations.iter().map(String::as_str).collect();

@@ -132,6 +132,9 @@ impl Reads for WriteWorld {
     fn messaging(&self, _key: &JsString) -> bool {
         false
     }
+    fn storage(&self, _key: &JsString) -> bool {
+        false
+    }
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
         self.rules
             .contains(&(key.clone(), capability.key().to_owned()))

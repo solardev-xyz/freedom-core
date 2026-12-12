@@ -852,6 +852,23 @@ async function manifestRuns(env) {
     { id: 'manifest-use-individual', steps: [['check', { eager: true }, manifest(['publish', 'feeds'])], ['decide', 'allow'], ['useIndividual', 'feeds'],
       ['useIndividual', 'messaging']] },
     { id: 'manifest-disconnect', steps: [['check', { eager: true }, manifest(['publish'])], ['decide', 'allow'], ['disconnect']] },
+    // #1416's `storage` capability: the connection, the storage grant and
+    // its rule.
+    { id: 'manifest-allow-storage', steps: [['check', { eager: true }, manifest(['publish', 'storage'])], ['decide', 'allow'], ['get']] },
+    // A site holding batch claims without the grant: the grant keeps them,
+    // and the capability taken out again revokes the grant and its rule
+    // (revokeStorage), the claims kept.
+    { id: 'manifest-removed-storage', grants: C.connected(site, { storage: { batches: { ['1a'.repeat(32)]: { relay: 'wss://relay.example/chunks/stream', addedAt: 1 } } } }),
+      steps: [['check', { eager: true }, manifest(['publish', 'storage'])], ['decide', 'allow'], ['check', { eager: false }, manifest(['publish'])], ['get']] },
+    // The grant and the rule already there: nothing to ask.
+    { id: 'manifest-storage-satisfied-by-grant', grants: C.connected(site, { storage: { grantedAt: 1, batches: {} },
+      autoApprove: { publish: false, feeds: false, signing: false, messaging: false, storage: true } }),
+    steps: [['check', { eager: true }, manifest(['storage'])]] },
+    // The grant without the rule: asked for.
+    { id: 'manifest-storage-grant-without-rule', grants: C.connected(site, { storage: { grantedAt: 1, batches: {} } }),
+      steps: [['check', { eager: true }, manifest(['storage'])], ['decide', 'allow'], ['get']] },
+    { id: 'manifest-use-individual-storage', steps: [['check', { eager: true }, manifest(['storage'])], ['decide', 'allow'], ['useIndividual', 'storage'], ['get'],
+      ['disconnect']] },
     { id: 'manifest-ethereum-wallet-refused', feeds: feedStore({ [site]: originEntry(identity('ethereum-wallet', 0)) }),
       steps: [['check', { eager: true }, manifest(['feeds'])], ['decide', 'allow']] },
     { id: 'manifest-load-from-backup', manifests: '{', files: { 'swarm-manifest-grants.json.bak': JSON.stringify({ version: 1, records: { [site]: {

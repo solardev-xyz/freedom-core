@@ -315,7 +315,7 @@ fn every_stores_case_through_the_pipe() {
         *played.entry(kind.to_owned()).or_default() += 1;
     }
     let counts: Vec<(&str, usize)> = played.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 22)]);
 }
 
 /// The index-allocation case's core side: index 1.
@@ -2794,7 +2794,7 @@ fn every_shell_case_through_the_pipe() {
             ("swarm.feed", 19),
             ("swarm.history", 4),
             ("swarm.identities", 21),
-            ("swarm.manifest", 24),
+            ("swarm.manifest", 27),
             ("swarm.publish", 21),
             ("swarm.stamps", 8),
             ("swarm.upload_status", 4),
