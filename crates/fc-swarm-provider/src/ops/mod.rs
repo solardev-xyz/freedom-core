@@ -518,9 +518,25 @@ pub fn close(
     manifest::close(stores, key, projection, listed);
 }
 
-/// The projections site `key`'s record lists in `managed` now, read as the
-/// store holds them: nothing replayed, nothing written. Empty when the
-/// store can't be read or the site has no record.
+/// Whether SW-1's hold would defer a feed-store change the detach of
+/// `projection` makes, or one of a journal it replays: tried on a copy,
+/// nothing made.
+pub fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    manifest::detach_held(stores, key, projection)
+}
+
+/// A pending journal, any site's, replayed and committed now, as the next
+/// manifest op would (`recoverPending`): whether it stands, or there was
+/// none. A narrowing's detach runs it before its take-back (design 0015,
+/// D17), so nothing it replays comes after the take-back on disk.
+pub fn recover(stores: &mut Stores<'_>) -> bool {
+    manifest::recover(stores)
+}
+
+/// The projections site `key`'s record lists in `managed` now, with those a
+/// pending journal of the site would give it, read as the store holds them:
+/// nothing replayed, nothing written. Empty when the store can't be read
+/// or the site has neither.
 pub fn managed(stores: &mut Stores<'_>, key: &JsString) -> Vec<Projection> {
     manifest::managed(stores, key)
 }

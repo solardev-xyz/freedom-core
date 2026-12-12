@@ -1860,6 +1860,8 @@ impl Engine {
         let mut changed = Vec::new();
         let written = store_ops::settle_with(&mut self.shared, io, &mut changed);
         if written {
+            // A detach whose take-back waited for it goes on (D17).
+            self.detach_due |= self.detaches.iter().any(|detach| detach.settling);
             return;
         }
         let tries = tries.saturating_add(1);

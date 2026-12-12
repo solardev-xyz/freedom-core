@@ -1020,7 +1020,8 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     engine.release_hold(&mut io, HoldId(7));
     engine.room(&mut io, 0).unwrap();
     assert_eq!(saved_record(&io, SITE_BZZ), None);
-    assert_eq!(io.feed_texts.len(), 1);
+    let file: serde_json::Value = serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+    assert_eq!(file["origins"][SITE_BZZ]["feedGranted"], false);
     assert!(
         !engine
             .shared_mut()
@@ -1586,13 +1587,14 @@ fn a_manifest_disconnect_waiting_for_a_detach_is_made_at_its_bound() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
-/// D17: the narrowing a disconnect's detach makes sure of stands on disk.
-/// Its transaction fails (the manifest store can't be saved), and the feed
-/// store's writes fail too, or the grants', or both: the site's feed grant
-/// and connection go in memory all the same, so nothing reads them, main
-/// is told, and the detach goes. The files left behind are the thread's own
-/// to write again, 1 s later, then 2 s after that while writes still fail;
-/// once they work, the files hold what memory does.
+/// D17: the narrowing a disconnect's detach makes sure of stands on disk
+/// before its transaction runs. The feed store's writes fail, or the
+/// grants', or both: the site's feed grant and connection go in memory all
+/// the same, so nothing reads them, and main is told; the detach waits.
+/// The files left behind are the thread's own to write again, 1 s later,
+/// then 2 s after that while writes still fail; once they work, the files
+/// hold what memory does, and the detach's transaction runs (failing here,
+/// as the manifest store can't be saved) and the detach goes.
 #[test]
 fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_written_later() {
     use fc_swarm_provider::machine::keeper::Keeper;
@@ -1625,7 +1627,11 @@ fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_written_
         assert!(!connected(&mut engine), "{case}");
         assert!(!feed_granted(&mut engine), "{case}");
         assert_eq!(io.changed, [SITE_BZZ], "{case}");
-        assert!(engine.detaches.is_empty(), "{case}");
+        assert_eq!(
+            engine.detaches.len(),
+            1,
+            "waits for its take-back on disk: {case}"
+        );
         assert_eq!(
             engine.next_due(),
             Some(1_000),
@@ -1642,6 +1648,10 @@ fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_written_
         down.store(false, Ordering::SeqCst);
         engine.tick(&mut io, now).unwrap();
         assert_eq!(engine.next_due(), None, "written: {case}");
+        assert!(
+            engine.detaches.is_empty(),
+            "then its transaction ran: {case}"
+        );
         assert!(!engine.shared_mut().keeper.behind(), "{case}");
         if feeds_down {
             let file: serde_json::Value =
@@ -2127,6 +2137,272 @@ fn the_loops_numbers_go_with_the_entries_a_disconnect_takes() {
         assert!(grants.view::<SwarmStore>(0).entry(&site).is_none());
     }
     assert_eq!(file.connects.len(), 0);
+}
+
+/// The Swarm grants' writer with a disk beside memory: what the last
+/// write that worked put there. Once `dead` is set every write fails, a
+/// narrowing standing in memory all the same, as `GrantsFile`'s does; what
+/// a restart would load is `disk`.
+struct DiskWriter {
+    disk: Arc<Mutex<Option<SwarmStore>>>,
+    dead: Arc<std::sync::atomic::AtomicBool>,
+    behind: bool,
+}
+
+impl DiskWriter {
+    fn dead(&self) -> bool {
+        self.dead.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl GrantsWriter for DiskWriter {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        let mut store = grants.lock().unwrap();
+        let mut next = store.clone();
+        let effect = change(&mut next).effect;
+        if !self.dead() {
+            *self.disk.lock().unwrap() = Some(next.clone());
+            *store = next;
+            self.behind = false;
+            return GrantWritten {
+                effect,
+                error: None,
+            };
+        }
+        if effect == GrantEffect::Narrowing {
+            *store = next;
+            self.behind = true;
+        }
+        GrantWritten {
+            effect,
+            error: Some(JsString::from("The Swarm grants could not be written")),
+        }
+    }
+
+    fn settle(&mut self, grants: &Mutex<SwarmStore>) -> Option<JsString> {
+        if !self.behind {
+            return None;
+        }
+        if self.dead() {
+            return Some(JsString::from("The Swarm grants could not be written"));
+        }
+        *self.disk.lock().unwrap() = Some(grants.lock().unwrap().clone());
+        self.behind = false;
+        None
+    }
+
+    fn behind(&self) -> bool {
+        self.behind
+    }
+}
+
+/// The combined stack's race, set up to the older decision: real grants
+/// numbering the loop's connects, an empty manifest store read back from
+/// its saves, the consent minted while `SITE_BZZ` was connected, then the
+/// user's disconnect and the page's connect on the loop. The grants'
+/// writer is `writer`; the change's number is returned.
+fn stack_race(
+    writer: Box<dyn GrantsWriter>,
+) -> (
+    tempfile::TempDir,
+    crate::grants::Grants,
+    Engine,
+    Fake,
+    String,
+    u64,
+) {
+    use crate::grants::Grants;
+    use fc_approval::stores::StoreKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(writer);
+    shared.connects = file.connects.clone();
+    shared
+        .manifests
+        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .unwrap();
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    grants.connect_swarm(SITE_BZZ, 1).unwrap();
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    grants
+        .write::<SwarmStore, _>(|store| store.revoke(SITE_BZZ))
+        .unwrap();
+    let since = grants.swarm_connected();
+    grants.connect_swarm(SITE_BZZ, 2).unwrap();
+    (dir, grants, engine, io, token, since)
+}
+
+/// D17, the re-check of the stack fix: a projection a pending journal
+/// holds is taken back too. The older decision's journal is saved, its
+/// grant made (the publish rule on, in the page's fresh entry), and its
+/// commit fails, so the record lives only in the journal. The disconnect's
+/// detach then takes the rule back, whether the journal can't be committed
+/// at the detach either (what it would give, read from the journal) or can
+/// (replayed and committed first, then read from the record).
+#[test]
+fn a_projection_in_a_pending_journal_is_taken_back_with_the_record() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    for saves_work in [false, true] {
+        let (_dir, grants, mut engine, mut io, token, since) = stack_race(Box::new(MemoryWriter));
+        let publish = |grants: &crate::grants::Grants| {
+            grants
+                .view::<SwarmStore>(0)
+                .flag(SITE_BZZ, SwarmFlag::Publish)
+        };
+        io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+        let decide = format!(
+            r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+        );
+        engine
+            .op(
+                &mut io,
+                0,
+                2,
+                ops::MANIFEST,
+                Some(&decide),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        engine.written(&mut io, 0, 2).unwrap();
+        assert!(publish(&grants), "the decision's grant is made");
+        assert!(io.manifest_saves.last().unwrap().contains(r#""pending""#));
+        if saves_work {
+            io.fail_saves_from = None;
+        }
+        engine
+            .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+            .unwrap();
+        let case = format!("saves work at the detach: {saves_work}");
+        assert!(
+            grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some(),
+            "the page's connect stands: {case}"
+        );
+        assert!(!publish(&grants), "the decision's rule is gone: {case}");
+        if saves_work {
+            assert_eq!(saved_record(&io, SITE_BZZ), None, "{case}");
+        }
+    }
+}
+
+/// D17, the re-check of the stack fix: the take-back is on disk before the
+/// record goes. The disk dies right after the disconnect's detach commits
+/// the record's removal; a restart then loads the grants as the disk
+/// holds them: the page's connection, the older decision's rule off.
+#[test]
+fn a_crash_after_the_detach_commits_finds_the_take_back_on_disk() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let disk = Arc::new(Mutex::new(None));
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = DiskWriter {
+        disk: Arc::clone(&disk),
+        dead: Arc::clone(&dead),
+        behind: false,
+    };
+    let (_dir, _grants, mut engine, mut io, token, since) = stack_race(Box::new(writer));
+    decide_allow(&mut engine, &mut io, 2, &token);
+    assert!(
+        disk.lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    );
+    // The detach's journal and commit are the next two saves.
+    io.dies_after = Some((io.manifest_saves.len() + 2, Arc::clone(&dead)));
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    assert!(
+        dead.load(std::sync::atomic::Ordering::SeqCst),
+        "it committed"
+    );
+    assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went on disk");
+    let reloaded = disk.lock().unwrap().clone().unwrap();
+    assert!(reloaded.entry(SITE_BZZ).is_some(), "the page's connect");
+    assert!(
+        !reloaded.flag(SITE_BZZ, SwarmFlag::Publish),
+        "the rule was off on disk before the record went"
+    );
+}
+
+/// D17, the re-check of the stack fix: a crash between the take-back and
+/// the transaction (here the transaction's journal can't be saved, so
+/// nothing after the take-back reaches the disk) leaves the grants
+/// narrowed on disk and the record as it stood, still listing what it
+/// projected, with no journal. A restart replays nothing, and a check of
+/// the site, its manifest unchanged, turns nothing on: only a decision
+/// the user allows does.
+#[test]
+fn a_crash_before_the_detach_commits_leaves_the_record_beside_narrowed_grants() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let disk = Arc::new(Mutex::new(None));
+    let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = DiskWriter {
+        disk: Arc::clone(&disk),
+        dead,
+        behind: false,
+    };
+    let (_dir, _grants, mut engine, mut io, token, since) = stack_race(Box::new(writer));
+    decide_allow(&mut engine, &mut io, 2, &token);
+    io.fail_saves_from = Some(io.manifest_saves.len());
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    let reloaded = disk.lock().unwrap().clone().unwrap();
+    assert!(reloaded.entry(SITE_BZZ).is_some(), "the page's connect");
+    assert!(!reloaded.flag(SITE_BZZ, SwarmFlag::Publish));
+    let records = io.manifest_saves.last().unwrap().clone();
+    assert!(!records.contains(r#""pending""#), "no journal to replay");
+    let record = saved_record(&io, SITE_BZZ).expect("the record stays");
+    assert!(record.to_string().contains("autoApprove.publish"));
+    // The restart: the stores as the disk holds them, and a check.
+    let mut shared = Shared::new(Arc::new(Mutex::new(reloaded)), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(MemoryWriter));
+    shared
+        .manifests
+        .load(Some(records.as_bytes()), || None)
+        .unwrap();
+    let mut restarted = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    restarted
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+    })
+    .to_string();
+    restarted.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
+    let answer = result_of(io.answer_of(1));
+    assert!(answer.contains("result"), "{answer}");
+    restarted.written(&mut io, 0, 1).unwrap();
+    let grants = restarted.shared_mut().grants.lock().unwrap().clone();
+    assert!(grants.entry(SITE_BZZ).is_some());
+    assert!(
+        !grants.flag(SITE_BZZ, SwarmFlag::Publish),
+        "a check turns nothing on"
+    );
 }
 
 /// D17, the combined stack's review: a disconnect whose detach keeps a

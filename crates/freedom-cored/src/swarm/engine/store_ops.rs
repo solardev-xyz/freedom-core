@@ -133,9 +133,12 @@ pub(super) struct Detach {
     /// The number of the event loop's last Swarm connect when the change
     /// stood: a site the loop connected after it is left alone.
     since: u64,
-    /// The user's change took access away: made sure of once the
-    /// transaction has run or failed ([`ops::close`]).
+    /// The user's change took access away: taken back first, on disk
+    /// before the transaction runs, and again after it ([`ops::close`]).
     narrowed: bool,
+    /// Its take-back isn't on disk yet: it waits for the thread's
+    /// settlement ([`Engine::settle_files`]).
+    pub(super) settling: bool,
 }
 
 /// The detaches the swarm thread works on in one turn, at most: one site's
@@ -860,6 +863,7 @@ impl Engine {
             {
                 pending.since = since;
                 pending.narrowed = narrowed;
+                pending.settling = false;
             } else {
                 self.next_ticket += 1;
                 self.detaches.push_back(Detach {
@@ -868,6 +872,7 @@ impl Engine {
                     projection,
                     since,
                     narrowed,
+                    settling: false,
                 });
             }
             self.detach_due = true;
@@ -903,7 +908,10 @@ impl Engine {
         let mut steps = 0;
         self.detach_backlog = false;
         while let Some(detach) = self.detaches.get(at).cloned() {
-            if waiting.contains(&detach.key) || self.manifest_op_before(&detach.key, detach.seq) {
+            if waiting.contains(&detach.key)
+                || self.manifest_op_before(&detach.key, detach.seq)
+                || (detach.settling && self.settle_due.is_some())
+            {
                 waiting.push(detach.key);
                 at += 1;
                 continue;
@@ -917,60 +925,57 @@ impl Engine {
                 break;
             }
             let mut changed = Vec::new();
-            // What the record lists before its transaction removes it: a
-            // disconnect's narrowing takes it all back (D17), the
-            // connection aside where the loop connected the site since.
-            let (detached, listed) = with_stores(
+            let step = with_stores(
                 &mut self.shared,
                 io,
                 &mut changed,
                 Some(detach.since),
-                |stores| {
-                    let listed = if detach.projection == Projection::Connection {
-                        ops::managed(stores, &detach.key)
-                    } else {
-                        Vec::new()
-                    };
-                    (ops::detach(stores, &detach.key, detach.projection), listed)
-                },
+                |stores| detach_step(stores, &detach),
             );
-            if detached == ops::Detached::Held {
-                // SW-1's hold defers its feed-store change: tried again at
-                // the hold's end.
-                waiting.push(detach.key);
-                at += 1;
-                continue;
+            // A narrowing that took a grant (one an older decision gave
+            // again) tells main, as a projection does; it stands in memory
+            // whether written or not.
+            for key in changed {
+                io.changed(key.as_str());
             }
+            let detached = match step {
+                DetachStep::Held => {
+                    // SW-1's hold defers its feed-store change: tried again
+                    // at the hold's end.
+                    waiting.push(detach.key);
+                    at += 1;
+                    continue;
+                }
+                DetachStep::Unsettled => {
+                    // The take-back isn't on disk: the record stays, and the
+                    // detach waits for the thread's settlement, which brings
+                    // it back once the files are written.
+                    steps += 1;
+                    crate::log::warn(
+                        "a user's Swarm narrowing could not be written: its detach waits for it",
+                        serde_json::json!({ "projection": detach.projection.key() }),
+                    );
+                    if let Some(entry) = self.detaches.get_mut(at) {
+                        entry.settling = true;
+                    }
+                    if self.settle_due.is_none() {
+                        self.settle_due = Some((now.saturating_add(settle_after(1)), 1));
+                    }
+                    waiting.push(detach.key);
+                    at += 1;
+                    continue;
+                }
+                DetachStep::Ran(detached) => detached,
+            };
             steps += 1;
             if detached == ops::Detached::Failed {
                 // The manifest store can't be read or written: the record
-                // stays as it was, and grants nothing once the narrowing
-                // below stands.
+                // stays as it was, and grants nothing, the take-back on
+                // disk before it.
                 crate::log::warn(
                     "a user's Swarm grant change could not detach",
                     serde_json::json!({ "projection": detach.projection.key() }),
                 );
-            }
-            // The user's narrowing, made sure of: again wherever a decision
-            // that came before it gave it back. It stands in memory whether
-            // its write succeeded or not; a file left behind is the thread's
-            // settlement to finish ([`Engine::settle_files`]).
-            if detach.narrowed {
-                // Under the detach's number, as its transaction: a
-                // connection the loop made after the user's change is left
-                // alone (#686), its feed grant aside.
-                with_stores(
-                    &mut self.shared,
-                    io,
-                    &mut changed,
-                    Some(detach.since),
-                    |stores| ops::close(stores, &detach.key, detach.projection, &listed),
-                );
-            }
-            // A narrowing that took a grant (one an older decision gave
-            // again) tells main, as a projection does.
-            for key in changed {
-                io.changed(key.as_str());
             }
             self.detaches.remove(at);
             moved = true;
@@ -1088,6 +1093,52 @@ fn with_stores<R>(
         io: &mut files,
     };
     f(&mut stores)
+}
+
+/// Where one try of a detach got to.
+enum DetachStep {
+    /// SW-1's hold would defer a feed-store change it makes: nothing made.
+    Held,
+    /// Its take-back is made in memory but isn't on disk: no transaction.
+    Unsettled,
+    /// Its transaction ran, or failed.
+    Ran(ops::Detached),
+}
+
+/// One try of `detach` (D17). A narrowing is taken back first, and only
+/// once that is on disk does the transaction run that lets the record go,
+/// so a crash between the two leaves the record on disk, listing what it
+/// projected, beside grants already narrowed; a crash after leaves
+/// nothing to take back. A pending journal is replayed and committed
+/// before the take-back, so nothing it replays lands after it; what a
+/// journal that can't be committed would give is taken back with the
+/// record's. After the transaction the narrowing is made again, for a
+/// journal the transaction replayed after all.
+fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
+    if ops::detach_held(stores, &detach.key, detach.projection) {
+        return DetachStep::Held;
+    }
+    let mut listed = Vec::new();
+    if detach.narrowed {
+        let _ = ops::recover(stores);
+        // A disconnect takes back what the record lists, the connection
+        // aside where the loop connected the site since (#686).
+        if detach.projection == Projection::Connection {
+            listed = ops::managed(stores, &detach.key);
+        }
+        ops::close(stores, &detach.key, detach.projection, &listed);
+        if !ops::settle(stores) {
+            return DetachStep::Unsettled;
+        }
+    }
+    let detached = ops::detach(stores, &detach.key, detach.projection);
+    if detached == ops::Detached::Held {
+        return DetachStep::Held;
+    }
+    if detach.narrowed {
+        ops::close(stores, &detach.key, detach.projection, &listed);
+    }
+    DetachStep::Ran(detached)
 }
 
 /// The files a failed write left behind memory, written as memory holds

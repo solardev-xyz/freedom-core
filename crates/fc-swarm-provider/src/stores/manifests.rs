@@ -1210,21 +1210,51 @@ impl ManifestStore {
         Ok(true)
     }
 
-    /// The projections site `key`'s record lists in `managed`, as the
-    /// store holds them now: nothing replayed, nothing written. None when
-    /// it has no record or the store isn't loaded.
+    /// The projections site `key`'s record lists in `managed`, with those
+    /// a pending journal of the site would give it as recovery replays it
+    /// (the journal's record's `managed`, and the projections its
+    /// operations turn on), as the store holds them now: nothing replayed,
+    /// nothing written. None when the store isn't loaded.
     pub fn managed_projections(&self, key: &JsString) -> Vec<Projection> {
-        let Ok(Some(record)) = self.record::<()>(key) else {
-            return Vec::new();
+        let mut out: Vec<Projection> = Vec::new();
+        let mut add = |projection: Projection| {
+            if !out.contains(&projection) {
+                out.push(projection);
+            }
         };
-        let Some(JsValue::Object(managed)) = record.get("managed") else {
-            return Vec::new();
+        let listed = |record: Option<&JsValue>| -> Vec<Projection> {
+            match record.and_then(|record| record.get("managed")) {
+                Some(JsValue::Object(managed)) => managed
+                    .iter()
+                    .filter(|(_, owners)| owners.truthy())
+                    .filter_map(|(projection, _)| Projection::from_key(projection.as_str()))
+                    .collect(),
+                _ => Vec::new(),
+            }
         };
-        managed
-            .iter()
-            .filter(|(_, owners)| owners.truthy())
-            .filter_map(|(projection, _)| Projection::from_key(projection.as_str()))
-            .collect()
+        if let Ok(Some(record)) = self.record::<()>(key) {
+            listed(Some(record)).into_iter().for_each(&mut add);
+        }
+        let pending = self
+            .doc::<()>()
+            .ok()
+            .and_then(|doc| doc.get("pending"))
+            .filter(|pending| pending.truthy())
+            .filter(
+                |pending| matches!(pending.get("origin"), Some(JsValue::String(o)) if o == key),
+            );
+        if let Some(pending) = pending {
+            listed(pending.get("record")).into_iter().for_each(&mut add);
+            pending
+                .get("operations")
+                .and_then(JsValue::as_array)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(read_operation)
+                .filter(|operation| operation.enabled)
+                .for_each(|operation| add(operation.projection));
+        }
+        out
     }
 
     /// `getRecord(key)`: a copy of the site's record, or `null`.

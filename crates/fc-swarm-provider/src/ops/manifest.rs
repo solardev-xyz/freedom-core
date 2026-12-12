@@ -407,6 +407,15 @@ pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projec
     }
 }
 
+/// A pending journal replayed and committed ([`super::recover`]):
+/// whether it stands, or there was none.
+pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
+    ensure_loaded(stores).is_ok() && {
+        let (store, mut world) = split(stores);
+        store.recover_pending(&mut world).is_ok()
+    }
+}
+
 /// The projections site `key`'s record lists, read before its detach
 /// ([`super::managed`]).
 pub(crate) fn managed(stores: &mut Stores<'_>, key: &JsString) -> Vec<Projection> {
