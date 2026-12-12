@@ -1305,9 +1305,9 @@ impl PropNode {
                     }
                 }
                 "addresses" => node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes()),
-                // Ant's /health, which only the storage methods read, and
-                // none is played here.
-                "health" => {}
+                // Ant's /health and a listing after an adoption, which only
+                // the storage methods read, and none is played here.
+                "health" | "stamps_adopted" => {}
                 // Main's subscription sockets', which the core never sees.
                 "socket_messages" => {}
                 // The ACT shares the node opens: this node answers every
@@ -1388,7 +1388,7 @@ impl PropNode {
                 .clone()
                 .map_or_else(ReplySpec::not_found, json),
             // No storage method is played here.
-            Form::Health => ReplySpec::not_found(),
+            Form::Health | Form::StorageConnect => ReplySpec::not_found(),
             Form::BzzFile | Form::BzzTar => created(sha(body), Some(101)),
             Form::ChunkUp => {
                 let span: [u8; 8] = body

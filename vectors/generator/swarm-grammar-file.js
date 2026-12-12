@@ -787,6 +787,26 @@ function forbiddenFrom(honest, env) {
     last(calls).body = { bytes: bytes.length, base64: b64(bytes) };
   });
   add('publishData-second-upload', 'publish-data-string', 'count', 'a second upload', (calls) => [...calls, structuredClone(last(calls))]);
+  // swarm_addBatch's adoption (#1416): only the page's batch, once.
+  const upToConnect = (calls) => calls.slice(0, calls.findIndex((c) => c.form === 'storage_connect') + 1);
+  add('addBatch-connect-other-batch', 'add-batch-added', 'body', 'a connect for another batch than params.batchId', (calls) => {
+    const kept = upToConnect(calls);
+    const body = Buffer.from(JSON.stringify({ batchId: 'ab'.repeat(32) }));
+    last(kept).body = { bytes: body.length, base64: b64(body) };
+    return kept;
+  });
+  add('addBatch-connect-other-relay', 'add-batch-added-relay', 'body', 'a connect bound to another relay than params.relay', (calls) => {
+    const kept = upToConnect(calls);
+    const body = Buffer.from(JSON.stringify({ batchId: 'a7'.repeat(32), relay: 'wss://elsewhere.example/chunks/stream' }));
+    last(kept).body = { bytes: body.length, base64: b64(body) };
+    return kept;
+  });
+  add('addBatch-second-connect', 'add-batch-added', 'count', 'a second connect', (calls) => {
+    const kept = upToConnect(calls);
+    return [...kept, structuredClone(last(kept))];
+  });
+  add('readChunk-cross-storage-connect', 'read-chunk-found', 'form', 'storage_connect under readChunk', () => [call('storage_connect', 'POST',
+    '/v0/storage/connect', { headers: mainHeaders([['content-type', 'application/json']]), body: Buffer.from(JSON.stringify({ batchId: 'ab'.repeat(32) })) })]);
   add('publishFiles-collection-header-missing-index', 'publish-files-nested', 'header', 'another index document than the row binds', (calls) => {
     last(calls).headers = last(calls).headers.map(([n, v]) => (n === 'swarm-index-document' ? [n, 'assets/app.js'] : [n, v]));
   });

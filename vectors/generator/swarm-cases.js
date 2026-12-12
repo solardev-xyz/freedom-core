@@ -1777,6 +1777,84 @@ function methodCases(env) {
   ab('not-connected', p(), { grants: {} });
   ab('add-prompt-closed', p(), { prompts: [{ kind: 'swarm.storage', closed: 'document' }] });
   ab('name-moved', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, world: { name: 'moved' }, reply: { status: 200, json: STAMPS.usable } }] }) });
+
+  // swarm_addBatch itself (#1416's handleAddBatch and addBatchLocked), once
+  // the user approved it or the site's rule answered a re-add: the grant,
+  // the site's turn and the grant again, the description again, the effect
+  // guard, the add's own checks, the claim, the node's adoption (Ant's
+  // connect), the claim again, and the batch as the status reads it.
+  const approved = [{ kind: 'swarm.storage', approve: true }];
+  const adoptedAs = (over = {}) => ({ stamps: [...STAMPS.usable.stamps, batch({ batchID: ADD, usable: false, propagating: true, ...over })] });
+  const adding = (over = {}) => addNode({ stamps_adopted: adoptedAs(), ...over });
+  const added = (id, params, over = {}) => ab(id, params, { prompts: approved, node: adding(), ...over });
+  const OTHER_RELAY = 'wss://other.example/chunks/stream';
+  const ruled = (batches = claimed) => storageGrant(batches, { autoApprove: { publish: false, feeds: false, signing: false, messaging: false,
+    storage: true } });
+  added('added', p());
+  added('added-relay', p({ relay: RELAY }), { node: adding({ stamps_adopted: adoptedAs({ usable: true, propagating: undefined, relay: RELAY,
+    stampedChunks: 0 }) }) });
+  // Adopted, and not listed yet: the claim, as the status reads it.
+  added('added-not-listed', p({ relay: RELAY }), { node: addNode() });
+  added('added-always-allow', p(), { prompts: [{ kind: 'swarm.storage', approve: true, choices: { alwaysAllow: true } }] });
+  // The status can't read the batches: main's own batch, from the
+  // description.
+  added('added-status-unread', p({ relay: RELAY }), { node: adding({ stamps_adopted: { stamps: {} } }) });
+  // The vault locks as the node adopts: no owner, and the claim as the
+  // status reads it.
+  added('added-locked-after', p(), { node: addNode({ rules: [{ match: { method: 'POST', path: '/v0/storage/connect' }, world: { vault: 'locked' },
+    reply: { status: 201, json: { batchID: ADD } } }] }) });
+  // A re-add: the site's rule answers it, outside Agent custody, or the user
+  // does; no first claim, no limit; the relay, or the claim's own.
+  added('re-add-rule', p({ relay: OTHER_RELAY }), { grants: ruled(), prompts: [] });
+  added('re-add-user', p(), { grants: storageGrant(claimed) });
+  // The batch limit, 16 a site: a 17th first add, and a re-add at 16.
+  const sixteen = (withAdd) => Object.fromEntries(Array.from({ length: 16 }, (_, i) => [
+    withAdd && i === 15 ? ADD : (i + 16).toString(16).padStart(2, '0').repeat(32), claim(null, T0 - 20000 + i)]));
+  added('limit', p(), { grants: storageGrant(sixteen(false)) });
+  added('limit-re-add', p(), { grants: storageGrant(sixteen(true)) });
+  // The site's own claim, parked: the rule answers it as a re-add, and the
+  // add finds no claim of the site's: a first add the user didn't approve.
+  added('not-approved', p(), { grants: ruled({}), prompts: [], parked: { [ORIGIN]: { batches: claimed } } });
+  // Ant's connect, as main reads its answer. A refusal drops the claim; no
+  // answer keeps it, the node may have adopted the batch.
+  const connect = (reply, world) => adding({ rules: [{ match: { method: 'POST', path: '/v0/storage/connect' }, ...(world ? { world } : {}), reply }] });
+  const connectAnswers = [
+    ['connect-403', { status: 403, json: { code: 403, message: 'batch is owned by another address' } }],
+    ['connect-404-batch', { status: 404, json: { code: 404, message: 'Batch Not Found on chain' } }],
+    ['connect-404', { status: 404, json: { code: 404, message: 'Not Found' } }],
+    ['connect-405', { status: 405, body_utf8: '' }],
+    ['connect-501', { status: 501, json: { message: 'connect is not built' } }],
+    ['connect-410', { status: 410, json: { message: 'batch expired' } }],
+    ['connect-400-relay', { status: 400, json: { code: 400, message: 'invalid RELAY url' } }],
+    ['connect-400', { status: 400, json: { code: 400, message: 'invalid batch id' } }],
+    ['connect-400-not-json', { status: 400, body_utf8: 'bad relay' }],
+    ['connect-503', { status: 503, json: { message: 'the node is syncing' } }],
+    ['connect-503-no-message', { status: 503, json: { message: '' } }],
+    ['connect-504', { status: 504, json: { message: 'chain read timed out' } }],
+    ['connect-504-no-message', { status: 504, body_utf8: '' }],
+    ['connect-500', { status: 500, body_utf8: '' }],
+    ['connect-500-message', { status: 500, json: { message: 'boom' } }],
+    ['connect-hangs-up', { hangUp: true }],
+    // The chain bridge's capability in the node's message: redacted, as
+    // main's antRequest redacts every Ant message (#992).
+    ['connect-400-relay-chain-capability', { status: 400, json: { code: 400,
+      message: `relay check failed: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY})` } }],
+    ['connect-504-chain-capability', { status: 504, json: { message: `/ANT-Chain/${CHAIN_CAPABILITY.toUpperCase()} timed out` } }],
+  ];
+  for (const [id, reply] of connectAnswers) added(id, p({ relay: RELAY }), { node: connect(reply) });
+  // A re-add the node refuses keeps the claim the site had.
+  added('re-add-connect-403', p(), { grants: storageGrant(claimed), node: connect({ status: 403, json: { message: 'not the owner' } }) });
+  // The effect guard, after the description's waits: the name, and for a
+  // re-add the rule answered, custody and the rule.
+  added('name-moved-at-service', p(), { at_execute: { name: 'moved' } });
+  added('rule-off-at-service', p(), { grants: ruled(), prompts: [], at_execute: { rule_off: 'storage' } });
+  added('custody-at-service', p(), { grants: ruled(), prompts: [], at_execute: { custody: true } });
+  // The name moves as the node adopts the batch: the claim stays, and the
+  // answer goes out keyless.
+  added('name-moved-at-connect', p(), { node: connect({ status: 201, json: { batchID: ADD } }, { name: 'moved' }) });
+  // The grant, and the vault, as the request reaches the service.
+  added('revoked-at-service', p(), { at_execute: { storage: 'revoked' } });
+  added('locked-at-service', p(), { at_execute: { vault: 'locked' } });
   return cases;
 }
 

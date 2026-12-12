@@ -67,6 +67,9 @@ function fixedDate(clock) {
  * - `blobs`: root address → the bytes `/bytes` joins;
  * - `feeds`: `[{ owner, topic, latest }]`: `latest` is GET /feeds' answer;
  * - `stamps`, `addresses`, `health`, `tags`, `node`: JSON answers;
+ * - `stampsAdopted`: `/stamps`' JSON once the node has adopted a batch
+ *   (`POST /v0/storage/connect`, which it answers 201 with the batch's ID and
+ *   relay, as Ant does, unless a rule answers it);
  * - `act`: `[{ reference, publisher, history, timestamp?, path?, body,
  *   contentType? }]`, the shares ACT opens for this node, as Ant answers a
  *   GET with `swarm-act-*` headers (#1187): the share whose reference,
@@ -84,6 +87,7 @@ class FakeNode {
     this.blobs = new Map(Object.entries(world.blobs || {}));
     this.feeds = world.feeds || [];
     this.stamps = world.stamps;
+    this.stampsAdopted = world.stampsAdopted;
     this.addresses = world.addresses;
     // GET /health's JSON (Ant's, with its wallet scan and version), when
     // the case gives it.
@@ -426,6 +430,13 @@ class FakeNode {
       return { status: 201, json: { reference: sha256(Buffer.from(`feed manifest ${path}`)) } };
     }
     if (method === 'POST' && path.startsWith('/pss/send/')) return { status: 201, body: Buffer.alloc(0) };
+    if (method === 'POST' && path === '/v0/storage/connect') {
+      // Ant adopts the batch (freedom-hq/ant#354): its listing from now on
+      // is the case's.
+      const { batchId, relay } = JSON.parse(request.body.toString('utf8'));
+      if (this.stampsAdopted !== undefined) this.stamps = this.stampsAdopted;
+      return { status: 201, json: { batchID: batchId, ...(relay ? { relay } : {}) } };
+    }
     return { status: 500, statusText: 'Internal Server Error', json: { code: 500, message: `fake node: no answer for ${method} ${path}` } };
   }
 }

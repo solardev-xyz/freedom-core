@@ -57,6 +57,10 @@ pub enum Form {
     ActBytes,
     /// An ACT share's file in a manifest: `GET /bzz/<r>/<path>`.
     ActBzz,
+    /// Ant's adoption of a batch a site paid for (#1416's `connectBatch`):
+    /// `POST /v0/storage/connect` with a JSON body, an Ant-only route
+    /// (design 0015's D2).
+    StorageConnect,
 }
 
 impl Form {
@@ -80,6 +84,7 @@ impl Form {
             Form::PssSend => "pss_send",
             Form::ActBytes => "act_bytes",
             Form::ActBzz => "act_bzz",
+            Form::StorageConnect => "storage_connect",
         }
     }
 
@@ -102,7 +107,8 @@ impl Form {
             | Form::ChunkUp
             | Form::SocUp
             | Form::FeedManifest
-            | Form::PssSend => "POST",
+            | Form::PssSend
+            | Form::StorageConnect => "POST",
         }
     }
 
@@ -360,6 +366,30 @@ impl NodeCall {
     /// `GET /health`, whole, at most 64 KiB: Ant's own (#1416).
     pub fn health() -> NodeCall {
         NodeCall::get(Form::Health, "/health".to_owned(), JSON_REPLY_CAP)
+    }
+
+    /// `POST /v0/storage/connect` (#1416's `connectBatch`): Ant adopts
+    /// `batch`, bound to `relay` when given; the body as main's
+    /// `antRequest` sends it, `JSON.stringify({ batchId, relay? })`. Its
+    /// answer is whole JSON of at most 64 KiB.
+    pub fn storage_connect(batch: &[u8; 32], relay: Option<&str>) -> NodeCall {
+        let mut members = vec![("batchId", crate::value::Value::str(&hex(batch)))];
+        if let Some(relay) = relay {
+            members.push(("relay", crate::value::Value::str(relay)));
+        }
+        let body = crate::value::Value::object(members)
+            .stringify()
+            .unwrap_or_default();
+        NodeCall {
+            form: Form::StorageConnect,
+            path: "/v0/storage/connect".to_owned(),
+            query: Vec::new(),
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: Some(Body::Base64(body.into_bytes())),
+            max_bytes: JSON_REPLY_CAP,
+            feed: None,
+            tree: None,
+        }
     }
 
     /// `GET /tags/<uid>`, whole.

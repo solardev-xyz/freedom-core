@@ -28,8 +28,8 @@ use fc_swarm::verify;
 use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::node::WINDOW;
 use fc_swarm_provider::machine::{
-    Abort, Ask, AskId, Call, ClaimedBatch, Effect, Encryption, Event, Failed, Failure, Form, Head,
-    Live, Need, NodeCall, OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request,
+    Abort, Ask, AskId, Body, Call, ClaimedBatch, Effect, Encryption, Event, Failed, Failure, Form,
+    Head, Live, Need, NodeCall, OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request,
     SharedSecrets, SignKey, TagOwners, World, whole_charge,
 };
 use fc_swarm_provider::site_keys::SiteKey;
@@ -681,6 +681,11 @@ pub fn reason_phrase(status: u16) -> &'static str {
         307 => "Temporary Redirect",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
+        403 => "Forbidden",
+        405 => "Method Not Allowed",
+        410 => "Gone",
+        501 => "Not Implemented",
+        504 => "Gateway Timeout",
         other => panic!("no reason phrase for {other}"),
     }
 }
@@ -808,6 +813,11 @@ pub struct Node {
     pub stopped: bool,
     /// GET /stamps' JSON (`{ stamps: [] }` when the case gives none).
     pub stamps: Option<Vec<u8>>,
+    /// GET /stamps' JSON once the node adopted a batch (`stamps_adopted`).
+    pub stamps_adopted: Option<Vec<u8>>,
+    /// The node adopted a batch: `POST /v0/storage/connect`, answered by
+    /// the node itself.
+    pub adopted: std::cell::Cell<bool>,
     /// GET /tags/<uid>'s JSON, by uid.
     pub tags: BTreeMap<String, Vec<u8>>,
     /// The next `swarm-tag` of a `/bzz` or `/bytes` upload.
@@ -1026,6 +1036,8 @@ impl Node {
             feeds: BTreeMap::new(),
             stopped: false,
             stamps: None,
+            stamps_adopted: None,
+            adopted: std::cell::Cell::new(false),
             tags: BTreeMap::new(),
             bzz_tag: std::cell::Cell::new(101),
             uploaded: std::cell::RefCell::new(BTreeMap::new()),
@@ -1111,6 +1123,9 @@ impl Node {
                     }
                 }
                 "stamps" => node.stamps = Some(v.stringify(KeyOrder::Property).into_bytes()),
+                "stamps_adopted" => {
+                    node.stamps_adopted = Some(v.stringify(KeyOrder::Property).into_bytes());
+                }
                 "addresses" => {
                     node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes());
                 }
@@ -1254,9 +1269,9 @@ impl Node {
             return ReplySpec::ok(body.clone(), "application/json; charset=utf-8");
         }
         if method == "GET" && path == "/stamps" {
-            let body = self
-                .stamps
-                .clone()
+            let adopted = self.stamps_adopted.clone().filter(|_| self.adopted.get());
+            let body = adopted
+                .or_else(|| self.stamps.clone())
                 .unwrap_or_else(|| br#"{"stamps":[]}"#.to_vec());
             return ReplySpec::ok(body, "application/json; charset=utf-8");
         }
@@ -1274,6 +1289,26 @@ impl Node {
                 .unwrap_or_else(ReplySpec::not_found);
         }
         panic!("the fake node has no answer for {method} {path}")
+    }
+
+    /// Ant's own answer to `POST /v0/storage/connect` (swarm-node.js's
+    /// `own()`): 201 with the batch's ID and relay, the node's listing from
+    /// now on the case's `stamps_adopted`.
+    pub fn connect(&self, body: &[u8]) -> ReplySpec {
+        let text = std::str::from_utf8(body).unwrap();
+        let index = Index::new(text).unwrap();
+        let sent = index.root();
+        let mut out = format!(r#"{{"batchID":{}"#, get(sent, "batchId").raw());
+        if let Some(relay) = sent.get("relay") {
+            out.push_str(&format!(r#","relay":{}"#, relay.raw()));
+        }
+        out.push('}');
+        self.adopted.set(true);
+        ReplySpec {
+            status: 201,
+            status_text: "Created".to_owned(),
+            ..ReplySpec::ok(out.into_bytes(), "application/json; charset=utf-8")
+        }
     }
 
     /// `shell.swarm_ready { check: "reachable" }`: main's 5 s `GET /node`.
@@ -1308,6 +1343,12 @@ pub fn main_answer(node: &Node, call: &NodeCall) -> (bool, Vec<Event>) {
         && node.rule(call.method(), &call.path).is_none()
     {
         return forward(&node.act_reply(call), call);
+    }
+    if call.form == Form::StorageConnect && node.rule(call.method(), &call.path).is_none() {
+        let Some(Body::Base64(body)) = &call.body else {
+            panic!("a connect with no body");
+        };
+        return forward(&node.connect(body), call);
     }
     forward(&node.reply(call.method(), &call.path), call)
 }

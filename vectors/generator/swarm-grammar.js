@@ -36,6 +36,11 @@ const FORMS = {
   // Ant-only route (design 0015's D2).
   health: { method: 'GET', path: '/health', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
   stamps: { method: 'GET', path: '/stamps', query: [], headers: [], body: null, reply: { whole: 1048576, json: true } },
+  // Ant's adoption of a batch a site paid for (#1416's swarm_addBatch:
+  // main's connectBatch), an Ant-only route (design 0015's D2): the batch
+  // and its relay as main's antRequest sends them, JSON.
+  storage_connect: { method: 'POST', path: '/v0/storage/connect', query: [], headers: [['content-type', 'application/json']], body: ['base64'],
+    reply: { whole: 65536, json: true } },
   stamp: { method: 'GET', path: '/stamps/<b>', query: [], headers: [], body: null, reply: { whole: 65536, json: true } },
   bzz_file: { method: 'POST', path: '/bzz', query: ['name'], headers: [['content-type', '<content-type>'], ['swarm-postage-batch-id', '<b>'],
     ['swarm-pin', 'true'], ['swarm-deferred-upload', 'true|false'], ['swarm-encrypt', 'true', 'publish']], body: ['base64', 'stream'],
@@ -80,6 +85,7 @@ const PATHS = {
   tag: /^\/tags\/([1-9][0-9]{0,15})$/,
   addresses: /^\/addresses$/,
   health: /^\/health$/,
+  storage_connect: /^\/v0\/storage\/connect$/,
   stamps: /^\/stamps$/,
   stamp: new RegExp(`^/stamps/(${HEX64})$`),
   bzz: /^\/bzz$/,
@@ -129,9 +135,22 @@ const ROWS = {
   getStorageOwner: { ready: null, calls: [{ forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }] },
   getStorageStatus: { ready: null, calls: [{ forms: ['stamps'], count: [1, 1], binds: '' },
     { forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }] },
-  // swarm_addBatch's own calls come with the add; its description is
-  // swarm.describe's, below.
-  addBatch: { ready: null, calls: [] },
+  // swarm_addBatch (#1416's addBatchLocked) after its description
+  // (swarm.describe's, below): the description again, under the site's
+  // turn; the node's adoption once the add's checks and its effect guard
+  // passed and the site holds the claim; then the status's batches and
+  // owner, once the node adopted the batch.
+  addBatch: { ready: null, calls: [
+    { forms: ['addresses'], count: [0, 1], when: 'the storage grant holds at the site\'s turn, the params are valid and the vault is unlocked',
+      binds: '' },
+    { forms: ['health'], count: [0, 1], when: 'as swarm.describe\'s', binds: '' },
+    { forms: ['stamps'], count: [0, 1], when: 'as swarm.describe\'s', binds: '' },
+    { forms: ['storage_connect'], count: [0, 1], when: 'the description holds, the effect guard passed, the add\'s checks passed and the site '
+      + 'holds the claim', binds: 'the body = JSON.stringify({ batchId }), or ({ batchId, relay }) with a relay: the batch as 64 lowercase hex, '
+      + 'the relay as params.relay\'s href' },
+    { forms: ['stamps'], count: [0, 1], when: 'the node adopted the batch', binds: '' },
+    { forms: ['addresses'], count: [0, 1], when: 'the node adopted the batch and the vault is unlocked', binds: '' },
+  ] },
   // swarm_addBatch's description before its prompt (main's describeAddBatch,
   // the core's swarm.describe): the owner, then the claim check's health and
   // batches, each only once the one before allows it.
@@ -280,6 +299,7 @@ function formOf(req) {
     if (PATHS.soc.test(p)) return 'soc_up';
     if (PATHS.feed.test(p)) return 'feed_manifest';
     if (PATHS.pss.test(p)) return 'pss_send';
+    if (PATHS.storage_connect.test(p)) return 'storage_connect';
   }
   return null;
 }
@@ -422,6 +442,31 @@ function checkStep(ctx, requests) {
         }
       }
       if (i < to) fail(describeCtx, requests[i], 'a call past the row');
+      // The add's own: its description again, then the node's adoption, then
+      // the status's batches (main's bee-js and raw reads: stamps-one-read)
+      // and owner.
+      for (const form of ['addresses', 'health', 'stamps']) {
+        if (peek() && formOf(peek()) === form) {
+          checkHeaders(ctx, peek(), []);
+          take({ form });
+        }
+      }
+      if (!peek()) break;
+      const r = peek();
+      assertForm(ctx, r, 'storage_connect');
+      checkQuery(ctx, r, []);
+      checkHeaders(ctx, r, [['content-type', 'application/json', 'required']]);
+      const batchId = String(params.batchId).replace(/^0x/, '').toLowerCase();
+      const relay = typeof params.relay === 'string' ? new URL(params.relay).href : null;
+      const body = JSON.stringify(relay ? { batchId, relay } : { batchId });
+      if (r.body.toString('utf8') !== body) fail(ctx, r, `the body is not ${body}`);
+      take({ form: 'storage_connect' });
+      if (!stamps()) break;
+      if (peek()) {
+        assertForm(ctx, peek(), 'addresses');
+        checkHeaders(ctx, peek(), []);
+        take({ form: 'addresses' });
+      }
       break;
     }
     case 'getStorageOwner':

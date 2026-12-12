@@ -191,7 +191,9 @@ fn every_served_case_plays() {
     // swarm_addBatch's descriptions (`swarm.describe`): played, and those
     // that read the chain, left to fc-swarm-provider's storage_vectors
     // (a_description_reads_the_chain_through_the_chain_thread plays two of
-    // them through the chain thread).
+    // them through the chain thread), with every add (each describes again,
+    // reading the chain): its `adds`, and the engine's claim writes
+    // (`a_batch_claim_is_written_through_the_grants`).
     let (mut described, mut chained) = (0usize, 0usize);
     let mut later = 0usize;
     let mut scenarios_used = std::collections::BTreeSet::new();
@@ -510,7 +512,7 @@ fn every_served_case_plays() {
         "steps played, main's own, uploads seeded and later cases"
     );
     assert_eq!(scenarios_used.len(), 253);
-    assert_eq!((described, chained), (27, 71));
+    assert_eq!((described, chained), (27, 107));
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.

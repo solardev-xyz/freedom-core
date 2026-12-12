@@ -1,9 +1,10 @@
-//! `swarm_addBatch`'s description before its prompt (freedom-browser main's
-//! #1416: storage-service.js's `describeAddBatch`, as main's
+//! `swarm_addBatch` (freedom-browser main's #1416): its description before
+//! its prompt (storage-service.js's `describeAddBatch`, as main's
 //! `swarm:describe-storage-batch` handler gives it; the core's
-//! `swarm.describe`, design 0015's amendment "an add's description").
+//! `swarm.describe`, design 0015's amendment "an add's description"), and
+//! the add (design 0015's amendment "the add").
 //!
-//! In main's order:
+//! The description, in main's order:
 //! 1. **The storage grant**, else 4100 `storage_not_granted`, as main's
 //!    handler refuses it: whether a batch is the node's says which address
 //!    the node wallet is, which is what the grant gates.
@@ -33,17 +34,51 @@
 //!
 //! The description goes to main, never to the page: main's add prompt
 //! shows it, and a refusal is the page's error.
+//!
+//! **The add** (`swarm_addBatch`, #1416's `handleAddBatch` and
+//! `addBatchLocked`), once main's prompt or the site's rule for a re-add
+//! approved it, in main's order:
+//! 1. **The storage grant**, then **the site's turn**, then the grant again
+//!    (4100 `storage_not_granted`, main's `storageNotGranted()`).
+//! 2. **The description again** (the stages above, from the params on).
+//! 3. **The effect's guard** (page-swarm.js's `guardEffect`), on the live
+//!    facts asked after the description's waits: the name, and for an add
+//!    the rule answered (a re-add), custody and the rule; then the
+//!    document's key.
+//! 4. **The add's checks**, in the step the guard's answer comes, as main
+//!    runs them in one tick: the site's claims (`getStorageBatches`), a
+//!    first add only with the user's approval (`batch_not_approved`), at
+//!    most 16 claims (`limit_exceeded`, with `limit` and `actual`), and
+//!    another site's claim since the description (`batch_in_use`).
+//! 5. **The claim**, for a first add, before the node is asked
+//!    ([`StoreWrite::StorageClaim`], written through the grant store under
+//!    its lock): not recorded is `storage_not_granted`, and the node isn't
+//!    asked.
+//! 6. **Ant's connect** (`POST /v0/storage/connect`, `{ batchId, relay? }`),
+//!    its answer read as main's `connectBatch` reads it. A refusal of a
+//!    first add drops the claim; an answer that may still land (a 504) or
+//!    none keeps it, so the same site can retry and no other can; of the
+//!    core's failure classes, only `stopped` and `busy` (never sent) drop
+//!    it (deviation `connect-uncertain`).
+//! 7. **The claim again**, with the relay, else the claim's own, its answer
+//!    not read; then **the status** (`storageStatusFor`): the vault, the
+//!    node's batches, its owner; the batch as `getStorageStatus` gives it,
+//!    else main's own batch from the description (#1444's `fullness: 0`).
+//! 8. **The live facts**: `{ added: true, batch }` goes out only while the
+//!    name still binds the key.
 
 use fc_json::{JsString, JsValue};
 
+use super::{live_of, no_address};
 use crate::ReplyError;
+use crate::errors;
 use crate::json::{Reader, Token};
 use crate::machine::node::Failed;
 use crate::machine::{
-    AskId, ChainAnswer, Cx, EthCall, Event, Failure, NodeCall, Outcome, SignKey, Step, World, done,
-    fail,
+    Approval, AskId, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Cx, EthCall, Event,
+    Failure, Live, NodeCall, Outcome, SignKey, Step, StoreWrite, World, done, fail,
 };
-use crate::methods::storage::{self, unavailable};
+use crate::methods::storage::{self, NodeBatch, unavailable};
 use crate::stores::history::iso_string;
 use crate::value::Value;
 
@@ -550,7 +585,7 @@ fn stamp_key(id: &JsString) -> String {
     bare.to_lowercase()
 }
 
-// --- the machine ---------------------------------------------------------------
+// --- the description ---------------------------------------------------------
 
 /// What the description has read so far.
 struct Read {
@@ -565,8 +600,9 @@ struct Chain {
     remaining: Option<Result<ChainAnswer, JsString>>,
 }
 
+/// The description's stages after the site's turn: `describeAddBatch` from
+/// its params on, which `swarm.describe` and the add both run.
 enum Stage {
-    Turn(AskId),
     Vault(AskId, AddParams),
     Addresses(AskId, AddParams, [u8; 20]),
     Batch(AskId, Read),
@@ -578,7 +614,7 @@ enum Stage {
 }
 
 /// The description main's prompt shows.
-struct Description {
+pub(crate) struct Description {
     batch: [u8; 32],
     owner: [u8; 20],
     on_chain: OnChain,
@@ -624,9 +660,16 @@ impl Description {
     }
 }
 
-/// `swarm.describe` of a `swarm_addBatch`.
-pub(crate) struct Describe {
-    params: Value,
+/// Where a description stands after an answer.
+enum Described {
+    Wait,
+    Done(Description),
+    Failed(Failure),
+}
+
+/// `describeAddBatch` after the site's turn: the params, the owner, the
+/// batch on chain and the claim check.
+struct Describing {
     stage: Stage,
 }
 
@@ -647,6 +690,189 @@ fn chain_answer(event: Event) -> Result<Result<ChainAnswer, JsString>, Failure> 
     }
 }
 
+impl Describing {
+    /// The params read, then the vault asked for the Bee wallet's address.
+    fn begin<W: World>(cx: &mut Cx<'_, W>, params: &Value) -> Result<Self, Failure> {
+        let params = add_params(params)?;
+        Ok(Describing {
+            stage: Stage::Vault(cx.owner(SignKey::BeeWallet), params),
+        })
+    }
+
+    fn on<W: World>(&mut self, cx: &mut Cx<'_, W>, id: AskId, event: Event) -> Described {
+        let failed = Described::Failed;
+        match std::mem::replace(&mut self.stage, Stage::Gone) {
+            Stage::Vault(asked, params) if asked == id => match event {
+                Event::Owner(Ok(Some(owner))) => {
+                    self.stage = Stage::Addresses(cx.whole(NodeCall::addresses()), params, owner);
+                    Described::Wait
+                }
+                Event::Owner(Ok(None)) => failed(storage::vault_locked()),
+                Event::Owner(Err(text)) => failed(Failure::internal(text)),
+                _ => failed(Failure::internal_error()),
+            },
+            Stage::Addresses(asked, params, owner) if asked == id => {
+                match storage::node_owner(&owner, event) {
+                    Ok(Ok(_)) => {
+                        let call = eth_call(BATCHES, Some(&params.batch));
+                        self.stage = Stage::Batch(cx.chain(call), Read { params, owner });
+                        Described::Wait
+                    }
+                    Ok(Err(failure)) | Err(failure) => failed(failure),
+                }
+            }
+            Stage::Batch(asked, read) if asked == id => {
+                let answer = match chain_answer(event) {
+                    Ok(Ok(answer)) => answer,
+                    Ok(Err(text)) => return failed(gnosis(text.as_str())),
+                    Err(failure) => return failed(failure),
+                };
+                let Some(batch) = decode_batches(&answer.result) else {
+                    return failed(gnosis(UNDECODED_TEXT));
+                };
+                if batch.owner == [0; 20] {
+                    return failed(invalid("batch_not_found", "No such batch on chain"));
+                }
+                let call = eth_call(REMAINING_BALANCE, Some(&read.params.batch));
+                let chain = Chain {
+                    batch,
+                    verified: answer.verified,
+                    remaining: None,
+                };
+                self.stage = Stage::Remaining(cx.chain(call), read, chain);
+                Described::Wait
+            }
+            Stage::Remaining(asked, read, mut chain) if asked == id => {
+                // Both reads go at once in the reference: the price's goes
+                // whatever the balance's answer.
+                match chain_answer(event) {
+                    Ok(answer) => chain.remaining = Some(answer),
+                    Err(failure) => return failed(failure),
+                }
+                self.stage = Stage::Price(cx.chain(eth_call(LAST_PRICE, None)), read, chain);
+                Described::Wait
+            }
+            Stage::Price(asked, read, chain) if asked == id => {
+                let price = match chain_answer(event) {
+                    Ok(answer) => answer,
+                    Err(failure) => return failed(failure),
+                };
+                // `Promise.all`: the first failure in order is the one
+                // thrown.
+                let remaining = match chain.remaining {
+                    Some(Ok(answer)) => answer,
+                    Some(Err(text)) => return failed(gnosis(text.as_str())),
+                    None => return failed(Failure::internal_error()),
+                };
+                let price = match price {
+                    Ok(answer) => answer,
+                    Err(text) => return failed(gnosis(text.as_str())),
+                };
+                let (Some(balance), Some(cost)) =
+                    (decode_u256(&remaining.result), decode_price(&price.result))
+                else {
+                    return failed(gnosis(UNDECODED_TEXT));
+                };
+                let ttl = ttl_seconds(&balance, cost);
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "the clock's milliseconds are within 2^53, as Date.now() is"
+                )]
+                let now = cx.world.now() as f64;
+                let expires = if ttl > 0.0 {
+                    // `new Date(…).toISOString()`, which throws past what a
+                    // Date holds.
+                    match iso_string(now + ttl * 1000.0) {
+                        Some(at) => Some(at),
+                        None => return failed(gnosis("Invalid time value")),
+                    }
+                } else {
+                    None
+                };
+                let verified = chain.verified && remaining.verified && price.verified;
+                let funded = balance.iter().any(|limb| *limb != 0);
+                if chain.batch.owner != read.owner {
+                    return failed(invalid(
+                        "not_batch_owner",
+                        "The batch is owned by another address",
+                    ));
+                }
+                if !funded {
+                    return failed(invalid("batch_expired", "The batch's balance has run out"));
+                }
+                let mut description = Description {
+                    batch: read.params.batch,
+                    owner: read.owner,
+                    on_chain: chain.batch,
+                    expires,
+                    relay: read.params.relay,
+                    verified,
+                    added_before: false,
+                };
+                // `checkBatchClaim`: the site's own claim, another's.
+                let key = crate::chunks::hex(&description.batch);
+                if let Some(claimant) = cx.world.storage_batch_origin(&key) {
+                    if claimant != *cx.origin {
+                        return failed(invalid("batch_in_use", BATCH_IN_USE_MESSAGE));
+                    }
+                    description.added_before = true;
+                    return Described::Done(description);
+                }
+                self.stage = Stage::Health(cx.whole(NodeCall::health()), description);
+                Described::Wait
+            }
+            Stage::Health(asked, description) if asked == id => {
+                let reply = match event {
+                    Event::Reply(reply) => reply,
+                    Event::Failed(failed_call) => return failed(ant_failed(failed_call)),
+                    _ => return failed(Failure::internal_error()),
+                };
+                let health = read_health(&reply.body);
+                if !reply.ok() {
+                    let message = match health.message {
+                        Some(text) if !text.is_empty() => text,
+                        _ => JsString::from("The node is not ready"),
+                    };
+                    return failed(unavailable("node-not-ready", message));
+                }
+                if still_scanning(&health) {
+                    return failed(unavailable("node-not-ready", REDISCOVERY_MESSAGE));
+                }
+                self.stage = Stage::Listing(cx.whole(NodeCall::stamps()), description);
+                Described::Wait
+            }
+            Stage::Listing(asked, description) if asked == id => {
+                let reply = match event {
+                    Event::Reply(reply) => reply,
+                    Event::Failed(failed_call) => return failed(ant_failed(failed_call)),
+                    _ => return failed(Failure::internal_error()),
+                };
+                let unread = || unavailable("node-not-ready", "Could not read the node's batches");
+                if !reply.ok() {
+                    return failed(unread());
+                }
+                match read_listing(&reply.body, &crate::chunks::hex(&description.batch)) {
+                    Listing::NoList => failed(unread()),
+                    Listing::Holds(true) => failed(invalid("batch_in_use", BATCH_IN_USE_MESSAGE)),
+                    Listing::Holds(false) => Described::Done(description),
+                    // `String()` threw: the handler's own failure.
+                    Listing::Throws(text) => failed(Failure::internal(text)),
+                }
+            }
+            _ => failed(Failure::internal_error()),
+        }
+    }
+}
+
+// --- swarm.describe ------------------------------------------------------------
+
+/// `swarm.describe` of a `swarm_addBatch`.
+pub(crate) struct Describe {
+    params: Value,
+    turn: Option<AskId>,
+    describing: Option<Describing>,
+}
+
 impl Describe {
     pub(crate) fn start<W: World>(cx: &mut Cx<'_, W>, params: &Value) -> Result<Self, Outcome> {
         if !cx.world.storage(cx.origin) {
@@ -662,184 +888,580 @@ impl Describe {
         }
         Ok(Describe {
             params: params.clone(),
-            stage: Stage::Turn(cx.storage_turn()),
+            turn: Some(cx.storage_turn()),
+            describing: None,
         })
     }
 
     pub(crate) fn on<W: World>(&mut self, cx: &mut Cx<'_, W>, id: AskId, event: Event) -> Step {
-        match std::mem::replace(&mut self.stage, Stage::Gone) {
-            Stage::Turn(asked) if asked == id => {
+        if let Some(asked) = self.turn.take() {
+            if asked != id || event != Event::Locked {
+                return fail(Failure::internal_error());
+            }
+            return match Describing::begin(cx, &self.params) {
+                Ok(describing) => {
+                    self.describing = Some(describing);
+                    Step::Wait
+                }
+                Err(failure) => fail(failure),
+            };
+        }
+        let Some(describing) = self.describing.as_mut() else {
+            return fail(Failure::internal_error());
+        };
+        match describing.on(cx, id, event) {
+            Described::Wait => Step::Wait,
+            Described::Done(description) => done(description.value()),
+            Described::Failed(failure) => fail(failure),
+        }
+    }
+}
+
+// --- the add ---------------------------------------------------------------------
+
+/// Ant's connect's own bound (ant-storage-api.js's `CONNECT_TIMEOUT_MS`):
+/// two minutes, whatever the request's deadline. Past it the swarm thread
+/// cancels the call and the add reads it as main reads its timeout, `failed:
+/// error`: uncertain, the claim kept.
+pub const CONNECT_MS: u64 = 2 * 60_000;
+
+/// `limitExceeded`'s text.
+const LIMIT_MESSAGE: &str = "This origin has added as many batches as it may";
+
+/// What Ant's connect did, as main's `connectBatch` reads its answer.
+enum Connected {
+    /// A 2xx: the node adopted the batch.
+    Adopted,
+    /// A refusal, or no call made: the claim goes.
+    Refused(Failure),
+    /// No answer, or one that says the node may still adopt it (504): the
+    /// claim stays, so the same site can retry and no other can.
+    Uncertain(Failure),
+}
+
+/// -32603 with `internal_error`, through `storageError`.
+fn internal_with_reason(message: impl Into<JsString>) -> Failure {
+    Failure {
+        code: errors::INTERNAL_ERROR,
+        message: message.into(),
+        data: Some(Value::object([("reason", Value::str("internal_error"))])),
+    }
+}
+
+/// Whether `text` contains `needle` (ASCII, lower case) as JavaScript's `/…/i`
+/// finds it: ASCII letters fold, and nothing past U+007F folds to one.
+fn contains_ascii_ci(text: &JsString, needle: &str) -> bool {
+    text.as_str().to_ascii_lowercase().contains(needle)
+}
+
+/// Main's `connectBatch` over Ant's answer to the connect: adopted, refused
+/// or uncertain, with the page's failure. Main tells a connection refused
+/// (nothing sent: refused, the claim dropped) from one lost after sending
+/// (uncertain); the core's `unreachable` can't, nor can its other failures
+/// say nothing reached the node, so every failure but `stopped` (main had
+/// no node to dial: main's `notSent`) and `busy` (main's pool full: never
+/// sent) keeps the claim (deviation `connect-uncertain`).
+fn connected(event: Event) -> Result<Connected, Failure> {
+    let reply = match event {
+        Event::Reply(reply) => reply,
+        Event::Failed(Failed::Stopped) => {
+            return Ok(Connected::Refused(internal_with_reason(
+                "The node could not adopt the batch",
+            )));
+        }
+        Event::Failed(Failed::Busy) => return Ok(Connected::Refused(Failure::busy())),
+        Event::Failed(_) => {
+            return Ok(Connected::Uncertain(unavailable(
+                "node-not-ready",
+                "The node did not answer",
+            )));
+        }
+        _ => return Err(Failure::internal_error()),
+    };
+    if reply.ok() {
+        return Ok(Connected::Adopted);
+    }
+    // `res.message`: the answer's JSON `message`, when a string that isn't
+    // empty (from at most 8 KiB of an error body: `error-body-bound`).
+    let message = storage::read_ant_json(&reply.body)
+        .message
+        .filter(|text| !text.is_empty());
+    let or = |fallback: &str| message.clone().unwrap_or_else(|| JsString::from(fallback));
+    Ok(match reply.status {
+        // `isUncertainWrite`: a 504 may still land.
+        504 => Connected::Uncertain(unavailable("node-not-ready", or("The node did not answer"))),
+        403 => Connected::Refused(invalid(
+            "not_batch_owner",
+            "The node does not own this batch",
+        )),
+        404 if message
+            .as_ref()
+            .is_some_and(|m| contains_ascii_ci(m, "batch not found")) =>
+        {
+            Connected::Refused(invalid("batch_not_found", "No such batch on chain"))
+        }
+        // An Ant without the connect route (before freedom-hq/ant#354).
+        404 | 405 | 501 => Connected::Refused(unavailable(
+            "node-not-ready",
+            "This node cannot adopt batches yet; update Ant",
+        )),
+        410 => Connected::Refused(invalid("batch_expired", "The batch's balance has run out")),
+        400 if message
+            .as_ref()
+            .is_some_and(|m| contains_ascii_ci(m, "relay")) =>
+        {
+            Connected::Refused(Failure::invalid_params_with(
+                or("relay"),
+                "invalid_relay",
+                Vec::new(),
+            ))
+        }
+        503 => Connected::Refused(unavailable("node-not-ready", or("The node is not ready"))),
+        _ => Connected::Refused(internal_with_reason(or(
+            "The node could not adopt the batch",
+        ))),
+    })
+}
+
+/// The batch the add answers where the status can't read it (main's own,
+/// from the description, with #1444's `fullness`).
+fn fallback(description: &Description) -> Value {
+    Value::object([
+        (
+            "batchId",
+            Value::str(&crate::chunks::hex(&description.batch)),
+        ),
+        (
+            "owner",
+            Value::str(&fc_evm::checksum_address(&description.owner)),
+        ),
+        ("depth", Value::int(u64::from(description.on_chain.depth))),
+        ("capacityBytes", Value::int(0)),
+        ("usedBytes", Value::int(0)),
+        ("fullness", Value::int(0)),
+        (
+            "expiresAt",
+            description
+                .expires
+                .as_deref()
+                .map_or(Value::Null, Value::str),
+        ),
+        (
+            "relay",
+            description.relay.as_deref().map_or(Value::Null, Value::str),
+        ),
+        ("usable", Value::Bool(false)),
+        ("reason", Value::str("not-on-node")),
+    ])
+}
+
+enum AddStage {
+    Turn(AskId),
+    Describing(Describing),
+    /// The live facts for the effect's guard, after the description's
+    /// waits.
+    Guard(AskId, Description),
+    /// The claim, written before the node is asked.
+    Claim {
+        id: AskId,
+        description: Description,
+    },
+    /// Ant's connect; `first`: the site held no claim before, so a refusal
+    /// drops the one just written.
+    Connect {
+        id: AskId,
+        description: Description,
+        first: bool,
+        previous_relay: Option<String>,
+    },
+    /// A refused connect's claim removed; its failure answered after.
+    Unclaim {
+        id: AskId,
+        failure: Failure,
+    },
+    /// The claim written again, with its relay (`relay || previous?.relay`).
+    Reclaim {
+        id: AskId,
+        description: Description,
+    },
+    /// The status (`storageStatusFor`): the vault, then the node's batches,
+    /// then its owner.
+    Vault(AskId, Description),
+    Stamps {
+        id: AskId,
+        description: Description,
+        vault: Option<[u8; 20]>,
+    },
+    Addresses {
+        id: AskId,
+        description: Description,
+        vault: [u8; 20],
+        batches: Option<Vec<NodeBatch>>,
+    },
+    /// The live facts, before the answer goes out.
+    Live {
+        id: AskId,
+        batch: Value,
+    },
+    Gone,
+}
+
+/// `swarm_addBatch` (#1416's `handleAddBatch` and `addBatchLocked`), after
+/// main's prompt or the site's rule for a re-add.
+pub(crate) struct Add {
+    params: Value,
+    approval: Option<Approval>,
+    stage: AddStage,
+}
+
+impl Add {
+    pub(crate) fn start<W: World>(
+        cx: &mut Cx<'_, W>,
+        params: &Value,
+        approval: Option<Approval>,
+    ) -> Result<Self, Outcome> {
+        // Main sends an add only after its prompt (`user`) or the site's
+        // rule (`auto`): with neither it is main's malformed hand-off, which
+        // the daemon's reader refuses first. Never read as either.
+        if approval.is_none() {
+            return Err(Failure::internal_error().into());
+        }
+        if !cx.world.storage(cx.origin) {
+            return Err(Failure::not_authorized("storage_not_granted").into());
+        }
+        Ok(Add {
+            params: params.clone(),
+            approval,
+            stage: AddStage::Turn(cx.storage_turn()),
+        })
+    }
+
+    pub(crate) fn on<W: World>(&mut self, cx: &mut Cx<'_, W>, id: AskId, event: Event) -> Step {
+        match std::mem::replace(&mut self.stage, AddStage::Gone) {
+            AddStage::Turn(asked) if asked == id => {
                 if event != Event::Locked {
                     return fail(Failure::internal_error());
                 }
-                match add_params(&self.params) {
-                    Ok(params) => {
-                        self.stage = Stage::Vault(cx.owner(SignKey::BeeWallet), params);
+                // The grant may have been revoked while the add waited its
+                // turn.
+                if !cx.world.storage(cx.origin) {
+                    return fail(Failure::not_authorized("storage_not_granted"));
+                }
+                match Describing::begin(cx, &self.params) {
+                    Ok(describing) => {
+                        self.stage = AddStage::Describing(describing);
                         Step::Wait
                     }
                     Err(failure) => fail(failure),
                 }
             }
-            Stage::Vault(asked, params) if asked == id => match event {
-                Event::Owner(Ok(Some(owner))) => {
-                    self.stage = Stage::Addresses(cx.whole(NodeCall::addresses()), params, owner);
+            AddStage::Describing(mut describing) => match describing.on(cx, id, event) {
+                Described::Wait => {
+                    self.stage = AddStage::Describing(describing);
                     Step::Wait
                 }
-                Event::Owner(Ok(None)) => fail(storage::vault_locked()),
-                Event::Owner(Err(text)) => fail(Failure::internal(text)),
+                Described::Done(description) => {
+                    self.stage = AddStage::Guard(cx.live(), description);
+                    Step::Wait
+                }
+                Described::Failed(failure) => fail(failure),
+            },
+            AddStage::Guard(asked, description) if asked == id => {
+                let Some(live) = live_of(&event) else {
+                    return fail(Failure::internal_error());
+                };
+                if let Err(failure) = guard(cx, live, self.approval) {
+                    return fail(failure);
+                }
+                self.checked(cx, description)
+            }
+            AddStage::Claim {
+                id: asked,
+                description,
+            } if asked == id => match event {
+                Event::Claimed(Ok(true)) => {
+                    let call =
+                        NodeCall::storage_connect(&description.batch, description.relay.as_deref());
+                    self.stage = AddStage::Connect {
+                        id: cx.whole(call),
+                        description,
+                        first: true,
+                        previous_relay: None,
+                    };
+                    Step::Wait
+                }
+                // `!recordStorageBatch(…)`: not claimed, and the node isn't
+                // asked.
+                Event::Claimed(Ok(false)) => fail(Failure::not_authorized("storage_not_granted")),
+                Event::Claimed(Err(text)) => fail(Failure::internal(text)),
                 _ => fail(Failure::internal_error()),
             },
-            Stage::Addresses(asked, params, owner) if asked == id => {
-                match storage::node_owner(&owner, event) {
-                    Ok(Ok(_)) => {
-                        let call = eth_call(BATCHES, Some(&params.batch));
-                        self.stage = Stage::Batch(cx.chain(call), Read { params, owner });
+            AddStage::Connect {
+                id: asked,
+                description,
+                first,
+                previous_relay,
+            } if asked == id => {
+                let outcome = match connected(event) {
+                    Ok(outcome) => outcome,
+                    Err(failure) => return fail(failure),
+                };
+                let key = crate::chunks::hex(&description.batch);
+                match outcome {
+                    Connected::Adopted => {
+                        // Without a relay Ant keeps the batch's earlier
+                        // binding.
+                        let relay = description.relay.clone().or(previous_relay);
+                        let change = ClaimChange::Record {
+                            key: cx.origin.clone(),
+                            batch: key,
+                            relay,
+                            added_at: cx.world.now(),
+                        };
+                        self.stage = AddStage::Reclaim {
+                            id: cx.write(StoreWrite::StorageClaim(change)),
+                            description,
+                        };
                         Step::Wait
                     }
-                    Ok(Err(failure)) | Err(failure) => fail(failure),
-                }
-            }
-            Stage::Batch(asked, read) if asked == id => {
-                let answer = match chain_answer(event) {
-                    Ok(Ok(answer)) => answer,
-                    Ok(Err(text)) => return fail(gnosis(text.as_str())),
-                    Err(failure) => return fail(failure),
-                };
-                let Some(batch) = decode_batches(&answer.result) else {
-                    return fail(gnosis(UNDECODED_TEXT));
-                };
-                if batch.owner == [0; 20] {
-                    return fail(invalid("batch_not_found", "No such batch on chain"));
-                }
-                let call = eth_call(REMAINING_BALANCE, Some(&read.params.batch));
-                let chain = Chain {
-                    batch,
-                    verified: answer.verified,
-                    remaining: None,
-                };
-                self.stage = Stage::Remaining(cx.chain(call), read, chain);
-                Step::Wait
-            }
-            Stage::Remaining(asked, read, mut chain) if asked == id => {
-                // Both reads go at once in the reference: the price's goes
-                // whatever the balance's answer.
-                match chain_answer(event) {
-                    Ok(answer) => chain.remaining = Some(answer),
-                    Err(failure) => return fail(failure),
-                }
-                self.stage = Stage::Price(cx.chain(eth_call(LAST_PRICE, None)), read, chain);
-                Step::Wait
-            }
-            Stage::Price(asked, read, chain) if asked == id => {
-                let price = match chain_answer(event) {
-                    Ok(answer) => answer,
-                    Err(failure) => return fail(failure),
-                };
-                // `Promise.all`: the first failure in order is the one
-                // thrown.
-                let remaining = match chain.remaining {
-                    Some(Ok(answer)) => answer,
-                    Some(Err(text)) => return fail(gnosis(text.as_str())),
-                    None => return fail(Failure::internal_error()),
-                };
-                let price = match price {
-                    Ok(answer) => answer,
-                    Err(text) => return fail(gnosis(text.as_str())),
-                };
-                let (Some(balance), Some(cost)) =
-                    (decode_u256(&remaining.result), decode_price(&price.result))
-                else {
-                    return fail(gnosis(UNDECODED_TEXT));
-                };
-                let ttl = ttl_seconds(&balance, cost);
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "the clock's milliseconds are within 2^53, as Date.now() is"
-                )]
-                let now = cx.world.now() as f64;
-                let expires = if ttl > 0.0 {
-                    // `new Date(…).toISOString()`, which throws past what a
-                    // Date holds.
-                    match iso_string(now + ttl * 1000.0) {
-                        Some(at) => Some(at),
-                        None => return fail(gnosis("Invalid time value")),
+                    Connected::Refused(failure) if first => {
+                        let change = ClaimChange::Remove {
+                            key: cx.origin.clone(),
+                            batch: key,
+                        };
+                        self.stage = AddStage::Unclaim {
+                            id: cx.write(StoreWrite::StorageClaim(change)),
+                            failure,
+                        };
+                        Step::Wait
                     }
-                } else {
-                    None
-                };
-                let verified = chain.verified && remaining.verified && price.verified;
-                let funded = balance.iter().any(|limb| *limb != 0);
-                if chain.batch.owner != read.owner {
-                    return fail(invalid(
-                        "not_batch_owner",
-                        "The batch is owned by another address",
-                    ));
+                    Connected::Refused(failure) | Connected::Uncertain(failure) => fail(failure),
                 }
-                if !funded {
-                    return fail(invalid("batch_expired", "The batch's balance has run out"));
-                }
-                let mut description = Description {
-                    batch: read.params.batch,
-                    owner: read.owner,
-                    on_chain: chain.batch,
-                    expires,
-                    relay: read.params.relay,
-                    verified,
-                    added_before: false,
-                };
-                // `checkBatchClaim`: the site's own claim, another's.
-                let key = crate::chunks::hex(&description.batch);
-                if let Some(claimant) = cx.world.storage_batch_origin(&key) {
-                    if claimant != *cx.origin {
-                        return fail(invalid("batch_in_use", BATCH_IN_USE_MESSAGE));
-                    }
-                    description.added_before = true;
-                    return done(description.value());
-                }
-                self.stage = Stage::Health(cx.whole(NodeCall::health()), description);
-                Step::Wait
             }
-            Stage::Health(asked, description) if asked == id => {
-                let reply = match event {
-                    Event::Reply(reply) => reply,
-                    Event::Failed(failed) => return fail(ant_failed(failed)),
-                    _ => return fail(Failure::internal_error()),
-                };
-                let health = read_health(&reply.body);
-                if !reply.ok() {
-                    let message = match health.message {
-                        Some(text) if !text.is_empty() => text,
-                        _ => JsString::from("The node is not ready"),
+            AddStage::Unclaim { id: asked, failure } if asked == id => match event {
+                // The removal's own failure is what main's throw answers.
+                Event::Claimed(Err(text)) => fail(Failure::internal(text)),
+                Event::Claimed(Ok(_)) => fail(failure),
+                _ => fail(Failure::internal_error()),
+            },
+            AddStage::Reclaim {
+                id: asked,
+                description,
+            } if asked == id => match event {
+                // Its answer isn't read: a site whose grant went meanwhile
+                // keeps the claim it had.
+                Event::Claimed(Ok(_)) => {
+                    self.stage = AddStage::Vault(cx.owner(SignKey::BeeWallet), description);
+                    Step::Wait
+                }
+                Event::Claimed(Err(text)) => fail(Failure::internal(text)),
+                _ => fail(Failure::internal_error()),
+            },
+            AddStage::Vault(asked, description) if asked == id => match event {
+                Event::Owner(Ok(vault)) => {
+                    self.stage = AddStage::Stamps {
+                        id: cx.whole(NodeCall::stamps()),
+                        description,
+                        vault,
                     };
-                    return fail(unavailable("node-not-ready", message));
+                    Step::Wait
                 }
-                if still_scanning(&health) {
-                    return fail(unavailable("node-not-ready", REDISCOVERY_MESSAGE));
+                // `getBeeWalletAddress` threw, and `Promise.all` with it:
+                // main's own batch.
+                Event::Owner(Err(_)) => {
+                    let batch = fallback(&description);
+                    self.stage = AddStage::Live {
+                        id: cx.live(),
+                        batch,
+                    };
+                    Step::Wait
                 }
-                self.stage = Stage::Listing(cx.whole(NodeCall::stamps()), description);
-                Step::Wait
-            }
-            Stage::Listing(asked, description) if asked == id => {
-                let reply = match event {
-                    Event::Reply(reply) => reply,
-                    Event::Failed(failed) => return fail(ant_failed(failed)),
+                _ => fail(Failure::internal_error()),
+            },
+            AddStage::Stamps {
+                id: asked,
+                description,
+                vault,
+            } if asked == id => {
+                let batches = match event {
+                    Event::Reply(_) | Event::Failed(_) => {
+                        storage::node_batches(event, cx.world.now()).ok()
+                    }
                     _ => return fail(Failure::internal_error()),
                 };
-                let unread = || unavailable("node-not-ready", "Could not read the node's batches");
-                if !reply.ok() {
-                    return fail(unread());
+                match vault {
+                    // The owner, read as the batches are, as `Promise.all`
+                    // reads both.
+                    Some(vault) => {
+                        self.stage = AddStage::Addresses {
+                            id: cx.whole(NodeCall::addresses()),
+                            description,
+                            vault,
+                            batches,
+                        };
+                    }
+                    // `getStorageOwner`'s `vault_locked`: no owner, and no
+                    // read of the node's.
+                    None => {
+                        let batch = status_batch(cx, &description, batches.as_deref(), None);
+                        self.stage = AddStage::Live {
+                            id: cx.live(),
+                            batch,
+                        };
+                    }
                 }
-                match read_listing(&reply.body, &crate::chunks::hex(&description.batch)) {
-                    Listing::NoList => fail(unread()),
-                    Listing::Holds(true) => fail(invalid("batch_in_use", BATCH_IN_USE_MESSAGE)),
-                    Listing::Holds(false) => done(description.value()),
-                    // `String()` threw: the handler's own failure.
-                    Listing::Throws(text) => fail(Failure::internal(text)),
+                Step::Wait
+            }
+            AddStage::Addresses {
+                id: asked,
+                description,
+                vault,
+                batches,
+            } if asked == id => {
+                let owner = match storage::node_owner(&vault, event) {
+                    Ok(Ok(owner)) => Some(owner),
+                    Ok(Err(_)) => None,
+                    Err(failure) => return fail(failure),
+                };
+                let batch = status_batch(cx, &description, batches.as_deref(), owner.as_deref());
+                self.stage = AddStage::Live {
+                    id: cx.live(),
+                    batch,
+                };
+                Step::Wait
+            }
+            AddStage::Live { id: asked, batch } if asked == id => {
+                // What the add reveals goes out only while the name still
+                // binds the key (page-swarm.js, after the service's wait).
+                match live_of(&event) {
+                    Some(live) if live.holds() => {}
+                    Some(_) => return fail(no_address()),
+                    None => return fail(Failure::internal_error()),
                 }
+                done(Value::object([
+                    ("added", Value::Bool(true)),
+                    ("batch", batch),
+                ]))
             }
             _ => fail(Failure::internal_error()),
         }
     }
+
+    /// `addBatchLocked` past the description and the guard, in one step,
+    /// as main runs it in one tick: the site's claims, the approval of a
+    /// first add, the limit, the claimant again, then the claim (a first
+    /// add) or the connect (a re-add).
+    fn checked<W: World>(&mut self, cx: &mut Cx<'_, W>, description: Description) -> Step {
+        let key = crate::chunks::hex(&description.batch);
+        let added = match cx.world.storage_batches(cx.origin) {
+            Ok(added) => added,
+            // `Number(entry.addedAt)` threw: executeSwarmMethod's catch.
+            Err(text) => return fail(Failure::internal(text)),
+        };
+        let previous = added.iter().find(|b| b.batch_id == key.as_str());
+        if previous.is_none() && self.approval != Some(Approval::User) {
+            return fail(Failure::not_authorized("batch_not_approved"));
+        }
+        if previous.is_none() && added.len() as u64 >= storage::MAX_STORAGE_BATCHES_PER_ORIGIN {
+            return fail(Failure::invalid_params_with(
+                LIMIT_MESSAGE,
+                "limit_exceeded",
+                vec![
+                    ("limit", Value::int(storage::MAX_STORAGE_BATCHES_PER_ORIGIN)),
+                    ("actual", Value::int(added.len() as u64 + 1)),
+                ],
+            ));
+        }
+        // Another site's claim since the description: main's re-check, in
+        // the same tick as the claim.
+        if cx
+            .world
+            .storage_batch_origin(&key)
+            .is_some_and(|claimant| claimant != *cx.origin)
+        {
+            return fail(invalid("batch_in_use", BATCH_IN_USE_MESSAGE));
+        }
+        match previous {
+            None => {
+                let change = ClaimChange::Record {
+                    key: cx.origin.clone(),
+                    batch: key,
+                    relay: description.relay.clone(),
+                    added_at: cx.world.now(),
+                };
+                self.stage = AddStage::Claim {
+                    id: cx.write(StoreWrite::StorageClaim(change)),
+                    description,
+                };
+            }
+            Some(previous) => {
+                // `previous?.relay`, as the claim holds it: a string (a
+                // relay no writer leaves that isn't one reads as none).
+                let previous_relay = match &previous.relay {
+                    Value::String(relay) => Some(relay.as_str().to_owned()),
+                    _ => None,
+                };
+                let call =
+                    NodeCall::storage_connect(&description.batch, description.relay.as_deref());
+                self.stage = AddStage::Connect {
+                    id: cx.whole(call),
+                    description,
+                    first: false,
+                    previous_relay,
+                };
+            }
+        }
+        Step::Wait
+    }
+}
+
+/// The effect's guard (page-swarm.js's `guardEffect`), on the live facts
+/// asked after the description's waits: the name still binds the key; for
+/// an add the site's rule answered, the agent doesn't hold the tab and the
+/// rule stands; the document is still under the key.
+fn guard<W: World>(cx: &Cx<'_, W>, live: Live, approval: Option<Approval>) -> Result<(), Failure> {
+    if !live.name {
+        return Err(no_address());
+    }
+    if approval == Some(Approval::Auto) {
+        if live.agent {
+            return Err(Failure::not_authorized("agent_custody"));
+        }
+        if !cx.auto_approve(Capability::Storage) {
+            return Err(Failure::not_authorized("not_auto_approved"));
+        }
+    }
+    if !live.live {
+        return Err(no_address());
+    }
+    Ok(())
+}
+
+/// `(await storageStatusFor(origin)).find(…) || fallback`: the batch as the
+/// status reads it, from the site's claims as they stand now, else main's
+/// own batch (the batches unread, or the claim gone).
+fn status_batch<W: World>(
+    cx: &Cx<'_, W>,
+    description: &Description,
+    batches: Option<&[NodeBatch]>,
+    owner: Option<&str>,
+) -> Value {
+    let key = crate::chunks::hex(&description.batch);
+    let Some(batches) = batches else {
+        return fallback(description);
+    };
+    let Ok(added) = cx.world.storage_batches(cx.origin) else {
+        return fallback(description);
+    };
+    let claim: Vec<ClaimedBatch> = added
+        .into_iter()
+        .filter(|b| b.batch_id == key.as_str())
+        .take(1)
+        .collect();
+    storage::storage_status(&claim, batches, owner)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| fallback(description))
 }
 
 /// A read of Ant's that got no answer, as `checkBatchClaim` reads it:

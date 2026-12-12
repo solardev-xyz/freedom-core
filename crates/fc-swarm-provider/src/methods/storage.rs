@@ -158,12 +158,12 @@ pub(crate) fn node_owner(
 /// `data.ethereum` where a string. A text `JSON.parse` refuses, or nested
 /// past the reader's bound (deviation `reply-bounds`), gives neither.
 #[derive(Debug, Default)]
-struct AntJson {
-    message: Option<JsString>,
+pub(crate) struct AntJson {
+    pub(crate) message: Option<JsString>,
     ethereum: Option<JsString>,
 }
 
-fn read_ant_json(body: &[u8]) -> AntJson {
+pub(crate) fn read_ant_json(body: &[u8]) -> AntJson {
     let mut data = read_members(crate::js::strip_bom(body)).unwrap_or_default();
     data.message = data.message.map(|text| ant_message(&text));
     data
@@ -476,7 +476,7 @@ pub struct NodeBatch {
 
 /// The node's batches from its `/stamps` reply, or the error the handler's
 /// `catch` answers: 4900 `node-stopped` with bee-js's text.
-fn node_batches(event: Event, now: u64) -> Result<Vec<NodeBatch>, Failure> {
+pub(crate) fn node_batches(event: Event, now: u64) -> Result<Vec<NodeBatch>, Failure> {
     let stopped = |message: &str| unavailable("node-stopped", message);
     let reply = match event {
         Event::Reply(reply) => reply,
