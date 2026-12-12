@@ -680,11 +680,12 @@ async function opsCase(env, spec) {
         step.handler = { channel: handled.channel, ...answer('answer', handled.answer) };
       }
       step.answer = error ? typedError(thrown(error)) : typedResult(value);
-      // D6: main's fetch for a check, and its answer.
-      const fetches = w.events.slice(eventsBefore).filter((e) => e.manifest_fetch);
-      if (fetches.length) {
-        assert.equal(fetches.length, 1, `${spec.id}: one fetch per check`);
-        step.fetch = { url: fetches[0].manifest_fetch, answer: spec.fetch.answered.shift() };
+      // D6: main's fetches for a check, in order, each with its answer: at
+      // most one per manifest file (#1160).
+      const asked = w.events.slice(eventsBefore).filter((e) => e.manifest_fetch);
+      if (asked.length) {
+        assert.ok(asked.length <= 2, `${spec.id}: one fetch per manifest file`);
+        step.fetches = asked.map((e) => ({ url: e.manifest_fetch, answer: spec.fetch.answered.shift() }));
       }
       if (s.after) step.files = storeFiles(w.dir);
       steps.push(step);
@@ -702,15 +703,28 @@ function historyRows(ref) {
     .map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, Buffer.isBuffer(v) ? { blob: v.toString('hex') } : v])));
 }
 
-/** Main's manifest fetches, scripted: each answer as main hands it to the core (D6). */
+/** A manifest file the site doesn't have: the node's 404. */
+const NOT_FOUND = Object.freeze({ status: 404, text: 'Not Found' });
+
+/**
+ * Main's manifest fetches, scripted by check: each entry the site as one
+ * check finds it, its freedom-manifest.json (`text` and `status`, or
+ * `throws`) and, under `swarm`, its swarm-manifest.json, the node's 404
+ * where it isn't given; the last entry for every later check. A check asks
+ * swarm-manifest.json first (#1160), which starts its entry. Each answer
+ * as main hands it to the core (D6).
+ */
 function fetches(list) {
   const answered = [];
-  let at = 0;
+  let at = -1;
   return {
     answered,
     next(url) {
-      const spec = list[Math.min(at, list.length - 1)];
-      at += 1;
+      const swarm = url.endsWith('/swarm-manifest.json');
+      if (swarm) at += 1;
+      assert.ok(at >= 0 && (swarm || url.endsWith('/freedom-manifest.json')), `a manifest fetch out of order: ${url}`);
+      const site = list[Math.min(at, list.length - 1)];
+      const spec = swarm ? (site.swarm ?? NOT_FOUND) : site;
       if (spec.throws) {
         answered.push({ failed: true });
         return { throws: spec.throws };
@@ -1038,6 +1052,9 @@ function manifestCases() {
     return { id, method: 'swarm.manifest', grants: {}, ...over, steps: build({ check, decide, release, chrome }) };
   };
   const get = ({ chrome }) => chrome('get', 'swarm:manifest-get', site, { origin: site });
+  // The same manifest under the name the Swarm provider SWIP uses (#1160).
+  const swarmText = (capabilities, extra = {}) => text(capabilities, { schema: 'swarm-manifest/1', ...extra });
+  const swarm = (capabilities) => ({ swarm: { text: swarmText(capabilities) } });
   return [
     make('manifest-page-allow', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m)],
       { feeds: json(feedStore({}, 0)), fetch: fetches([{ text: text(['publish', 'feeds']) }]) }),
@@ -1076,6 +1093,45 @@ function manifestCases() {
     // oldest, whose decision is then expired.
     make('manifest-page-consent-bound', (m) => [...Array.from({ length: 65 }, () => m.check(site, url, true)),
       m.decide(site, 0, 'allow', true), m.decide(site, 64, 'allow', true)], { fetch: fetches([{ text: text(['publish']) }]) }),
+    // #1160's file names. swarm-manifest.json is read first; where it is
+    // valid, freedom-manifest.json isn't read.
+    make('manifest-name-swarm-first', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m)],
+      { fetch: fetches([{ text: text(['messaging']), ...swarm(['publish']) }]) }),
+    // Neither file: absent, after both fetches.
+    make('manifest-name-neither', (m) => [m.check(site, url, true)], { fetch: fetches([NOT_FOUND]) }),
+    // A fetch that fails ends the lookup: swarm-manifest.json's 503 or
+    // failure is unresolved, freedom-manifest.json unread; and so is
+    // freedom-manifest.json's own 503 after swarm-manifest.json's 403.
+    make('manifest-name-unreachable', (m) => [m.check(site, url, true), { ...m.check(site, url, true), clock: T0 + 2001 },
+      { ...m.check(site, url, true), clock: T0 + 12002 }],
+    { fetch: fetches([{ text: text(['publish']), swarm: { status: 503, text: 'unavailable' } }, { text: text(['publish']), swarm: { throws: 'fetch failed' } },
+      { status: 503, text: 'unavailable', swarm: { status: 403, text: 'Forbidden' } }]) }),
+    // A site's error document, served with a 200 for a path it lacks, at
+    // swarm-manifest.json: freedom-manifest.json still answers.
+    make('manifest-name-error-document', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true)],
+      { fetch: fetches([{ text: text(['publish']), swarm: { text: '<!doctype html><title>App</title>' } }]) }),
+    // Neither valid: the first file that isn't missing decides. Each
+    // check is legacy invalid, but for the last, whose files are both
+    // missing.
+    make('manifest-name-neither-valid', (m) => [m.check(site, url, true), m.check(site, url, true), m.check(site, url, true),
+      m.check(site, url, true), m.check(site, url, true)],
+    { fetch: fetches([{ ...NOT_FOUND, swarm: { text: text(['publish']) } }, { text: 'not json', swarm: { text: text(['publish']) } },
+      { text: 'not json' }, { ...NOT_FOUND, swarm: { status: 403, text: 'Forbidden' } }, NOT_FOUND]) }),
+    // Each file has its own schema: freedom-manifest.json with the new one
+    // is invalid.
+    make('manifest-name-old-file-new-schema', (m) => [m.check(site, url, true)], { fetch: fetches([{ text: swarmText(['publish']) }]) }),
+    // A site that moves to the new name with the same capabilities isn't
+    // asked again: both names fingerprint as freedom-manifest/1.
+    make('manifest-name-renamed', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m), m.check(site, url, true), get(m)],
+      { fetch: fetches([{ text: text(['publish', 'messaging']) }, { ...NOT_FOUND, ...swarm(['publish', 'messaging']) }]) }),
+    // ... but a capability the new file adds is asked for.
+    make('manifest-name-renamed-wider', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), m.check(site, url, true),
+      m.decide(site, 1, 'allow', true), get(m)],
+    { fetch: fetches([{ text: text(['publish']) }, { ...NOT_FOUND, ...swarm(['publish', 'messaging']) }]) }),
+    // A sheet shown from freedom-manifest.json is still decided after a
+    // check reads swarm-manifest.json meanwhile.
+    make('manifest-name-sheet-across-rename', (m) => [m.check(site, url, true), m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m)],
+      { fetch: fetches([{ text: text(['publish']) }, { ...NOT_FOUND, ...swarm(['publish']) }]) }),
   ];
 }
 

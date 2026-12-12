@@ -19,8 +19,12 @@
 //! The manifest itself is main's to fetch ([`ManifestStore::check`] answers
 //! [`CheckStep::Fetch`] where the reference fetches, with the address), and
 //! the core's to read: at most [`MAX_MANIFEST_BYTES`], UTF-8, JSON, and
-//! `validateManifest`'s schema. The consent tokens and the unresolved
-//! backoff live in memory, as the reference's do.
+//! `validateManifest`'s schema. A site declares it in one of two files
+//! (main's #1160, [`ManifestFile`]): `swarm-manifest.json` first, then
+//! `freedom-manifest.json` while the lookup goes on, each fetched in turn
+//! ([`ManifestStore::check_fetched`] answers the next file's fetch). The
+//! consent tokens and the unresolved backoff live in memory, as the
+//! reference's do.
 //!
 //! What differs from the reference:
 //! - The bound (design 0015, Budgets): a write whose text would pass
@@ -71,6 +75,45 @@ const MAX_RECEIPTS: usize = 20;
 const MAX_COMPLETED: usize = 100;
 /// `UNRESOLVED_BACKOFF_MS`.
 const UNRESOLVED_BACKOFF_MS: [u64; 4] = [2_000, 10_000, 30_000, 60_000];
+
+/// A file a site declares its manifest in (`MANIFEST_FILES`, main's
+/// #1160), read in this order: the first valid one wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestFile {
+    /// `swarm-manifest.json`, the name the Swarm provider SWIP uses.
+    Swarm,
+    /// `freedom-manifest.json`, Freedom's original name.
+    Freedom,
+}
+
+impl ManifestFile {
+    /// The file read first.
+    pub const FIRST: ManifestFile = ManifestFile::Swarm;
+
+    /// Its path at the site's root.
+    pub fn path(self) -> &'static str {
+        match self {
+            ManifestFile::Swarm => "swarm-manifest.json",
+            ManifestFile::Freedom => "freedom-manifest.json",
+        }
+    }
+
+    /// The schema its manifest must name: each file has its own.
+    fn schema(self) -> &'static str {
+        match self {
+            ManifestFile::Swarm => "swarm-manifest/1",
+            ManifestFile::Freedom => "freedom-manifest/1",
+        }
+    }
+
+    /// The file read after it, while the lookup goes on.
+    pub fn next(self) -> Option<ManifestFile> {
+        match self {
+            ManifestFile::Swarm => Some(ManifestFile::Freedom),
+            ManifestFile::Freedom => None,
+        }
+    }
+}
 
 /// A manifest's capability (`CAPABILITY_KEYS`, in that order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -337,15 +380,24 @@ pub enum Owner {
 pub enum CheckStep {
     /// The check's answer.
     Done(JsValue),
-    /// Fetch the manifest at `fetch.url` (`bzz://<host>/freedom-manifest.json`),
-    /// then hand the answer to [`ManifestStore::check_fetched`].
+    /// Fetch the manifest file at `fetch.url` (`bzz://<host>/<path>`, a
+    /// [`ManifestFile`]'s path), then hand the answer to
+    /// [`ManifestStore::check_fetched`].
     Fetch(ManifestFetch),
 }
 
-/// A check waiting on its manifest: what it read before the fetch.
+/// A check waiting on its manifest: what it read before the fetch, and
+/// where its lookup stands.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManifestFetch {
     pub url: String,
+    /// The file `url` names.
+    file: ManifestFile,
+    /// `bzz://<host>/`, where each file is.
+    base: String,
+    /// Whether a file read before this one was invalid: then the check's
+    /// outcome, if none is valid, is `invalid` (`discover`'s `outcome`).
+    invalid: bool,
     key: JsString,
     committed_url: String,
     owner: Owner,
@@ -363,6 +415,49 @@ pub enum Fetched<'a> {
     /// The node's answer: its status and its body, of which at most
     /// [`MAX_MANIFEST_BYTES`] + 1 bytes are needed.
     Answered { status: u16, body: &'a [u8] },
+}
+
+/// Where a file's answer leaves the lookup.
+enum Lookup {
+    /// The next file's fetch.
+    Next(ManifestFetch),
+    /// `discover`'s answer.
+    Done(Discovered),
+}
+
+impl ManifestFetch {
+    /// The next file's fetch, where this file's answer leaves the lookup
+    /// open: it is missing or invalid, and a file is left (`discover`'s
+    /// loop). `None` where the answer decides the check, which
+    /// [`ManifestStore::check_fetched`] then concludes.
+    pub fn next(&self, fetched: Fetched<'_>) -> Option<ManifestFetch> {
+        match self.read(fetched) {
+            Lookup::Next(next) => Some(next),
+            Lookup::Done(_) => None,
+        }
+    }
+
+    /// `discover`'s loop at this file: a valid manifest or a failed fetch
+    /// ends it; a missing or invalid file goes on to the next. With none
+    /// left, the first file that wasn't missing decides: `invalid` if any
+    /// was, else `absent`.
+    fn read(&self, fetched: Fetched<'_>) -> Lookup {
+        let missing = match discover(fetched, self.file.schema()) {
+            done @ (Discovered::Found(_) | Discovered::Unresolved) => return Lookup::Done(done),
+            missing => missing,
+        };
+        let invalid = self.invalid || matches!(missing, Discovered::Invalid);
+        match self.file.next() {
+            Some(file) => Lookup::Next(ManifestFetch {
+                url: format!("{}{}", self.base, file.path()),
+                file,
+                invalid,
+                ..self.clone()
+            }),
+            None if invalid => Lookup::Done(Discovered::Invalid),
+            None => Lookup::Done(Discovered::Absent),
+        }
+    }
 }
 
 /// What `discover` found.
@@ -725,7 +820,7 @@ impl ManifestStore {
     /// `checkManifest({ origin, committedUrl, eager })` up to its fetch:
     /// the answer where the reference answers without one (no record and
     /// not eager, or within the unresolved backoff, or a committed URL that
-    /// isn't `bzz:`), or the address to fetch.
+    /// isn't `bzz:`), or the first file's address to fetch.
     pub fn check<W: World>(
         &mut self,
         key: &JsString,
@@ -755,6 +850,9 @@ impl ManifestStore {
         }
         let fetch = ManifestFetch {
             url: String::new(),
+            file: ManifestFile::FIRST,
+            base: String::new(),
+            invalid: false,
             key: key.clone(),
             committed_url: committed_url.to_owned(),
             owner,
@@ -762,8 +860,12 @@ impl ManifestStore {
             first_contact,
             failures: backoff.map_or(0, |b| b.failures),
         };
-        match manifest_url(committed_url) {
-            Some(url) => Ok(CheckStep::Fetch(ManifestFetch { url, ..fetch })),
+        match manifest_base(committed_url) {
+            Some(base) => Ok(CheckStep::Fetch(ManifestFetch {
+                url: format!("{base}{}", fetch.file.path()),
+                base,
+                ..fetch
+            })),
             None => self
                 .conclude(fetch, Discovered::Unsupported, world, now_ms, &mut || {
                     [0; 24]
@@ -772,10 +874,11 @@ impl ManifestStore {
         }
     }
 
-    /// The rest of the check, once the manifest was fetched: the answer,
-    /// `legacy` (pruning the site's record if the manifest is gone or
-    /// invalid), `unresolved`, `ready`, or a consent with its token, which
-    /// `random` makes (24 bytes, `crypto.randomBytes(24)`).
+    /// The rest of the check, once a manifest file was fetched: the next
+    /// file's fetch while the lookup goes on ([`ManifestFetch::next`]), or
+    /// the answer, `legacy` (pruning the site's record if the manifest is
+    /// gone or invalid), `unresolved`, `ready`, or a consent with its
+    /// token, which `random` makes (24 bytes, `crypto.randomBytes(24)`).
     pub fn check_fetched<W: World>(
         &mut self,
         fetch: ManifestFetch,
@@ -783,8 +886,13 @@ impl ManifestStore {
         world: &mut W,
         now_ms: u64,
         mut random: impl FnMut() -> [u8; 24],
-    ) -> Result<JsValue, ManifestError<W::Error>> {
-        self.conclude(fetch, discover(fetched), world, now_ms, &mut random)
+    ) -> Result<CheckStep, ManifestError<W::Error>> {
+        match fetch.read(fetched) {
+            Lookup::Next(next) => Ok(CheckStep::Fetch(next)),
+            Lookup::Done(found) => self
+                .conclude(fetch, found, world, now_ms, &mut random)
+                .map(CheckStep::Done),
+        }
     }
 
     fn conclude<W: World>(
@@ -1562,9 +1670,10 @@ fn receipt(pending: &Pending, outcome: Outcome, now_ms: u64) -> JsValue {
 
 // --- the manifest ---------------------------------------------------------------
 
-/// `bzz://${url.host}/freedom-manifest.json` for a committed URL that the
-/// WHATWG parser reads as `bzz:`; `None` for any other (`unsupported`).
-pub fn manifest_url(committed_url: &str) -> Option<String> {
+/// `bzz://${url.host}/`, where each [`ManifestFile`] is, for a committed
+/// URL that the WHATWG parser reads as `bzz:`; `None` for any other
+/// (`unsupported`). Nothing of the URL's path is kept.
+fn manifest_base(committed_url: &str) -> Option<String> {
     let url = url::Url::parse(committed_url).ok()?;
     if url.scheme() != "bzz" {
         return None;
@@ -1574,11 +1683,12 @@ pub fn manifest_url(committed_url: &str) -> Option<String> {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
     };
-    Some(format!("bzz://{host}/freedom-manifest.json"))
+    Some(format!("bzz://{host}/"))
 }
 
-/// `discover`'s verdict on the fetch's outcome.
-fn discover(fetched: Fetched<'_>) -> Discovered {
+/// `discoverFile`'s verdict on a file's fetch, its manifest held to
+/// `schema`.
+fn discover(fetched: Fetched<'_>, schema: &str) -> Discovered {
     let (status, body) = match fetched {
         Fetched::Failed => return Discovered::Unresolved,
         Fetched::Answered { status, body } => (status, body),
@@ -1593,14 +1703,14 @@ fn discover(fetched: Fetched<'_>) -> Discovered {
             Discovered::Unresolved
         };
     }
-    match read_manifest(body) {
+    match read_manifest(body, schema) {
         Some(found) => Discovered::Found(found),
         None => Discovered::Invalid,
     }
 }
 
-/// `readLimitedJson` and `validateManifest` over the body.
-fn read_manifest(body: &[u8]) -> Option<Found> {
+/// `readLimitedJson` and `validateManifest(value, schema)` over the body.
+fn read_manifest(body: &[u8], schema: &str) -> Option<Found> {
     if body.len() > MAX_MANIFEST_BYTES {
         return None;
     }
@@ -1608,7 +1718,7 @@ fn read_manifest(body: &[u8]) -> Option<Found> {
     // dropped, any bad sequence refused.
     let text = std::str::from_utf8(crate::js::strip_bom(body)).ok()?;
     let value = fc_json::parse(text).ok()?;
-    let manifest = validate_manifest(&value).ok()?;
+    let manifest = validate_manifest(&value, schema).ok()?;
     let raw_hash = hex(&Sha256::digest(body));
     let fingerprint = fingerprint(&manifest);
     Some(Found {
@@ -1619,13 +1729,14 @@ fn read_manifest(body: &[u8]) -> Option<Found> {
 }
 
 /// `fingerprint(manifest)`: SHA-256 of `JSON.stringify({ schema,
-/// capabilities: keys sorted })`, the reasons left out.
+/// capabilities: keys sorted })`, the reasons left out. The schema is
+/// [`FINGERPRINT_SCHEMA`] for either file's.
 fn fingerprint(manifest: &Manifest) -> String {
     let mut keys: Vec<&str> = manifest.capabilities.iter().map(|(c, _)| c.key()).collect();
     // Every key is ASCII: JavaScript's default sort is byte order here.
     keys.sort_unstable();
     let mut value = object();
-    value.set("schema", text(SCHEMA));
+    value.set("schema", text(FINGERPRINT_SCHEMA));
     value.set(
         "capabilities",
         JsValue::Array(keys.into_iter().map(text).collect()),
@@ -1633,16 +1744,21 @@ fn fingerprint(manifest: &Manifest) -> String {
     hex(&Sha256::digest(value.stringify().as_bytes()))
 }
 
-const SCHEMA: &str = "freedom-manifest/1";
+/// The schema a manifest fingerprints as, from either file
+/// (`FINGERPRINT_SCHEMA_ALIASES[manifest.schema] || manifest.schema`): both
+/// are the same v1 format, so a record written before #1160, or from the
+/// other file, still matches, and a sheet shown from one file is still
+/// decided after the site moves to the other.
+const FINGERPRINT_SCHEMA: &str = "freedom-manifest/1";
 
-/// `validateManifest(value)`, with its refusal's text.
-fn validate_manifest(value: &JsValue) -> Result<Manifest, String> {
+/// `validateManifest(value, schema)`, with its refusal's text.
+fn validate_manifest(value: &JsValue, schema: &str) -> Result<Manifest, String> {
     exact_keys(
         value,
         &["schema", "name", "description", "capabilities"],
         "manifest",
     )?;
-    if !matches!(value.get("schema"), Some(JsValue::String(s)) if s == SCHEMA) {
+    if !matches!(value.get("schema"), Some(JsValue::String(s)) if s == schema) {
         return Err("unsupported manifest schema".into());
     }
     let name = safe_text(value.get("name"), 32)
@@ -1759,7 +1875,8 @@ mod tests {
 
     #[test]
     fn manifests_as_validate_manifest_reads_them() {
-        let ok = |text: &str| validate_manifest(&fc_json::parse(text).unwrap());
+        let ok =
+            |text: &str| validate_manifest(&fc_json::parse(text).unwrap(), "freedom-manifest/1");
         let base = "{\"schema\":\"freedom-manifest/1\",\"name\":\"N\",\"capabilities\":{\"swarm\":{\"publish\":{\"why\":\"w\"}}}}";
         let manifest = ok(base).unwrap();
         assert_eq!(manifest.description, "");
@@ -1781,22 +1898,58 @@ mod tests {
         // A byte-order mark is dropped; bad UTF-8 refused.
         let mut bom = b"\xef\xbb\xbf".to_vec();
         bom.extend_from_slice(base.as_bytes());
-        assert!(read_manifest(&bom).is_some());
-        assert!(read_manifest(&[b'"', 0xff, b'"']).is_none());
+        assert!(read_manifest(&bom, "freedom-manifest/1").is_some());
+        assert!(read_manifest(&[b'"', 0xff, b'"'], "freedom-manifest/1").is_none());
+        // Each file has its own schema (#1160).
+        assert_eq!(
+            ok(&base.replace("freedom-manifest/1", "swarm-manifest/1")).unwrap_err(),
+            "unsupported manifest schema"
+        );
+        let swarm = base.replace("freedom-manifest/1", "swarm-manifest/1");
+        assert!(validate_manifest(&fc_json::parse(&swarm).unwrap(), "swarm-manifest/1").is_ok());
+        assert!(read_manifest(base.as_bytes(), "swarm-manifest/1").is_none());
     }
 
     #[test]
-    fn manifest_urls_as_new_url_reads_them() {
+    fn manifest_bases_as_new_url_reads_them() {
         assert_eq!(
-            manifest_url("bzz://abc/index.html").as_deref(),
-            Some("bzz://abc/freedom-manifest.json")
+            manifest_base("bzz://abc/index.html").as_deref(),
+            Some("bzz://abc/")
         );
         assert_eq!(
-            manifest_url("BZZ://Host:8080/x").as_deref(),
-            Some("bzz://Host:8080/freedom-manifest.json")
+            manifest_base("BZZ://Host:8080/x").as_deref(),
+            Some("bzz://Host:8080/")
         );
-        assert_eq!(manifest_url("https://abc/"), None);
-        assert_eq!(manifest_url("not a url"), None);
+        // Nothing of the path is kept: no file but the two at the root.
+        assert_eq!(
+            manifest_base("bzz://abc/../../etc/passwd?q#f").as_deref(),
+            Some("bzz://abc/")
+        );
+        assert_eq!(
+            manifest_base("bzz://abc/%2e%2e/x").as_deref(),
+            Some("bzz://abc/")
+        );
+        assert_eq!(manifest_base("https://abc/"), None);
+        assert_eq!(manifest_base("not a url"), None);
+    }
+
+    #[test]
+    fn both_files_fingerprint_as_the_original_schema() {
+        let caps = "{\"swarm\":{\"publish\":{\"why\":\"w\"},\"feeds\":{\"why\":\"f\"}}}";
+        let text = |schema: &str| {
+            format!("{{\"schema\":\"{schema}\",\"name\":\"N\",\"capabilities\":{caps}}}")
+        };
+        let new = read_manifest(text("swarm-manifest/1").as_bytes(), "swarm-manifest/1").unwrap();
+        let old =
+            read_manifest(text("freedom-manifest/1").as_bytes(), "freedom-manifest/1").unwrap();
+        // Node: sha256(JSON.stringify({ schema: 'freedom-manifest/1',
+        // capabilities: ['feeds', 'publish'] })).
+        let before = hex(&Sha256::digest(
+            b"{\"schema\":\"freedom-manifest/1\",\"capabilities\":[\"feeds\",\"publish\"]}",
+        ));
+        assert_eq!(new.fingerprint, before);
+        assert_eq!(old.fingerprint, before);
+        assert_ne!(new.raw_hash, old.raw_hash, "the bytes' hash is each file's");
     }
 
     #[test]
@@ -1958,8 +2111,19 @@ mod tests {
         else {
             panic!("a fetch");
         };
+        // No swarm-manifest.json: freedom-manifest.json is read.
+        let missing = Fetched::Answered {
+            status: 404,
+            body: b"Not Found",
+        };
+        let CheckStep::Fetch(fetch) = store
+            .check_fetched(fetch, missing, world, NOW, || panic!("no token yet"))
+            .unwrap()
+        else {
+            panic!("the next file's fetch");
+        };
         let body = manifest(caps);
-        let answer = store
+        let CheckStep::Done(answer) = store
             .check_fetched(
                 fetch,
                 Fetched::Answered {
@@ -1970,7 +2134,10 @@ mod tests {
                 NOW,
                 || [seed; 24],
             )
-            .unwrap();
+            .unwrap()
+        else {
+            panic!("an answer");
+        };
         assert_eq!(
             answer.get("kind").and_then(JsValue::as_str),
             Some("consent")
@@ -1980,6 +2147,93 @@ mod tests {
             .and_then(JsValue::as_str)
             .unwrap()
             .to_owned()
+    }
+
+    /// `discover`'s loop over the two files (#1160), one answer at a time.
+    #[test]
+    fn the_lookup_reads_swarm_manifest_json_first() {
+        let mut world = TestWorld::default();
+        let mut store = loaded(&world);
+        let CheckStep::Fetch(first) = store
+            .check(&site(), URL, true, Owner::Page, &mut world, NOW)
+            .unwrap()
+        else {
+            panic!("a fetch");
+        };
+        assert_eq!(first.url, "bzz://5a5a/swarm-manifest.json");
+        assert_eq!(first.file, ManifestFile::Swarm);
+        fn answered(status: u16, body: &[u8]) -> Fetched<'_> {
+            Fetched::Answered { status, body }
+        }
+        let valid = manifest(&["publish"]).replace("freedom-manifest/1", "swarm-manifest/1");
+        // Valid, or a failed fetch: the lookup ends at the first file.
+        assert_eq!(first.next(answered(200, valid.as_bytes())), None);
+        assert_eq!(first.next(answered(503, b"")), None);
+        assert_eq!(first.next(Fetched::Failed), None);
+        // Missing or invalid (the old schema, an error document, a 4xx):
+        // freedom-manifest.json is next.
+        let old_schema = manifest(&["publish"]);
+        for fetched in [
+            answered(404, b"Not Found"),
+            answered(200, old_schema.as_bytes()),
+            answered(200, b"<!doctype html>"),
+            answered(403, b""),
+        ] {
+            let next = first.next(fetched).unwrap();
+            assert_eq!(next.url, "bzz://5a5a/freedom-manifest.json");
+            assert_eq!(next.file, ManifestFile::Freedom);
+            // The last file: nothing after it.
+            assert_eq!(next.next(answered(404, b"")), None);
+        }
+        // Neither valid: the first file that isn't missing decides.
+        fn reason(
+            store: &mut ManifestStore,
+            world: &mut TestWorld,
+            new: Fetched<'_>,
+            old: Fetched<'_>,
+        ) -> Option<String> {
+            let CheckStep::Fetch(first) = store
+                .check(&site(), URL, true, Owner::Page, world, NOW)
+                .unwrap()
+            else {
+                panic!("a fetch");
+            };
+            let CheckStep::Fetch(second) = store
+                .check_fetched(first, new, world, NOW, || panic!("no token"))
+                .unwrap()
+            else {
+                panic!("the next file's fetch");
+            };
+            let CheckStep::Done(answer) = store
+                .check_fetched(second, old, world, NOW, || panic!("no token"))
+                .unwrap()
+            else {
+                panic!("an answer");
+            };
+            answer
+                .get("reason")
+                .and_then(JsValue::as_str)
+                .map(str::to_owned)
+        }
+        let (store, world) = (&mut store, &mut world);
+        let missing = answered(404, b"");
+        assert_eq!(
+            reason(store, world, answered(403, b""), missing).as_deref(),
+            Some("invalid")
+        );
+        assert_eq!(
+            reason(store, world, missing, answered(200, b"{")).as_deref(),
+            Some("invalid")
+        );
+        assert_eq!(
+            reason(store, world, missing, missing).as_deref(),
+            Some("absent")
+        );
+        // The old file with the new schema is invalid.
+        assert_eq!(
+            reason(store, world, missing, answered(200, valid.as_bytes())).as_deref(),
+            Some("invalid")
+        );
     }
 
     #[test]
@@ -2065,9 +2319,13 @@ mod tests {
             else {
                 panic!("a fetch");
             };
-            let answer = store
+            // A failed fetch of the first file ends the lookup.
+            let CheckStep::Done(answer) = store
                 .check_fetched(fetch, Fetched::Failed, &mut world, now, || [0; 24])
-                .unwrap();
+                .unwrap()
+            else {
+                panic!("an answer");
+            };
             let JsValue::Number(retry) = answer.get("retryAt").cloned().unwrap() else {
                 panic!()
             };

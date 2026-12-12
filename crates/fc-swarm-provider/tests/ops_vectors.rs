@@ -948,7 +948,9 @@ fn play_manifests(case: &JsValue, keys: &VaultKeys) {
                     None => 200,
                     Some(other) => panic!("{id}: status {}", short(other)),
                 };
-                let mut fetched = 0;
+                // The case's text answers every fetch the check makes, and
+                // `fetched` lists them in order (#1160's two files).
+                let mut fetched = Vec::new();
                 let call = params(
                     "check",
                     &[
@@ -958,14 +960,17 @@ fn play_manifests(case: &JsValue, keys: &VaultKeys) {
                     ],
                 );
                 let answer = world.play(ops::MANIFEST, &call, Caller::Shell, vault, |asked| {
-                    assert_eq!(asked, format!("{site_text}/freedom-manifest.json"), "{id}");
-                    fetched += 1;
+                    fetched.push(JsValue::string(asked));
                     Fetch::Answered {
                         status,
                         body: manifest.clone(),
                     }
                 });
-                assert!(fetched <= 1, "{id}");
+                assert_eq!(
+                    JsValue::Array(fetched).stringify(),
+                    field(step, "fetched").stringify(),
+                    "{id} step {n}: the files fetched"
+                );
                 outcome_answer(answer).map(|answer| match answer.get("token") {
                     Some(t) => {
                         token = Some(t.clone());
@@ -1660,16 +1665,29 @@ fn a_check_that_prunes_a_held_site_waits_after_its_fetch() {
     assert_eq!(
         asks[0].need,
         Need::Manifest {
-            url: "bzz://5a/freedom-manifest.json".to_owned()
+            url: "bzz://5a/swarm-manifest.json".to_owned()
         }
     );
     let before = world.disk.dir.clone();
-    let fetched = Event::Manifest(Fetch::Answered {
-        status: 404,
-        body: Vec::new(),
-    });
+    let missing = || {
+        Event::Manifest(Fetch::Answered {
+            status: 404,
+            body: Vec::new(),
+        })
+    };
+    // swarm-manifest.json missing: freedom-manifest.json is asked for at
+    // once, since nothing is decided yet (#1160).
+    let Step::Asks(next) = op.answer(asks[0].id, missing(), &mut world.stores(T0)) else {
+        panic!("the next file's fetch");
+    };
     assert_eq!(
-        op.answer(asks[0].id, fetched, &mut world.stores(T0)),
+        next[0].need,
+        Need::Manifest {
+            url: "bzz://5a/freedom-manifest.json".to_owned()
+        }
+    );
+    assert_eq!(
+        op.answer(next[0].id, missing(), &mut world.stores(T0)),
         Step::Wait(Waiting::Hold)
     );
     assert_eq!(world.disk.dir, before);
@@ -3125,21 +3143,31 @@ fn shell_world(id: &str, case: &JsValue) -> ShellWorld {
 }
 
 /// An op played to its end at `now`: owners and accounts from the vault,
-/// a check's fetch answered as main answered it (D6).
+/// a check's fetches answered as main answered them (D6), in order, each
+/// of them asked.
 fn shell_play(
     sw: &mut ShellWorld,
     op: &mut Op,
     mut step: Step,
     now: u64,
     vault: Vault<'_>,
-    fetch: Option<&JsValue>,
+    fetches: Option<&JsValue>,
 ) -> Outcome {
+    let fetches = fetches.map_or(&[][..], |f| f.as_array().unwrap());
+    let mut asked = 0;
     loop {
         match step {
-            Step::Done(outcome) => return outcome,
+            Step::Done(outcome) => {
+                assert_eq!(asked, fetches.len(), "every fetch main made was asked");
+                return outcome;
+            }
             Step::Asks(asks) => {
                 let mut last = Step::Ended;
                 for ask in asks {
+                    let fetch = fetches.get(asked);
+                    if matches!(ask.need, Need::Manifest { .. }) {
+                        asked += 1;
+                    }
                     let event = shell_event(sw, &ask.need, vault, fetch);
                     last = op.answer(ask.id, event, &mut sw.world.stores(now));
                 }
@@ -3285,7 +3313,7 @@ fn every_shell_case_through_the_ops() {
                     started,
                     now,
                     vault,
-                    step.get("fetch"),
+                    step.get("fetches"),
                 ));
                 assert_eq!(got, want, "{id} step {k}");
                 sw.world.disk.tokens.clear();
@@ -3339,7 +3367,7 @@ fn every_shell_case_through_the_ops() {
         [
             ("swarm.history", 4),
             ("swarm.identities", 21),
-            ("swarm.manifest", 15)
+            ("swarm.manifest", 24)
         ]
     );
     let deviations: Vec<&str> = deviations.iter().map(String::as_str).collect();

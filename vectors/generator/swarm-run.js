@@ -420,6 +420,7 @@ async function withReference(env, spec, fn) {
     nameHolds: true,
     guard: null,
     manifest: spec.manifest,
+    swarmManifest: spec.swarm_manifest,
     readiness: spec.readiness ?? { ok: true },
     ant: spec.ant ?? 'own',
     ...(spec.document_gone_after !== undefined ? { deliveries: spec.document_gone_after } : {}),

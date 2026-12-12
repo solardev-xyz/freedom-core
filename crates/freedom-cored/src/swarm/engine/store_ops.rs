@@ -24,10 +24,11 @@
 //!   projection that widened or narrowed a site's grant sends
 //!   `approval.changed` after the op's answer ([`Io::changed`]).
 //! - **Asks:** a key's owner and the user's accounts from the vault
-//!   ([`VaultAsk::Owner`], [`VaultAsk::Accounts`]); a check's manifest from
-//!   main, D6's `shell.swarm_manifest { for, url }`, its reply's room
-//!   reserved first, bounded 60 s in all (D13): past it the core cancels
-//!   it and the check reads it as `{ failed }`.
+//!   ([`VaultAsk::Owner`], [`VaultAsk::Accounts`]); each of a check's
+//!   manifest files from main (at most two, one at a time: #1160), D6's
+//!   `shell.swarm_manifest { for, url }`, its reply's room reserved first,
+//!   bounded 60 s in all (D13): past it the core cancels it and the check
+//!   reads it as `{ failed }`.
 //! - **SW-1's hold:** a change the keeper defers is answered to the op
 //!   when the hold ends ([`Asker::Op`]); an op that waits for a hold's end
 //!   (a manifest transaction that would revoke a held site's feed grant)

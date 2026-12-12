@@ -574,11 +574,26 @@ fn a_check_fetches_through_main_and_a_decision_projects() {
     assert_eq!(method, "shell.swarm_manifest");
     assert_eq!(
         params,
-        serde_json::json!({ "for": 1, "url": format!("{SITE_BZZ}/freedom-manifest.json") })
+        serde_json::json!({ "for": 1, "url": format!("{SITE_BZZ}/swarm-manifest.json") })
     );
     assert_eq!(
         io.sent.last().unwrap().3,
         MANIFEST_MOST.div_ceil(3) * 4 + ENVELOPE
+    );
+    assert_eq!(
+        engine.memory_used(),
+        REQUEST_CHARGE + store_ops::MANIFEST_CHARGE
+    );
+    // No swarm-manifest.json: the check asks for freedom-manifest.json
+    // (#1160), the first fetch's room released before the second's is
+    // reserved.
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    engine.response(&mut io, 0, fetch, Ok(&missing)).unwrap();
+    let (fetch, method, params) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    assert_eq!(
+        params,
+        serde_json::json!({ "for": 1, "url": format!("{SITE_BZZ}/freedom-manifest.json") })
     );
     assert_eq!(
         engine.memory_used(),
@@ -937,6 +952,18 @@ fn a_detach_keeps_its_place_among_the_sites_ops() {
         r#"{"result_typed":{"null":true}}"#
     );
     assert!(io.answers.is_empty());
+    // No swarm-manifest.json: the check asks for freedom-manifest.json
+    // (#1160), and the detach and the site's op still wait.
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    engine.response(&mut io, 0, fetch, Ok(&missing)).unwrap();
+    let (fetch, method, params) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    assert_eq!(params["url"], format!("{SITE_BZZ}/freedom-manifest.json"));
+    assert!(io.answers.is_empty());
+    assert!(
+        io.manifest_saves.is_empty(),
+        "the detach waits for the check"
+    );
     // The check's manifest: it answers and keeps the record it read, with
     // what it observed; then the detach; then the site's op.
     let reply = serde_json::json!({

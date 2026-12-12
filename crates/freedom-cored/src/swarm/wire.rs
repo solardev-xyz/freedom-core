@@ -171,8 +171,10 @@ pub fn subscribe_params(parent: u64, subscription: &Subscription) -> Vec<u8> {
     .into_bytes()
 }
 
-/// D6's `shell.swarm_manifest { for, url }`: main's fetch of a check's
-/// manifest, `bzz://<host>/freedom-manifest.json`.
+/// D6's `shell.swarm_manifest { for, url }`: main's fetch of one of a
+/// check's manifest files, `bzz://<host>/swarm-manifest.json`, then
+/// `bzz://<host>/freedom-manifest.json` where the check asks for it too
+/// (#1160).
 pub fn manifest_params(parent: u64, url: &str) -> Vec<u8> {
     serde_json::json!({ "for": parent, "url": url })
         .to_string()
