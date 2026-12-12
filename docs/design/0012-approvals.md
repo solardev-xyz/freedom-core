@@ -405,7 +405,7 @@ Added for freedom-browser main's #1416 (site-funded storage, design 0015's stora
   - the site's batches, oldest first (`getStorageBatches`), its `addedAt` through `Number` and V8's sort.
 
   The core reads them for 0015's storage methods; main reads the entry as the file holds it.
-- **No manifest manages it yet,** so no change to it reports a projection (D17). The manifest's `storage` capability comes with its own change.
+- **A manifest manages it through its `storage` capability** (0015's amendment of that name): the projections `storageGrant` and `autoApprove.storage`, written inside the core as main's own (`source: 'manifest'`), never through an `approval.*` op. A user's change reports its projection (0015's D17): a page's grant, and the chrome's or a page's revoke that found the grant, report `storageGrant`, as main's `grantStorage` and `revokeStorage` notify it; the rule, on or off, `autoApprove.storage`. The batch claims are no projection.
 - **Privacy, as in main:** every site with the grant learns the same node-wallet address, a cross-site identifier. Main's grant prompt says so.
 - **Vectors:** `approvals.json`'s Swarm store runs main's own `swarm-permissions.js` of #1416, applied after #1187's (`approval-patches/1416-storage-grant.diff`), in the runs `storage` and `storage-foreign`. Every connect's text in the other Swarm runs gains `"storage": false`. The parked claims are in the runs `storage-park`, `storage-park-foreign`, `storage-claims-corrupt`, `storage-claims-null` and `storage-claims-unreadable`, each step with the claims file's text and the files moved aside.
 
