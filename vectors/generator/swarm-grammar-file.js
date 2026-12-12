@@ -545,6 +545,7 @@ async function mainRows(env) {
   const record = async (id, row, params, nodeSpec, fn, parts) => {
     const requests = await withReference(env, { node: nodeSpec }, async (ref, node, world) => {
       await fn(ref, world);
+      await node.settle();
       return node.requests.map((r) => ({ ...requestRecord(r, node), raw: r }));
     });
     const calls = requests.map((r) => {

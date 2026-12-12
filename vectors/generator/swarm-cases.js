@@ -1614,9 +1614,11 @@ function methodCases(env) {
   ss('owner-mismatch', { node: { addresses: nodeAddresses(env.otherBee.address), stamps: { stamps: nodeBatches } } });
   ss('addresses-500', { node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
     rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
-  // The batches can't be read: the node's error. The vault is locked, so
-  // no owner read is in flight when the reference answers (its two reads
-  // run at once, and the owner's could still be on its way).
+  // The batches can't be read: the node's error. main's getStamps reads
+  // /stamps twice at once (bee-js's and its own) and answers on bee-js's
+  // failure, the other read perhaps still on its way: the step is recorded
+  // once it has arrived (FakeNode.settle). The vault is locked, so the
+  // owner isn't read.
   ss('stamps-500', { vault: 'locked', node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
     rules: [{ match: { path: '/stamps' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
   ss('stamps-malformed', { vault: 'locked', node: { addresses: nodeAddresses(), stamps: STAMPS.missingLabel } });

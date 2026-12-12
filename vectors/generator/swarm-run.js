@@ -542,6 +542,9 @@ async function runMethodCase(env, spec) {
       } else {
         value = await ref.provider.executeSwarmMethod(step.method, params, origin);
       }
+      // The step's requests: every one the reference sent, once each has
+      // arrived (FakeNode.settle).
+      await node.settle();
       if (world.fatal) throw world.fatal;
       const entry = typeof step.method === 'string' ? { method: step.method } : { method_typed: encode(step.method) };
       if (step.origin && step.origin !== (spec.origin ?? env.ORIGIN)) entry.origin = step.origin;

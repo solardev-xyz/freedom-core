@@ -415,7 +415,10 @@ const SWARM_FORMATS = {
     + 'effect { custody, outcome: ran | refused }, the guard just before the effect, with its custody reads when a rule answered; world, a change '
     + 'the case scripts), the identity core\'s calls (grant, revoke, touch: the grant mirror\'s writes; sign_soc: the request, its PageContext '
     + 'and authorization), readiness (after_requests node requests in), vault_timer_reset, route_to_setup, page_event (connect) and delivered (a '
-    + 'subscription\'s message), manifest_fetch. `after`: swarm-feeds.json\'s text, its backups, the publish history (getEntries()), and for a '
+    + 'subscription\'s message), manifest_fetch. A step is recorded once none of the node requests the reference sent is on its way (each '
+    + 'has reached the node, or its call ended without reaching it), so a request sent alongside the one whose reply decided the answer '
+    + '(getStorageStatus\'s two GET /stamps at once, under Promise.all) is in the step on every machine, however soon that answer came. '
+    + '`after`: swarm-feeds.json\'s text, its backups, the publish history (getEntries()), and for a '
     + 'manifest case swarm-manifest-grants.json\'s text. A case marked deviation '
     + 'records the reference\'s outcome, and `core` the design\'s (own-keys\' create-feed case: the core\'s { result, requests, after }, the '
     + 'reference\'s own new-feed path for that name).',
