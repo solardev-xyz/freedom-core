@@ -241,6 +241,10 @@ function inputOf(spec, env) {
   if (spec.manifest !== undefined) input.manifest = spec.manifest;
   if (spec.swarm_manifest !== undefined) input.swarm_manifest = spec.swarm_manifest;
   if (spec.nodeStopped) input.node_stopped = true;
+  // The storage extension's world (#1416): the PostageStamp contract main's
+  // chain router reads, and disconnected sites' parked batch claims.
+  if (spec.chain) input.chain = spec.chain;
+  if (spec.parked) input.parked = spec.parked;
   input.node = spec.node ?? {};
   input.clock = spec.clock ?? env.T0;
   return input;
@@ -342,13 +346,15 @@ const NO_CASE = {
     + 'freedom-cored\'s the_vault_decides_a_page_soc_again (tests/swarm_writes.rs) holds the vault\'s owner and revokes the connection',
   'storage-read-bounds': 'no case: it needs a node that holds a storage read past main\'s 5 s, and the world answers at once; the core\'s '
     + 'reads have the request\'s deadline and main\'s idle bound',
+  'storage-describe-serial': 'no case: a page\'s adds and their descriptions run one at a time per site in the core, and the reference\'s '
+    + 'cases send one request at a time; freedom-cored\'s swarm engine tests hold a description and queue the next',
 };
 const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'reference-check', 'read-data-verified',
   'index-probe', 'index-allocation', 'stamps-one-read', 'deadlines', 'busy', 'reply-bounds', 'reply-syntax', 'batch-depth', 'error-body-bound', 'session-transport',
   'transport-error-text', 'subscribe-proxy', 'history-bound', 'history-blobs', 'store-shapes', 'store-refusal', 'store-error-text', 'own-keys',
   'history-retry', 'legacy-dates', 'identity-references-bound', 'collation', 'owner-read-order', 'detach-timing', 'grant-check-order',
   'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner', 'signed-soc-low-s',
-  'storage-read-bounds'];
+  'storage-read-bounds', 'storage-describe-serial', 'chain-reply-text'];
 
 function deviationsOf(swarm) {
   const where = Object.fromEntries(DEVIATION_IDS.map((id) => [id, []]));

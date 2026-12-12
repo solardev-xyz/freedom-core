@@ -1305,6 +1305,9 @@ impl PropNode {
                     }
                 }
                 "addresses" => node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes()),
+                // Ant's /health, which only the storage methods read, and
+                // none is played here.
+                "health" => {}
                 // Main's subscription sockets', which the core never sees.
                 "socket_messages" => {}
                 // The ACT shares the node opens: this node answers every
@@ -1384,6 +1387,8 @@ impl PropNode {
                 .addresses
                 .clone()
                 .map_or_else(ReplySpec::not_found, json),
+            // No storage method is played here.
+            Form::Health => ReplySpec::not_found(),
             Form::BzzFile | Form::BzzTar => created(sha(body), Some(101)),
             Form::ChunkUp => {
                 let span: [u8; 8] = body
@@ -1975,7 +1980,7 @@ impl Main<'_> {
             }
             Need::Upload => self.give(request, checker, id, Event::Turn),
             Need::Reserve => self.give(request, checker, id, Event::Reserved),
-            Need::Lock(_) => self.give(request, checker, id, Event::Locked),
+            Need::Lock(_) | Need::StorageTurn(_) => self.give(request, checker, id, Event::Locked),
             // From the case's world, as the synchronous reads it replaces
             // read it, with no roll (no random cancel or `busy` first): every
             // run's answers and outcomes are those the reads gave.

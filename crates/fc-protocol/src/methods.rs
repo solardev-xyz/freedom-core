@@ -454,6 +454,10 @@ pub const METHODS: &[Method] = &[
     // reaches it. Its answer is whole: the bodies that stream are its own
     // asks' (`shell.swarm_api`, `shell.swarm_part`) and `swarm.body`'s.
     row("swarm.request", PAGE, false, SWARM),
+    // Design 0015 (#1416): main's description of a page's `swarm_addBatch`
+    // before its prompt, under the page's own context and the `swarm`
+    // deadline; the page's alone, as `swarm.request` is.
+    row("swarm.describe", PAGE, false, SWARM),
     // Design 0015 (SWM-4, D5): main asks for the body of one of the swarm
     // thread's `shell.swarm_api` calls whose body streams; the core answers
     // `{ bytes }` and the body, with idle bounds only. Protocol 2 only.
@@ -592,7 +596,7 @@ mod tests {
             );
         }
         // A page reaches only design 0012's rows, and design 0015's
-        // `swarm.request`.
+        // `swarm.request` and `swarm.describe`.
         let page_callers = [
             Callers::PageChromeOrShell,
             Callers::Page,
@@ -634,6 +638,7 @@ mod tests {
                 "safe.message_start",
                 "eip1193.request",
                 "swarm.request",
+                "swarm.describe",
             ]
         );
         // Design 0012, API: who reaches each grant method, and
@@ -652,6 +657,7 @@ mod tests {
             // Design 0015 (D5): a page's `window.swarm` request is the
             // page's alone.
             ("swarm.request", true, false, false),
+            ("swarm.describe", true, false, false),
             // Main's own Swarm methods (D5): no page reaches any.
             ("swarm.publish", false, false, true),
             ("swarm.feed", false, false, true),

@@ -664,6 +664,9 @@ impl World for StepWorld<'_> {
             })
             .map_err(|_| JsString::from("Cannot convert object to primitive value"))
     }
+    fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
+        self.grants.storage_batch_origin(batch_id).cloned()
+    }
 }
 
 /// The methods that read or write the stores (D3): `not_moved` until main
@@ -742,6 +745,9 @@ enum Stage {
     Chain(u64),
     /// Waiting for a topic's turn.
     Lock([u8; 32]),
+    /// Waiting for the site's turn among its storage adds and
+    /// descriptions (`storage-describe-serial`).
+    StorageTurn([u8; 32]),
     /// Its charge held, waiting for an upload's turn.
     Turn,
     /// Its charge (and a node reply's call slot) held, waiting for one of
@@ -1060,6 +1066,9 @@ pub struct Engine {
     chains: BTreeMap<u64, (u64, AskId)>,
     next_chain: u64,
     locks: Locks<(u64, AskId)>,
+    /// Each site's turn among its storage adds and descriptions, a table of
+    /// its own (#1416's per-origin add queue).
+    storage_turns: Locks<(u64, AskId)>,
     turns: usize,
     turn_queue: VecDeque<(u64, AskId)>,
     /// Each subscription close's bound (D16).
@@ -1151,6 +1160,7 @@ impl Engine {
             chains: BTreeMap::new(),
             next_chain: 0,
             locks: Locks::default(),
+            storage_turns: Locks::default(),
             turns: 0,
             turn_queue: VecDeque::new(),
             closes: BTreeMap::new(),
@@ -2070,7 +2080,11 @@ impl Engine {
             approval: params.approval,
         };
         let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
-        let started = Request::start(&call, &mut world);
+        let started = if params.describe {
+            Ok(Request::describe(&call, &mut world))
+        } else {
+            Request::start(&call, &mut world)
+        };
         drop(world);
         match started {
             Ok(request) => {
@@ -2299,6 +2313,14 @@ impl Engine {
                     return;
                 }
                 Stage::Lock(topic)
+            }
+            Need::StorageTurn(site) => {
+                let site = *site;
+                if self.storage_turns.take(site, id, (id, ask_id)) {
+                    self.ready.push_back((id, ask_id, Event::Locked));
+                    return;
+                }
+                Stage::StorageTurn(site)
             }
             Need::Owner(key) => {
                 self.next_vault += 1;
@@ -2542,27 +2564,43 @@ impl Engine {
     }
 
     fn release_locks(&mut self, id: u64) {
-        let held: Vec<[u8; 32]> = self
-            .locks
-            .topics
-            .iter()
-            .filter(|(_, (holder, _))| *holder == id)
-            .map(|(topic, _)| *topic)
-            .collect();
-        for topic in held {
-            let slots = &self.slots;
-            let next = self.locks.release(topic, id, |(waiter, ask_id)| {
-                slots
-                    .get(waiter)
-                    .and_then(|slot| slot.asks.get(ask_id))
-                    .filter(|ask| ask.stage == Stage::Lock(topic))
-                    .map(|_| *waiter)
-            });
-            if let Some((waiter, ask_id)) = next {
-                if let Some(slot) = self.slots.get_mut(&waiter) {
-                    slot.asks.remove(&ask_id);
+        for storage in [false, true] {
+            let table = if storage {
+                &self.storage_turns
+            } else {
+                &self.locks
+            };
+            let held: Vec<[u8; 32]> = table
+                .topics
+                .iter()
+                .filter(|(_, (holder, _))| *holder == id)
+                .map(|(topic, _)| *topic)
+                .collect();
+            for topic in held {
+                let stage = if storage {
+                    Stage::StorageTurn(topic)
+                } else {
+                    Stage::Lock(topic)
+                };
+                let slots = &self.slots;
+                let table = if storage {
+                    &mut self.storage_turns
+                } else {
+                    &mut self.locks
+                };
+                let next = table.release(topic, id, |(waiter, ask_id)| {
+                    slots
+                        .get(waiter)
+                        .and_then(|slot| slot.asks.get(ask_id))
+                        .filter(|ask| ask.stage == stage)
+                        .map(|_| *waiter)
+                });
+                if let Some((waiter, ask_id)) = next {
+                    if let Some(slot) = self.slots.get_mut(&waiter) {
+                        slot.asks.remove(&ask_id);
+                    }
+                    self.ready.push_back((waiter, ask_id, Event::Locked));
                 }
-                self.ready.push_back((waiter, ask_id, Event::Locked));
             }
         }
     }
@@ -2623,7 +2661,12 @@ impl Engine {
             // Only its own wait ends: the job stops at its batch's answer
             // when it was the last.
             Stage::Mine => self.mining.cancel(&(id, ask_id)),
-            Stage::Slot | Stage::Outbox | Stage::Lock(_) | Stage::Turn | Stage::Streams => {}
+            Stage::Slot
+            | Stage::Outbox
+            | Stage::Lock(_)
+            | Stage::StorageTurn(_)
+            | Stage::Turn
+            | Stage::Streams => {}
         }
         if let Some(ask) = self.take_ask(id, ask_id) {
             self.release(ask.held);
@@ -2811,7 +2854,7 @@ impl Engine {
     /// Topics held, for the tests.
     #[cfg(test)]
     fn topics_held(&self) -> usize {
-        self.locks.held()
+        self.locks.held() + self.storage_turns.held()
     }
 }
 
@@ -2901,7 +2944,9 @@ fn chain_event(payload: &[u8]) -> Event {
             result,
             verified: answer.get("verified") == Some(&serde_json::Value::Bool(true)),
         })),
-        None => failed("The chain read's result is not hex data"),
+        // Return data no decoder reads: the storage methods' one text for
+        // it (deviation `chain-reply-text`).
+        None => failed(fc_swarm_provider::methods::add_batch::UNDECODED_TEXT),
     }
 }
 

@@ -126,6 +126,7 @@ use crate::transport::{
 /// own node methods (the shell parents) and the stores' ops.
 pub const METHODS: &[&str] = &[
     "swarm.request",
+    "swarm.describe",
     "swarm.body",
     "swarm.publish",
     "swarm.feed",
@@ -151,9 +152,11 @@ pub const TEST_METHODS: &[&str] = &["test.swarm_world", "test.swarm_feed_change"
 
 /// What the event loop forwards.
 pub enum In {
-    /// `swarm.request` `id`, its params as main sent them.
+    /// `swarm.request` `id`, or `swarm.describe` (`describe`), its params
+    /// as main sent them.
     Request {
         id: u64,
+        describe: bool,
         params: Option<Box<RawValue>>,
         page: Option<PageContext>,
         /// Set by the event loop as it reads main's cancel of the request.
@@ -613,11 +616,17 @@ impl Thread {
         let flow = match message {
             In::Request {
                 id,
+                describe,
                 params,
                 page,
                 cancelled,
             } => {
-                let params = wire::request_params(params.as_deref().map(RawValue::get));
+                let text = params.as_deref().map(RawValue::get);
+                let params = if describe {
+                    wire::describe_params(text)
+                } else {
+                    wire::request_params(text)
+                };
                 self.engine
                     .request_cancellable(&mut self.wire, now, id, params, page, cancelled)
             }

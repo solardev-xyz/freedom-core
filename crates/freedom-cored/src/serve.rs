@@ -385,6 +385,8 @@ const CAPABILITIES: &[&str] = &[
     // Design 0015: a page's `window.swarm` request, on the swarm thread,
     // and main's ask for the body of one of its calls.
     "swarm.request",
+    // #1416's description of a page's add before its prompt.
+    "swarm.describe",
     "swarm.body",
     // Design 0015 (SWM-4, D5): main's own Swarm methods, on the swarm
     // thread: its node calls, then the stores' ops.
@@ -2138,8 +2140,9 @@ impl Core {
                             .register(StreamKey::Body(id), Owner::Swarm);
                         swarm::In::Body { id, params }
                     }
-                    "swarm.request" => swarm::In::Request {
+                    "swarm.request" | "swarm.describe" => swarm::In::Request {
                         id,
+                        describe: method == "swarm.describe",
                         params,
                         page: context.page.clone(),
                         cancelled: self.swarm_cancellable(id),

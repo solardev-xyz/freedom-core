@@ -13,7 +13,7 @@
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
       "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89",
-      "1416-storage-extension.diff": "2132752f3a1ceb4855226199795db0a0e07ecec807193feac5e0c3c0a53bea8b",
+      "1416-storage-extension.diff": "649158bc6121b76d5571e7dbb244abf9fb8f8f6fc784e0a5ae9de566172b0a1e",
       "1444-stored-bytes.diff": "7faccab363e8ee25ce4ed963146e07e3097baf417037a58a0790bfef697da9b0"
     },
     "packages": {
@@ -151,6 +151,17 @@
     "addresses": {
       "method": "GET",
       "path": "/addresses",
+      "query": [],
+      "headers": [],
+      "body": null,
+      "reply": {
+        "whole": 65536,
+        "json": true
+      }
+    },
+    "health": {
+      "method": "GET",
+      "path": "/health",
       "query": [],
       "headers": [],
       "body": null,
@@ -660,6 +671,48 @@
             1
           ],
           "when": "the vault is unlocked",
+          "binds": ""
+        }
+      ]
+    },
+    "addBatch": {
+      "ready": null,
+      "calls": []
+    },
+    "swarm.describe": {
+      "ready": null,
+      "calls": [
+        {
+          "forms": [
+            "addresses"
+          ],
+          "count": [
+            0,
+            1
+          ],
+          "when": "the params are valid and the vault is unlocked",
+          "binds": ""
+        },
+        {
+          "forms": [
+            "health"
+          ],
+          "count": [
+            0,
+            1
+          ],
+          "when": "the chain answered the batch as the node wallet's and funded, and no site claims it",
+          "binds": ""
+        },
+        {
+          "forms": [
+            "stamps"
+          ],
+          "count": [
+            0,
+            1
+          ],
+          "when": "the node's wallet scan is done",
           "binds": ""
         }
       ]
@@ -1309,6 +1362,11 @@
       "form stamps": 16,
       "deviation stamps-one-read": 16,
       "form addresses": 11
+    },
+    "addBatch": {
+      "form addresses": 72,
+      "form health": 53,
+      "form stamps": 45
     }
   },
   "scenarios_checked": {
@@ -42231,6 +42289,4464 @@
           "form": "addresses",
           "method": "GET",
           "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-batch-id-0x/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-batch-id-0x",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "0xa7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-batch-id-upper/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-batch-id-upper",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7A7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-null/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-null",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "null": true
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-ws-localhost/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-ws-localhost",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "ws://localhost:8080/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-ws-sub-localhost/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-ws-sub-localhost",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "ws://relay.localhost/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-ws-127/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-ws-127",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "ws://127.0.0.1/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-ws-ipv6/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-ws-ipv6",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "ws://[::1]:9/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-ws-hex-ipv4/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-ws-hex-ipv4",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "ws://0x7f.1/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-lone-query/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-lone-query",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/chunks/stream?"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-lone-hash/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-lone-hash",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/chunks/stream#"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-default-port/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-default-port",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example:443/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-port/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-port",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example:8443/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-dot-segment/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-dot-segment",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://RELAY.Example/a/../chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-idn/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-idn",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://bücher.example/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-spaces/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-spaces",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "  wss://relay.example/chunks/stream\n"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-upper-scheme/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-upper-scheme",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "WSS://relay.example/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-deep/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-deep",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/v1/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-relay-backslash/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-relay-backslash",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss:\\\\relay.example\\chunks\\stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-owner-mismatch/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-owner-mismatch",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-owner-500/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-owner-500",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-verified/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-verified",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-not-on-chain/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-not-on-chain",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-another-owner/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-another-owner",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-run-out/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-run-out",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-no-price/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-no-price",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-one-unverified/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-one-unverified",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-all-unverified/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-all-unverified",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-depth-outside-table/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-depth-outside-table",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-mutable/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-mutable",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-ttl-rounds/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-ttl-rounds",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-ttl-past-dates/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-ttl-past-dates",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-router-throws/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-router-throws",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-router-throws-price/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-router-throws-price",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-extra-words/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-extra-words",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-wide-uint8/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-wide-uint8",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-wide-price/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-wide-price",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-empty/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-empty",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-short/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-short",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-ragged/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-ragged",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-wide-owner/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-wide-owner",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-raw-odd-hex/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-raw-odd-hex",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-own-claim/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-own-claim",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-own-claim-rule-in-custody/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-own-claim-rule-in-custody",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-other-site-claim/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-other-site-claim",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-other-site-top-level-claim/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-other-site-top-level-claim",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-parked-claim/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-parked-claim",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-own-parked-claim/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-own-parked-claim",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-scanning/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-scanning",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-confirming/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-confirming",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-state-number/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-state-number",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-array/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-array",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-missing-0-5-58/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-missing-0-5-58",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-missing-v0-5-57/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-missing-v0-5-57",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-missing-dev/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-missing-dev",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-missing-spaces/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-missing-spaces",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-missing-bee/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-missing-bee",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-scan-missing-no-version/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-scan-missing-no-version",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-health-500/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-health-500",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-health-404/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-health-404",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 404
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-health-hangs-up/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-health-hangs-up",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-health-not-json/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-health-not-json",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-on-node/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-on-node",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-on-node-spelled/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-on-node-spelled",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-on-node-array-id/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-on-node-array-id",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-on-node-odd-entries/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-on-node-odd-entries",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-stamps-500/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-stamps-500",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-stamps-not-json/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-stamps-not-json",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-stamps-not-list/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-stamps-not-list",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-stamps-hangs-up/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-stamps-hangs-up",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-no-storage-grant/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-no-storage-grant",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-add-prompt-closed/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-add-prompt-closed",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-name-moved/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-name-moved",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
           "headers": [
             [
               "accept",

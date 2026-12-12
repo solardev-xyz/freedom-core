@@ -171,6 +171,9 @@ pub struct Main {
     pub expected: BTreeSet<u64>,
     pub answers: BTreeMap<u64, Value>,
     last_request: u64,
+    /// Main's requests go as `swarm.describe` (#1416's description of an
+    /// add before its prompt), not `swarm.request`.
+    pub describe: bool,
 }
 
 /// A body the core streams for one of its calls.
@@ -239,6 +242,7 @@ pub fn main_in(
         expected: BTreeSet::new(),
         answers: BTreeMap::new(),
         last_request: 0,
+        describe: false,
     }
 }
 
@@ -602,8 +606,13 @@ impl Main {
     pub fn request(&mut self, page: &Value, params: &str) -> u64 {
         let id = self.id();
         self.last_request = id;
+        let method = if self.describe {
+            "swarm.describe"
+        } else {
+            "swarm.request"
+        };
         let frame = format!(
-            r#"{{"type":"request","id":{id},"method":"swarm.request","params":{params},"context":{{"caller":"page","page":{page}}}}}"#
+            r#"{{"type":"request","id":{id},"method":"{method}","params":{params},"context":{{"caller":"page","page":{page}}}}}"#
         );
         self.core
             .send_raw(&crate::common::raw_frame(0x01, frame.as_bytes()));

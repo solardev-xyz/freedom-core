@@ -26,6 +26,7 @@ mod common;
 use std::collections::BTreeSet;
 
 use common::*;
+use fc_json::JsString;
 use fc_json::index::{Index, Kind};
 use fc_swarm_provider::machine::{Call, Form, Outcome};
 
@@ -202,4 +203,173 @@ fn the_status_reads_the_batches_then_the_owner() {
             "{id}"
         );
     }
+}
+
+/// Main's answers to a description's asks: the site's turn at once, the
+/// vault's Bee wallet, the node over the case's world, and each chain read
+/// from the reads the reference made, in order, held to them (chain 100,
+/// the contract, the call data).
+fn describe(
+    world: &mut TestWorld,
+    node: &Node,
+    call: &Call,
+    chain: &[fc_json::index::Value<'_, '_>],
+) -> (Outcome, Vec<Logged>, usize) {
+    use fc_swarm_provider::machine::{ChainAnswer, Effect, Event, Need, Request};
+    let mut request = Request::describe(call, world);
+    let mut queue: std::collections::VecDeque<Effect> = request.take_effects().into();
+    let mut calls = Vec::new();
+    let mut reads = 0usize;
+    while request.outcome().is_none() {
+        let Some(Effect::Ask(ask)) = queue.pop_front() else {
+            continue;
+        };
+        let event = match ask.need {
+            Need::StorageTurn(_) => Event::Locked,
+            Need::Owner(fc_swarm_provider::machine::SignKey::BeeWallet) => {
+                Event::Owner(Ok(world.bee_wallet))
+            }
+            Need::Node(node_call) => {
+                assert_eq!(
+                    ask.charge,
+                    fc_swarm_provider::machine::whole_charge(node_call.form)
+                );
+                let (_, mut events) = main_answer(node, &node_call);
+                if let Some(rule) = node.matching(node_call.method(), &node_call.path) {
+                    for (what, value) in rule.world.clone() {
+                        world.apply(&call.key, &what, &value);
+                    }
+                }
+                calls.push(Logged {
+                    call: node_call,
+                    charge: ask.charge,
+                    body: None,
+                });
+                assert_eq!(events.len(), 1);
+                events.remove(0)
+            }
+            Need::Chain(eth) => {
+                let read = chain
+                    .get(reads)
+                    .unwrap_or_else(|| panic!("a chain read the reference didn't make: {eth:?}"));
+                reads += 1;
+                assert_eq!(eth.chain_id, number(get(*read, "chain_id")) as u64);
+                assert_eq!(
+                    format!("0x{}", hex(&eth.to)),
+                    string(get(*read, "to")).to_lowercase()
+                );
+                assert_eq!(format!("0x{}", hex(&eth.data)), string(get(*read, "data")));
+                match read.get("error") {
+                    Some(text) => Event::Chain(Err(js(text))),
+                    None => {
+                        let text = string(get(*read, "result"));
+                        let digits = text.trim_start_matches("0x");
+                        // Hex the router passes on as it is: odd hex reaches
+                        // the machine as the engine's failure.
+                        if digits.len() % 2 == 1 {
+                            Event::Chain(Err(JsString::from(
+                                fc_swarm_provider::methods::add_batch::UNDECODED_TEXT,
+                            )))
+                        } else {
+                            Event::Chain(Ok(ChainAnswer {
+                                result: unhex(digits),
+                                verified: get(*read, "verified").kind() == Kind::True,
+                            }))
+                        }
+                    }
+                }
+            }
+            other => panic!("an ask a description doesn't make: {other:?}"),
+        };
+        request.answer(world, ask.id, event);
+        queue.extend(request.take_effects());
+    }
+    (request.outcome().unwrap().clone(), calls, reads)
+}
+
+/// `swarm.describe` (#1416's `describeAddBatch`) against every add's
+/// description: its answer as main's renderer read it (the step's error
+/// where a deviation changes it), its node calls against the honest
+/// scenario and the row, and every chain read the reference made, in
+/// order.
+#[test]
+fn describes() {
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let grammar_text = text_of("swarm-grammar.json");
+    let grammar_index = Index::new(&grammar_text).unwrap();
+    let grammar = grammar_index.root();
+    let keys_text = text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = keys(&keys_index);
+    let bee = fc_evm::address_of(keys.of("bee"));
+    let scenarios = scenarios(grammar);
+    let (mut described, mut chain_reads, mut deviated) = (0usize, 0usize, 0usize);
+    for case in get(index.root(), "methods").children() {
+        let id = string(get(case, "id"));
+        if !id.starts_with("add-batch-") {
+            continue;
+        }
+        let mut world = TestWorld::of(case);
+        world.bee_wallet = (!get(case, "vault").is_str("locked")).then_some(bee);
+        let node = Node::of(case, &keys);
+        for step in get(case, "steps").children() {
+            let events: Vec<_> = step
+                .get("events")
+                .map(|e| e.children().collect())
+                .unwrap_or_default();
+            // The grant main writes after its prompt, before the description.
+            for event in &events {
+                if let Some(g) = event.get("grant")
+                    && get(get(g, "change"), "op").is_str("storage")
+                {
+                    world.storage.insert(js(get(case, "origin")));
+                }
+            }
+            let Some(mark) = events.iter().find_map(|e| e.get("describe")) else {
+                assert_eq!(get(step, "requests").children().count(), 0, "{id}");
+                continue;
+            };
+            let chain: Vec<_> = events.iter().filter_map(|e| e.get("chain")).collect();
+            let call = Call {
+                method: fc_swarm_provider::value::Value::str("swarm_addBatch"),
+                params: typed(get(step, "params")),
+                key: js(get(mark, "key")),
+                approval: None,
+            };
+            let (outcome, calls, reads) = describe(&mut world, &node, &call, &chain);
+            assert_eq!(
+                reads,
+                chain.len(),
+                "{id}: every chain read the reference made"
+            );
+            chain_reads += reads;
+            described += 1;
+            match case.get("deviation") {
+                Some(deviation) => {
+                    assert!(deviation.is_str("chain-reply-text"), "{id}");
+                    check_answer(&id, get(case, "core"), &outcome);
+                    deviated += 1;
+                }
+                None => check_answer(&id, get(mark, "outcome"), &outcome),
+            }
+            let ran = Ran {
+                outcome,
+                ready: Vec::new(),
+                calls,
+                cancels_after_outcome: 0,
+                most_open: 1,
+            };
+            check_row_shape(&id, grammar, "swarm.describe", &ran);
+            let sid = format!("{id}/describe");
+            match scenarios.get(&sid) {
+                Some(scenario) => {
+                    assert!(get(*scenario, "row").is_str("swarm.describe"), "{sid}");
+                    check_scenario(&sid, *scenario, &ran, false);
+                }
+                None => assert!(ran.calls.is_empty(), "{sid}: calls, and no honest scenario"),
+            }
+        }
+    }
+    assert_eq!((described, chain_reads, deviated), (96, 200, 5));
 }

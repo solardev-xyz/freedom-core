@@ -40,6 +40,9 @@ pub enum Form {
     FeedHead,
     Tag,
     Addresses,
+    /// Ant's own `GET /health` (#1416's claim check: its wallet scan and
+    /// version), an Ant-only route (design 0015's D2).
+    Health,
     Stamps,
     Stamp,
     BzzFile,
@@ -65,6 +68,7 @@ impl Form {
             Form::FeedHead => "feed_head",
             Form::Tag => "tag",
             Form::Addresses => "addresses",
+            Form::Health => "health",
             Form::Stamps => "stamps",
             Form::Stamp => "stamp",
             Form::BzzFile => "bzz_file",
@@ -87,6 +91,7 @@ impl Form {
             | Form::FeedHead
             | Form::Tag
             | Form::Addresses
+            | Form::Health
             | Form::Stamps
             | Form::Stamp
             | Form::ActBytes
@@ -350,6 +355,11 @@ impl NodeCall {
     /// `GET /addresses`, whole, at most 64 KiB.
     pub fn addresses() -> NodeCall {
         NodeCall::get(Form::Addresses, "/addresses".to_owned(), JSON_REPLY_CAP)
+    }
+
+    /// `GET /health`, whole, at most 64 KiB: Ant's own (#1416).
+    pub fn health() -> NodeCall {
+        NodeCall::get(Form::Health, "/health".to_owned(), JSON_REPLY_CAP)
     }
 
     /// `GET /tags/<uid>`, whole.

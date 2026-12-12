@@ -212,6 +212,7 @@ fn params(method: &str, params: Value, deadline_ms: Option<u64>) -> Result<Param
         params,
         approval: None,
         deadline_ms,
+        describe: false,
     })
 }
 
@@ -1258,6 +1259,63 @@ fn a_topic_and_an_upload_turn_go_in_order() {
     let _ = call;
 }
 
+/// A site's storage turn (#1416's per-origin add queue, which the core's
+/// descriptions share: deviation `storage-describe-serial`): one request of
+/// the site at a time, in order, until its answer; another site's goes at
+/// once, and a feed topic of the same 32 bytes is no turn of the site's,
+/// since the turns are a table of their own.
+#[test]
+fn a_sites_storage_turn_goes_in_order_and_is_its_own() {
+    let mut engine = engine(Bounds::default());
+    let mut io = Fake::default();
+    let site = [7; 32];
+    let (_, reference) = chunk();
+    for id in 1..=3 {
+        engine
+            .request(
+                &mut io,
+                0,
+                id,
+                read_chunk(&reference, None),
+                Some(page(None)),
+            )
+            .unwrap();
+    }
+    engine.ask(&mut io, 0, 1, AskId(50), Need::StorageTurn(site), 0);
+    engine.ask(&mut io, 0, 2, AskId(50), Need::StorageTurn(site), 0);
+    engine.ask(&mut io, 0, 3, AskId(50), Need::StorageTurn([8; 32]), 0);
+    // The same 32 bytes as a feed topic: no turn of the site's.
+    engine.ask(&mut io, 0, 3, AskId(51), Need::Lock(site), 0);
+    let ready: Vec<_> = engine.ready.drain(..).collect();
+    assert_eq!(
+        ready,
+        vec![
+            (1, AskId(50), Event::Locked),
+            (3, AskId(50), Event::Locked),
+            (3, AskId(51), Event::Locked),
+        ]
+    );
+    assert!(
+        stages(&engine, 2)
+            .iter()
+            .any(|s| s.starts_with("StorageTurn")),
+        "{:?}",
+        stages(&engine, 2)
+    );
+    // The first's answer hands the site's turn on to the second.
+    engine.end_holdings(&mut io, 1);
+    let ready: Vec<_> = engine
+        .ready
+        .drain(..)
+        .map(|(id, ask, _)| (id, ask))
+        .collect();
+    assert_eq!(ready, vec![(2, AskId(50))]);
+    engine.end_holdings(&mut io, 2);
+    engine.end_holdings(&mut io, 3);
+    assert!(engine.ready.is_empty());
+    assert_eq!(engine.topics_held(), 0);
+}
+
 /// A request's own reservation (`swarm.publish`'s list, design 0015's "A
 /// folder's list"): it takes room in the own budget
 /// ([`memory::OWN_BUDGET`]), first in, first out; once granted, it is the
@@ -1743,11 +1801,11 @@ fn a_chain_reads_reply_is_its_data_or_its_errors_text() {
         ),
         (
             br#"{"id":1,"result":{"result":"0xabc","verified":true}}"#,
-            failed("The chain read's result is not hex data"),
+            failed(fc_swarm_provider::methods::add_batch::UNDECODED_TEXT),
         ),
         (
             br#"{"id":1,"result":{"verified":true,"undefined_keys":["result"]}}"#,
-            failed("The chain read's result is not hex data"),
+            failed(fc_swarm_provider::methods::add_batch::UNDECODED_TEXT),
         ),
         (
             br#"{"id":1,"error":{"code":"chain_error","message":"execution reverted","data":{"kind":"node","message":"execution reverted (0x)"}}}"#,

@@ -47,7 +47,7 @@ use swarm_world::{
 };
 
 /// The methods whose cases this step plays.
-const PLAYED: [&str; 15] = [
+const PLAYED: [&str; 16] = [
     "swarm_requestAccess",
     "swarm_listFeeds",
     "swarm_getCapabilities",
@@ -63,6 +63,7 @@ const PLAYED: [&str; 15] = [
     "swarm_openAct",
     "swarm_getStorageOwner",
     "swarm_getStorageStatus",
+    "swarm_addBatch",
 ];
 
 /// Cases of those methods not played, each with why.
@@ -184,6 +185,9 @@ fn every_served_case_plays() {
     main.import_vault();
     let mut unlocked = true;
     let (mut played, mut main_answered, mut seeded) = (0usize, 0usize, 0usize);
+    // swarm_addBatch's descriptions (`swarm.describe`): played, and those
+    // that read the chain, left to fc-swarm-provider's storage_vectors.
+    let (mut described, mut chained) = (0usize, 0usize);
     let mut later = 0usize;
     let mut scenarios_used = std::collections::BTreeSet::new();
     let mut skipped = std::collections::BTreeSet::new();
@@ -283,6 +287,58 @@ fn every_served_case_plays() {
             }
             if methods[k].as_deref() == Some("swarm_unsubscribe") {
                 // Main's own: it ends the subscription it opened.
+                continue;
+            }
+            if methods[k].as_deref() == Some("swarm_addBatch") {
+                let events: Vec<_> = step
+                    .get("events")
+                    .map(|e| e.children().collect())
+                    .unwrap_or_default();
+                let Some(mark) = events.iter().find_map(|e| e.get("describe")) else {
+                    assert_eq!(
+                        step.get("requests").map_or(0, |r| r.children().count()),
+                        0,
+                        "{sid}"
+                    );
+                    main_answered += 1;
+                    continue;
+                };
+                // A description that reads the chain needs the chain
+                // thread's sources to answer as the vectors' world does,
+                // `verified` included: fc-swarm-provider's storage_vectors
+                // plays those, and the engine's tests the read's path.
+                if events.iter().any(|e| e.get("chain").is_some()) {
+                    chained += 1;
+                    continue;
+                }
+                for event in &events {
+                    if let Some(g) = event.get("grant")
+                        && logic::get(logic::get(g, "change"), "op").is_str("storage")
+                    {
+                        script.world.storage.insert(origin.clone());
+                    }
+                }
+                main.world(json!({ "grants": grants_json(&script.world) }));
+                script.key = logic::js(logic::get(mark, "key"));
+                let request = format!(
+                    r#"{{"method":{{"string":"swarm_addBatch"}},"params":{}}}"#,
+                    wire_typed(logic::get(*step, "params"))
+                );
+                main.describe = true;
+                let describer = page(script.key.as_str());
+                let ran = main.play(&mut script, &describer, &request);
+                main.describe = false;
+                described += 1;
+                match case.get("deviation") {
+                    Some(_) => logic::check_answer(&sid, logic::get(case, "core"), &ran.outcome),
+                    None => logic::check_answer(&sid, logic::get(mark, "outcome"), &ran.outcome),
+                }
+                let shape = ran.ran();
+                logic::check_row_shape(&sid, grammar, "swarm.describe", &shape);
+                match scenarios.get(&format!("{sid}/describe")) {
+                    Some(scenario) => logic::check_scenario(&sid, *scenario, &shape, false),
+                    None => assert!(shape.calls.is_empty(), "{sid}"),
+                }
                 continue;
             }
             let Some(handoff) = logic::handoff(*step, &origin, &mut script.world) else {
@@ -442,10 +498,11 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (782, 55, 7, 0),
+        (782, 57, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
     assert_eq!(scenarios_used.len(), 251);
+    assert_eq!((described, chained), (26, 70));
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.

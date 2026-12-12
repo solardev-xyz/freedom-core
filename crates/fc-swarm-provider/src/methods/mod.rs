@@ -20,6 +20,7 @@ use crate::machine::{Cx, Event, Failure, Live, Outcome, World};
 use crate::value::Value;
 
 pub mod access;
+pub mod add_batch;
 mod body;
 pub mod chunk_reads;
 pub mod create_feed;
