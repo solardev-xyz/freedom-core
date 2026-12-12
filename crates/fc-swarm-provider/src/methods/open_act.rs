@@ -9,9 +9,20 @@
 //! (site, publisher) pair, either the prompt's (`approval: user`) or the
 //! site's ACT grant for exactly this publisher (0012, "A page's ACT
 //! grants"), then one request charged to the read budget, the reachability
-//! check, and one `act_bytes` or `act_bzz` call. A declared length is
-//! refused past the budget's bytes and reserved before the body; an
-//! undeclared one is reserved as it streams.
+//! check, the read's guard, and one `act_bytes` or `act_bzz` call. A
+//! declared length is refused past the budget's bytes and reserved before
+//! the body; an undeclared one is reserved as it streams.
+//!
+//! The guard reads the live facts asked after the reachability check, just
+//! before the call, in every guard's order (design 0015, "Name checks"):
+//! the name; for a request the grant answered, Agent custody and the grant
+//! for exactly this publisher, read again; the document's key. Main's
+//! dispatcher reads custody once, before it hands the request over, and a
+//! grant never answers in custody: custody taken or the grant removed
+//! while the request waits for admission or for the probe is refused here,
+//! with no call. A prompt's request is the user's one answer for the share:
+//! the guard reads the name and the key only, so it goes through in
+//! custody.
 
 use fc_json::JsString;
 
@@ -20,9 +31,10 @@ use crate::js;
 use crate::machine::node::{ActShare, header};
 use crate::machine::params::{empty_options, require_params};
 use crate::machine::{
-    Abort, Approval, AskId, Cx, Event, Failed, Failure, NodeCall, Outcome, ReadyCheck, Reply, Step,
-    World, done, fail,
+    Abort, Approval, AskId, Cx, Event, Failed, Failure, Live, NodeCall, Outcome, ReadyCheck, Reply,
+    Step, World, done, fail,
 };
+use crate::methods::{live_of, no_address};
 use crate::value::{Value, encode_base64};
 
 /// act-request.js's `ACT_MAX_PATH_BYTES`: a path is capped like a URL's.
@@ -50,6 +62,8 @@ struct Share {
 
 enum Stage {
     Ready(AskId),
+    /// The live facts for the read's guard.
+    Guard(AskId),
     Open {
         id: AskId,
         /// The reply's `content-type`, once its head came.
@@ -63,6 +77,7 @@ enum Stage {
 /// `handleOpenAct`.
 pub(crate) struct OpenAct {
     share: Share,
+    approval: Option<Approval>,
     stage: Stage,
 }
 
@@ -82,6 +97,7 @@ impl OpenAct {
         let ready = cx.ready(ReadyCheck::Reachable);
         Ok(OpenAct {
             share,
+            approval,
             stage: Stage::Ready(ready),
         })
     }
@@ -94,6 +110,16 @@ impl OpenAct {
                     Event::Ready(Ok(())) => {}
                     Event::Ready(Err(reason)) => return fail(Failure::node_unavailable(&reason)),
                     _ => return fail(Failure::internal_error()),
+                }
+                self.stage = Stage::Guard(cx.live());
+                Step::Wait
+            }
+            Stage::Guard(guard_id) if id == guard_id => {
+                let Some(live) = live_of(&event) else {
+                    return fail(Failure::internal_error());
+                };
+                if let Err(refused) = guard(cx, live, self.approval, &self.share.publisher) {
+                    return fail(refused);
                 }
                 let max = cx.max_bytes();
                 let share = ActShare {
@@ -194,6 +220,36 @@ impl OpenAct {
             _ => fail(Failure::internal_error()),
         }
     }
+}
+
+/// The read's guard, on the live facts just asked (page-swarm.js's
+/// `guardEffect`, with the site's grant for this publisher as the rule):
+/// the name still binds the key; for a request the grant answered
+/// (anything but the user's prompt, as main's `agentCustodyRefusal` reads
+/// it), the agent doesn't hold the tab (`agent_custody`) and the grant
+/// still stands (`act_not_granted`, main's answer for no grant); the
+/// document is still under the key.
+fn guard<W: World>(
+    cx: &Cx<'_, W>,
+    live: Live,
+    approval: Option<Approval>,
+    publisher: &[u8; 33],
+) -> Result<(), Failure> {
+    if !live.name {
+        return Err(no_address());
+    }
+    if approval != Some(Approval::User) {
+        if live.agent {
+            return Err(Failure::not_authorized("agent_custody"));
+        }
+        if !cx.act_grant(publisher) {
+            return Err(Failure::not_authorized("act_not_granted"));
+        }
+    }
+    if !live.live {
+        return Err(no_address());
+    }
+    Ok(())
 }
 
 /// undici's text for a body the node cut off.
