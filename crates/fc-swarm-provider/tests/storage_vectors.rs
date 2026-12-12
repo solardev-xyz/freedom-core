@@ -158,8 +158,8 @@ fn storage_reads() {
             );
         }
     }
-    assert_eq!((played, main_answered, stopped), (47, 6, 2));
-    assert_eq!(scenarios_used.len(), 41);
+    assert_eq!((played, main_answered, stopped), (49, 6, 2));
+    assert_eq!(scenarios_used.len(), 43);
 }
 
 /// The status's two reads, in the order the reference's answer comes in:

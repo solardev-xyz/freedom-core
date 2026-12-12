@@ -4,6 +4,7 @@
     "nodeVersion": "v24.15.0",
     "generator": "vectors/generator/generate.js",
     "patches": {
+      "992-chain-bridge-redaction.diff": "3db3311adab82663b9d34d896ad1dbbdcd6ad32ea251ffbd996ee0359cfad638",
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
       "1187-open-act.diff": "1d041f729bc92baf504a8769186529e01892fec78ba4ee082e4403fa9cff3baf",
@@ -1303,7 +1304,7 @@
       "form act_bzz": 2
     },
     "getStorageOwner": {
-      "form addresses": 25
+      "form addresses": 27
     },
     "getStorageStatus": {
       "form stamps": 16,
@@ -41349,6 +41350,64 @@
           ],
           "reply": {
             "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-500-chain-capability",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-500-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-502-chain-capabilities",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-502-chain-capabilities",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 502
           }
         }
       ]

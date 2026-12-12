@@ -4,6 +4,7 @@
     "nodeVersion": "v24.15.0",
     "generator": "vectors/generator/generate.js",
     "patches": {
+      "992-chain-bridge-redaction.diff": "3db3311adab82663b9d34d896ad1dbbdcd6ad32ea251ffbd996ee0359cfad638",
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
       "1187-open-act.diff": "1d041f729bc92baf504a8769186529e01892fec78ba4ee082e4403fa9cff3baf",
@@ -135434,6 +135435,190 @@
               "method": "GET",
               "path": "/addresses",
               "status": 500,
+              "form": "addresses"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "storage-owner-node-500-chain-capability",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "rules": [
+          {
+            "match": {
+              "path": "/addresses"
+            },
+            "reply": {
+              "status": 500,
+              "json": {
+                "code": 500,
+                "message": "http: error sending request for url (http://127.0.0.1:43210/ant-chain/c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de): connection closed"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_getStorageOwner",
+          "params": {
+            "undefined": true
+          },
+          "error": {
+            "code": 4900,
+            "message": "http: error sending request for url (http://127.0.0.1:43210/ant-chain/[redacted]): connection closed",
+            "data": {
+              "reason": "node-not-ready"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 500,
+              "form": "addresses"
+            }
+          ],
+          "events": [
+            {
+              "touch": "page"
+            },
+            {
+              "service": {
+                "key": "https://app.example",
+                "page": true
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "history": []
+      }
+    },
+    {
+      "id": "storage-owner-node-502-chain-capabilities",
+      "origin": "https://app.example",
+      "grants": {
+        "https://app.example": {
+          "origin": "https://app.example",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1767225570123,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "vault": "unlocked",
+      "readiness": {
+        "ok": true
+      },
+      "custody": false,
+      "node": {
+        "addresses": {
+          "overlay": "36b7efd913ca4cf880b8eeac5093fa27b0825906c600685b6abdd6566e6cfe8f",
+          "underlay": [
+            "/ip4/127.0.0.1/tcp/1634/p2p/16Uiu2HAm8k3iE4M7kxzxx4K2sKGSgC5Yp4wDS6xLdqyAn6B2Gk5q"
+          ],
+          "ethereum": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+          "publicKey": "039fd0991d0222b4e1339c1a1a5b5f6d9f6a96672a3247b638ee6156d9ea877a2f",
+          "pssPublicKey": "03c22c83fb49ab0ad897aa0c74e51311c95a3d1e1b27b2dedd7f42a7d2538c3a9e"
+        },
+        "rules": [
+          {
+            "match": {
+              "path": "/addresses"
+            },
+            "reply": {
+              "status": 502,
+              "json": {
+                "code": 502,
+                "message": "/ANT-Chain/C0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0FFEEC0DE /ant-chain/c0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0def /ant-chain/0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de"
+              }
+            }
+          }
+        ]
+      },
+      "clock": 1767225600123,
+      "steps": [
+        {
+          "method": "swarm_getStorageOwner",
+          "params": {
+            "undefined": true
+          },
+          "error": {
+            "code": 4900,
+            "message": "/ant-chain/[redacted] /ant-chain/[redacted]f /ant-chain/0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0ffeec0de",
+            "data": {
+              "reason": "node-not-ready"
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/addresses",
+              "status": 502,
               "form": "addresses"
             }
           ],

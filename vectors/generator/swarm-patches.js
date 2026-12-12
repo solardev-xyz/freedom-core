@@ -18,6 +18,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const PATCHES = [
+  '992-chain-bridge-redaction.diff',
   '1056-empty-feed-write.diff',
   '1181-signed-soc.diff',
   '1187-open-act.diff',

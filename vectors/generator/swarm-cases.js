@@ -1516,6 +1516,8 @@ function methodCases(env) {
   const storageGrant = (batches = {}, over = {}) => connected(ORIGIN, { storage: { grantedAt: T0 - 30000, batches }, ...over });
   const nodeAddresses = (ethereum = NODE_WALLET) => ({ ...addresses, ethereum });
   const ownerRule = (reply) => ({ addresses: nodeAddresses(), rules: [{ match: { path: '/addresses' }, reply }] });
+  // The chain bridge's per-start capability, as antd quotes it in an error.
+  const CHAIN_CAPABILITY = `${'c0ffee'.repeat(10)}c0de`;
   const so = (id, over = {}) => add({ id: `storage-owner-${id}`, method: 'swarm_getStorageOwner', params: () => undefined,
     grants: storageGrant(), node: { addresses: nodeAddresses() }, ...over });
   so('granted');
@@ -1537,6 +1539,13 @@ function methodCases(env) {
   so('repeated-key-last', { node: ownerRule({ status: 200, body_utf8: `{"ethereum":"${env.otherBee.address}","ethereum":"${NODE_WALLET}"}` }) });
   so('escaped', { node: ownerRule({ status: 200, body_utf8: `﻿{"ethereum":"\\u0030x${NODE_WALLET.slice(2)}"}` }) });
   so('node-500', { node: ownerRule({ status: 500, json: { code: 500, message: 'boom' } }) });
+  // main's #992: antRequest redacts the chain bridge's capability from
+  // every Ant answer's message, here an RPC error antd quotes; the path and
+  // the digits in either case, every one, exactly 64 digits.
+  so('node-500-chain-capability', { node: ownerRule({ status: 500, json: { code: 500,
+    message: `http: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY}): connection closed` } }) });
+  so('node-502-chain-capabilities', { node: ownerRule({ status: 502, json: { code: 502,
+    message: `/ANT-Chain/${CHAIN_CAPABILITY.toUpperCase()} /ant-chain/${CHAIN_CAPABILITY}f /ant-chain/${CHAIN_CAPABILITY.slice(1)}` } }) });
   so('node-500-no-message', { node: ownerRule({ status: 500, body_utf8: '' }) });
   so('node-404-empty-message', { node: ownerRule({ status: 404, json: { code: 404, message: '' } }) });
   so('node-503-message-number', { node: ownerRule({ status: 503, json: { message: 503 } }) });
