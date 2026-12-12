@@ -26,8 +26,11 @@
 //!   once main's terminal answer has been read and dropped (D13: the ask
 //!   keeps its charge and its slot among main's 256 until then, and the
 //!   transport ends the connection if main doesn't answer within 60 s of
-//!   the cancel); a request's base at its end, once its answer has been
-//!   written ([`Engine::written`], the reply hold's guard).
+//!   the cancel); a storage sign-in's room once the vault has answered, a
+//!   cancelled one's too, since the vault holds its message until then, or
+//!   with its request's answer when no sign-in took it; a request's base at
+//!   its end, once its answer has been written ([`Engine::written`], the
+//!   reply hold's guard).
 //! - **Node calls:** at most [`API_CALLS`] `shell.swarm_api` are
 //!   outstanding at once, a cancelled one included until main's answer;
 //!   the rest wait in order. Every ask of main goes through the core's one
@@ -44,7 +47,7 @@
 //!   own bound: unanswered [`CLOSE_BOUND_MS`] after it was asked, it ends
 //!   the connection ([`Fault`]).
 //! - **Streams** (design 0015, "Streams"; the [`streams`] module): a
-//!   streamed node reply (`bytes`, `feed_latest`) and a part
+//!   streamed node reply (`bytes`) and a part
 //!   (`shell.swarm_part`) each take one of the [`SWARM_STREAMS`] incoming
 //!   streams' slots (D4: 4 MiB of 128 KiB windows) before they go, and hold
 //!   it until main's terminal for the stream; a node reply's also holds its
@@ -80,7 +83,12 @@
 //!   changes the hold defers apply then, in order, before the machine takes
 //!   the signature, and their callers are answered. A late signature is
 //!   dropped. The sign ask carries D15's inputs: the page's key and the
-//!   site's feed grant in the keeper's store.
+//!   site's feed grant in the keeper's store. A storage sign-in's message
+//!   is built only once its room is reserved ([`Need::SignInRoom`], first
+//!   in, first out as any charge): the sign-in takes that room over and
+//!   goes to the vault at once, its message moved into the vault's ask, so
+//!   the thread never holds a message its memory doesn't count. One past
+//!   its room is refused, and its message dropped.
 //! - **Main's own methods** (design 0015, "Methods main calls"; D5): the
 //!   shell parents (`swarm.publish`, `swarm.feed`, `swarm.stamps`,
 //!   `swarm.upload_status`, [`Engine::shell`]) run here as a page's
@@ -118,10 +126,11 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, Effect, Event, Failed, Failure, Form, Job,
-    KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS,
-    Reads, Request, STREAMING_UPLOADS, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS,
-    World, whole_charge,
+    AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Effect,
+    EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
+    Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS,
+    SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite, TagOwners,
+    WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -162,6 +171,25 @@ pub const IDLE_MS: Ms = 60_000;
 /// routes their verdicts here (a page's EIP-1193 checks are tagged with
 /// their request's id, below 2^53).
 pub const NAME_TAG: u64 = 1 << 62;
+
+/// The bit that marks the swarm thread's chain reads' tags ([`Need::Chain`],
+/// the chain thread's [`crate::chain::In::Internal`]): the event loop
+/// routes their replies here. The chain thread's other internal reads are
+/// a page send's ([`crate::eip1193::SEND_TAG`]), a Safe check's
+/// ([`crate::safe::evidence::SAFE_TAG`]) and a phone payment's, counted up
+/// from 1, so a tag with this bit and neither of the others is the swarm
+/// thread's.
+pub const CHAIN_TAG: u64 = 1 << 61;
+
+/// What the chain thread may take for one of the swarm thread's reads: the
+/// request's own deadline cuts it shorter, and the chain machine's bounds
+/// cut both.
+const CHAIN_READ_MS: Ms = 30_000;
+
+/// A storage sign-in whose message is past the room its request reserved
+/// for it ([`Need::SignInRoom`]): refused, as the machine's contract
+/// ([`fc_swarm_provider::machine::Need::SignIn`]) never sends.
+const SIGN_IN_WITHOUT_ROOM: &str = "the storage sign-in's memory wasn't reserved first";
 
 /// The room a small answer of main's takes, serialized: a readiness
 /// answer, a recheck, a subscription's id or its failure, a close.
@@ -256,6 +284,10 @@ pub enum Sent {
 pub enum Answer {
     /// The result member's JSON: `{ result_typed }` or `{ error_typed }`.
     Result(String),
+    /// `deriveSharedSecrets`' result: the page's secrets, which the thread
+    /// writes straight into the response's wiped buffer
+    /// ([`wire::secrets_response`]), never through a string.
+    Secrets(Arc<SharedSecrets>),
     /// A protocol error: `cancelled`, `not_moved`, `invalid_argument`.
     Error(ErrorBody),
 }
@@ -313,6 +345,10 @@ pub trait Io {
     /// An ask of the vault, which the event loop holds: its answer comes
     /// to [`Engine::vaulted`] under `tag`.
     fn vault(&mut self, tag: u64, ask: VaultAsk);
+    /// One of the core's own chain reads, through the event loop to the
+    /// chain thread ([`crate::chain::In::Internal`]): its reply comes to
+    /// [`Engine::chain_read`] under its tag. It can't be called back.
+    fn chain_read(&mut self, read: crate::phone::ChainRead);
     /// `swarm-manifest-grants.json`'s bytes, `None` when there is none
     /// (a store op's load, `loadStore`).
     fn read_manifests(&mut self) -> Option<Vec<u8>>;
@@ -350,6 +386,10 @@ pub trait GrantsWriter: Send {
     }
 }
 
+/// A batch claim's answer where the core can't write the Swarm grants:
+/// the text a failed write of them gives.
+const CLAIM_NOT_WRITTEN: &str = "The Swarm grants could not be written";
+
 /// What a write of the Swarm grants did.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GrantWritten {
@@ -376,16 +416,40 @@ pub enum VaultAsk {
     /// so no page decision), signed only with the Bee wallet key (SW-1:
     /// `swarm.feed` takes only that key). Answered [`Event::Signed`].
     OwnSign(Box<OwnSignAsk>),
+    /// [`Need::Ownership`]: whether one of Freedom's keys signs as the
+    /// address, answered [`Event::Ownership`].
+    Ownership([u8; 20]),
+    /// [`Need::Encryption`]: the site's encryption key, answered
+    /// [`Event::Encryption`], once the same decision as a page's SOC's
+    /// covers it.
+    Encryption(Box<EncryptionAsk>),
     /// A store op's [`ops::Need::Accounts`]: the user's accounts as
     /// `accounts.list` reads them for main (`getDerivedWallets`), answered
     /// [`VaultAnswer::Accounts`].
     Accounts,
+    /// [`Need::SignIn`]: the Bee wallet's signature over a page's storage
+    /// sign-in, answered [`Event::SignedIn`], once the vault has read the
+    /// message as one for the page's origin and the page's storage grant
+    /// covers it (design 0002's amendment).
+    SignIn(Box<SignInVaultAsk>),
+}
+
+/// A storage sign-in to sign ([`Need::SignIn`]), with the page it's for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignInVaultAsk {
+    /// `PageContext.origin`: the site's key, whose origin alone the message
+    /// may name.
+    pub key: String,
+    pub ask: SignInAsk,
+    /// Its request's cancellation: the vault signs nothing once it is set.
+    pub cancelled: Cancelled,
 }
 
 /// The vault's answer to a [`VaultAsk`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum VaultAnswer {
-    /// An owner ([`Event::Owner`]) or a signature ([`Event::Signed`]).
+    /// An owner ([`Event::Owner`]), a signature ([`Event::Signed`]) or an
+    /// encryption key's answer ([`Event::Encryption`]).
     Event(Event),
     /// The user's accounts, or the text their list failed with.
     Accounts(Result<Vec<fc_json::JsValue>, JsString>),
@@ -402,6 +466,19 @@ pub struct SignAsk {
     pub feed_grant: bool,
     /// Its request's cancellation: the vault signs nothing once it is set.
     pub cancelled: Cancelled,
+}
+
+/// A site's encryption key asked for ([`Need::Encryption`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncryptionAsk {
+    /// `PageContext.origin`: the site's key, whose encryption key alone the
+    /// vault derives.
+    pub key: String,
+    /// The site holds its feed grant in the keeper's store now.
+    pub feed_grant: bool,
+    /// [`Need::Encryption`]'s: the keys to share a secret with, or none for
+    /// the public key.
+    pub keys: Option<Vec<[u8; 33]>>,
 }
 
 /// Main's own SOC to sign (`swarm.feed`'s update), and its request's
@@ -558,6 +635,7 @@ fn flag(capability: Capability) -> SwarmFlag {
         Capability::Feeds => SwarmFlag::Feeds,
         Capability::Signing => SwarmFlag::Signing,
         Capability::Messaging => SwarmFlag::Messaging,
+        Capability::Storage => SwarmFlag::Storage,
     }
 }
 
@@ -567,6 +645,9 @@ impl Reads for StepWorld<'_> {
     }
     fn messaging(&self, key: &JsString) -> bool {
         self.grants.has_messaging(key.as_str())
+    }
+    fn storage(&self, key: &JsString) -> bool {
+        self.grants.has_storage(key.as_str())
     }
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
         self.grants.flag(key.as_str(), flag(capability))
@@ -580,18 +661,41 @@ impl World for StepWorld<'_> {
     fn now(&self) -> u64 {
         self.now
     }
+    fn act_grant(&self, key: &JsString, publisher: &[u8; 33]) -> bool {
+        self.grants
+            .has_act(key.as_str(), &fc_swarm_provider::chunks::hex(publisher))
+    }
     fn budgets(&mut self) -> &mut ReadBudgets {
         self.budgets
     }
     fn tags(&mut self) -> &mut TagOwners {
         self.tags
     }
+    fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
+        // `Number(entry?.addedAt)` throws as V8's does for an object it
+        // can't convert.
+        self.grants
+            .storage_batches(key.as_str())
+            .map(|batches| {
+                batches
+                    .into_iter()
+                    .map(|batch| ClaimedBatch {
+                        batch_id: batch.batch_id,
+                        relay: Value::from_js(&batch.relay),
+                    })
+                    .collect()
+            })
+            .map_err(|_| JsString::from("Cannot convert object to primitive value"))
+    }
+    fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
+        self.grants.storage_batch_origin(batch_id).cloned()
+    }
 }
 
 /// The methods that read or write the stores (D3): `not_moved` until main
 /// hands them over. `readFeedEntry` reads a feed by its name from the feed
 /// store.
-pub const STORE_METHODS: [&str; 10] = [
+pub const STORE_METHODS: [&str; 13] = [
     "swarm_listFeeds",
     "swarm_readFeedEntry",
     "swarm_publishData",
@@ -601,7 +705,10 @@ pub const STORE_METHODS: [&str; 10] = [
     "swarm_updateFeed",
     "swarm_writeFeedEntry",
     "swarm_writeSingleOwnerChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
 ];
 
 /// What the door makes of a request's method.
@@ -657,8 +764,13 @@ enum Stage {
     Sent(u64),
     /// A naming check under this tag.
     Naming(u64),
+    /// A chain read under this tag.
+    Chain(u64),
     /// Waiting for a topic's turn.
     Lock([u8; 32]),
+    /// Waiting for the site's turn among its storage adds and
+    /// descriptions (`storage-describe-serial`).
+    StorageTurn([u8; 32]),
     /// Its charge held, waiting for an upload's turn.
     Turn,
     /// Its charge (and a node reply's call slot) held, waiting for one of
@@ -768,6 +880,7 @@ impl Machine {
         Some(match self {
             Machine::Page(request) => match request.outcome()? {
                 Outcome::Result(value) => Ok(Answer::Result(wire::result_typed(value))),
+                Outcome::Secrets(secrets) => Ok(Answer::Secrets(Arc::clone(secrets))),
                 Outcome::Error(failure) => Ok(Answer::Result(wire::error_typed(failure))),
                 Outcome::Cancelled => Ok(cancelled()),
                 Outcome::Protocol(protocol) => Err(Fault(category(*protocol))),
@@ -818,6 +931,10 @@ struct Slot {
     /// list), until its answer: taken from the pool's own budget, and given
     /// back to it ([`memory::OWN_BUDGET`]).
     reserved: usize,
+    /// The room it reserved for a storage sign-in's message
+    /// ([`Need::SignInRoom`]), until the sign-in takes it over or its
+    /// answer goes.
+    sign_in_room: usize,
     answered: bool,
     written: bool,
     /// When its upload's streams, idle since, end (D13): while a part or a
@@ -972,7 +1089,13 @@ pub struct Engine {
     /// Name checks, by tag.
     names: BTreeMap<u64, (u64, AskId)>,
     next_tag: u64,
+    /// Chain reads, by tag ([`CHAIN_TAG`]'s).
+    chains: BTreeMap<u64, (u64, AskId)>,
+    next_chain: u64,
     locks: Locks<(u64, AskId)>,
+    /// Each site's turn among its storage adds and descriptions, a table of
+    /// its own (#1416's per-origin add queue).
+    storage_turns: Locks<(u64, AskId)>,
     turns: usize,
     turn_queue: VecDeque<(u64, AskId)>,
     /// Each subscription close's bound (D16).
@@ -1061,7 +1184,10 @@ impl Engine {
             sent: BTreeMap::new(),
             names: BTreeMap::new(),
             next_tag: 0,
+            chains: BTreeMap::new(),
+            next_chain: 0,
             locks: Locks::default(),
+            storage_turns: Locks::default(),
             turns: 0,
             turn_queue: VecDeque::new(),
             closes: BTreeMap::new(),
@@ -1231,6 +1357,7 @@ impl Engine {
                 base: 0,
                 turn: 0,
                 reserved: 0,
+                sign_in_room: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1323,6 +1450,7 @@ impl Engine {
                 base: 0,
                 turn: 0,
                 reserved: 0,
+                sign_in_room: 0,
                 answered: false,
                 written: false,
                 idle: None,
@@ -1503,12 +1631,49 @@ impl Engine {
         self.drive(io, now)
     }
 
+    /// The chain thread's reply to the read under `tag` ([`Need::Chain`]):
+    /// its payload, `chain.request`'s reply message, and whether it failed
+    /// at or after the deadline it was given. One for a read whose ask was
+    /// cancelled, or whose request ended, is dropped. One that failed past
+    /// its deadline is the request's deadline, as a name check's is.
+    pub fn chain_read(
+        &mut self,
+        io: &mut impl Io,
+        now: Ms,
+        tag: u64,
+        payload: &[u8],
+        past_due: bool,
+    ) -> Result<(), Fault> {
+        self.deadlines(io, now)?;
+        let Some((id, ask_id)) = self.chains.remove(&tag) else {
+            return Ok(());
+        };
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return Ok(());
+        };
+        if slot.asks.remove(&ask_id).is_none() {
+            return Ok(());
+        }
+        let event = chain_event(payload);
+        if past_due && matches!(event, Event::Chain(Err(_))) {
+            if let Phase::Running(machine) = &mut slot.phase {
+                machine.cancel();
+            }
+            self.settle(io, now, id)?;
+            return self.drive(io, now);
+        }
+        self.ready.push_back((id, ask_id, event));
+        self.drive(io, now)
+    }
+
     /// The vault's answer to the ask under `tag`: an owner
-    /// ([`Event::Owner`]) or a signature ([`Event::Signed`]). One for an ask
-    /// the machine cancelled, or whose request ended, is dropped: a late
-    /// signature signs nothing that goes out. A signature's hold ends first,
-    /// so every change it deferred lands before the machine's next step
-    /// reads the store (design 0015, "The change waits").
+    /// ([`Event::Owner`]) or a signature ([`Event::Signed`],
+    /// [`Event::SignedIn`]). One for an ask the machine cancelled, or whose
+    /// request ended, is dropped: a late signature signs nothing that goes
+    /// out. A storage sign-in's charge goes with it, cancelled or not. A
+    /// signature's hold ends first, so every change it deferred lands
+    /// before the machine's next step reads the store (design 0015, "The
+    /// change waits").
     pub fn vaulted(
         &mut self,
         io: &mut impl Io,
@@ -1528,13 +1693,21 @@ impl Engine {
             // A request's machine asks for no accounts.
             return self.drive(io, now);
         };
-        let hold = self
+        let ask = self
             .slots
             .get_mut(&id)
-            .and_then(|slot| slot.asks.remove(&ask_id))
-            .and_then(|ask| ask.hold);
+            .and_then(|slot| slot.asks.remove(&ask_id));
+        let (hold, held, cancelled) =
+            ask.map_or((None, 0, false), |ask| (ask.hold, ask.held, ask.cancelled));
         if let Some(hold) = hold {
             self.release_hold(io, hold);
+        }
+        // A storage sign-in's charge goes with the vault's answer: the vault
+        // has dropped its message. A cancelled one's answer is dropped.
+        self.release(held);
+        if cancelled {
+            self.settle(io, now, id)?;
+            return self.drive(io, now);
         }
         self.drive(io, now)?;
         self.deliver(io, now, id, ask_id, event)?;
@@ -1842,8 +2015,8 @@ impl Engine {
         }
     }
 
-    /// An ask's charge is reserved: it holds it, and goes on to its slot or
-    /// its upload's turn.
+    /// An ask's charge is reserved: it holds it, and goes on to its slot,
+    /// its upload's turn or the mining lane, or the request holds it.
     fn charged(&mut self, id: u64, ask_id: AskId) {
         let ask = self
             .slots
@@ -1868,6 +2041,15 @@ impl Engine {
         } else if matches!(ask.need, Need::Mine(_)) {
             ask.stage = Stage::Mine;
             self.mine_queue.push_back((id, ask_id));
+        } else if matches!(ask.need, Need::SignInRoom) {
+            // The request's from now on, until its sign-in takes it over or
+            // its answer goes.
+            if let Some(slot) = self.slots.get_mut(&id)
+                && let Some(ask) = slot.asks.remove(&ask_id)
+            {
+                slot.sign_in_room += ask.held;
+            }
+            self.ready.push_back((id, ask_id, Event::Reserved));
         } else {
             ask.stage = Stage::Slot;
             self.api_queue.push_back((id, ask_id));
@@ -1946,7 +2128,11 @@ impl Engine {
             approval: params.approval,
         };
         let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
-        let started = Request::start(&call, &mut world);
+        let started = if params.describe {
+            Ok(Request::describe(&call, &mut world))
+        } else {
+            Request::start(&call, &mut world)
+        };
         drop(world);
         match started {
             Ok(request) => {
@@ -2048,6 +2234,9 @@ impl Engine {
             return;
         };
         self.forget_bodies(io, id);
+        // A room granted after its answer (never: the machine withdraws its
+        // asks as it ends) goes with it.
+        self.release(slot.sign_in_room);
         let held = slot.base.saturating_add(slot.kept);
         if held == 0 {
             return;
@@ -2056,6 +2245,59 @@ impl Engine {
             self.release(held);
         } else {
             self.unwritten.insert(id, held);
+        }
+    }
+
+    /// A batch claim (#1416's `recordStorageBatch` and
+    /// `removeStorageBatch`, `swarm_addBatch`'s), made on the Swarm grants
+    /// and written under the store's lock, as a manifest's projection is
+    /// (D2): whether it was recorded or removed, or the write's failure. A
+    /// record over another site's claim is refused under the lock, where
+    /// the machine checked it in the step before. While main writes the
+    /// grants (not in `grant_moved`) nothing is claimed.
+    fn claim(&mut self, change: &ClaimChange) -> Result<bool, JsString> {
+        let Shared {
+            grants,
+            grants_writer,
+            ..
+        } = &mut self.shared;
+        let Some(writer) = grants_writer.as_deref_mut() else {
+            return Err(JsString::from(CLAIM_NOT_WRITTEN));
+        };
+        let mut done = false;
+        let written = writer.write(grants, &mut |store| {
+            let applied = match change {
+                ClaimChange::Record {
+                    key,
+                    batch,
+                    relay,
+                    added_at,
+                } => {
+                    let other = store
+                        .storage_batch_origin(batch)
+                        .is_some_and(|claimant| claimant.as_str() != key.as_str());
+                    if other {
+                        Applied {
+                            value: false,
+                            effect: GrantEffect::Unchanged,
+                        }
+                    } else {
+                        store.record_storage_batch(key.as_str(), batch, relay.as_deref(), *added_at)
+                    }
+                }
+                ClaimChange::Remove { key, batch } => {
+                    store.remove_storage_batch(key.as_str(), batch)
+                }
+            };
+            done = applied.value;
+            Applied {
+                value: (),
+                effect: applied.effect,
+            }
+        });
+        match written.error {
+            Some(text) => Err(text),
+            None => Ok(done),
         }
     }
 
@@ -2082,6 +2324,10 @@ impl Engine {
         };
         let mut hold = None;
         let need = match need {
+            Need::SignIn(sign_in) => {
+                self.sign_in(io, now, id, ask_id, sign_in);
+                return;
+            }
             // The thread's own pool (D9): the request stays until it's back.
             Need::Hash(job) => {
                 slot.hashing += 1;
@@ -2115,6 +2361,7 @@ impl Engine {
                         Event::Inserted(io.history_insert(&statement))
                     }
                     StoreWrite::Manifests(save) => Event::Written(io.save_manifests(&save)),
+                    StoreWrite::StorageClaim(change) => Event::Claimed(self.claim(&change)),
                 };
                 self.ready.push_back((id, ask_id, event));
                 return;
@@ -2130,7 +2377,10 @@ impl Engine {
                     .insert((id, ask_id), now.saturating_add(*answer_within_ms));
                 Stage::Outbox
             }
-            Need::Node(_) | Need::Upload | Need::Reserve | Need::Mine(_) => Stage::Memory,
+            // A storage sign-in's room, before its message is built.
+            Need::Node(_) | Need::Upload | Need::Reserve | Need::Mine(_) | Need::SignInRoom => {
+                Stage::Memory
+            }
             // A part's bytes are held under its upload's turn: it needs only
             // a stream's slot.
             Need::Part(_) => Stage::Streams,
@@ -2160,6 +2410,14 @@ impl Engine {
                 }
                 None => Stage::Outbox,
             },
+            Need::Chain(call) => {
+                self.next_chain = (self.next_chain + 1) & (CHAIN_TAG - 1);
+                let tag = CHAIN_TAG | self.next_chain;
+                let deadline_ms = slot.deadline.saturating_sub(now).min(CHAIN_READ_MS);
+                io.chain_read(eth_call(tag, call, deadline_ms));
+                self.chains.insert(tag, (id, ask_id));
+                Stage::Chain(tag)
+            }
             Need::Lock(topic) => {
                 let topic = *topic;
                 if self.locks.take(topic, id, (id, ask_id)) {
@@ -2168,10 +2426,42 @@ impl Engine {
                 }
                 Stage::Lock(topic)
             }
+            Need::StorageTurn(site) => {
+                let site = *site;
+                if self.storage_turns.take(site, id, (id, ask_id)) {
+                    self.ready.push_back((id, ask_id, Event::Locked));
+                    return;
+                }
+                Stage::StorageTurn(site)
+            }
             Need::Owner(key) => {
                 self.next_vault += 1;
                 let tag = self.next_vault;
                 io.vault(tag, VaultAsk::Owner(*key));
+                self.vaults.insert(tag, (id, ask_id));
+                Stage::Vault(tag)
+            }
+            Need::Ownership(owner) => {
+                self.next_vault += 1;
+                let tag = self.next_vault;
+                io.vault(tag, VaultAsk::Ownership(*owner));
+                self.vaults.insert(tag, (id, ask_id));
+                Stage::Vault(tag)
+            }
+            Need::Encryption { keys } => {
+                let origin = slot.page.as_ref().map_or("", |page| page.origin.as_str());
+                let ask = EncryptionAsk {
+                    key: origin.to_owned(),
+                    feed_grant: self
+                        .shared
+                        .keeper
+                        .store()
+                        .has_feed_grant(&JsString::from(origin)),
+                    keys: keys.clone(),
+                };
+                self.next_vault += 1;
+                let tag = self.next_vault;
+                io.vault(tag, VaultAsk::Encryption(Box::new(ask)));
                 self.vaults.insert(tag, (id, ask_id));
                 Stage::Vault(tag)
             }
@@ -2212,10 +2502,10 @@ impl Engine {
                 self.vaults.insert(tag, (id, ask_id));
                 Stage::Vault(tag)
             }
-            Need::Write(_) => return,
+            Need::Write(_) | Need::SignIn(_) => return,
         };
         // D13, under a parent with no total deadline: the ask's own bound.
-        let (total, idle_watch) = match slot.bound {
+        let (mut total, idle_watch) = match slot.bound {
             Deadline::Swarm => (None, false),
             Deadline::Idle => match ask_bound(Deadline::Idle, &need) {
                 AskBound::Total(_) | AskBound::BodyThenReply { .. } => {
@@ -2225,6 +2515,13 @@ impl Engine {
                 AskBound::Deadline | AskBound::None => (None, false),
             },
         };
+        // Ant's connect has main's own bound, whatever the request's
+        // deadline (#1416's `CONNECT_TIMEOUT_MS`): past it, `failed: error`,
+        // as main reads its timeout.
+        if matches!(&need, Need::Node(call) if call.form == Form::StorageConnect) {
+            let connect = fc_swarm_provider::methods::add_batch::CONNECT_MS;
+            total = Some(total.map_or(connect, |bound| bound.min(connect)));
+        }
         slot.asks.insert(
             ask_id,
             Ask {
@@ -2367,31 +2664,53 @@ impl Engine {
             let granted = self.memory.release_own(reserved);
             self.grant(granted);
         }
+        // A sign-in's room no sign-in took.
+        let room = self
+            .slots
+            .get_mut(&id)
+            .map_or(0, |slot| std::mem::take(&mut slot.sign_in_room));
+        self.release(room);
         self.release_locks(id);
     }
 
     fn release_locks(&mut self, id: u64) {
-        let held: Vec<[u8; 32]> = self
-            .locks
-            .topics
-            .iter()
-            .filter(|(_, (holder, _))| *holder == id)
-            .map(|(topic, _)| *topic)
-            .collect();
-        for topic in held {
-            let slots = &self.slots;
-            let next = self.locks.release(topic, id, |(waiter, ask_id)| {
-                slots
-                    .get(waiter)
-                    .and_then(|slot| slot.asks.get(ask_id))
-                    .filter(|ask| ask.stage == Stage::Lock(topic))
-                    .map(|_| *waiter)
-            });
-            if let Some((waiter, ask_id)) = next {
-                if let Some(slot) = self.slots.get_mut(&waiter) {
-                    slot.asks.remove(&ask_id);
+        for storage in [false, true] {
+            let table = if storage {
+                &self.storage_turns
+            } else {
+                &self.locks
+            };
+            let held: Vec<[u8; 32]> = table
+                .topics
+                .iter()
+                .filter(|(_, (holder, _))| *holder == id)
+                .map(|(topic, _)| *topic)
+                .collect();
+            for topic in held {
+                let stage = if storage {
+                    Stage::StorageTurn(topic)
+                } else {
+                    Stage::Lock(topic)
+                };
+                let slots = &self.slots;
+                let table = if storage {
+                    &mut self.storage_turns
+                } else {
+                    &mut self.locks
+                };
+                let next = table.release(topic, id, |(waiter, ask_id)| {
+                    slots
+                        .get(waiter)
+                        .and_then(|slot| slot.asks.get(ask_id))
+                        .filter(|ask| ask.stage == stage)
+                        .map(|_| *waiter)
+                });
+                if let Some((waiter, ask_id)) = next {
+                    if let Some(slot) = self.slots.get_mut(&waiter) {
+                        slot.asks.remove(&ask_id);
+                    }
+                    self.ready.push_back((waiter, ask_id, Event::Locked));
                 }
-                self.ready.push_back((waiter, ask_id, Event::Locked));
             }
         }
     }
@@ -2430,12 +2749,27 @@ impl Engine {
                 io.name_cancel(tag);
                 self.names.remove(&tag);
             }
+            // The chain thread's read can't be called back: its reply is
+            // dropped when it comes.
+            Stage::Chain(tag) => {
+                self.chains.remove(&tag);
+            }
             // The vault's answer is dropped when it comes; a signature's
-            // hold ends now, and what it deferred applies.
+            // hold ends now, and what it deferred applies. A storage
+            // sign-in's message is the vault's until it answers: the ask
+            // keeps its charge until then.
             Stage::Vault(tag) => {
-                self.vaults.remove(&tag);
+                let keeps = ask.held > 0;
+                if keeps {
+                    ask.cancelled = true;
+                } else {
+                    self.vaults.remove(&tag);
+                }
                 if let Some(hold) = ask.hold.take() {
                     self.release_hold(io, hold);
+                }
+                if keeps {
+                    return;
                 }
             }
             Stage::Memory => {
@@ -2447,7 +2781,12 @@ impl Engine {
             // Only its own wait ends: the job stops at its batch's answer
             // when it was the last.
             Stage::Mine => self.mining.cancel(&(id, ask_id)),
-            Stage::Slot | Stage::Outbox | Stage::Lock(_) | Stage::Turn | Stage::Streams => {}
+            Stage::Slot
+            | Stage::Outbox
+            | Stage::Lock(_)
+            | Stage::StorageTurn(_)
+            | Stage::Turn
+            | Stage::Streams => {}
         }
         if let Some(ask) = self.take_ask(id, ask_id) {
             self.release(ask.held);
@@ -2499,6 +2838,75 @@ impl Engine {
             self.release(held);
             self.ready.push_back((id, ask_id, Event::Mined(mined)));
         }
+    }
+
+    /// A storage sign-in ([`Need::SignIn`]) goes to the vault at once, in
+    /// the room its request reserved for its message
+    /// ([`Need::SignInRoom`]), which it takes over until the vault answers:
+    /// the message moves into the vault's ask, and the slot keeps the ask,
+    /// not a second copy of it. One whose message is past that room is
+    /// refused, its message dropped and the room released, so the thread
+    /// holds no message its memory doesn't count. Only a page signs in:
+    /// main's own methods ask for none, and one with no page names no key
+    /// the vault's floor covers.
+    fn sign_in(&mut self, io: &mut impl Io, now: Ms, id: u64, ask_id: AskId, sign_in: SignInAsk) {
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        let room = std::mem::take(&mut slot.sign_in_room);
+        if room == 0 || sign_in.charge() > room {
+            drop(sign_in);
+            self.release(room);
+            let refused = SignInRefusal::Refused(JsString::from(SIGN_IN_WITHOUT_ROOM));
+            self.ready
+                .push_back((id, ask_id, Event::SignedIn(Err(refused))));
+            return;
+        }
+        let Some(slot) = self.slots.get_mut(&id) else {
+            return;
+        };
+        let SignInAsk {
+            message,
+            approval,
+            agent,
+        } = sign_in;
+        let origin = slot.page.as_ref().map_or("", |page| page.origin.as_str());
+        let vault_ask = SignInVaultAsk {
+            key: origin.to_owned(),
+            ask: SignInAsk {
+                message,
+                approval,
+                agent,
+            },
+            cancelled: slot.cancelled.clone(),
+        };
+        self.next_vault += 1;
+        let tag = self.next_vault;
+        io.vault(tag, VaultAsk::SignIn(Box::new(vault_ask)));
+        self.vaults.insert(tag, (id, ask_id));
+        slot.asks.insert(
+            ask_id,
+            Ask {
+                need: Need::SignIn(SignInAsk {
+                    message: String::new(),
+                    approval,
+                    agent,
+                }),
+                charge: room,
+                held: room,
+                api: false,
+                stage: Stage::Vault(tag),
+                cancelled: false,
+                stream: false,
+                closed: false,
+                body_ended: false,
+                hold: None,
+                total: None,
+                due: None,
+                idle_watch: false,
+                since: now,
+            },
+        );
     }
 
     /// Node calls with their charge take free slots, in order.
@@ -2635,7 +3043,7 @@ impl Engine {
     /// Topics held, for the tests.
     #[cfg(test)]
     fn topics_held(&self) -> usize {
-        self.locks.held()
+        self.locks.held() + self.storage_turns.held()
     }
 }
 
@@ -2673,6 +3081,64 @@ fn protocol_busy() -> Answer {
 }
 
 /// `not_moved` for a method that touches the Swarm stores before
+/// [`Need::Chain`]'s read for the chain thread: `eth_call` of the call's
+/// data at its contract, at `latest`, as main's storage service asks the
+/// router (`[{ to, data }, 'latest']`).
+fn eth_call(tag: u64, call: &EthCall, deadline_ms: Ms) -> crate::phone::ChainRead {
+    let params = serde_json::json!([
+        {
+            "to": fc_evm::to_hex(&call.to),
+            "data": fc_evm::to_hex(&call.data),
+        },
+        "latest",
+    ]);
+    crate::phone::ChainRead {
+        tag,
+        chain_id: call.chain_id,
+        method: "eth_call",
+        params: params.to_string(),
+        deadline_ms,
+    }
+}
+
+/// A chain read's reply ([`Engine::chain_read`]), `chain.request`'s reply
+/// message (design 0005): its `result`'s return data and `verified`, or the
+/// text of the error the router threw. A `chain_error`'s text is its
+/// `data.message`, the error main's router rebuilds; 0001's codes
+/// (`deadline`, `busy`, …) have their message. A result that isn't hex
+/// data fails, as decoding it would.
+fn chain_event(payload: &[u8]) -> Event {
+    let failed = |text: &str| Event::Chain(Err(JsString::from(text)));
+    let Ok(reply) = serde_json::from_slice::<serde_json::Value>(payload) else {
+        return failed("The chain read's reply could not be read");
+    };
+    if let Some(error) = reply.get("error") {
+        let text = error
+            .get("data")
+            .and_then(|data| data.get("message"))
+            .or_else(|| error.get("message"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("The chain read failed");
+        return failed(text);
+    }
+    let Some(answer) = reply.get("result") else {
+        return failed("The chain read's reply could not be read");
+    };
+    let data = answer
+        .get("result")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| fc_evm::parse_bytes(text, "result").ok());
+    match data {
+        Some(result) => Event::Chain(Ok(ChainAnswer {
+            result,
+            verified: answer.get("verified") == Some(&serde_json::Value::Bool(true)),
+        })),
+        // Return data no decoder reads: the storage methods' one text for
+        // it (deviation `chain-reply-text`).
+        None => failed(fc_swarm_provider::methods::add_batch::UNDECODED_TEXT),
+    }
+}
+
 /// `core.hello` names `swarm_stores` in `store_moved` (D3).
 fn stores_not_moved() -> Answer {
     Answer::Error(
@@ -2721,6 +3187,7 @@ fn category(protocol: Protocol) -> &'static str {
 /// the ask's form.
 fn decode(need: &Need, text: &str) -> Option<Event> {
     match need {
+        Need::Ready(ReadyCheck::Capabilities) => wire::capabilities_reply(text),
         Need::Ready(_) => wire::ready_reply(text).map(Event::Ready),
         Need::Node(call) => wire::api_reply(text, call.stream()),
         Need::Part(_) => stream::part_head(text).map(Event::PartHead),

@@ -103,7 +103,7 @@ use fc_approval::safe::{
 };
 use fc_approval::standing::{
     AccountKind, DappAsk, DappRequest, Decision, RadicleAsk, RadicleRequest, Rules, Send,
-    Signed as RuleSigned, SocAsk, Standing, page_soc,
+    Signed as RuleSigned, SocAsk, Standing, StorageSignIn, page_sign_in, page_soc,
 };
 use fc_approval::stores::{
     Applied, CapStore, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, StoreKind, SwarmFlag,
@@ -747,14 +747,17 @@ pub struct SwarmChange {
     pub since: u64,
 }
 
-/// A Swarm rule's projection (`autoApprove.<rule>`).
-fn rule_projection(flag: SwarmFlag) -> Projection {
-    Projection::AutoApprove(match flag {
+/// A Swarm rule's projection (`autoApprove.<rule>`): every rule is one a
+/// manifest can manage, the storage rule through #1416's `storage`
+/// capability.
+fn rule_projection(flag: SwarmFlag) -> Option<Projection> {
+    Some(Projection::AutoApprove(match flag {
         SwarmFlag::Publish => Capability::Publish,
         SwarmFlag::Feeds => Capability::Feeds,
         SwarmFlag::Signing => Capability::Signing,
         SwarmFlag::Messaging => Capability::Messaging,
-    })
+        SwarmFlag::Storage => Capability::Storage,
+    }))
 }
 
 impl Approvals {
@@ -1582,6 +1585,22 @@ impl Approvals {
             Decision::NotCovered(reason) => Err(reason.name()),
         }
     }
+
+    /// A page's storage sign-in, which the swarm thread hands the vault
+    /// (design 0002's amendment "The Bee wallet's storage sign-in"): its
+    /// floor over the Swarm grants as they stand ([`page_sign_in`]), or
+    /// why it isn't covered.
+    pub fn swarm_sign_in_covered(
+        &self,
+        ask: &StorageSignIn<'_>,
+        clocks: Clocks,
+    ) -> Result<(), &'static str> {
+        let store = self.grants.view::<SwarmStore>(clocks.wall_ms / 1000);
+        match page_sign_in(&store, ask) {
+            Decision::Covered => Ok(()),
+            Decision::NotCovered(reason) => Err(reason.name()),
+        }
+    }
 }
 
 /// `sign.transaction`'s `authorization.kind`: one of the token kinds'
@@ -1695,6 +1714,19 @@ fn js_json(value: &JsValue) -> Result<Box<serde_json::value::RawValue>, ErrorBod
 
 /// The key a page's grant write changes: its own (`PageContext.origin`);
 /// main names the site for a Swarm manifest's projection.
+/// An ACT grant's publisher (#1187): a string `act_publisher` reads as a
+/// point on secp256k1, else `invalid_params`, where main's own store
+/// answered `false` (0012, "A page's ACT grants").
+fn act_publisher_of<'a>(fields: &'a Map<String, Value>, name: &str) -> Result<&'a str, ErrorBody> {
+    let text = string(fields, name)?;
+    match fc_approval::stores::act_publisher(text) {
+        Some(_) => Ok(text),
+        None => Err(invalid(format!(
+            "{name}: expected a secp256k1 public key, compressed or whole"
+        ))),
+    }
+}
+
 fn grant_key(context: &Context, change: &Map<String, Value>) -> Result<String, ErrorBody> {
     match (context.caller, page_context(context)?) {
         (CallerKind::Page, Some(page)) => {
@@ -2544,7 +2576,10 @@ impl Approvals {
 
     /// `approval.grant { store, change }`: a decision main relays (design
     /// 0012, "The model"). A page writes its own grant in the Swarm and
-    /// Radicle stores; main (`shell`) writes a Swarm manifest's projection.
+    /// Radicle stores; main (`shell`) writes a Swarm manifest's projection,
+    /// which is never an ACT grant nor the storage grant or its rule: those
+    /// are a page's alone, from main's own prompts (0012, "A page's ACT
+    /// grants", "A page's storage grant").
     /// Never a transaction rule, and never an x402 cap. From APR-7 a page
     /// writes nothing in the dApp store here: its connects, signing flags
     /// and rules come only from approve answers to the core's own prompts
@@ -2579,6 +2614,26 @@ impl Approvals {
             .as_object()
             .ok_or_else(|| invalid("change: expected an object"))?;
         let op = string(change, "op")?;
+        // No manifest projects an ACT grant: only the user's "Always allow"
+        // on main's ACT prompt, for the page's own key (freedom-browser
+        // #1187).
+        if kind == StoreKind::Swarm && op == "act" && context.caller != CallerKind::Page {
+            return Err(forbidden(
+                "an ACT grant comes only from its own prompt, for the page",
+            ));
+        }
+        // The storage grant and its rule (freedom-browser #1416): only the
+        // user's decision on main's storage prompts, for the page's own
+        // key. A manifest's storage projection is the core's own write.
+        if kind == StoreKind::Swarm
+            && context.caller != CallerKind::Page
+            && (op == "storage"
+                || (op == "flag" && change.get("flag").and_then(Value::as_str) == Some("storage")))
+        {
+            return Err(forbidden(
+                "the storage grant and its rule come only from their own prompts, for the page",
+            ));
+        }
         if kind == StoreKind::Dapp && op == "transaction" {
             return Err(forbidden(
                 "a transaction rule comes only with a confirmed send",
@@ -2636,7 +2691,7 @@ impl Approvals {
                 object(&fields["change"], &with(&["flag"]), keyed)?;
                 let flag = SwarmFlag::from_name(string(change, "flag")?)
                     .ok_or_else(|| invalid("flag: unknown"))?;
-                let report = user.then(|| rule_projection(flag));
+                let report = user.then(|| rule_projection(flag)).flatten();
                 let written =
                     self.write_swarm(&key, report, |store| store.set_flag(&key, flag, true))?;
                 (written.value, written.durable)
@@ -2646,6 +2701,27 @@ impl Approvals {
                 let report = user.then_some(Projection::MessagingGrant);
                 let written =
                     self.write_swarm(&key, report, |store| store.grant_messaging(&key, now))?;
+                (written.value, written.durable)
+            }
+            // One publisher's ACT shares (#1187), named in any spelling
+            // main's `normalizeActPublisher` takes and held compressed. No
+            // manifest manages it, so it reports no projection.
+            (StoreKind::Swarm, "act") => {
+                object(&fields["change"], &with(&["publisher"]), keyed)?;
+                let publisher = act_publisher_of(change, "publisher")?;
+                let written =
+                    self.write_swarm(&key, None, |store| store.grant_act(&key, publisher, now))?;
+                (written.value, written.durable)
+            }
+            // The storage tier (#1416), for a connected site: its batch
+            // claims stay as they are. Only a page's reaches here (above),
+            // the user's decision, which detaches the manifest's
+            // `storageGrant` (D17).
+            (StoreKind::Swarm, "storage") => {
+                object(&fields["change"], &with(&[]), keyed)?;
+                let report = user.then_some(Projection::StorageGrant);
+                let written =
+                    self.write_swarm(&key, report, |store| store.grant_storage(&key, now))?;
                 (written.value, written.durable)
             }
             (StoreKind::Radicle, "connect") => {
@@ -2785,11 +2861,24 @@ impl Approvals {
                 let report = user.then_some(Projection::MessagingGrant);
                 self.write_swarm(&key, report, |store| store.revoke_messaging(&key))?
             }
+            // The storage grant and its rule; the batch claims stay (#1416).
+            // The chrome's and a page's are the user's (D17), as for
+            // messaging: `storageGrant` alone, as main's `revokeStorage`
+            // reports it.
+            (StoreKind::Swarm, Some("storage")) => {
+                let report = user.then_some(Projection::StorageGrant);
+                self.write_swarm(&key, report, |store| store.revoke_storage(&key))?
+            }
+            (StoreKind::Swarm, None) if what.get("act").is_some() => {
+                let what = object(what, &["act"], &[])?;
+                let publisher = act_publisher_of(what, "act")?;
+                self.write_swarm(&key, None, |store| store.revoke_act(&key, publisher))?
+            }
             (StoreKind::Swarm, None) if flag.is_some() => {
                 object(what, &["flag"], &[])?;
                 let flag = SwarmFlag::from_name(flag.unwrap_or(""))
                     .ok_or_else(|| invalid("flag: unknown"))?;
-                let report = user.then(|| rule_projection(flag));
+                let report = user.then(|| rule_projection(flag)).flatten();
                 self.write_swarm(&key, report, |store| store.set_flag(&key, flag, false))?
             }
             (StoreKind::Radicle, Some("grant")) => self.write_then::<RadicleStore, _>(
@@ -3446,6 +3535,325 @@ mod tests {
                     CLOCKS
                 )
                 .is_ok()
+        );
+    }
+
+    /// freedom-browser #1187's ACT grants (0012, "A page's ACT grants"):
+    /// written only under `page`, for its own key, never by main (`shell`)
+    /// nor the chrome; any spelling of the key names one grant, held
+    /// compressed; a key off the curve is refused before anything is
+    /// written; the chrome and the page narrow; a disconnect drops them;
+    /// none reports a manifest projection.
+    #[test]
+    fn an_act_grant_is_a_pages_own_from_its_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut approvals = Approvals::new();
+        approvals.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Swarm],
+            CLOCKS.wall_ms,
+        );
+        let site = "https://app.example";
+        let page = |origin: &str| Context {
+            caller: CallerKind::Page,
+            page: Some(PageContext {
+                origin: origin.into(),
+                top_origin: origin.into(),
+                frame: 1,
+                navigation: 1,
+                agent: Some(false),
+                transport_key: None,
+            }),
+        };
+        const G_X: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+        const G_Y: &str = "483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8";
+        let compressed = format!("02{G_X}");
+        let grant = |change: Value| json!({ "store": "swarm", "change": change });
+        let act = |publisher: &str| grant(json!({ "op": "act", "publisher": publisher }));
+        let revoke = |key: &str, publisher: &str| json!({ "store": "swarm", "key": key, "what": { "act": publisher } });
+        let mut run = |method: &str, params: Value, context: &Context| {
+            approvals
+                .request(1, method, &params, context, CLOCKS)
+                .map(|reply| serde_json::from_slice::<Value>(&reply).unwrap()["result"].take())
+        };
+        // Not connected: nothing written.
+        assert_eq!(
+            run("approval.grant", act(&compressed), &page(site)).unwrap(),
+            json!({ "grant": null })
+        );
+        run(
+            "approval.grant",
+            grant(json!({ "op": "connect" })),
+            &page(site),
+        )
+        .unwrap();
+        // The whole key, in capitals with `0x`: held compressed, lowercase.
+        let whole = format!("0x04{G_X}{G_Y}")
+            .to_uppercase()
+            .replacen("0X", "0x", 1);
+        let reply = run("approval.grant", act(&whole), &page(site)).unwrap();
+        assert_eq!(
+            reply["grant"]["act"],
+            json!({ compressed.clone(): { "grantedAt": CLOCKS.wall_ms } })
+        );
+        // Main never writes one, for any key; nor does the chrome.
+        let mut keyed = act(&compressed);
+        keyed["change"]["key"] = json!(site);
+        for caller in [shell(), Context::chrome()] {
+            let error = run("approval.grant", keyed.clone(), &caller).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Forbidden);
+        }
+        // A page names no key but its own.
+        assert_eq!(
+            run("approval.grant", keyed.clone(), &page(site))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgument
+        );
+        // Not a key: refused, nothing written. A hybrid key, x past the
+        // field, a point off the curve, no publisher, a number.
+        for publisher in [
+            json!(format!("06{G_X}{G_Y}")),
+            json!(format!("02{}", "ff".repeat(32))),
+            json!(format!("04{G_X}{}9", &G_Y[..63])),
+            json!(G_X),
+            json!(12345),
+        ] {
+            let change = grant(json!({ "op": "act", "publisher": publisher }));
+            let error = run("approval.grant", change, &page(site)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidArgument, "{publisher}");
+        }
+        let error = run("approval.grant", grant(json!({ "op": "act" })), &page(site)).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        // Another page revokes only its own; the chrome narrows any.
+        let other = "https://other.example";
+        assert_eq!(
+            run("approval.revoke", revoke(site, &compressed), &page(other))
+                .unwrap_err()
+                .code,
+            ErrorCode::Forbidden
+        );
+        assert_eq!(
+            run(
+                "approval.revoke",
+                revoke(site, "not a key"),
+                &Context::chrome()
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidArgument
+        );
+        run(
+            "approval.revoke",
+            revoke(site, &compressed),
+            &Context::chrome(),
+        )
+        .unwrap();
+        // No manifest manages an ACT grant: none of these reports a change.
+        assert!(approvals.take_swarm_changes().is_empty());
+        let store = approvals.grants.view::<SwarmStore>(CLOCKS.wall_ms / 1000);
+        let entry = store.entry(site).unwrap();
+        // The last one gone, `act` goes too.
+        assert!(entry.get("act").is_none(), "{entry:?}");
+        // A disconnect drops them all.
+        approvals
+            .request(1, "approval.grant", &act(&compressed), &page(site), CLOCKS)
+            .unwrap();
+        approvals
+            .request(
+                1,
+                "approval.revoke",
+                &json!({ "store": "swarm", "key": site, "what": "grant" }),
+                &Context::chrome(),
+                CLOCKS,
+            )
+            .unwrap();
+        approvals
+            .request(
+                1,
+                "approval.grant",
+                &grant(json!({ "op": "connect" })),
+                &page(site),
+                CLOCKS,
+            )
+            .unwrap();
+        let store = approvals.grants.view::<SwarmStore>(CLOCKS.wall_ms / 1000);
+        assert!(!store.has_act(site, &compressed));
+    }
+
+    /// freedom-browser #1416's storage grant (0012, "A page's storage
+    /// grant"): the grant and its rule written only under `page`, for its
+    /// own key, never by main (`shell`) nor the chrome; the chrome and the
+    /// page narrow it, the batch claims kept; a connect over the live entry
+    /// brings the claims back without the grant. Each user's change that
+    /// found its entry reports its manifest projection (D17): `storageGrant`
+    /// for the grant and its revoke, `autoApprove.storage` for the rule.
+    #[test]
+    fn the_storage_grant_is_a_pages_own_from_its_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut approvals = Approvals::new();
+        approvals.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Swarm],
+            CLOCKS.wall_ms,
+        );
+        let site = "https://app.example";
+        let other = "https://other.example";
+        let page = |origin: &str| Context {
+            caller: CallerKind::Page,
+            page: Some(PageContext {
+                origin: origin.into(),
+                top_origin: origin.into(),
+                frame: 1,
+                navigation: 1,
+                agent: Some(false),
+                transport_key: None,
+            }),
+        };
+        let grant = |change: Value| json!({ "store": "swarm", "change": change });
+        let storage = || grant(json!({ "op": "storage" }));
+        let rule = || grant(json!({ "op": "flag", "flag": "storage" }));
+        let revoke = |key: &str, what: Value| json!({ "store": "swarm", "key": key, "what": what });
+        fn call(
+            approvals: &mut Approvals,
+            method: &str,
+            params: Value,
+            context: &Context,
+        ) -> Result<Value, ErrorBody> {
+            approvals
+                .request(1, method, &params, context, CLOCKS)
+                .map(|reply| serde_json::from_slice::<Value>(&reply).unwrap()["result"].take())
+        }
+        // Not connected: nothing written.
+        assert_eq!(
+            call(&mut approvals, "approval.grant", storage(), &page(site)).unwrap(),
+            json!({ "grant": null })
+        );
+        // A connect writes the rule, off.
+        let reply = call(
+            &mut approvals,
+            "approval.grant",
+            grant(json!({ "op": "connect" })),
+            &page(site),
+        )
+        .unwrap();
+        assert_eq!(reply["grant"]["autoApprove"]["storage"], json!(false));
+        assert!(reply["grant"].get("storage").is_none());
+        let reply = call(&mut approvals, "approval.grant", storage(), &page(site)).unwrap();
+        assert_eq!(
+            reply["grant"]["storage"],
+            json!({ "grantedAt": CLOCKS.wall_ms, "batches": {} })
+        );
+        let reply = call(&mut approvals, "approval.grant", rule(), &page(site)).unwrap();
+        assert_eq!(reply["grant"]["autoApprove"]["storage"], json!(true));
+        // Main never writes either, for any key; nor does the chrome. Main
+        // still writes another rule (a manifest's projection).
+        for change in [storage(), rule()] {
+            let mut keyed = change;
+            keyed["change"]["key"] = json!(site);
+            for caller in [shell(), Context::chrome()] {
+                let error =
+                    call(&mut approvals, "approval.grant", keyed.clone(), &caller).unwrap_err();
+                assert_eq!(error.code, ErrorCode::Forbidden, "{keyed}");
+            }
+            // A page names no key but its own.
+            assert_eq!(
+                call(&mut approvals, "approval.grant", keyed.clone(), &page(site))
+                    .unwrap_err()
+                    .code,
+                ErrorCode::InvalidArgument
+            );
+        }
+        let mut projection = grant(json!({ "op": "flag", "flag": "publish" }));
+        projection["change"]["key"] = json!(site);
+        call(&mut approvals, "approval.grant", projection, &shell()).unwrap();
+        // The swarm thread's claim (swarm_addBatch's record), as the store
+        // writes it.
+        let batch = "1a".repeat(32);
+        approvals
+            .grants
+            .write::<SwarmStore, _>(|store| {
+                store.record_storage_batch(
+                    site,
+                    &batch,
+                    Some("wss://relay.example"),
+                    CLOCKS.wall_ms,
+                )
+            })
+            .unwrap();
+        // Another page revokes only its own; the chrome narrows any: the
+        // grant and the rule go, the claim stays.
+        assert_eq!(
+            call(
+                &mut approvals,
+                "approval.revoke",
+                revoke(site, json!("storage")),
+                &page(other)
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Forbidden
+        );
+        call(
+            &mut approvals,
+            "approval.revoke",
+            revoke(site, json!("storage")),
+            &Context::chrome(),
+        )
+        .unwrap();
+        {
+            let store = approvals.grants.view::<SwarmStore>(CLOCKS.wall_ms / 1000);
+            assert!(!store.has_storage(site));
+            assert!(!store.flag(site, SwarmFlag::Storage));
+            assert!(store.flag(site, SwarmFlag::Publish));
+            assert_eq!(
+                store.storage_batch_origin(&batch).map(|key| key.as_str()),
+                Some(site)
+            );
+        }
+        // A page turns its own rule off, and grants again: the claim is
+        // listed again.
+        call(&mut approvals, "approval.grant", storage(), &page(site)).unwrap();
+        call(&mut approvals, "approval.grant", rule(), &page(site)).unwrap();
+        call(
+            &mut approvals,
+            "approval.revoke",
+            revoke(site, json!({ "flag": "storage" })),
+            &page(site),
+        )
+        .unwrap();
+        {
+            let store = approvals.grants.view::<SwarmStore>(CLOCKS.wall_ms / 1000);
+            assert!(store.has_storage(site));
+            assert!(!store.flag(site, SwarmFlag::Storage));
+            assert_eq!(store.storage_batches(site).unwrap().len(), 1);
+        }
+        // A connect over the live entry: the claim back, the grant not.
+        let reply = call(
+            &mut approvals,
+            "approval.grant",
+            grant(json!({ "op": "connect" })),
+            &page(site),
+        )
+        .unwrap();
+        assert_eq!(
+            reply["grant"]["storage"],
+            json!({ "batches": { batch.clone(): { "relay": "wss://relay.example", "addedAt": CLOCKS.wall_ms } } })
+        );
+        // The user's changes that found their entry, in order: not the
+        // grant before the connect, nor another page's refused revoke, nor
+        // main's `publish` projection. Each stood after the loop's first
+        // connect and before its second (D17's `since`).
+        let reported = |projection| SwarmChange {
+            key: site.to_owned(),
+            projection,
+            since: 1,
+        };
+        let grant = Projection::StorageGrant;
+        let rule = Projection::AutoApprove(Capability::Storage);
+        assert_eq!(
+            approvals.take_swarm_changes(),
+            [grant, rule, grant, grant, rule, rule].map(reported)
         );
     }
 

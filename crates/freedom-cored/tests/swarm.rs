@@ -13,8 +13,12 @@
 //! entry streamed; a feed by name from the case's feed store),
 //! `getUploadStatus`, `getMessagingIdentity`, `subscribe` (D16's open and
 //! close inside the request, a GSOC topic's signer mined on the lane),
-//! `sendPss` and `sendGsoc` (its signer mined on the lane, PR 8), and the
-//! method dispatch's own cases. A `getUploadStatus` case's `publishFiles`
+//! `sendPss` and `sendGsoc` (its signer mined on the lane, PR 8),
+//! `openAct`, the storage extension's reads (`getStorageOwner`,
+//! `getStorageStatus`, #1416: the vault's own Bee wallet, of the test
+//! mnemonic, locked where a case says so), the storage sign-in
+//! (`swarm_signIn`: that Bee wallet signs it in the vault, after the
+//! vault's own checks), and the method dispatch's own cases. A `getUploadStatus` case's `publishFiles`
 //! steps aren't played (`tests/swarm_writes.rs` plays them with their
 //! uploads): the tag each gave the site is set in the thread's world
 //! instead, as the reference's upload recorded it. Not played, and
@@ -34,15 +38,20 @@
 mod common;
 mod swarm_world;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use fc_json::index::{Index, Kind};
 use serde_json::json;
 use swarm_world::logic::{self, Want};
-use swarm_world::{Main, Name, Naming, Script, grants_json, named_page, page, wire_typed};
+use swarm_world::{
+    CHAIN_ENDPOINTS, ChainScript, Main, Name, Naming, SUBSCRIPTION_ID, Script, gnosis, grants_json,
+    named_page, page, rpc_reply, wire_typed,
+};
 
 /// The methods whose cases this step plays.
-const PLAYED: [&str; 12] = [
+const PLAYED: [&str; 17] = [
     "swarm_requestAccess",
     "swarm_listFeeds",
     "swarm_getCapabilities",
@@ -55,6 +64,11 @@ const PLAYED: [&str; 12] = [
     "swarm_subscribe",
     "swarm_sendPss",
     "swarm_sendGsoc",
+    "swarm_openAct",
+    "swarm_getStorageOwner",
+    "swarm_getStorageStatus",
+    "swarm_addBatch",
+    "swarm_signIn",
 ];
 
 /// Cases of those methods not played, each with why.
@@ -62,6 +76,11 @@ const LEFT_OUT: &[(&str, &str)] = &[
     (
         "subscribe-no-page",
         "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
+    ),
+    (
+        "sign-in-locked-at-addresses",
+        "the vault locks as the node answers the owner's read, which this harness can't make \
+         of the core's own vault mid-request: fc-swarm-provider's sign_ins plays it",
     ),
     (
         "send-pss-targets-megabyte",
@@ -86,15 +105,18 @@ fn row_of(method: &str, params: fc_json::index::Value<'_, '_>) -> &'static str {
         "swarm_subscribe" => "subscribe",
         "swarm_sendPss" => "sendPss",
         "swarm_sendGsoc" => "sendGsoc",
+        "swarm_openAct" => "openAct",
+        "swarm_getStorageOwner" => "getStorageOwner",
+        "swarm_getStorageStatus" => "getStorageStatus",
+        "swarm_signIn" => "signIn",
         other => panic!("{other}"),
     }
 }
 
-/// The reads' deviations whose answer is the reference's: the verified
-/// walk and the pieces give it (as fc-swarm-provider's `methods_vectors`
-/// reads them).
+/// The reads' deviation whose answer is the reference's: the verified walk
+/// gives it (as fc-swarm-provider's `methods_vectors` reads it).
 fn read_answer(deviation: &str, core: fc_json::index::Value<'_, '_>) -> Option<Want> {
-    if !matches!(deviation, "read-data-verified" | "read-pieces") {
+    if deviation != "read-data-verified" {
         return None;
     }
     let text = logic::string(core);
@@ -104,7 +126,6 @@ fn read_answer(deviation: &str, core: fc_json::index::Value<'_, '_>) -> Option<W
         "chunk_not_found when a leaf is missing",
         "the walk reads a ranged /bytes; its 500 is -32603",
         "the walk refuses the short stream",
-        "reserved per data frame from main",
     ];
     assert!(
         same.iter().any(|s| text.starts_with(s)),
@@ -131,6 +152,19 @@ fn indexed(params: fc_json::index::Value<'_, '_>) -> bool {
 /// How main approved a send: a standing rule read custody and showed no
 /// prompt; anything else the user's. Other methods carry none.
 fn approval_of(method: &str, step: fc_json::index::Value<'_, '_>) -> Option<&'static str> {
+    if method == "swarm_openAct" || method == "swarm_signIn" {
+        // `meta.page.act.approval` or `meta.page.storage.approval`, as the
+        // service was handed it.
+        let service = step
+            .get("events")?
+            .children()
+            .find_map(|e| e.get("service"))?;
+        return match service.get("approval").map(logic::string).as_deref() {
+            Some("user") => Some("user"),
+            Some("auto") => Some("auto"),
+            _ => None,
+        };
+    }
     if method != "swarm_sendPss" && method != "swarm_sendGsoc" {
         return None;
     }
@@ -158,7 +192,18 @@ fn every_served_case_plays() {
     let scenarios = logic::scenarios(grammar);
 
     let mut main = swarm_world::main();
+    // The storage methods' node wallet: the vault's own Bee wallet, of the
+    // test mnemonic, locked where a case says so.
+    main.import_vault();
+    let mut unlocked = true;
     let (mut played, mut main_answered, mut seeded) = (0usize, 0usize, 0usize);
+    // swarm_addBatch's descriptions (`swarm.describe`): played, and those
+    // that read the chain, left to fc-swarm-provider's storage_vectors
+    // (a_description_reads_the_chain_through_the_chain_thread plays two of
+    // them through the chain thread), with every add (each describes again,
+    // reading the chain): its `adds`, and the engine's claim writes
+    // (`a_batch_claim_is_written_through_the_grants`).
+    let (mut described, mut chained) = (0usize, 0usize);
     let mut later = 0usize;
     let mut scenarios_used = std::collections::BTreeSet::new();
     let mut skipped = std::collections::BTreeSet::new();
@@ -225,10 +270,13 @@ fn every_served_case_plays() {
             node: logic::Node::of(case, &keys),
             readiness: logic::publish_readiness(case),
             subscribe_check,
+            mailbox: logic::mailbox(case),
+            subscription_id: SUBSCRIPTION_ID.to_owned(),
             key: origin.clone(),
             naming: None,
             parts: std::collections::BTreeMap::new(),
             write_node: None,
+            chain: None,
         };
         let mut world = json!({
             "reset": true,
@@ -239,6 +287,11 @@ fn every_served_case_plays() {
             world["feeds"] = json!(logic::string(feeds));
         }
         main.world(world);
+        let locked = logic::get(case, "vault").is_str("locked");
+        if unlocked == locked {
+            main.set_vault(!locked);
+            unlocked = !locked;
+        }
         for (k, step) in steps.iter().enumerate() {
             let sid = if steps.len() > 1 {
                 format!("{id}/{k}")
@@ -251,6 +304,60 @@ fn every_served_case_plays() {
             }
             if methods[k].as_deref() == Some("swarm_unsubscribe") {
                 // Main's own: it ends the subscription it opened.
+                continue;
+            }
+            if methods[k].as_deref() == Some("swarm_addBatch") {
+                let events: Vec<_> = step
+                    .get("events")
+                    .map(|e| e.children().collect())
+                    .unwrap_or_default();
+                let Some(mark) = events.iter().find_map(|e| e.get("describe")) else {
+                    assert_eq!(
+                        step.get("requests").map_or(0, |r| r.children().count()),
+                        0,
+                        "{sid}"
+                    );
+                    main_answered += 1;
+                    continue;
+                };
+                // A description that reads the chain needs the chain
+                // thread's sources to answer as the vectors' world does,
+                // `verified` included: fc-swarm-provider's storage_vectors
+                // plays those, and
+                // a_description_reads_the_chain_through_the_chain_thread
+                // the whole path, through the chain thread.
+                if events.iter().any(|e| e.get("chain").is_some()) {
+                    chained += 1;
+                    continue;
+                }
+                for event in &events {
+                    if let Some(g) = event.get("grant")
+                        && logic::get(logic::get(g, "change"), "op").is_str("storage")
+                    {
+                        script.world.storage.insert(origin.clone());
+                    }
+                }
+                main.world(json!({ "grants": grants_json(&script.world) }));
+                script.key = logic::js(logic::get(mark, "key"));
+                let request = format!(
+                    r#"{{"method":{{"string":"swarm_addBatch"}},"params":{}}}"#,
+                    wire_typed(logic::get(*step, "params"))
+                );
+                main.describe = true;
+                let describer = page(script.key.as_str());
+                let ran = main.play(&mut script, &describer, &request);
+                main.describe = false;
+                described += 1;
+                match case.get("deviation") {
+                    Some(_) => logic::check_answer(&sid, logic::get(case, "core"), &ran.outcome),
+                    None => logic::check_answer(&sid, logic::get(mark, "outcome"), &ran.outcome),
+                }
+                let shape = ran.ran();
+                logic::check_row_shape(&sid, grammar, "swarm.describe", &shape);
+                match scenarios.get(&format!("{sid}/describe")) {
+                    Some(scenario) => logic::check_scenario(&sid, *scenario, &shape, false),
+                    None => assert!(shape.calls.is_empty(), "{sid}"),
+                }
                 continue;
             }
             let Some(handoff) = logic::handoff(*step, &origin, &mut script.world) else {
@@ -279,9 +386,19 @@ fn every_served_case_plays() {
             }
             if let Some(change) = case.get("at_execute") {
                 script.world.change(&handoff.key, change);
+                // The vault's auto-lock as the request reaches the core.
+                if change.get("vault").is_some_and(|v| v.is_str("locked")) && unlocked {
+                    main.set_vault(false);
+                    unlocked = false;
+                }
             }
             main.world(json!({ "grants": grants_json(&script.world) }));
             script.key = handoff.key.clone();
+            // Main opens the step's subscription under the id the
+            // reference's registry gave it.
+            if let Some(opened) = step.get("result").and_then(|r| r.get("subscriptionId")) {
+                script.subscription_id = logic::string(opened);
+            }
             let method = match step.get("method") {
                 Some(m) => format!(r#"{{"string":{}}}"#, m.raw()),
                 None => wire_typed(logic::get(*step, "method_typed")),
@@ -322,6 +439,20 @@ fn every_served_case_plays() {
                 let result = logic::get(*step, "result");
                 assert!(logic::get(result, "kind").is_str(ran.opened[0].kind.as_str()));
                 assert!(logic::get(result, "key").is_str(&logic::hex(&ran.opened[0].key)));
+                // Its socket, with the mailbox or without, among those the
+                // case's main opened.
+                let opened = &ran.opened[0];
+                let socket = format!(
+                    "/{}/subscribe/{}{}",
+                    opened.kind.as_str(),
+                    logic::hex(&opened.key),
+                    if opened.history { "?history=true" } else { "" }
+                );
+                let sockets = logic::get(case, "websockets").children().map(logic::string);
+                assert!(
+                    sockets.into_iter().any(|url| url.ends_with(&socket)),
+                    "{sid}: its socket and mailbox"
+                );
             } else {
                 assert_eq!(ran.closed.len(), ran.opened.len(), "{sid}: closed");
             }
@@ -338,8 +469,10 @@ fn every_served_case_plays() {
                     }
                     scenarios_used.insert(sid.clone());
                 }
+                // A stopped node: the storage reads ask main, which has no
+                // node to dial, and the reference made no request.
                 None => assert!(
-                    ran.calls.is_empty() || want == Want::Transport,
+                    ran.calls.is_empty() || want == Want::Transport || script.node.stopped,
                     "{sid}: calls, and no honest scenario"
                 ),
             }
@@ -371,6 +504,9 @@ fn every_served_case_plays() {
             "subscribe",
             "sendPss",
             "sendGsoc",
+            "getStorageOwner",
+            "getStorageStatus",
+            "signIn",
         ];
         if skipped.contains(case_id) || !played_row.contains(&row.as_str()) {
             continue;
@@ -382,10 +518,11 @@ fn every_served_case_plays() {
     }
     assert_eq!(
         (played, main_answered, seeded, later),
-        (676, 16, 7, 0),
+        (822, 61, 7, 0),
         "steps played, main's own, uploads seeded and later cases"
     );
-    assert_eq!(scenarios_used.len(), 158);
+    assert_eq!(scenarios_used.len(), 271);
+    assert_eq!((described, chained), (27, 107));
 }
 
 /// A `readChunk` of the vectors' 11-byte chunk.
@@ -655,10 +792,13 @@ fn a_failed_name_ends_the_binding_for_swarm_and_ethereum() {
         node: logic::Node::new(),
         readiness: Ok(()),
         subscribe_check: None,
+        mailbox: (true, true),
+        subscription_id: SUBSCRIPTION_ID.to_owned(),
         key: fc_json::JsString::from(swarm_world::NAME),
         naming: Some(Naming::new()),
         parts: std::collections::BTreeMap::new(),
         write_node: None,
+        chain: None,
     };
     let names = |script: &mut Script, names: &[Name]| {
         script.naming.as_mut().unwrap().names.extend(names);
@@ -706,4 +846,277 @@ fn a_failed_name_ends_the_binding_for_swarm_and_ethereum() {
     );
     assert_eq!(naming.checks, 5);
     script.naming = Some(naming);
+}
+
+/// An address for main's own read on the chain thread.
+const OWN_READ: &str = "0x1111111111111111111111111111111111111111";
+
+/// A 32-byte word of zeros: a stale reply's wrong `remainingBalance`.
+const ZERO_WORD: &str = "0x0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The chain reads `case`'s description recorded, in order: each
+/// `eth_call`'s data, its result and whether it was verified.
+fn chain_reads(case: fc_json::index::Value<'_, '_>) -> Vec<(String, String, bool)> {
+    let step = logic::get(case, "steps").children().next().unwrap();
+    logic::get(step, "events")
+        .children()
+        .filter_map(|e| e.get("chain"))
+        .map(|c| {
+            (
+                logic::string(logic::get(c, "data")),
+                logic::string(logic::get(c, "result")),
+                logic::get(c, "verified").kind() == Kind::True,
+            )
+        })
+        .collect()
+}
+
+/// Main's RPC answering those reads.
+fn chain_of(reads: &[(String, String, bool)]) -> ChainScript {
+    ChainScript {
+        calls: reads
+            .iter()
+            .map(|(data, result, _)| (data.clone(), result.clone()))
+            .collect(),
+        ..ChainScript::default()
+    }
+}
+
+/// Plays `case`'s one description (`swarm.describe`, its step's params)
+/// with the chain thread's reads answered by `chain`, calling `idle` as the
+/// play waits: what it did, and the reference's answer.
+fn describe<'a>(
+    main: &mut Main,
+    case: fc_json::index::Value<'a, 'a>,
+    keys: &logic::Keys,
+    chain: &Rc<RefCell<ChainScript>>,
+    idle: &mut dyn FnMut(&mut Main) -> Option<u64>,
+) -> (swarm_world::Played, fc_json::index::Value<'a, 'a>) {
+    let step = logic::get(case, "steps").children().next().unwrap();
+    let mark = logic::get(step, "events")
+        .children()
+        .find_map(|e| e.get("describe"))
+        .unwrap();
+    let mut script = Script {
+        world: logic::TestWorld::of(case),
+        node: logic::Node::of(case, keys),
+        readiness: logic::publish_readiness(case),
+        subscribe_check: None,
+        mailbox: logic::mailbox(case),
+        subscription_id: SUBSCRIPTION_ID.to_owned(),
+        key: logic::js(logic::get(mark, "key")),
+        naming: None,
+        parts: std::collections::BTreeMap::new(),
+        write_node: None,
+        chain: Some(Rc::clone(chain)),
+    };
+    main.world(json!({
+        "reset": true,
+        "clock": script.world.now,
+        "grants": grants_json(&script.world),
+    }));
+    let request = format!(
+        r#"{{"method":{{"string":"swarm_addBatch"}},"params":{}}}"#,
+        wire_typed(logic::get(step, "params"))
+    );
+    main.describe = true;
+    let describer = page(script.key.as_str());
+    let ran = main.play_with(&mut script, &describer, &request, idle);
+    main.describe = false;
+    (ran, logic::get(mark, "outcome"))
+}
+
+/// Main's own `chain.request` on Gnosis, while a description reads it.
+fn own_read(main: &mut Main) -> u64 {
+    let id = main.id();
+    main.core.send(&json!({
+        "type": "request", "id": id, "method": "chain.request",
+        "params": {
+            "chain_id": 100, "method": "eth_getBalance", "params": [OWN_READ, "latest"],
+            "include_trust": false, "background": false, "profile": "default",
+            "deadline_ms": 60_000,
+        },
+        "context": { "caller": "shell" },
+    }));
+    id
+}
+
+/// What each read asked of the endpoints: the data, in order, and the
+/// endpoints each went to.
+fn reads_asked(chain: &ChainScript) -> Vec<(String, std::collections::BTreeSet<String>)> {
+    let mut out: Vec<(String, std::collections::BTreeSet<String>)> = Vec::new();
+    for (endpoint, what) in chain.asked.iter().filter(|(_, w)| w.starts_with("0x")) {
+        match out.last_mut() {
+            Some((last, endpoints)) if last == what => {
+                endpoints.insert(endpoint.clone());
+            }
+            _ => out.push((what.clone(), [endpoint.clone()].into())),
+        }
+    }
+    out
+}
+
+/// swarm_addBatch's description through the core's own chain reads
+/// (design 0015, "the swarm thread reads the chain"; Codex's review of
+/// core #681): each `Need::Chain` crosses the event loop and the real chain
+/// thread, whose router asks main's `shell.rpc` for Gnosis, and its reply
+/// comes back to the description. It fails if a reply is lost, crossed or
+/// loses its verified bit:
+/// - a quorum's agreement on all three reads is a verified description,
+///   and Direct's an unverified one, each the reference's answer;
+/// - main's own read on the chain thread, while the description's first
+///   read is held, keeps its own answer, and the description its own;
+/// - a cancel while a read is out answers `cancelled` and holds nothing,
+///   and that read's late reply, a wrong one, lands in no later
+///   description's read.
+#[test]
+fn a_description_reads_the_chain_through_the_chain_thread() {
+    let text = logic::text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let keys_text = logic::text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = logic::keys(&keys_index);
+    let case_of = |id: &str| {
+        logic::get(index.root(), "methods")
+            .children()
+            .find(|c| logic::get(*c, "id").is_str(id))
+            .unwrap_or_else(|| panic!("{id}"))
+    };
+    let configure = |main: &mut Main, read: &[&str]| {
+        let id = main.id();
+        let reply = main
+            .core
+            .call(id, "chain.configure", json!({ "chains": [gnosis(read)] }));
+        assert!(reply["result"].is_object(), "{reply}");
+    };
+    let all: std::collections::BTreeSet<String> =
+        CHAIN_ENDPOINTS.iter().map(|e| (*e).to_owned()).collect();
+    let direct: std::collections::BTreeSet<String> = ["g1".to_owned()].into();
+    let mut main = swarm_world::main();
+    main.import_vault();
+
+    // Verified: the quorum agrees on each read. The first is held while
+    // main's own read goes through the chain thread and is answered.
+    configure(&mut main, &["quorum"]);
+    let verified = case_of("add-batch-verified");
+    let reads = chain_reads(verified);
+    assert_eq!(reads.len(), 3);
+    assert!(reads.iter().all(|(_, _, v)| *v));
+    let chain = Rc::new(RefCell::new(chain_of(&reads)));
+    chain
+        .borrow_mut()
+        .methods
+        .insert("eth_getBalance".into(), "0x2a".into());
+    chain.borrow_mut().hold = Some(reads[0].0.clone());
+    let mut own = None;
+    let (ran, want) = describe(&mut main, verified, &keys, &chain, &mut |main| {
+        let mut chain = chain.borrow_mut();
+        let Some(id) = own else {
+            if chain.held.is_empty() {
+                return None;
+            }
+            own = Some(own_read(main));
+            return own;
+        };
+        if main.answers.contains_key(&id) && chain.hold.is_some() {
+            chain.hold = None;
+            let result = chain.calls[&reads[0].0].clone();
+            for message in std::mem::take(&mut chain.held) {
+                main.answer(
+                    message["id"].as_u64().unwrap(),
+                    rpc_reply(&message, &result),
+                );
+            }
+        }
+        None
+    });
+    logic::check_answer("add-batch-verified", want, &ran.outcome);
+    let own = main.answers.remove(&own.unwrap()).unwrap();
+    assert_eq!(own["result"]["result"], "0x2a", "{own}");
+    assert_eq!(own["result"]["verified"], true, "{own}");
+    let ran_reads = reads_asked(&chain.borrow());
+    assert_eq!(
+        ran_reads,
+        reads
+            .iter()
+            .map(|(data, _, _)| (data.clone(), all.clone()))
+            .collect::<Vec<_>>()
+    );
+
+    // Unverified: Direct answers each read.
+    configure(&mut main, &["direct"]);
+    let unverified = case_of("add-batch-all-unverified");
+    let reads = chain_reads(unverified);
+    assert!(reads.iter().all(|(_, _, v)| !*v));
+    let chain = Rc::new(RefCell::new(chain_of(&reads)));
+    let (ran, want) = describe(&mut main, unverified, &keys, &chain, &mut |_| None);
+    logic::check_answer("add-batch-all-unverified", want, &ran.outcome);
+    assert_eq!(
+        reads_asked(&chain.borrow()),
+        reads
+            .iter()
+            .map(|(data, _, _)| (data.clone(), direct.clone()))
+            .collect::<Vec<_>>()
+    );
+
+    // Cancelled with its second read out: `cancelled`, and nothing held
+    // (`play` checks the thread's memory and requests).
+    configure(&mut main, &["quorum"]);
+    let reads = chain_reads(verified);
+    let chain = Rc::new(RefCell::new(chain_of(&reads)));
+    chain.borrow_mut().hold = Some(reads[1].0.clone());
+    let mut cancelled = false;
+    let (ran, _) = describe(&mut main, verified, &keys, &chain, &mut |main| {
+        if !cancelled && !chain.borrow().held.is_empty() {
+            let request = main.last_request();
+            main.core.send(&json!({ "type": "cancel", "id": request }));
+            cancelled = true;
+        }
+        None
+    });
+    assert!(
+        matches!(ran.outcome, fc_swarm_provider::machine::Outcome::Cancelled),
+        "{:?}",
+        ran.outcome
+    );
+    let stale = std::mem::take(&mut chain.borrow_mut().held);
+    assert!(!stale.is_empty());
+
+    // The next description holds the same read: the stale one's reply, a
+    // wrong one (nothing left), comes first, then its own. It is the
+    // reference's answer only if the stale reply was dropped.
+    let next = Rc::new(RefCell::new(chain_of(&reads)));
+    next.borrow_mut().hold = Some(reads[1].0.clone());
+    let mut stage = 0;
+    let (ran, want) = describe(&mut main, verified, &keys, &next, &mut |main| {
+        let mut next = next.borrow_mut();
+        match stage {
+            0 if !next.held.is_empty() => {
+                for message in &stale {
+                    main.answer(
+                        message["id"].as_u64().unwrap(),
+                        rpc_reply(message, ZERO_WORD),
+                    );
+                }
+                stage = 1;
+            }
+            // An idle more: the stale reply has crossed the chain thread.
+            1 => stage = 2,
+            2 => {
+                next.hold = None;
+                let result = next.calls[&reads[1].0].clone();
+                for message in std::mem::take(&mut next.held) {
+                    main.answer(
+                        message["id"].as_u64().unwrap(),
+                        rpc_reply(&message, &result),
+                    );
+                }
+                stage = 3;
+            }
+            _ => {}
+        }
+        None
+    });
+    logic::check_answer("add-batch-verified", want, &ran.outcome);
+    assert_eq!(stage, 3);
 }

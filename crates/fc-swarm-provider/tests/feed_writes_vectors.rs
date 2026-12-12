@@ -61,13 +61,16 @@ use fc_swarm_provider::stores::history::{self, Bind, Cell, Statement};
 use fc_swarm_provider::stores::manifests::Capability;
 use fc_swarm_provider::value::Value;
 
-/// The methods this part's machines answer.
-const FIVE: [&str; 5] = [
+/// The methods this part's machines answer: the feeds and SOC writes, and
+/// the site's encryption key under the same grant.
+const FIVE: [&str; 7] = [
     "swarm_createFeed",
     "swarm_updateFeed",
     "swarm_writeFeedEntry",
     "swarm_writeSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
 ];
 
 /// Cases of the five methods this test doesn't play, each with why. The
@@ -129,6 +132,9 @@ impl Reads for WriteWorld {
     fn messaging(&self, _key: &JsString) -> bool {
         false
     }
+    fn storage(&self, _key: &JsString) -> bool {
+        false
+    }
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
         self.rules
             .contains(&(key.clone(), capability.key().to_owned()))
@@ -142,11 +148,23 @@ impl World for WriteWorld {
     fn now(&self) -> u64 {
         self.now
     }
+    fn act_grant(&self, _: &JsString, _: &[u8; 33]) -> bool {
+        false
+    }
     fn budgets(&mut self) -> &mut ReadBudgets {
         &mut self.budgets
     }
     fn tags(&mut self) -> &mut TagOwners {
         &mut self.tags
+    }
+    fn storage_batches(
+        &self,
+        _key: &JsString,
+    ) -> Result<Vec<fc_swarm_provider::machine::ClaimedBatch>, JsString> {
+        Ok(Vec::new())
+    }
+    fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
+        None
     }
 }
 
@@ -215,11 +233,17 @@ impl Vault<'_> {
         match key {
             SignKey::BeeWallet => &self.keys.bee,
             SignKey::Publisher(index) => &self.keys.publishers[&u64::from(index)],
+            SignKey::SitePublisher(key) => self.keys.site(key),
         }
     }
 
     fn owner(&self, key: SignKey) -> Event {
         Event::Owner(Ok(self.unlocked.then(|| fc_evm::address_of(self.key(key)))))
+    }
+
+    /// The site's encryption key's answer, from keys.json.
+    fn encryption(&self, site: &str, keys: Option<&[[u8; 33]]>) -> Event {
+        Event::Encryption(Ok(self.unlocked.then(|| self.keys.encryption(site, keys))))
     }
 
     fn sign(&mut self, soc: &SignSoc) -> Event {
@@ -290,6 +314,8 @@ struct PartStream {
 struct Thread<'k> {
     world: WriteWorld,
     vault: Vault<'k>,
+    /// The request's site, whose encryption key the vault answers.
+    site: JsString,
     readiness: Result<(), JsString>,
     node: WriteNode,
     db: rusqlite::Connection,
@@ -333,6 +359,7 @@ impl<'k> Thread<'k> {
                 unlocked: true,
                 signed: Vec::new(),
             },
+            site: JsString::default(),
             readiness: Ok(()),
             node,
             db,
@@ -397,6 +424,7 @@ impl<'k> Thread<'k> {
 
     fn start(&mut self, call: &Call) {
         let mut request = Request::start(call, &mut self.world).expect("a method this part brings");
+        self.site = request.origin().clone();
         let effects = request.take_effects();
         self.take(effects);
         self.request = Some(request);
@@ -567,6 +595,11 @@ impl<'k> Thread<'k> {
                 let answer = self.vault.owner(key);
                 self.give(ask.id, answer);
             }
+            Need::Encryption { keys } => {
+                assert_eq!(ask.charge, 0);
+                let answer = self.vault.encryption(self.site.as_str(), keys.as_deref());
+                self.give(ask.id, answer);
+            }
             Need::Sign(soc) => {
                 assert_eq!(ask.charge, 0);
                 let answer = self.vault.sign(&soc);
@@ -616,6 +649,7 @@ impl<'k> Thread<'k> {
                         Event::Written(Ok(()))
                     }
                     StoreWrite::Manifests(_) => panic!("a manifest write"),
+                    StoreWrite::StorageClaim(_) => panic!("a batch claim"),
                 };
                 self.give(ask.id, answer);
             }
@@ -912,6 +946,8 @@ fn row_of(method: &str) -> &'static str {
         "swarm_writeFeedEntry" => "writeFeedEntry",
         "swarm_writeSingleOwnerChunk" => "writeSingleOwnerChunk",
         "swarm_getSigningIdentity" => "getSigningIdentity",
+        "swarm_getEncryptionKey" => "getEncryptionKey",
+        "swarm_deriveSharedSecrets" => "deriveSharedSecrets",
         other => panic!("{other}"),
     }
 }
@@ -1140,6 +1176,14 @@ fn check_signatures(
             SignKey::Publisher(index) => {
                 assert!(get(key, "kind").is_str("publisher"), "{id}");
                 assert_eq!(number(get(key, "origin_index")), f64::from(index), "{id}");
+            }
+            SignKey::SitePublisher(site) => {
+                assert!(get(key, "kind").is_str("site_publisher"), "{id}");
+                let named = fc_swarm_provider::site_keys::SiteKey::publisher(
+                    &string(get(key, "site")),
+                    number(get(key, "index")),
+                );
+                assert_eq!(named, site, "{id}: the site's own key");
             }
         }
         assert!(
@@ -1487,10 +1531,10 @@ fn feed_and_soc_writes() {
     }
     assert_eq!(
         (played, main_answered),
-        (183, 11),
+        (204, 27),
         "steps played and main's own"
     );
-    assert_eq!(scenarios_used.len(), 100);
+    assert_eq!(scenarios_used.len(), 102);
 }
 
 // ---------------------------------------------------------------------------
@@ -1992,8 +2036,9 @@ fn gate_a_write_failure_during_the_hold() {
     assert_eq!((thread.vault.signed.len(), thread.node.soc_posts), (1, 1));
 }
 
-/// Allocation: with the counter at or below the held index, an allocation
-/// during the hold takes a fresh index and isn't deferred.
+/// Allocation: another site's new identity is its own (#1155), and with the
+/// counter at or below the held index an allocation during the hold takes a
+/// fresh one; neither is deferred.
 #[test]
 fn gate_allocation_during_the_hold() {
     let text = text_of("keys.json");
@@ -2012,13 +2057,13 @@ fn gate_allocation_during_the_hold() {
     };
     assert_eq!(
         made.value.get("activeIdentityId").and_then(JsValue::as_str),
-        Some("app-scoped:1"),
-        "a fresh index"
+        Some("app-scoped:site:0"),
+        "its own"
     );
     let Ran::Applied(Ok(index)) = thread.change(FeedChange::AllocatePublisherKeyIndex) else {
         panic!("not deferred")
     };
-    assert_eq!(index.value, JsValue::Number(2.0));
+    assert_eq!(index.value, JsValue::Number(1.0));
     thread.answer(sign);
     assert!(matches!(thread.run(), Outcome::Result(_)));
     assert_eq!((thread.vault.signed.len(), thread.node.soc_posts), (1, 1));

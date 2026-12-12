@@ -1,0 +1,1790 @@
+freedom-browser main's #1416 (177df66f8): sites fund storage for the user's
+node (the storage extension). So far:
+- main's diff of stamp-service.js, whose batch model gains `propagating`,
+  `expired` and `relay`, the last read from the node's raw `/stamps`
+  (Ant's relay upload mode);
+- main's diff of ant-storage-api.js: `connectBatch` (Ant's
+  `POST /v0/storage/connect`) and its two-minute bound;
+- main's diff of permission-manifests.js, whose new `storage` capability
+  projects the connection, the storage grant and its rule;
+- main's new storage-service.js, whole, and the modules it requires that
+  the pin lacks, whole, as main had them at the merge: siwe-auth/message.js
+  and siwe-auth/challenge.js (#1152's, the first with #1416's `resources`)
+  and identity/vault-epoch.js;
+- main's diff of swarm-provider-ipc.js: the four methods' handlers, the
+  limit, and the capabilities' `storageOwnerModes`, `storage` feature and
+  `maxStorageBatchesPerOrigin`.
+The context lines are the swarm reference's, with these places written by
+hand, where the pin's code is its own:
+- storage-service.js's getStorageOwner reads the Bee wallet's address from
+  the identity core's vault (identity-manager.js's getBeeWalletAddress,
+  null while it is locked), where main reads its own derived keys; its
+  signIn has the identity core's vault sign (`vaultBackend.sign
+  .storageSignIn`, which refuses while locked and for another key: main's
+  epoch, keys and address checks), under a page's effect guard and with
+  how main approved it, both passed in by the provider's handleSignIn;
+- ant-storage-api.js's contexts are the pin's (its `WRITE_TIMEOUT_MS` is
+  330 s where main's is 17.5 minutes; main's comment on the connect's bound
+  is kept as main wrote it);
+- swarm-provider-ipc.js's contexts are the pin's: its imports, its
+  executeSwarmMethod (handleOpenAct without main's sender), and its
+  capabilities (no 'ethereum-wallet' and its extension, and the pin's
+  pre-flight call); AUTO_APPROVABLE_METHODS isn't the pin's, since custody
+  is the dispatcher's (as for #1187);
+- swarm-provider-ipc.js's addBatchLocked and handleSignIn read how main
+  approved a page's add or sign-in from `meta.page.storage.approval` (the
+  dispatcher's, below), where main's chrome passes `meta.approval`;
+  handleSignIn hands storage-service.js's signIn the page's effect guard,
+  with the storage grant read again in the same run as the signature (as
+  the pin's messaging effects read theirs);
+  and addBatchLocked, after the description and
+  before the claim, runs a page's effect guard (`guardedEffect`, the pin's,
+  over `meta.page.effect`), as the pin runs one before every page write:
+  the name, custody and the rule for an add the rule answered, and the
+  document's key, read again after the description's waits;
+- the pin's applyProjectionValue awaits each grant write, which goes to the
+  core, so the storage grant's two calls are awaited too, as the
+  messaging grant's are;
+- and all by hand, since the pin's store is the core's: swarm-permissions.js's
+  storage functions over the core's grant store, as far as
+  permission-manifests.js, the reads, the add and its description call
+  them (grantStorage and revokeStorage send `approval.grant { op: 'storage' }`
+  and `approval.revoke { what: 'storage' }`; hasStorageGrant,
+  getStorageBatches and findStorageBatchOrigin are main's own over the
+  core's store, its entries and its parked claims; recordStorageBatch and
+  removeStorageBatch are the core's own writes of a claim (the store's
+  `recordBatch` and `removeBatch`: main's checks, the grant held and a
+  batch map the file keeps, are the store's); describeStorageBatch is
+  main's `swarm:describe-storage-batch` handler; `storage` joins the rule
+  types). In the core a manifest's projection is the core's own write
+  (design 0015's D17), never main's `shell` op, which the core refuses
+  for storage;
+- the storage tier of integration's page dispatcher (page-swarm.js): the
+  manifest, the connection, the storage grant or main's grant prompt
+  (`swarm.storage`, as main's renderer asks it, written under `page`); for
+  swarm_addBatch, main's description (the core's `swarm.describe`) and a
+  refusal of it as main's renderer answers it, then the add's prompt
+  (`swarm.storage`, showing the description) unless the site's rule
+  answers a re-add outside Agent custody, "Always allow" setting the rule;
+  for swarm_signIn, its prompt (`swarm.storage`, sign-in mode) unless the
+  site's rule answers it outside Agent custody; the add and the sign-in
+  handed over with how main approved them (`page.storage.approval`) and
+  their effect guard (`page.effect`); and the answer only while the name
+  holds; page-methods.js: their class and #1416's 300 s.
+main's docs, changelog fragment and tests are left out.
+
+diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
+index f18bbcdb9..9f74bcd7b 100644
+--- a/src/main/swarm/stamp-service.js
++++ b/src/main/swarm/stamp-service.js
+@@ -9,11 +9,20 @@
+  */
+ 
+ const { ipcMain } = require('electron');
+-const { getBee, isPendingStamp, batchIdKey } = require('./swarm-service');
++const { getBee, isPendingStamp, isPropagatingStamp, batchIdKey } = require('./swarm-service');
+ const antApi = require('./ant-storage-api');
+ const { usableBytesForDepth } = require('./batch-sizes');
+ const log = require('electron-log');
+ 
++/** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
++function isExpiredStamp(raw) {
++  // A batch the node says is on its way isn't expired, whatever else it says.
++  if (!raw || raw.usable === true || raw.propagating === true) return false;
++  if (raw.exists === false) return true;
++  const ttl = Number(raw.batchTTL);
++  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
++}
++
+ /**
+  * Normalize a bee-js PostageBatch to the Freedom batch model.
+  * Uses public bee-js class methods (toBytes, toSeconds) rather than
+@@ -73,12 +82,22 @@ function normalizeBatch(batch, raw = null) {
+     usable: batch.usable === true,
+     // A just-bought batch the network does not know yet (see isPendingStamp).
+     pending: batch.usable !== true && isPendingStamp(raw),
++    // The strict form: the node says outright that the batch is on its way
++    // and takes uploads for it (Ant's `propagating`, see isPropagatingStamp).
++    propagating: batch.usable !== true && isPropagatingStamp(raw),
++    // The node reports the batch gone from the chain or out of balance. Read
++    // from `raw`: bee-js clamps an expired batchTTL to 1, so ttlSeconds can't
++    // say it. False when the raw JSON couldn't be read.
++    expired: isExpiredStamp(raw),
+     isMutable: batch.immutableFlag === false,
+     sizeBytes,
+     remainingBytes,
+     usagePercent: Math.round(usageRaw * 100),
+     ttlSeconds,
+     expiresApprox,
++    // The relay the node uploads this batch's chunks through (Ant's relay
++    // upload mode, freedom-hq/ant#345), or null when it pushes them itself.
++    relay: typeof raw?.relay === 'string' ? raw.relay : null,
+   };
+ }
+ 
+@@ -119,6 +138,7 @@ function registerSwarmIpc() {
+ }
+ 
+ module.exports = {
++  getStamps,
+   normalizeBatch,
+   registerSwarmIpc,
+ };
+diff --git a/src/main/swarm/ant-storage-api.js b/src/main/swarm/ant-storage-api.js
+--- a/src/main/swarm/ant-storage-api.js
++++ b/src/main/swarm/ant-storage-api.js
+@@ -34,3 +34,9 @@
+ // antd caps its storage handlers at 5 minutes; wait a little longer so its
+ // own 504 reaches us instead of a client-side abort.
+ const WRITE_TIMEOUT_MS = 330_000;
++// `POST /v0/storage/connect` sends no transaction: it reads the batch, with
++// each attempt bounded at 10 s (`CHAIN_RPC_TIMEOUT`) and up to three more
++// 5 s-spaced attempts while the owner still reads as zero, about a minute
++// at worst (crates/ant-gateway/src/chain.rs, v0.5.80). Two minutes leaves
++// room without the funded writes' 17.5.
++const CONNECT_TIMEOUT_MS = 2 * 60_000;
+@@ -146,9 +152,22 @@
+ function extendStorage({ batchId, amountPerChunk, depth }, opts = {}) {
+   return antRequest('POST', '/v0/storage/extend', {
+     timeoutMs: WRITE_TIMEOUT_MS,
+     ...opts,
+     query: { batchId, amountPerChunk, depth },
+   });
+ }
+
++/**
++ * Adopt a batch someone else paid for this node, optionally bound to a relay
++ * (Ant's `POST /v0/storage/connect`, freedom-hq/ant#354): the node checks
++ * on chain that it owns the batch and it is funded.
++ */
++function connectBatch({ batchId, relay }, opts = {}) {
++  return antRequest('POST', '/v0/storage/connect', {
++    timeoutMs: CONNECT_TIMEOUT_MS,
++    ...opts,
++    body: relay ? { batchId, relay } : { batchId },
++  });
++}
++
+ function getSettlementDeposit(opts = {}) {
+@@ -276,6 +295,7 @@
+   getStorageQuote,
+   buyStorage,
+   extendStorage,
++  connectBatch,
+   getSettlementDeposit,
+   topUpSettlementDeposit,
+   setSwapEnabled,
+@@ -284,5 +305,6 @@
+   describeAntError,
+   READ_TIMEOUT_MS,
+   QUOTE_TIMEOUT_MS,
+   WRITE_TIMEOUT_MS,
++  CONNECT_TIMEOUT_MS,
+ };
+diff --git a/src/main/swarm/storage-service.js b/src/main/swarm/storage-service.js
+new file mode 100644
+--- /dev/null
++++ b/src/main/swarm/storage-service.js
+@@ -0,0 +1,464 @@
++/**
++ * Storage extension of the Swarm provider (#1404, #1405): a site funds
++ * storage for the user's own node.
++ *
++ * - swarm_getStorageOwner: the address the site should buy batches for. The
++ *   node wallet (`bee-wallet`), and only while Ant stamps with it; app-scoped
++ *   owners need a node that stamps with more than one key (freedom-hq/ant#349).
++ * - swarm_addBatch: the site hands over a batch it paid for. Main reads the
++ *   batch from Gnosis through the chain-data router, checks it is owned by
++ *   that address and still funded, then has antd adopt it
++ *   (`POST /v0/storage/connect`), optionally bound to the site's relay so the
++ *   node uploads through it and needs no tokens (freedom-hq/ant#345).
++ * - swarm_getStorageStatus: the batches this origin added, from antd.
++ * - swarm_signIn: an ERC-4361 sign-in with the storage-owner key, built here
++ *   from the origin; the page only supplies the nonce and an expiry.
++ *
++ * Results are `{ ok: true, value }` or `{ ok: false, code, reason, message }`;
++ * swarm-provider-ipc.js turns them into provider errors.
++ */
++
++const { Interface, Wallet, getAddress } = require('ethers');
++// Loaded on first use: the chain-data router pulls in the logger and the
++// network stack, which the provider's tests don't stand up.
++const chainData = () => require('../networks/chain-data-router');
++const antApi = require('./ant-storage-api');
++const { buildSiweMessage } = require('../siwe-auth/message');
++const { isLoopbackHost } = require('../siwe-auth/challenge');
++const { getDerivedKeys, getBeeWalletAddress } = require('../identity-manager');
++const { currentVaultEpoch } = require('../identity/vault-epoch');
++// By hand: the identity core's vault, which signs the sign-in.
++const { vaultBackend } = require('../core/vault-backend');
++const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
++const { usableBytesForDepth } = require('./batch-sizes');
++const {
++  parseWalletScan,
++  isWalletScanFinished,
++  mayRediscoverUnreported,
++} = require('./ant-wallet-scan');
++
++const GNOSIS_CHAIN_ID = 100;
++const POSTAGE_STAMP = '0x45a1502382541Cd610CC9068e88727426b696293';
++const BLOCK_SECONDS = 5;
++const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
++
++const POSTAGE_INTERFACE = new Interface([
++  'function batches(bytes32) view returns (address owner, uint8 depth, uint8 bucketDepth, bool immutableFlag, uint256 normalisedBalance, uint256 lastUpdatedBlockNumber)',
++  'function remainingBalance(bytes32) view returns (uint256)',
++  'function lastPrice() view returns (uint64)',
++]);
++
++/** Batches one origin may add (swarm_getCapabilities().limits). */
++const MAX_STORAGE_BATCHES_PER_ORIGIN = 16;
++
++/** The fixed sign-in statement and resource (SWIP storage extension). */
++const SIGN_IN_STATEMENT = 'Sign in with the key that owns your Swarm storage.';
++const SIGN_IN_RESOURCE = 'urn:swarm-provider:storage-owner';
++const NONCE = /^[A-Za-z0-9]{8,}$/;
++const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
++
++const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
++
++function fail(code, reason, message) {
++  return { ok: false, code, reason, message };
++}
++
++const invalid = (reason, message) => fail(-32602, reason, message);
++
++const NODE_KEY_TIMEOUT_MS = 5_000;
++
++function checksummed(address) {
++  try {
++    return getAddress(address);
++  } catch {
++    return null;
++  }
++}
++const NODE_KEY_MISMATCH_MESSAGE =
++  "The node isn't using this identity's node key yet; set up the identity again, then retry";
++
++/**
++ * The storage owner for this origin: the vault's node wallet, but only while
++ * Ant stamps with that key. Freedom gives Ant the key when the identity is
++ * set up. A node that started before then, whose re-keying failed, or an
++ * external node, runs with a key of its own. A batch bought for the vault's
++ * address would then be one the node can't use, and a sign-in would prove an
++ * address that owns nothing. So the node's own address (`GET /addresses`)
++ * must match.
++ * @returns {Promise<{ ok: true, value: { owner: string, identityMode: string } } | Object>}
++ */
++async function getStorageOwner() {
++  // The vault is the identity core's: the Bee wallet's address, null while
++  // it is locked.
++  const address = await getBeeWalletAddress();
++  if (!address) return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
++  const owner = getAddress(address);
++  const res = await antApi.getAddresses({ timeoutMs: NODE_KEY_TIMEOUT_MS });
++  if (!res.ok) {
++    return res.unreachable || res.notSent
++      ? fail(4900, 'node-stopped', 'The node is not running')
++      : fail(4900, 'node-not-ready', res.message || 'The node is not ready');
++  }
++  if (checksummed(res.data?.ethereum) !== owner) {
++    return fail(4900, 'node-not-ready', NODE_KEY_MISMATCH_MESSAGE);
++  }
++  return { ok: true, value: { owner, identityMode: 'bee-wallet' } };
++}
++
++/**
++ * A relay URL the storage extension accepts: `wss://…/chunks/stream`, or
++ * `ws://` on a loopback host (a relay on this machine, tests).
++ */
++function validateRelay(relay) {
++  if (relay === undefined || relay === null) return { ok: true, value: null };
++  if (typeof relay !== 'string') return invalid('invalid_relay', 'relay must be a string');
++  let url;
++  try {
++    url = new URL(relay);
++  } catch {
++    return invalid('invalid_relay', 'relay is not a URL');
++  }
++  const loopback = isLoopbackHost(url.hostname);
++  if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback)) {
++    return invalid('invalid_relay', 'relay must be a wss:// URL');
++  }
++  if (
++    !url.pathname.endsWith('/chunks/stream') ||
++    url.search ||
++    url.hash ||
++    url.username ||
++    url.password
++  ) {
++    return invalid('invalid_relay', 'relay must be a …/chunks/stream endpoint');
++  }
++  return { ok: true, value: url.href };
++}
++
++function normalizeBatchId(batchId) {
++  if (typeof batchId !== 'string' || !BATCH_ID.test(batchId)) return null;
++  return batchId.replace(/^0x/, '').toLowerCase();
++}
++
++/** A batch ID from the node's `/stamps` (bare or `0x` hex), as normalizeBatchId keys it. */
++function stampKey(value) {
++  return String(value ?? '')
++    .trim()
++    .replace(/^0x/i, '')
++    .toLowerCase();
++}
++
++const BATCH_IN_USE_MESSAGE = 'The node already holds this batch';
++const REDISCOVERY_MESSAGE =
++  'The node is still finding the storage its wallet owns; try again in a few minutes';
++
++/**
++ * Whether `origin` may hand `batchId` to the node. Ant's connect re-binds an
++ * already registered batch to the relay it is given, so a batch the node
++ * already holds can only be re-added by the origin that added it: never the
++ * user's own batch (Publish Setup) or one another site added, or any site
++ * with the storage grant could route those uploads through its relay.
++ * Both refusals are the one `batch_in_use`, so the answer doesn't say whose
++ * batch it is. Fails closed when the node's batches can't be read, and while
++ * Ant is still rediscovering the batches its wallet owns (ant-wallet-scan.js):
++ * `/stamps` can then leave out the user's own batch. `/health` is read before
++ * `/stamps`, as publish setup does, so a finished scan means the listing has
++ * every batch it found.
++ *
++ * A batch the node already lists before any site adds it (bought for the
++ * node wallet, then found by a rediscovery after a node restart) can't be
++ * added by any site: it is the node's, as the user's own batches are.
++ * @param {string} batchId - normalised (normalizeBatchId)
++ * @param {string} origin
++ * @param {(batchId: string) => string|null} claimedBy - the origin that added it
++ */
++async function checkBatchClaim(batchId, origin, claimedBy) {
++  const claimant = claimedBy(batchId);
++  if (claimant) {
++    return claimant === origin
++      ? { ok: true, addedBefore: true }
++      : invalid('batch_in_use', BATCH_IN_USE_MESSAGE);
++  }
++  const health = await antApi.getHealth({ timeoutMs: NODE_KEY_TIMEOUT_MS });
++  if (!health.ok) {
++    return health.unreachable || health.notSent
++      ? fail(4900, 'node-stopped', 'The node is not running')
++      : fail(4900, 'node-not-ready', health.message || 'The node is not ready');
++  }
++  const scan = parseWalletScan(health.data?.walletScan);
++  if (scan ? !isWalletScanFinished(scan) : mayRediscoverUnreported(health.data?.version)) {
++    return fail(4900, 'node-not-ready', REDISCOVERY_MESSAGE);
++  }
++  const res = await antApi.getStamps({ timeoutMs: NODE_KEY_TIMEOUT_MS });
++  if (!res.ok || !Array.isArray(res.data?.stamps)) {
++    return res.unreachable || res.notSent
++      ? fail(4900, 'node-stopped', 'The node is not running')
++      : fail(4900, 'node-not-ready', "Could not read the node's batches");
++  }
++  if (res.data.stamps.some((s) => stampKey(s?.batchID) === batchId)) {
++    return invalid('batch_in_use', BATCH_IN_USE_MESSAGE);
++  }
++  return { ok: true };
++}
++
++async function call(data) {
++  const { result, verified } = await chainData().request(GNOSIS_CHAIN_ID, 'eth_call', [
++    { to: POSTAGE_STAMP, data },
++    'latest',
++  ]);
++  return { result, verified };
++}
++
++/**
++ * A batch as the PostageStamp contract has it, with its expiry at today's
++ * storage price. `exists: false` for a batch the contract doesn't hold.
++ */
++async function readBatch(batchId) {
++  const id = `0x${batchId}`;
++  const batch = await call(POSTAGE_INTERFACE.encodeFunctionData('batches', [id]));
++  const [owner, depth, bucketDepth, immutableFlag] = POSTAGE_INTERFACE.decodeFunctionResult(
++    'batches',
++    batch.result
++  );
++  if (owner === ZERO_ADDRESS) return { exists: false, verified: batch.verified };
++  const [remainingCall, priceCall] = await Promise.all([
++    call(POSTAGE_INTERFACE.encodeFunctionData('remainingBalance', [id])),
++    call(POSTAGE_INTERFACE.encodeFunctionData('lastPrice')),
++  ]);
++  const [remaining] = POSTAGE_INTERFACE.decodeFunctionResult(
++    'remainingBalance',
++    remainingCall.result
++  );
++  const [price] = POSTAGE_INTERFACE.decodeFunctionResult('lastPrice', priceCall.result);
++  const ttlSeconds = price > 0n ? Number((remaining / price) * BigInt(BLOCK_SECONDS)) : 0;
++  return {
++    exists: true,
++    owner: getAddress(owner),
++    depth: Number(depth),
++    bucketDepth: Number(bucketDepth),
++    immutable: immutableFlag,
++    funded: remaining > 0n,
++    expiresAt: ttlSeconds > 0 ? new Date(Date.now() + ttlSeconds * 1000).toISOString() : null,
++    // Shown on the add-storage prompt: a single Direct RPC (a short quorum)
++    // could report any size and expiry.
++    verified:
++      batch.verified === true && remainingCall.verified === true && priceCall.verified === true,
++  };
++}
++
++/**
++ * What swarm_addBatch would do, checked against the chain: main's own
++ * reading of the batch, which is all the prompt shows. Run again before
++ * the batch is handed to the node.
++ * @param {Object} params - the page's swarm_addBatch params
++ * @param {{ origin: string, claimedBy: (batchId: string) => string|null }} context
++ *   the requesting origin, and who added a batch before (checkBatchClaim)
++ * @returns {Promise<{ ok: true, value: Object } | Object>}
++ */
++async function describeAddBatch(params, { origin, claimedBy } = {}) {
++  if (typeof origin !== 'string' || !origin || typeof claimedBy !== 'function') {
++    throw new TypeError('describeAddBatch needs the requesting origin and a claimedBy lookup');
++  }
++  const p = params || {};
++  for (const key of Object.keys(p)) {
++    if (key !== 'batchId' && key !== 'relay') {
++      return { ...invalid('unsupported_option', `unknown parameter "${key}"`), option: key };
++    }
++  }
++  const batchId = normalizeBatchId(p.batchId);
++  if (!batchId) return invalid('invalid_batch_id', 'batchId must be 64 hex characters');
++  const relay = validateRelay(p.relay);
++  if (!relay.ok) return relay;
++  const owner = await getStorageOwner();
++  if (!owner.ok) return owner;
++
++  let batch;
++  try {
++    batch = await readBatch(batchId);
++  } catch (err) {
++    return fail(4900, 'node-not-ready', `Could not read the batch from Gnosis: ${err.message}`);
++  }
++  if (!batch.exists) return invalid('batch_not_found', 'No such batch on chain');
++  if (batch.owner !== owner.value.owner) {
++    return invalid('not_batch_owner', 'The batch is owned by another address');
++  }
++  if (!batch.funded) return invalid('batch_expired', "The batch's balance has run out");
++  const claim = await checkBatchClaim(batchId, origin, claimedBy);
++  if (!claim.ok) return claim;
++  return {
++    ok: true,
++    value: {
++      batchId,
++      owner: batch.owner,
++      depth: batch.depth,
++      bucketDepth: batch.bucketDepth,
++      immutable: batch.immutable,
++      // The size the storage plans quote for this depth, as the storage
++      // screen shows it.
++      capacityBytes: usableBytesForDepth(batch.depth) || 0,
++      expiresAt: batch.expiresAt,
++      relay: relay.value,
++      relayHost: relay.value ? new URL(relay.value).host : null,
++      verified: batch.verified,
++      // This origin added the batch before (a new relay, a retry). Only such
++      // a re-add may run on the storage auto-approve: a batch's first add is
++      // always asked about, since anyone can see a batch bought for the node
++      // wallet on chain and a site could otherwise claim another site's.
++      addedBefore: claim.addedBefore === true,
++    },
++  };
++}
++
++/**
++ * Hand a described batch to the node (`POST /v0/storage/connect`).
++ * @returns {Promise<{ ok: true } | Object>}
++ */
++async function connectBatch({ batchId, relay }) {
++  const res = await antApi.connectBatch({ batchId, relay });
++  if (res.ok) return { ok: true };
++  // No answer: the node may have adopted the batch all the same.
++  if (antApi.isUncertainWrite(res)) {
++    return {
++      ...fail(4900, 'node-not-ready', res.message || 'The node did not answer'),
++      uncertain: true,
++    };
++  }
++  if (res.status === 403) return invalid('not_batch_owner', 'The node does not own this batch');
++  if (res.status === 404 && /batch not found/i.test(res.message || '')) {
++    return invalid('batch_not_found', 'No such batch on chain');
++  }
++  if (res.status === 404 || res.status === 405 || res.status === 501) {
++    // An Ant without the connect route (before freedom-hq/ant#354).
++    return fail(4900, 'node-not-ready', 'This node cannot adopt batches yet; update Ant');
++  }
++  if (res.status === 410) return invalid('batch_expired', "The batch's balance has run out");
++  if (res.status === 400 && /relay/i.test(res.message || '')) {
++    return invalid('invalid_relay', res.message);
++  }
++  if (res.unreachable || res.refused || res.timedOut || res.status === 503) {
++    return fail(4900, 'node-not-ready', res.message || 'The node is not ready');
++  }
++  return fail(-32603, 'internal_error', res.message || 'The node could not adopt the batch');
++}
++
++/**
++ * The batches an origin added, as the node reports them now.
++ * @param {Array<{ batchId: string, relay: string|null }>} added
++ * @param {Array<Object>} stamps - stamp-service getStamps() output
++ */
++function storageStatus(added, stamps, owner) {
++  const byId = new Map(stamps.map((s) => [String(s.batchId).replace(/^0x/, '').toLowerCase(), s]));
++  return added.map(({ batchId, relay }) => {
++    const s = byId.get(batchId);
++    const usable = !!s?.usable;
++    // From the node's raw `/stamps` (stamp-service): bee-js clamps an
++    // expired batch's TTL to 1 s, so its ttlSeconds never reads 0.
++    const expired = !usable && s?.expired === true;
++    let reason = null;
++    if (!s) reason = 'not-on-node';
++    else if (expired) reason = 'expired';
++    else if (!usable && s.remainingBytes === 0) reason = 'full';
++    // Just bought (or just connected): the storers learn of a batch within
++    // ~70 s, and Ant already takes uploads for it. Only a node that says so
++    // (Ant's `propagating` flag) counts: without it a stuck or rejected
++    // batch looks the same, and the upload path refuses it.
++    else if (!usable && s.propagating === true) reason = 'propagating';
++    else if (!usable) reason = 'not-usable';
++    return {
++      batchId,
++      owner,
++      depth: s?.depth ?? null,
++      capacityBytes: s?.sizeBytes ?? 0,
++      usedBytes: s ? Math.max(0, s.sizeBytes - s.remainingBytes) : 0,
++      expiresAt: expired ? null : (s?.expiresApprox ?? null),
++      relay: s?.relay ?? relay ?? null,
++      usable,
++      reason,
++    };
++  });
++}
++
++/**
++ * The sign-in message for `pageUrl`, signed with the storage-owner key.
++ * Only web origins (https, http on loopback) sign in: a server checks the
++ * message's domain and URI against its own.
++ */
++async function signIn(pageUrl, params, page = {}) {
++  const p = params || {};
++  for (const key of Object.keys(p)) {
++    if (key !== 'nonce' && key !== 'expirationTime') {
++      return { ...invalid('unsupported_option', `unknown parameter "${key}"`), option: key };
++    }
++  }
++  if (typeof p.nonce !== 'string' || !NONCE.test(p.nonce)) {
++    return invalid('invalid_params', 'nonce must be at least 8 alphanumeric characters');
++  }
++  if (p.expirationTime !== undefined) {
++    if (typeof p.expirationTime !== 'string' || !RFC3339.test(p.expirationTime)) {
++      return invalid('invalid_params', 'expirationTime must be an RFC 3339 time');
++    }
++    if (Date.parse(p.expirationTime) <= Date.now()) {
++      return invalid('invalid_params', 'expirationTime is in the past');
++    }
++  }
++  let url;
++  try {
++    url = new URL(pageUrl);
++  } catch {
++    return invalid('unsupported_origin', 'Only web pages can sign in');
++  }
++  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) {
++    return invalid('unsupported_origin', 'Only https pages can sign in');
++  }
++  // By hand: the identity core's vault signs (freedom-core design 0002's
++  // amendment "The Bee wallet's storage sign-in"). The owner check awaits
++  // the node; the vault then reads the message again and signs only while
++  // the Bee wallet is the address it states (`other_key`: a re-unlock into
++  // another identity since, main's key check), and not while it is locked
++  // (main's epoch and keys check).
++  const owner = await getStorageOwner();
++  if (!owner.ok) return owner;
++  const address = owner.value.owner;
++  const message = buildSiweMessage({
++    scheme: url.protocol === 'http:' ? 'http' : 'https',
++    domain: url.host.toLowerCase(),
++    address,
++    statement: SIGN_IN_STATEMENT,
++    uri: url.origin,
++    version: '1',
++    chainId: GNOSIS_CHAIN_ID,
++    nonce: p.nonce,
++    // Whole seconds, as in the SWIP's test vector.
++    issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
++    expirationTime: p.expirationTime,
++    resources: [SIGN_IN_RESOURCE],
++  });
++  // By hand: a page's signature runs under its effect guard
++  // (`page.effect`, the provider's), with how main approved it.
++  const run = () => vaultBackend.sign.storageSignIn(message, { approval: page.approval ?? null });
++  let signed;
++  try {
++    signed = page.effect ? await page.effect(run) : { value: await run() };
++  } catch (err) {
++    if (err?.code === 'vault_locked') return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
++    if (err?.code === 'other_key') return fail(4900, 'node-not-ready', NODE_KEY_MISMATCH_MESSAGE);
++    throw err;
++  }
++  if (signed.refused) return { ok: false, refused: signed.refused };
++  return { ok: true, value: { message, signature: signed.value, address } };
++}
++
++module.exports = {
++  GNOSIS_CHAIN_ID,
++  POSTAGE_STAMP,
++  MAX_STORAGE_BATCHES_PER_ORIGIN,
++  SIGN_IN_STATEMENT,
++  SIGN_IN_RESOURCE,
++  getStorageOwner,
++  validateRelay,
++  normalizeBatchId,
++  readBatch,
++  describeAddBatch,
++  connectBatch,
++  storageStatus,
++  signIn,
++};
+diff --git a/src/main/siwe-auth/message.js b/src/main/siwe-auth/message.js
+new file mode 100644
+--- /dev/null
++++ b/src/main/siwe-auth/message.js
+@@ -0,0 +1,75 @@
++/**
++ * The ERC-4361 (Sign-In with Ethereum) message Freedom signs for a site's
++ * HTTP challenge (#1152). Laid out exactly as ERC-4361's ABNF and the
++ * reference `siwe` library do, so any SIWE verifier parses it.
++ *
++ *   ${scheme://}${domain} wants you to sign in with your Ethereum account:
++ *   ${address}
++ *
++ *   ${statement}
++ *
++ *   URI: ${uri}
++ *   Version: 1
++ *   Chain ID: ${chainId}
++ *   Nonce: ${nonce}
++ *   Issued At: ${issuedAt}
++ *   [Expiration Time / Not Before / Request ID]
++ *   [Resources:
++ *   - ${resource} …]
++ *
++ * Without a statement the address is followed by two blank lines, as the
++ * ABNF has it. The scheme prefix is left out for https, the ERC's default.
++ */
++
++const { getAddress } = require('ethers');
++
++/**
++ * @param {Object} fields - a bound challenge (challenge.js bindChallenge)
++ *   plus `address` and `issuedAt` (an ISO 8601 / RFC 3339 time)
++ * @returns {string}
++ */
++function buildSiweMessage(fields) {
++  const {
++    scheme,
++    domain,
++    address,
++    statement,
++    uri,
++    version,
++    chainId,
++    nonce,
++    issuedAt,
++    expirationTime,
++    notBefore,
++    requestId,
++    resources,
++  } = fields;
++  const prefix = scheme && scheme !== 'https' ? `${scheme}://` : '';
++  let message = `${prefix}${domain} wants you to sign in with your Ethereum account:\n`;
++  message += `${getAddress(address)}\n\n`;
++  if (statement) message += `${statement}\n`;
++  message += `\nURI: ${uri}`;
++  message += `\nVersion: ${version || '1'}`;
++  message += `\nChain ID: ${chainId}`;
++  message += `\nNonce: ${nonce}`;
++  message += `\nIssued At: ${issuedAt}`;
++  if (expirationTime) message += `\nExpiration Time: ${expirationTime}`;
++  if (notBefore) message += `\nNot Before: ${notBefore}`;
++  if (requestId) message += `\nRequest ID: ${requestId}`;
++  if (Array.isArray(resources) && resources.length > 0) {
++    message += '\nResources:';
++    for (const resource of resources) message += `\n- ${resource}`;
++  }
++  return message;
++}
++
++/**
++ * The `Authorization` header value carrying a signed message:
++ * `SIWE result="<base64url of {"message","signature"}>"`.
++ */
++function authorizationValue(message, signature) {
++  const json = JSON.stringify({ message, signature });
++  return `SIWE result="${Buffer.from(json, 'utf8').toString('base64url')}"`;
++}
++
++module.exports = { buildSiweMessage, authorizationValue };
+diff --git a/src/main/siwe-auth/challenge.js b/src/main/siwe-auth/challenge.js
+new file mode 100644
+--- /dev/null
++++ b/src/main/siwe-auth/challenge.js
+@@ -0,0 +1,329 @@
++/**
++ * Sign-In with Ethereum over HTTP authentication (#1152): reading a site's
++ * challenge.
++ *
++ * A site that wants a signed-in visitor answers `401` with
++ *
++ *   WWW-Authenticate: SIWE realm="club.example", nonce="8nQ2vLx0mK91abCd",
++ *     uri="https://club.example/members", chain-id=1, version=1,
++ *     statement="Sign in to Example Club", expiration-time="…"
++ *
++ * an RFC 7235 challenge whose auth-params are the ERC-4361 fields the site
++ * chooses. This module finds the challenge among the response's headers and
++ * checks it against the request it answered. The domain the message will
++ * name is never taken from the challenge: it is the host of the page
++ * Freedom actually loaded, and a challenge that names another host or URI
++ * origin is refused (ERC-4361's anti-phishing rule). See
++ * docs/protocols/siwe-http.md.
++ */
++
++const SCHEME = 'siwe';
++
++// RFC 9110 token characters, and a token68 credential (`abc==`).
++const TCHAR = /[!#$%&'*+.^_`|~0-9A-Za-z-]/;
++const TOKEN68 = /^[A-Za-z0-9._~+/-]+=*/;
++// ERC-4361's grammar: a statement is RFC 3986 reserved and unreserved
++// characters plus spaces (no line breaks, no non-ASCII look-alikes); a
++// request ID is `*pchar`.
++const STATEMENT = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;= ]+$/;
++const REQUEST_ID = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=:@]|%[0-9A-Fa-f]{2})+$/;
++
++const MAX_STATEMENT_LENGTH = 512;
++const MAX_REQUEST_ID_LENGTH = 200;
++const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
++
++/**
++ * Parse one `WWW-Authenticate` value into its challenges (RFC 9110 §11.6.1:
++ * a value can hold several, comma-separated). A challenge carries either a
++ * token68 credential or auth-params; param names are lowercased. A
++ * challenge that repeats a name, or whose syntax breaks, is dropped along
++ * with everything after it in that value.
++ * @param {string} value
++ * @returns {{ scheme: string, params: Object<string, string>, token68?: string }[]}
++ */
++function parseChallenges(value) {
++  const challenges = [];
++  if (typeof value !== 'string') return challenges;
++  let i = 0;
++  const n = value.length;
++  const skipSpace = () => {
++    while (i < n && (value[i] === ' ' || value[i] === '\t')) i += 1;
++  };
++  const skipSeparators = () => {
++    while (i < n && (value[i] === ',' || value[i] === ' ' || value[i] === '\t')) i += 1;
++  };
++  const readToken = () => {
++    const start = i;
++    while (i < n && TCHAR.test(value[i])) i += 1;
++    return value.slice(start, i);
++  };
++  const readQuoted = () => {
++    // value[i] is the opening quote
++    i += 1;
++    let out = '';
++    while (i < n) {
++      const c = value[i];
++      if (c === '\\') {
++        if (i + 1 >= n) return null;
++        out += value[i + 1];
++        i += 2;
++      } else if (c === '"') {
++        i += 1;
++        return out;
++      } else {
++        out += c;
++        i += 1;
++      }
++    }
++    return null;
++  };
++
++  skipSeparators();
++  while (i < n) {
++    const scheme = readToken();
++    if (!scheme) break;
++    const params = {};
++    let broken = false;
++    const spaced = value[i] === ' ' || value[i] === '\t';
++    skipSpace();
++    // `Negotiate abc==`: a token68 credential, ended by a comma or the end.
++    // (`name=value` also starts like one, but goes on after its `=`.)
++    const token68 = spaced ? TOKEN68.exec(value.slice(i)) : null;
++    if (token68) {
++      let j = i + token68[0].length;
++      while (j < n && (value[j] === ' ' || value[j] === '\t')) j += 1;
++      if (j >= n || value[j] === ',') {
++        challenges.push({ scheme, params, token68: token68[0] });
++        i = j;
++        skipSeparators();
++        continue;
++      }
++    }
++    // auth-params: name = value pairs, comma separated, until the next
++    // token that isn't followed by `=` (the next challenge's scheme).
++    while (i < n) {
++      skipSeparators();
++      if (i >= n) break;
++      const save = i;
++      const name = readToken();
++      if (!name) {
++        broken = true;
++        break;
++      }
++      skipSpace();
++      if (value[i] !== '=') {
++        // A token without `=`: the next challenge starts here.
++        i = save;
++        break;
++      }
++      i += 1;
++      skipSpace();
++      let paramValue;
++      if (value[i] === '"') {
++        paramValue = readQuoted();
++        if (paramValue === null) {
++          broken = true;
++          break;
++        }
++      } else {
++        paramValue = readToken();
++        if (!paramValue) {
++          broken = true;
++          break;
++        }
++      }
++      const key = name.toLowerCase();
++      if (Object.prototype.hasOwnProperty.call(params, key)) {
++        broken = true;
++        break;
++      }
++      params[key] = paramValue;
++      skipSpace();
++      if (i < n && value[i] !== ',') {
++        broken = true;
++        break;
++      }
++    }
++    if (broken) break;
++    challenges.push({ scheme, params });
++    skipSeparators();
++  }
++  return challenges;
++}
++
++/**
++ * The first SIWE challenge in a response's headers, or null.
++ * @param {Object<string, string|string[]>} responseHeaders - Electron's
++ *   `details.responseHeaders` (names in any case, values arrays).
++ */
++function findSiweChallenge(responseHeaders) {
++  if (!responseHeaders || typeof responseHeaders !== 'object') return null;
++  for (const [name, values] of Object.entries(responseHeaders)) {
++    if (name.toLowerCase() !== 'www-authenticate') continue;
++    for (const value of Array.isArray(values) ? values : [values]) {
++      const found = parseChallenges(value).find((c) => c.scheme.toLowerCase() === SCHEME);
++      if (found) return found;
++    }
++  }
++  return null;
++}
++
++function isLoopbackHost(hostname) {
++  const host = hostname.toLowerCase();
++  return (
++    host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]'
++  );
++}
++
++// A v3 onion service (RFC 7686): 56 base32 characters that encode the
++// service's own public key, so reaching the name over Tor reaches that
++// service and no other. Subdomains of it are the same service.
++const ONION_SERVICE_HOST = /(?:^|\.)[a-z2-7]{56}\.onion$/;
++
++function isOnionServiceHost(hostname) {
++  return ONION_SERVICE_HOST.test(String(hostname).toLowerCase());
++}
++
++/**
++ * Whether a sign-in on `requestUrl` is safe only over Tor: a plain-HTTP
++ * onion service. The caller checks how the request was routed and tells
++ * bindChallenge (`overTor`).
++ * @param {string} requestUrl
++ * @returns {boolean}
++ */
++function needsTorRoute(requestUrl) {
++  try {
++    const url = new URL(requestUrl);
++    return url.protocol === 'http:' && isOnionServiceHost(url.hostname);
++  } catch {
++    return false;
++  }
++}
++
++function parseTime(text) {
++  if (!RFC3339.test(text)) return null;
++  const time = Date.parse(text);
++  return Number.isNaN(time) ? null : time;
++}
++
++/**
++ * Check a challenge against the request it answered and turn it into the
++ * fields of the ERC-4361 message Freedom will build.
++ * @param {Object<string, string>} params - the challenge's auth-params
++ * @param {string} requestUrl - the URL Freedom loaded
++ * @param {number} [now]
++ * @param {{ overTor?: boolean }} [route] - `overTor`: the request went
++ *   through Freedom's Tor proxy (needed for a plain-HTTP onion service)
++ * @returns {{ ok: true, challenge: Object } | { ok: false, reason: string }}
++ */
++function bindChallenge(params, requestUrl, now = Date.now(), { overTor = false } = {}) {
++  let url;
++  try {
++    url = new URL(requestUrl);
++  } catch {
++    return { ok: false, reason: 'invalid_url' };
++  }
++  // Signing in hands the site an identity, so only over a connection that
++  // proves which site answers and that nobody on the way can read or change
++  // the exchange: HTTPS; an onion service reached over Tor, whose address is
++  // its key and whose traffic Tor encrypts end to end (#1152); or plain HTTP
++  // to this machine for development.
++  if (url.protocol === 'http:' && isOnionServiceHost(url.hostname)) {
++    if (!overTor) return { ok: false, reason: 'onion_not_over_tor' };
++  } else if (
++    url.protocol !== 'https:' &&
++    !(url.protocol === 'http:' && isLoopbackHost(url.hostname))
++  ) {
++    return { ok: false, reason: 'insecure_origin' };
++  }
++  const domain = url.host.toLowerCase();
++  const p = params || {};
++
++  if (p.realm !== undefined && p.realm.toLowerCase() !== domain) {
++    return { ok: false, reason: 'realm_mismatch' };
++  }
++
++  let uri = `${url.origin}${url.pathname}${url.search}`;
++  if (p.uri !== undefined) {
++    let named;
++    try {
++      named = new URL(p.uri);
++    } catch {
++      return { ok: false, reason: 'uri_mismatch' };
++    }
++    if (named.origin !== url.origin) return { ok: false, reason: 'uri_mismatch' };
++    uri = named.href;
++  }
++
++  if (typeof p.nonce !== 'string' || !/^[A-Za-z0-9]{8,}$/.test(p.nonce)) {
++    return { ok: false, reason: 'invalid_nonce' };
++  }
++
++  if (p.version !== undefined && p.version !== '1') {
++    return { ok: false, reason: 'unsupported_version' };
++  }
++
++  const chainIdText = p['chain-id'];
++  if (
++    typeof chainIdText !== 'string' ||
++    !/^[1-9][0-9]{0,15}$/.test(chainIdText) ||
++    !Number.isSafeInteger(Number(chainIdText))
++  ) {
++    return { ok: false, reason: 'invalid_chain_id' };
++  }
++
++  let statement = null;
++  if (p.statement !== undefined) {
++    if (p.statement.length > MAX_STATEMENT_LENGTH || !STATEMENT.test(p.statement)) {
++      return { ok: false, reason: 'invalid_statement' };
++    }
++    statement = p.statement;
++  }
++
++  let expirationTime = null;
++  if (p['expiration-time'] !== undefined) {
++    const time = parseTime(p['expiration-time']);
++    if (time === null) return { ok: false, reason: 'invalid_time' };
++    if (time <= now) return { ok: false, reason: 'expired' };
++    expirationTime = p['expiration-time'];
++  }
++
++  let notBefore = null;
++  if (p['not-before'] !== undefined) {
++    if (parseTime(p['not-before']) === null) return { ok: false, reason: 'invalid_time' };
++    notBefore = p['not-before'];
++  }
++
++  let requestId = null;
++  if (p['request-id'] !== undefined) {
++    if (p['request-id'].length > MAX_REQUEST_ID_LENGTH || !REQUEST_ID.test(p['request-id'])) {
++      return { ok: false, reason: 'invalid_request_id' };
++    }
++    requestId = p['request-id'];
++  }
++
++  return {
++    ok: true,
++    challenge: {
++      scheme: url.protocol === 'http:' ? 'http' : 'https',
++      domain,
++      uri,
++      version: '1',
++      chainId: Number(chainIdText),
++      nonce: p.nonce,
++      statement,
++      expirationTime,
++      notBefore,
++      requestId,
++    },
++  };
++}
++
++module.exports = {
++  parseChallenges,
++  findSiweChallenge,
++  bindChallenge,
++  isLoopbackHost,
++  isOnionServiceHost,
++  needsTorRoute,
++};
+diff --git a/src/main/identity/vault-epoch.js b/src/main/identity/vault-epoch.js
+new file mode 100644
+--- /dev/null
++++ b/src/main/identity/vault-epoch.js
+@@ -0,0 +1,42 @@
++/**
++ * The vault's authority epoch (K-1).
++ *
++ * A key read from the unlocked vault is only good for the epoch it was read
++ * in. Every lock (the inactivity auto-lock, an explicit lock, a lock straight
++ * through the vault module), every vault delete or replacement and app quit
++ * moves the epoch on, synchronously, before anything else. Work that holds a
++ * key across an await, or queues a signing step for later, records the epoch
++ * when it took the key and checks it again right before the key is used or
++ * written anywhere: a changed epoch means the vault was locked meanwhile, and
++ * the work must stop.
++ *
++ * No dependencies, so the signing services can import it without pulling in
++ * identity-manager.
++ */
++
++const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
++
++let epoch = 0;
++
++/** The current epoch. */
++function currentVaultEpoch() {
++  return epoch;
++}
++
++/** Move the epoch on; called by identity-manager on every revocation. */
++function advanceVaultEpoch() {
++  epoch += 1;
++  return epoch;
++}
++
++/**
++ * Throw the vault-locked error unless `taken` is still the current epoch.
++ * @param {number} taken - the epoch the key was read in
++ */
++function assertVaultEpoch(taken) {
++  if (taken !== epoch) {
++    throw new Error(VAULT_LOCKED_MESSAGE);
++  }
++}
++
++module.exports = { currentVaultEpoch, advanceVaultEpoch, assertVaultEpoch };
+diff --git a/src/main/swarm/permission-manifests.js b/src/main/swarm/permission-manifests.js
+index 1f2ab1d5d..7b89bcffe 100644
+--- a/src/main/swarm/permission-manifests.js
++++ b/src/main/swarm/permission-manifests.js
+@@ -48,17 +48,22 @@
+ const FINGERPRINT_SCHEMA_ALIASES = { 'swarm-manifest/1': 'freedom-manifest/1' };
+-const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging'];
++const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging', 'storage'];
+ const CAPABILITY_META = {
+   publish: { label: 'Publish content', detail: 'Use your postage stamps and bandwidth.' },
+   feeds: { label: 'Manage feeds', detail: 'Create and update app feeds without repeated approval.' },
+   signing: {
+     label: 'Sign Swarm content',
+     detail: 'Use an app-scoped publisher identity and this site’s encryption key.',
+   },
+   messaging: { label: 'Send and receive messages', detail: 'Use PSS and GSOC messaging.' },
++  storage: {
++    label: 'Provide storage',
++    detail: 'Learn your node’s wallet address, add storage it paid for, and sign you in with that address.',
++  },
+ };
+ const PROJECTIONS = {
+   publish: ['connection', 'autoApprove.publish'],
+   feeds: ['connection', 'identity', 'feedGrant', 'autoApprove.feeds'],
+   signing: ['connection', 'identity', 'feedGrant', 'autoApprove.signing'],
+   messaging: ['connection', 'messagingGrant', 'autoApprove.messaging'],
++  storage: ['connection', 'storageGrant', 'autoApprove.storage'],
+ };
+@@ -362,4 +367,5 @@
+   if (key === 'messagingGrant') return permissions.hasMessagingGrant(origin);
++  if (key === 'storageGrant') return permissions.hasStorageGrant(origin);
+   if (key.startsWith('autoApprove.')) return permissions.getAutoApprove(origin, key.slice(12));
+   return false;
+ }
+@@ -384,6 +390,9 @@
+   } else if (key === 'messagingGrant') {
+     if (enabled) await permissions.grantMessaging(origin, { source: 'manifest' });
+     else await permissions.revokeMessaging(origin, { source: 'manifest' });
++  } else if (key === 'storageGrant') {
++    if (enabled) await permissions.grantStorage(origin, { source: 'manifest' });
++    else await permissions.revokeStorage(origin, { source: 'manifest' });
+   } else if (key.startsWith('autoApprove.')) {
+     await permissions.setAutoApprove(origin, key.slice(12), enabled, { source: 'manifest' });
+   }
+diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissions.js
+--- a/src/main/swarm/swarm-permissions.js
++++ b/src/main/swarm/swarm-permissions.js
+@@ -32,4 +32,13 @@
+  * origin drops it with everything else. Only a page writes it, from main's
+  * ACT prompt (`approval.grant { op: 'act' }` under `page`).
++ *
++ * `storage` is the storage tier (#1416): `{ grantedAt?, batches }`, the grant
++ * held while `grantedAt` is there, and `batches` the origin's claims on the
++ * batches it added with swarm_addBatch, which only the core writes. A page
++ * grants it from main's storage prompt (`approval.grant { op: 'storage' }`
++ * under `page`); a revoke (`approval.revoke { what: 'storage' }`) drops the
++ * grant and its rule and keeps the claims. A manifest's `storage` projection
++ * is the core's own write (freedom-core design 0015, D17), so main never
++ * sends it as `shell`.
+  */
+ const { ipcMain } = require('electron');
+@@ -186,1 +196,1 @@
+-const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging']);
++const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging', 'storage']);
+@@ -254,4 +264,114 @@
+ function hasMessagingGrant(origin) {
+   const permission = getPermission(origin);
+   return !!permission?.messaging;
+ }
++
++/**
++ * Grant the storage tier (site-funded batches, #1416) to an already-connected
++ * origin. Batches it added before keep being listed.
++ * @param {string} origin
++ * @param {{ page?: object, source?: string }} [options]
++ * @returns {Promise<boolean>} True if granted
++ */
++async function grantStorage(origin, options = {}) {
++  const key = normalizeOrigin(origin);
++  if (!getPermission(key)) return false;
++  const caller = callerFor(key, options, true);
++  await store().grant(withKey({ op: 'storage' }, caller, key), caller);
++  if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
++
++  console.log('[SwarmPermissions] Storage granted for:', key);
++  return true;
++}
++
++async function revokeStorage(origin, options = {}) {
++  const key = normalizeOrigin(origin);
++  if (!getPermission(key)?.storage?.grantedAt) return false;
++  await store().revoke(key, 'storage', callerFor(key, options));
++  notifyRevokeListeners(key);
++  if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
++  return true;
++}
++
++/**
++ * Check whether an origin holds the storage-tier grant.
++ * @param {string} origin
++ * @returns {boolean}
++ */
++function hasStorageGrant(origin) {
++  const permission = getPermission(origin);
++  return !!permission?.storage?.grantedAt;
++}
++
++/**
++ * Remember that an origin added a batch (swarm_addBatch), under its storage
++ * grant: `storage.batches[batchId] = { relay, addedAt }`. Over the core's
++ * store, which writes it (the add is the core's): main's own checks, the
++ * grant held and a batch map the file keeps, are the store's.
++ * @returns {boolean} True if recorded
++ */
++function recordStorageBatch(origin, batchId, relay) {
++  return store().recordBatch(normalizeOrigin(origin), batchId, relay || null);
++}
++
++/**
++ * Forget a batch an origin's swarm_addBatch recorded before the node
++ * refused it: from its entry, else from its parked claims (it disconnected
++ * while the node was refusing the batch). Over the core's store.
++ * @returns {boolean} True if removed
++ */
++function removeStorageBatch(origin, batchId) {
++  return store().removeBatch(normalizeOrigin(origin), batchId);
++}
++
++/**
++ * The batches an origin added, oldest first. Kept across a storage revoke
++ * (callers check the grant before showing them).
++ * @returns {Array<{ batchId: string, relay: string|null, addedAt: number }>}
++ */
++function getStorageBatches(origin) {
++  const batches = getPermission(origin)?.storage?.batches || {};
++  return Object.entries(batches)
++    .map(([batchId, entry]) => ({ batchId, relay: entry?.relay || null, addedAt: Number(entry?.addedAt) || 0 }))
++    .sort((a, b) => a.addedAt - b.addedAt);
++}
++
++/**
++ * The origin that added a batch (swarm_addBatch), or null. Every origin's
++ * record counts, a revoked grant's and a disconnected origin's too: its
++ * batch is still bound to its relay. Main's own, over the core's store:
++ * its entries in the file's order, then its parked claims.
++ * @param {string} batchId - lower-case hex, no 0x
++ * @returns {string|null}
++ */
++function findStorageBatchOrigin(batchId) {
++  const stores = [Object.fromEntries(store().entries()), store().claims()];
++  for (const store of stores) {
++    for (const [origin, record] of Object.entries(store)) {
++      const batches = record?.storage?.batches || record?.batches;
++      if (batches && Object.prototype.hasOwnProperty.call(batches, batchId)) return origin;
++    }
++  }
++  return null;
++}
++
++/**
++ * Main's description of a swarm_addBatch before its prompt
++ * (storage-service.js's describeAddBatch), as main's
++ * `swarm:describe-storage-batch` handler gives it: only under the storage
++ * grant. In the core this is `swarm.describe`.
++ */
++function describeStorageBatch(origin, params) {
++  if (typeof origin !== 'string' || !hasStorageGrant(origin)) {
++    return {
++      ok: false,
++      code: 4100,
++      reason: 'storage_not_granted',
++      message: 'The origin has no storage grant',
++    };
++  }
++  return require('./storage-service').describeAddBatch(params, {
++    origin: normalizeOrigin(origin),
++    claimedBy: findStorageBatchOrigin,
++  });
++}
+@@ -422,2 +470,10 @@
+   hasMessagingGrant,
++  grantStorage,
++  revokeStorage,
++  hasStorageGrant,
++  recordStorageBatch,
++  removeStorageBatch,
++  getStorageBatches,
++  findStorageBatchOrigin,
++  describeStorageBatch,
+   grantActPublisher,
+diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
+--- a/src/main/swarm/swarm-provider-ipc.js
++++ b/src/main/swarm/swarm-provider-ipc.js
+@@ -19,3 +19,16 @@
+ const { normalizeOrigin } = require('../../shared/origin-utils');
+-const { getPermission, hasMessagingGrant, hasActGrant, onRevoke } = require('./swarm-permissions');
++const {
++  getPermission,
++  hasMessagingGrant,
++  hasActGrant,
++  hasStorageGrant,
++  recordStorageBatch,
++  removeStorageBatch,
++  findStorageBatchOrigin,
++  getStorageBatches,
++  onRevoke,
++} = require('./swarm-permissions');
++const storageService = require('./storage-service');
++// Loaded on first use, like storage-service's chain reads.
++const getStamps = (...args) => require('./stamp-service').getStamps(...args);
+ const { validateActRequest } = require('./act-request');
+@@ -75,5 +88,7 @@
+   maxSubscriptions: 32,
+   // Public keys per swarm_deriveSharedSecrets call (shared-secrets-request.js).
+   maxSharedSecretKeys: MAX_SHARED_SECRET_KEYS,
++  // Storage extension: batches one origin may add (storage-service.js).
++  maxStorageBatchesPerOrigin: storageService.MAX_STORAGE_BATCHES_PER_ORIGIN,
+ };
+ 
+@@ -265,6 +280,10 @@
+   'swarm_sendPss',
+   'swarm_sendGsoc',
+   'swarm_openAct',
++  'swarm_getStorageOwner',
++  'swarm_addBatch',
++  'swarm_getStorageStatus',
++  'swarm_signIn',
+ ];
+ 
+ // Tag ownership: tagUid → origin. Session-scoped, not persisted.
+@@ -307,6 +326,10 @@
+ function feedNotGranted() {
+   return notAuthorized('feed_not_granted');
+ }
+ 
++function storageNotGranted() {
++  return notAuthorized('storage_not_granted');
++}
++
+ function validateEmptyOptions(options) {
+   if (options === undefined || options === null) return null;
+@@ -640,7 +663,26 @@
+     if (method === 'swarm_openAct') {
+       return handleOpenAct(params, normalizedOrigin, meta);
+     }
+ 
++    // Storage extension (#1405): batches a site pays for, owned by the node.
++    if (method === 'swarm_getStorageOwner') {
++      return handleGetStorageOwner(normalizedOrigin);
++    }
++
++    if (method === 'swarm_addBatch') {
++      return handleAddBatch(params, normalizedOrigin, meta);
++    }
++
++    if (method === 'swarm_getStorageStatus') {
++      return handleGetStorageStatus(normalizedOrigin);
++    }
++
++    if (method === 'swarm_signIn') {
++      const result = await handleSignIn(params, normalizedOrigin, meta);
++      if (result.result) resetVaultAutoLockTimer();
++      return result;
++    }
++
+     return { error: ERRORS.INTERNAL_ERROR };
+   } catch (err) {
+     log.error('[SwarmProvider] executeSwarmMethod failed:', err.message);
+@@ -661,17 +703,24 @@
+   const isConnected = !!permission;
+ 
+   const preFlight = await checkSwarmPreFlight();
+ 
++  // `canPublish` is the very pre-flight every write runs (swarm_publishData
++  // and the rest refuse on it), so it can't promise a write that pre-flight
++  // refuses. A batch a site added (swarm_addBatch) isn't counted on its own:
++  // only through the node's readiness, like any other batch.
+   return {
+     result: {
+       specVersion: SPEC_VERSION,
+       canPublish: isConnected && preFlight.ok,
+       reason: !isConnected ? 'not-connected' : (preFlight.ok ? null : preFlight.reason),
+       // No 'ethereum-wallet': accounts don't own feeds (#89).
+       publisherIdentityModes: ['app-scoped', 'bee-wallet'],
++      // Storage extension: the node stamps with one key, its wallet, so
++      // batches are owned by it (app-scoped owners need freedom-hq/ant#349).
++      storageOwnerModes: ['bee-wallet'],
+       // Extensions a page can detect, named as in the Swarm provider SWIP's
+-      // companion drafts (messaging, encryption key).
+-      features: ['messaging', 'encryption-key'],
++      // companion drafts (messaging, encryption key, storage).
++      features: ['messaging', 'encryption-key', 'storage'],
+       extensions: {
+         publisherSigning: true,
+         encryptionKey: true,
+@@ -697,10 +746,177 @@
+         maxTargetDepth: LIMITS.maxTargetDepth,
+         maxSubscriptions: LIMITS.maxSubscriptions,
+         maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
++        maxStorageBatchesPerOrigin: LIMITS.maxStorageBatchesPerOrigin,
+       },
+     },
+   };
+ }
+ 
++// ---------------------------------------------------------------------------
++// Storage extension (#1404, #1405; storage-service.js)
++// ---------------------------------------------------------------------------
++
++/** A storage-service failure as a provider error. */
++function storageError(failure) {
++  if (failure.code === -32602) {
++    return invalidParams(failure.message, failure.reason, failure.option ? { option: failure.option } : {});
++  }
++  if (failure.code === 4900) {
++    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: failure.message, data: { reason: failure.reason } } };
++  }
++  // `vault_locked` keeps its reason, so the site can ask the user to unlock.
++  const data = failure.reason ? { data: { reason: failure.reason } } : {};
++  return { error: { ...ERRORS.INTERNAL_ERROR, message: failure.message, ...data } };
++}
++
++async function handleGetStorageOwner(origin) {
++  if (!hasStorageGrant(origin)) return storageNotGranted();
++  const owner = await storageService.getStorageOwner();
++  return owner.ok ? { result: owner.value } : storageError(owner);
++}
++
++/** The origin's batches as the node reports them now. */
++async function storageStatusFor(origin) {
++  const [owner, stamps] = await Promise.all([storageService.getStorageOwner(), getStamps()]);
++  return storageService.storageStatus(getStorageBatches(origin), stamps, owner.ok ? owner.value.owner : null);
++}
++
++/** Per-origin queue for swarm_addBatch (handleAddBatch). */
++const addBatchTails = new Map();
++
++/**
++ * Handle swarm_addBatch: check the batch on chain (owner = this origin's
++ * storage owner, still funded), have the node adopt it with the relay, and
++ * remember that this origin added it. The chrome prompted with main's own
++ * description of the same request (SWARM_DESCRIBE_STORAGE_BATCH).
++ */
++async function handleAddBatch(params, origin, meta) {
++  if (!hasStorageGrant(origin)) return storageNotGranted();
++  // One add per origin at a time: the limit check below reads the count
++  // before awaiting the chain and the node, and records after, so
++  // concurrent calls would all pass it.
++  const previous = addBatchTails.get(origin) || Promise.resolve();
++  const run = previous.then(() => addBatchLocked(params, origin, meta));
++  const settled = run.then(() => undefined, () => undefined);
++  addBatchTails.set(origin, settled);
++  settled.then(() => {
++    if (addBatchTails.get(origin) === settled) addBatchTails.delete(origin);
++  });
++  return run;
++}
++
++async function addBatchLocked(params, origin, meta) {
++  // The grant may have been revoked while this call waited its turn.
++  if (!hasStorageGrant(origin)) return storageNotGranted();
++  // Refuses a batch the node already holds unless this origin added it: Ant's
++  // connect re-binds a registered batch's relay (storage-service.js).
++  const described = await storageService.describeAddBatch(params, {
++    origin,
++    claimedBy: findStorageBatchOrigin,
++  });
++  if (!described.ok) return storageError(described);
++  // By hand: a page's effect guard (meta.page.effect, page-swarm.js's
++  // guardEffect), as for every page write: after the description's waits,
++  // before the claim, the name, custody and the rule for an add the rule
++  // answered, and the document's key.
++  const guard = await guardedEffect(meta, () => true);
++  if (guard.refused) return { error: guard.refused };
++  const { batchId, relay } = described.value;
++  const added = getStorageBatches(origin);
++  const previous = added.find((b) => b.batchId === batchId);
++  // The storage auto-approve answers only a re-add of a batch this origin
++  // added before. A batch's first add needs the user's yes: batch owners are
++  // public, so a site could watch for batches bought for the node wallet
++  // and claim one another site's provider paid for, first.
++  // By hand: how main approved a page's add (meta.page.storage.approval).
++  const approval = meta?.page?.storage?.approval ?? meta?.approval;
++  if (!previous && approval !== 'user') return notAuthorized('batch_not_approved');
++  if (!previous && added.length >= LIMITS.maxStorageBatchesPerOrigin) {
++    return invalidParams('This origin has added as many batches as it may', 'limit_exceeded', {
++      limit: LIMITS.maxStorageBatchesPerOrigin,
++      actual: added.length + 1,
++    });
++  }
++  // Claim the batch before the node is asked, in the same tick as this
++  // re-check: another origin's add of the same batch, running alongside
++  // (the queue above is per origin), then finds the claim and is refused
++  // instead of re-binding the relay after this one.
++  const claimant = findStorageBatchOrigin(batchId);
++  if (claimant && claimant !== origin) {
++    return invalidParams('The node already holds this batch', 'batch_in_use');
++  }
++  if (!previous && !recordStorageBatch(origin, batchId, relay)) return storageNotGranted();
++  const connected = await storageService.connectBatch({ batchId, relay });
++  if (!connected.ok) {
++    // A refusal drops the claim; no answer keeps it, since the node may have
++    // adopted the batch, so the same origin can retry and no other can.
++    if (!previous && !connected.uncertain) removeStorageBatch(origin, batchId);
++    return storageError(connected);
++  }
++  // Without `relay`, Ant keeps the batch's earlier binding.
++  recordStorageBatch(origin, batchId, relay || previous?.relay || null);
++  let batch;
++  try {
++    batch = (await storageStatusFor(origin)).find((b) => b.batchId === batchId);
++  } catch {
++    batch = null;
++  }
++  return {
++    result: {
++      added: true,
++      batch: batch || {
++        batchId,
++        owner: described.value.owner,
++        depth: described.value.depth,
++        capacityBytes: 0,
++        usedBytes: 0,
++        expiresAt: described.value.expiresAt,
++        relay,
++        usable: false,
++        reason: 'not-on-node',
++      },
++    },
++  };
++}
++
++async function handleGetStorageStatus(origin) {
++  if (!hasStorageGrant(origin)) return storageNotGranted();
++  try {
++    return { result: { batches: await storageStatusFor(origin) } };
++  } catch (err) {
++    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: err.message, data: { reason: 'node-stopped' } } };
++  }
++}
++
++// By hand: what a page's sign-in runs instead when the storage grant went
++// during the owner's wait: nothing.
++const STORAGE_GONE = Symbol('storage-grant-gone');
++
++/**
++ * Handle swarm_signIn: the ERC-4361 message storage-service builds for this
++ * origin, signed with the storage-owner key. The chrome prompted first.
++ */
++async function handleSignIn(params, origin, meta) {
++  if (!hasStorageGrant(origin)) return storageNotGranted();
++  // By hand: the signature under a page's effect guard (meta.page.effect,
++  // page-swarm.js's guardEffect), as for every page write: after the
++  // owner's wait, the name, custody and the rule for a sign-in the rule
++  // answered, and the document's key; and how main approved it
++  // (meta.page.storage.approval).
++  const signed = await storageService.signIn(origin, params, {
++    // The grant read again in the same run as the signature, as a page's
++    // messaging effect reads its grant (whileMessagingGranted).
++    effect: meta?.page
++      ? async (run) => {
++          const guarded = await guardedEffect(meta, () => (hasStorageGrant(origin) ? run() : STORAGE_GONE));
++          return guarded.value === STORAGE_GONE ? { refused: storageNotGranted().error } : guarded;
++        }
++      : null,
++    approval: meta?.page?.storage?.approval ?? meta?.approval,
++  });
++  if (signed.refused) return { error: signed.refused };
++  return signed.ok ? { result: signed.value } : storageError(signed);
++}
++
+ /**
+  * Handle swarm_publishData: validate, enforce limits, publish via publish-service.
+diff --git a/src/main/page/page-methods.js b/src/main/page/page-methods.js
+--- a/src/main/page/page-methods.js
++++ b/src/main/page/page-methods.js
+@@ -98,6 +98,9 @@
+   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getUploadStatus'], SHORT_MS],
+   // Waits on the ACT prompt, then on the node's ACT lookup.
+   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_openAct'], LONG_MS],
++  // Waits on the storage prompts, the chain and the node (#1416's webview
++  // preload: 300 s).
++  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn'], LONG_MS],
+   [
+     'swarm',
+     CLASS.NAME_REVALIDATED,
+diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
+--- a/src/main/page/page-swarm.js
++++ b/src/main/page/page-swarm.js
+@@ -134,6 +134,31 @@
+  *     and that grant, read again, then the document's key;
+  *   - the content goes out only while the name still answers.
+  *
++ * freedom-browser #1416: the storage extension, a site's storage grant
++ * (`swarm.storage`, its grant mode), for `swarm_getStorageOwner`,
++ * `swarm_getStorageStatus`, `swarm_addBatch` and `swarm_signIn`:
++ *
++ *   - the manifest checked first; a site that isn't connected is refused;
++ *   - a site without the storage grant is asked for it (`swarm.storage`,
++ *     grant mode), and main writes it (`approval.grant { op: 'storage' }`
++ *     under `page`), under the key's lock once the name answers again, as
++ *     for messaging;
++ *   - `swarm_addBatch` is described first (`swarm.describe` in the core,
++ *     main's describeAddBatch: its chain reading of the batch and the
++ *     claim check), and a request it refuses gets its error and no
++ *     prompt; then main prompts (`swarm.storage`, add mode, showing that
++ *     description), unless the site's storage rule answers a re-add of a
++ *     batch it added before, which it never does for a tab in Agent
++ *     custody; "Always allow" sets the rule, by main;
++ *   - `swarm_signIn` is prompted for (`swarm.storage`, sign-in mode),
++ *     unless the site's storage rule answers it, never for a tab in Agent
++ *     custody; "Always allow" sets the rule;
++ *   - an add's and a sign-in's effects run under the effect's guard;
++ *   - what the answer reveals (the node wallet's address, the site's
++ *     batches) goes out only while the name still answers: keyless once it
++ *     has moved. The storage service checks the grant again, as main's
++ *     handlers do.
++ *
+  * With PRQ-7d every window.swarm method is main's: the chrome's route
+  * (`swarm:provider-execute`) and its manifest check and decide are gone,
+  * and none of its channels writes a Swarm grant.
+@@ -160,7 +174,21 @@
+   message: 'The origin is not authorized for this operation',
+   data: Object.freeze({ reason: 'act_not_granted' }),
+ });
+ 
++/** freedom-browser #1416: the storage extension, under the storage grant. */
++const SWARM_STORAGE_METHODS = Object.freeze(['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn']);
++
++// The storage grant prompt's one answer: no choices.
++const noChoices = (raw) => (Object.keys(raw).length === 0 ? {} : null);
++
++// A description main refuses (swarm.describe), as main's renderer answers
++// it: its code, else -32602, and its reason and option.
++const describedError = (described) => ({
++  code: described?.code ?? -32602,
++  message: described?.message || 'Invalid parameters',
++  data: { reason: described?.reason || 'invalid_params', ...(described?.option && { option: described.option }) },
++});
++
+ /** PRQ-7b: messaging. */
+ const SWARM_MESSAGING_METHODS = Object.freeze([
+   'swarm_getMessagingIdentity',
+@@ -210,6 +231,7 @@
+   ...SWARM_PUBLISH_METHODS,
+   ...SWARM_FEED_METHODS,
+   ...SWARM_ACT_METHODS,
++  ...SWARM_STORAGE_METHODS,
+ ]);
+ 
+ // The permission-free ones: the key is a rate, never authority.
+@@ -516,6 +538,10 @@
+     hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
+     grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
+     revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
++    hasStorageGrant: (key) => permissions().hasStorageGrant(key),
++    grantStorage: (key, page) => permissions().grantStorage(key, { page }),
++    // `swarm.describe` in the core (freedom-core design 0015).
++    describeAddBatch: (key, params) => permissions().describeStorageBatch(key, params),
+     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
+     setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
+     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
+@@ -567,6 +591,9 @@
+     hasActGrant,
+     grantActPublisher,
+     revokeActPublisher,
++    hasStorageGrant,
++    grantStorage,
++    describeAddBatch,
+     getAutoApprove,
+     setAutoApprove,
+     lockOrigin,
+@@ -1018,7 +1044,97 @@
+     if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
+     return out;
+   }
+ 
++  /**
++   * The storage extension (#1416): the manifest, the connection, then the
++   * storage grant or main's grant prompt; for an add, main's description
++   * and the add's prompt or the site's rule; and the answer only while the
++   * name still answers.
++   */
++  async function storage(context) {
++    const { requester, method, params } = context;
++    const key = requester.key;
++    if (!key) return error(NO_ADDRESS);
++    // The node wallet's address and the site's batches are the user's:
++    // keyless once the name moves.
++    const keyless = { keyless: error(NO_ADDRESS) };
++    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
++    const manifest = await manifestFresh(context, keyless, false);
++    if (manifest.error) return { error: manifest.error };
++    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
++    if (!getPermission(key)) return error(NOT_CONNECTED);
++    if (hasStorageGrant(key) !== true) {
++      const decision = await context.prompt({ kind: 'swarm.storage', view: { method, grantMode: true }, choices: noChoices });
++      if (decision.error) return { error: decision.error };
++      if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
++      let written;
++      try {
++        written = await writeUnderKey(context, keyless, (page) => grantStorage(key, page));
++      } catch (err) {
++        return { error: failure(err, 'Failed to save storage access') };
++      }
++      if (!written) return error(NO_ADDRESS);
++    }
++    let ruled = false;
++    const perCall = method === 'swarm_addBatch' || method === 'swarm_signIn';
++    if (perCall) {
++      let view = { method, grantMode: false };
++      if (method === 'swarm_addBatch') {
++        // Main's own description, before any per-call prompt; the prompt
++        // shows it, never the page's text.
++        const described = await describeAddBatch(key, params);
++        if (!described?.ok) return { error: describedError(described) };
++        if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
++        view = { ...view, batch: described.value };
++        // The rule answers only a re-add of an add.
++        ruled = described.value.addedBefore === true;
++      } else {
++        ruled = true;
++      }
++      // The rule, only outside Agent custody, read live now.
++      ruled = ruled && getAutoApprove(key, 'storage') === true && !custody(requester.guest);
++      if (!ruled) {
++        const decision = await context.prompt({
++          kind: 'swarm.storage',
++          view,
++          choices: alwaysAllowChoice,
++        });
++        if (decision.error) return { error: decision.error };
++        if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
++        if (decision.choices.alwaysAllow) {
++          let written;
++          try {
++            written = await writeUnderKey(context, keyless, (page) => setAutoApprove(key, 'storage', true, page));
++          } catch (err) {
++            return { error: failure(err, 'Failed to save the storage rule') };
++          }
++          if (!written) return error(NO_ADDRESS);
++        }
++      }
++    }
++    // The site's last use, as the chrome marked it before each call.
++    try {
++      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
++    } catch {
++      // The request stands; the timestamp didn't change.
++    }
++    const page = { document: documentKeyOf(requester) };
++    if (perCall) {
++      page.storage = { approval: ruled ? 'auto' : 'user' };
++      // The add's effects (its claim, then the node's adoption) and the
++      // sign-in's signature under the effect's guard, as every page write:
++      // after the method's waits, the name, custody and the rule for a
++      // request the rule answered, and the document's key.
++      page.effect = (run) => guardEffect(context, keyless, ruled ? 'storage' : null, run);
++    }
++    const out = await execute(method, params, key, { page });
++    if (out.error) return out;
++    // After the node's wait: what it reveals goes out only while the name
++    // still answers.
++    if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
++    return out;
++  }
++
+   /**
+    * An upload (PRQ-7c): the manifest, the connection, then the site's
+    * publish rule or main's prompt, and the upload under the effect's guard.
+@@ -1278,5 +1346,6 @@
+   for (const method of SWARM_FEED_METHODS) dispatchers[`swarm:${method}`] = serve(feed);
+   for (const method of SWARM_ACT_METHODS) dispatchers[`swarm:${method}`] = serve(act);
++  for (const method of SWARM_STORAGE_METHODS) dispatchers[`swarm:${method}`] = serve(storage);
+   return dispatchers;
+ }
+ 

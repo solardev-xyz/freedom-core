@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 
 use fc_json::index::Index;
 use fc_json::{JsString, JsValue};
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::feeds::{self, FeedStore, LoadWrite, Owners, Source};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Legacy, LegacyFile, Statement};
 use fc_swarm_provider::stores::manifests::{
@@ -110,7 +111,7 @@ fn typed(value: &JsValue) -> JsValue {
 }
 
 /// The answer a step expects: `result`, `result_typed`, or `error`.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Expected {
     Value(JsValue),
     Error(JsValue),
@@ -207,7 +208,7 @@ fn every_stores_case() {
         .iter()
         .map(|(k, ids)| (k.as_str(), ids.len()))
         .collect();
-    assert_eq!(counts, [("feeds", 27), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 22)]);
     let keys = feeds_keys();
     let mut played = 0;
     for case in &cases {
@@ -220,7 +221,7 @@ fn every_stores_case() {
         }
         played += 1;
     }
-    assert_eq!(played, 54);
+    assert_eq!(played, 60);
     // The deviations the stores mark, and only those.
     let marked: Vec<(String, String)> = cases
         .iter()
@@ -230,7 +231,7 @@ fn every_stores_case() {
         })
         .collect();
     let want: [(&str, &str); 12] = [
-        ("index-allocation", "feeds-create-app-scoped-counter-behind"),
+        ("index-allocation", "feeds-allocate-counter-behind"),
         ("store-refusal", "feeds-refused-label-keeps-index"),
         ("store-shapes", "feeds-load-feed-maps-kept"),
         ("own-keys", "feeds-own-key-read"),
@@ -286,6 +287,7 @@ fn core_of(case: &JsValue) -> Option<&JsValue> {
 struct VaultKeys {
     bee: String,
     publishers: BTreeMap<u64, String>,
+    sites: Vec<(SiteKey, String)>,
 }
 
 fn feeds_keys() -> VaultKeys {
@@ -309,7 +311,25 @@ fn feeds_keys() -> VaultKeys {
             (*index as u64, str_of(field(k, "address")).to_owned())
         })
         .collect();
-    VaultKeys { bee, publishers }
+    let sites = field(vector, "sitePublisherKeys")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            let JsValue::Number(index) = field(k, "index") else {
+                panic!("an index");
+            };
+            (
+                SiteKey::publisher(str_of(field(k, "site")), *index),
+                str_of(field(k, "address")).to_owned(),
+            )
+        })
+        .collect();
+    VaultKeys {
+        bee,
+        publishers,
+        sites,
+    }
 }
 
 struct Vault<'k> {
@@ -330,6 +350,15 @@ impl Owners for Vault<'_> {
         Ok(Some(
             address.cloned().unwrap_or_else(|| panic!("no key {index}")),
         ))
+    }
+
+    fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+        if !self.unlocked {
+            return Ok(None);
+        }
+        let found = self.keys.sites.iter().find(|(site, _)| *site == key);
+        let (_, address) = found.unwrap_or_else(|| panic!("keys.json lacks {key:?}"));
+        Ok(Some(address.clone()))
     }
 
     fn wallets(&mut self) -> Result<Vec<JsValue>, Thrown> {
@@ -509,31 +538,22 @@ fn play_feeds(case: &JsValue, keys: &VaultKeys) {
 }
 
 /// The core's side of `index-allocation`, as the case's `core` states it:
-/// the new identity at index 1, where the reference took the counter's 0,
-/// which another site holds.
+/// index 1, where the reference took the counter's 0, which another site
+/// holds.
 const ALLOCATION_CORE: &str = "allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)";
 
 fn core_allocation(id: &str, case: &JsValue, want: Expected) -> Expected {
     assert_eq!(str_of(field(case, "core")), ALLOCATION_CORE, "{id}");
-    let Expected::Value(value) = want else {
-        panic!("{id}: the reference's answer is an entry");
-    };
-    Expected::Value(reindexed(&value))
+    assert_eq!(
+        want,
+        Expected::Value(JsValue::Number(0.0)),
+        "{id}: the reference's index"
+    );
+    Expected::Value(JsValue::Number(1.0))
 }
 
-/// An entry with its app-scoped identity 0 moved to index 1.
-fn reindexed(entry: &JsValue) -> JsValue {
-    let text = entry
-        .stringify()
-        .replace("app-scoped:0", "app-scoped:1")
-        .replace("\"publisherKeyIndex\":0", "\"publisherKeyIndex\":1")
-        .replace("App-scoped identity 1", "App-scoped identity 2");
-    fc_json::parse(&text).unwrap()
-}
-
-/// The file after the core's allocation: the new site's entry reindexed
-/// and the counter past index 1; the other site's, which holds 0, as it
-/// was.
+/// The file after the core's allocation: the counter past index 1; the
+/// other site's entry, which holds 0, as it was.
 fn core_allocation_file(file: &str) -> String {
     let mut root = fc_json::parse(file).unwrap();
     assert_eq!(
@@ -541,9 +561,6 @@ fn core_allocation_file(file: &str) -> String {
         Some(&JsValue::Number(1.0))
     );
     root.set("nextPublisherKeyIndex", JsValue::Number(2.0));
-    let origins = root.get_mut("origins").unwrap();
-    let app = origins.get("https://app.example").unwrap().clone();
-    origins.set("https://app.example", reindexed(&app));
     root.stringify_pretty()
 }
 
@@ -585,6 +602,13 @@ impl Reads for ManifestWorld {
     fn messaging(&self, key: &JsString) -> bool {
         grant_of(&self.grants, key)
             .and_then(|g| g.get("messaging"))
+            .is_some_and(JsValue::truthy)
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        grant_of(&self.grants, key)
+            .and_then(|g| g.get("storage"))
+            .and_then(|s| s.get("grantedAt"))
             .is_some_and(JsValue::truthy)
     }
 
@@ -642,6 +666,44 @@ impl World for ManifestWorld {
                 if enabled || record.is_some() {
                     let mut record = record.unwrap_or_else(|| grant_record(key));
                     record.set("messaging", JsValue::Bool(enabled));
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(true) => {
+                // `grantStorage`: a connected site's, its claims kept.
+                if let Some(mut record) = record {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("grantedAt", JsValue::Number(T0 as f64));
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(false) => {
+                // `revokeStorage`: the grant and its rule go, the claims stay.
+                if let Some(mut record) = record.filter(|r| {
+                    r.get("storage")
+                        .and_then(|s| s.get("grantedAt"))
+                        .is_some_and(JsValue::truthy)
+                }) {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    let mut auto = record.get("autoApprove").cloned().unwrap();
+                    auto.set("storage", JsValue::Bool(false));
+                    record.set("autoApprove", auto);
                     self.grants.set(key.clone(), record);
                 }
             }
@@ -740,7 +802,10 @@ fn play_manifests(case: &JsValue) {
                     None => 200,
                     Some(other) => panic!("{id}: status {}", short(other)),
                 };
-                let answer = match store
+                // The case's text answers every fetch the check makes, and
+                // `fetched` lists them in order (#1160's two files).
+                let mut fetched = Vec::new();
+                let mut next = store
                     .check(
                         &site,
                         &committed_url,
@@ -750,28 +815,31 @@ fn play_manifests(case: &JsValue) {
                         T0,
                     )
                     .map_err(manifest_thrown)
-                    .unwrap()
-                {
-                    CheckStep::Done(value) => value,
-                    CheckStep::Fetch(fetch) => {
-                        assert_eq!(
-                            fetch.url,
-                            format!("{}/freedom-manifest.json", site.as_str()),
-                            "{id}"
-                        );
-                        let fetched = Fetched::Answered {
-                            status,
-                            body: manifest.as_bytes(),
-                        };
-                        store
-                            .check_fetched(fetch, fetched, &mut world, T0, || {
-                                counter += 1;
-                                [counter; 24]
-                            })
-                            .map_err(manifest_thrown)
-                            .unwrap()
+                    .unwrap();
+                let answer = loop {
+                    match next {
+                        CheckStep::Done(value) => break value,
+                        CheckStep::Fetch(fetch) => {
+                            fetched.push(JsValue::string(fetch.url.as_str()));
+                            let answered = Fetched::Answered {
+                                status,
+                                body: manifest.as_bytes(),
+                            };
+                            next = store
+                                .check_fetched(fetch, answered, &mut world, T0, || {
+                                    counter += 1;
+                                    [counter; 24]
+                                })
+                                .map_err(manifest_thrown)
+                                .unwrap();
+                        }
                     }
                 };
+                assert_eq!(
+                    JsValue::Array(fetched).stringify(),
+                    field(step, "fetched").stringify(),
+                    "{id} step {n}: the files fetched"
+                );
                 // The generator writes the token as a placeholder.
                 Ok(match answer.get("token").and_then(JsValue::as_str) {
                     Some(t) => {

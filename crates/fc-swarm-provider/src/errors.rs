@@ -7,9 +7,9 @@
 //! - **bee-js 13.2.0's `throwHttpError`**, for every bee-js call, an
 //!   array-buffer download included: the body as `Response.text()` (a
 //!   byte-order mark dropped), parsed as JSON when it parses.
-//! - **#1057's `fetchNode`** (feed-service.js, the latest feed entry): the
-//!   first 4,096 bytes as `Buffer.toString('utf8')` (the mark kept), then
-//!   the same rule.
+//! - **#1057's `fetchNode`** (feed-service.js, the latest feed entry's
+//!   lookup): the first 4,096 bytes as `Buffer.toString('utf8')` (the mark
+//!   kept), then the same rule.
 //! - **chunk-service.js's SOC upload:** `SOC upload failed (<status>): …`
 //!   with the body's text as it came.
 //! - **page-upload.js** (a page's `publishData` and `publishFiles`): the
@@ -46,7 +46,7 @@ const FETCH_NODE_ERROR_BYTES: usize = 4096;
 pub enum Site {
     /// bee-js 13.2.0's `http`: every bee-js call, JSON or array buffer.
     BeeJs,
-    /// #1057's latest-feed reader.
+    /// #1057's `fetchNode`, the latest feed entry's lookup.
     FetchNode,
     /// chunk-service.js's `uploadSingleOwnerChunk`.
     SocUpload,

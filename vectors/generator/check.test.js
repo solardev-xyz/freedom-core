@@ -25,7 +25,7 @@ const SAFE_PHONE_REFERENCE = process.env.FREEDOM_BROWSER_SAFE_PHONE_CHECKOUT || 
 const CHECK_TIMEOUT = 180000;
 const FILES = ['keys.json', 'mnemonic-validation.json', 'identity-formats.json', 'signing.json', 'naming.json', 'naming-replay.json',
   'chain.json', 'chain-replay.json', 'fixtures/vaults.json', 'fixtures/bee-keystores.json', 'fixtures/radicle-openssh.json',
-  'generator/generate.js', 'generator/signing.js', 'generator/naming.js', 'generator/naming-replay.js', 'generator/chain.js',
+  'generator/generate.js', 'generator/site-keys.js', 'generator/signing.js', 'generator/naming.js', 'generator/naming-replay.js', 'generator/chain.js',
   'generator/chain-replay.js', 'generator/chain-direct-scans.js'];
 
 FILES.push('dweb.json', 'dweb-verify-plans.json', 'generator/dweb.js');
@@ -35,7 +35,8 @@ FILES.push('radicle-blob.json', 'generator/radicle-blob.js');
 FILES.push('radicle-network.json', 'generator/radicle-network.js');
 FILES.push('radicle-stats.json', 'generator/radicle-stats.js');
 FILES.push('radicle-import.json', 'generator/radicle-import.js');
-FILES.push('approvals.json', 'generator/approvals.js', 'generator/approval-stores.js', 'generator/approval-x402.js');
+FILES.push('approvals.json', 'generator/approvals.js', 'generator/approval-stores.js', 'generator/approval-x402.js',
+  ...fs.readdirSync(path.join(SOURCE, 'generator/approval-patches')).map((name) => `generator/approval-patches/${name}`));
 FILES.push('profiles.json', 'generator/profiles.js');
 FILES.push('secrets.json', 'generator/secrets.js');
 FILES.push('keystore.json', 'generator/keystore.js', 'generator/hpke.js');
@@ -52,9 +53,13 @@ FILES.push('colibri.json', 'generator/colibri.js', 'generator/colibri-cases.js',
   'generator/colibri-capture.js', 'fixtures/colibri/sessions.json',
   ...fs.readdirSync(path.join(SOURCE, 'fixtures/colibri/bodies')).map((name) => `fixtures/colibri/bodies/${name}`));
 
-FILES.push('swarm.json', 'swarm-grammar.json', 'dweb-verify.json', 'generator/swarm.js', 'generator/swarm-cases.js', 'generator/swarm-run.js',
-  'generator/swarm-node.js', 'generator/swarm-world.js', 'generator/swarm-typed.js', 'generator/swarm-sections.js', 'generator/swarm-grammar.js',
-  'generator/swarm-grammar-file.js', 'generator/swarm-worker.js', 'generator/swarm-gsoc-worker.js', 'generator/swarm-shell.js');
+// Every module of the swarm generator (`swarm.js` and each `swarm-*.js`, its
+// workers and helpers included), read from the directory so a new one can't
+// be left out of the copy, and main's patches it applies.
+FILES.push('swarm.json', 'swarm-grammar.json', 'dweb-verify.json',
+  ...fs.readdirSync(path.join(SOURCE, 'generator')).filter((name) => /^swarm(-[a-z]+)*\.js$/.test(name)).sort()
+    .map((name) => `generator/${name}`),
+  ...fs.readdirSync(path.join(SOURCE, 'generator/swarm-patches')).map((name) => `generator/swarm-patches/${name}`));
 
 FILES.push('ledger.json', 'ledger-grammar.json', 'generator/ledger.js', 'generator/ledger-device.js', 'generator/ledger-cases.js',
   'generator/ledger-grammar.js', 'generator/ledger-grammar-file.js');

@@ -535,6 +535,8 @@ The password crosses the pipe, which is no worse than today, where it is used in
     - `vault.create` and `vault.reconcile` for `create` (the onboarding phrase);
     - `vault.export_*`;
     - `compat.*`.
+
+    A page's `swarm_deriveSharedSecrets` secrets ([0015](0015-window-swarm.md), main's #1153) are no key, but they are the page's alone and get the same care. Their typed answer has a writer of its own in the swarm thread (`wire::secrets_response`), which sizes the response first and writes each secret's hex straight into one `Zeroizing` buffer. From the vault's derivation to that buffer they stay in one wiped buffer the machine's events and outcome share, never a value or a string, so a request the guard refuses drops them wiped too. A unit test on Linux watches every block freed along the way for them (`no_unwiped_copy_of_shared_secrets`).
 - **Logging:** log lines carry the method name, request ID, duration and error code. They never include a request or response body, and the core has no body-bearing diagnostics.
 - **Process hardening:**
   - **Linux:** `PR_SET_DUMPABLE=0`.

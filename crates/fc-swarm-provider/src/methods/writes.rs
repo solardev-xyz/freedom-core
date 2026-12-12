@@ -35,7 +35,7 @@ use crate::machine::{
 };
 use crate::stamps::{BatchId, SelectOptions, read_stamps, select_best_batch};
 use crate::stores::feeds::{
-    APP_SCOPED, BEE_WALLET, ETHEREUM_WALLET, ETHEREUM_WALLET_UNAVAILABLE, identity_mode,
+    APP_SCOPED, BEE_WALLET, ETHEREUM_WALLET, ETHEREUM_WALLET_UNAVAILABLE, identity_mode, site_key,
 };
 use crate::stores::manifests::Capability;
 use crate::stores::{history, is_str, object, template, text};
@@ -150,10 +150,14 @@ pub(crate) fn signer_key(identity: Option<&JsValue>) -> Result<SignKey, Failure>
         return Ok(SignKey::BeeWallet);
     }
     if is_str(Some(&mode), APP_SCOPED) {
+        // Either kind: at the counter's index, or the site's own (#1155).
         let Some(JsValue::Number(index)) = identity.and_then(|i| i.get("publisherKeyIndex")) else {
-            return Err(Failure::internal(
-                "App-scoped identity is missing a publisher key index",
-            ));
+            return match identity.and_then(site_key) {
+                Some(key) => Ok(SignKey::SitePublisher(key)),
+                None => Err(Failure::internal(
+                    "App-scoped identity is missing a publisher key index",
+                )),
+            };
         };
         // identity-manager.js's `getPublisherAddress`.
         if *index < 0.0 || !is_integer(*index) {
@@ -186,7 +190,9 @@ pub(crate) fn owner(key: SignKey, event: Event) -> Result<[u8; 20], Failure> {
         Event::Owner(Ok(Some(owner))) => Ok(owner),
         Event::Owner(Ok(None)) => Err(Failure::internal(match key {
             SignKey::BeeWallet => "Vault is locked",
-            SignKey::Publisher(_) => "Vault must be unlocked to derive publisher keys",
+            SignKey::Publisher(_) | SignKey::SitePublisher(_) => {
+                "Vault must be unlocked to derive publisher keys"
+            }
         })),
         Event::Owner(Err(text)) => Err(Failure::internal(text)),
         _ => Err(Failure::internal_error()),
@@ -744,7 +750,7 @@ pub(crate) fn closing(
         return None;
     }
     let text = match outcome {
-        Outcome::Result(_) => return None,
+        Outcome::Result(_) | Outcome::Secrets(_) => return None,
         Outcome::Error(failure) => failure.message.clone(),
         Outcome::Cancelled => JsString::from("cancelled"),
         Outcome::Protocol(_) => Failure::internal_error().message,

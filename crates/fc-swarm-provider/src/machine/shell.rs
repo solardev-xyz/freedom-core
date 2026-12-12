@@ -954,7 +954,7 @@ impl Running {
         match self {
             Running::Publish(m) => m.on(cx, id, event),
             Running::Feed(m) => m.on(cx, id, event),
-            Running::Stamps(m) => m.on(id, event),
+            Running::Stamps(m) => m.on(cx, id, event),
             Running::Status(m) => m.on(id, event),
         }
     }
@@ -1191,10 +1191,7 @@ mod tests {
         );
         assert_eq!(ask_bound(idle, &Need::Part(0)), AskBound::Idle(60_000));
         assert_eq!(
-            ask_bound(
-                idle,
-                &Need::Node(NodeCall::feed_latest(&[0; 20], &[0; 32], 9))
-            ),
+            ask_bound(idle, &Need::Node(NodeCall::bytes(&[0; 32], None, 9))),
             AskBound::Idle(60_000)
         );
         assert_eq!(ask_bound(idle, &Need::Upload), AskBound::None);

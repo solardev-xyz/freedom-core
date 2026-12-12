@@ -23,6 +23,7 @@ const sections = require('./swarm-sections');
 const { buildShell } = require('./swarm-shell');
 const grammar = require('./swarm-grammar');
 const { buildGrammar } = require('./swarm-grammar-file');
+const { patchesMeta } = require('./swarm-patches');
 
 const BEE_JS = '13.2.0';
 const CORE_SDK = '0.2.2';
@@ -62,7 +63,8 @@ function loadPackages(checkout) {
   const beeJs = ref('@ethersphere/bee-js');
   const core = ref('@ethersphere/core-sdk');
   assert.equal(beeJs.ChunkSplitter, core.ChunkSplitter, 'bee-js and the generator must load one core-sdk');
-  return { beeJs, core, packages };
+  // ethers, as the storage cases spell the node wallet's address (an ICAP).
+  return { beeJs, core, ethers: ref('ethers'), packages };
 }
 
 /**
@@ -116,7 +118,7 @@ function shippedAddons(root) {
 
 /** The environment every section shares. */
 async function environment(checkout, keysJson) {
-  const { beeJs, core, packages } = loadPackages(checkout);
+  const { beeJs, core, ethers, packages } = loadPackages(checkout);
   const keys = testKeys(keysJson);
   // Another vault's Bee wallet (keys.json's abandon-24), the owner main
   // showed before the vault was replaced: feed-owner's cases (core PR K2).
@@ -137,7 +139,7 @@ async function environment(checkout, keysJson) {
   };
   const roots = new Map();
   const env = {
-    checkout, beeJs, core, packages, keys, keyOf, otherBee, seeds, seeded, trees: new Map(), loadedElsewhere: [],
+    checkout, beeJs, core, ethers, packages, keys, keyOf, otherBee, seeds, seeded, trees: new Map(), loadedElsewhere: [],
     T0: cases.T0,
     ORIGIN: cases.ORIGIN,
     connected: (origin) => cases.connected(origin),
@@ -210,6 +212,7 @@ async function buildMethods(env) {
       if (spec.deviation.before) entry.core_before = spec.deviation.before;
     }
     if (record.websockets) entry.websockets = record.websockets;
+    if (record.websockets_closed) entry.websockets_closed = record.websockets_closed;
     entry.after = record.after;
     out.push(entry);
   }
@@ -226,19 +229,29 @@ function inputOf(spec, env) {
   input.vault = spec.vault ?? 'unlocked';
   if (spec.at_execute) input.at_execute = spec.at_execute;
   input.readiness = spec.readiness ?? { ok: true };
+  if (spec.ant) input.ant = spec.ant;
+  if (spec.vault_meta) input.vault_meta = spec.vault_meta;
+  if (spec.accounts) input.accounts = spec.accounts;
+  if (spec.document_gone_after !== undefined) input.document_gone_after = spec.document_gone_after;
   input.custody = spec.custody === true;
   if (spec.prompts) input.prompts = spec.prompts;
   if (spec.keyless) input.keyless = true;
   if (spec.identity_wallet === false) input.identity_wallet = false;
   if (spec.grants_unavailable) input.grants_unavailable = true;
   if (spec.manifest !== undefined) input.manifest = spec.manifest;
+  if (spec.swarm_manifest !== undefined) input.swarm_manifest = spec.swarm_manifest;
   if (spec.nodeStopped) input.node_stopped = true;
+  // The storage extension's world (#1416): the PostageStamp contract main's
+  // chain router reads, and disconnected sites' parked batch claims.
+  if (spec.chain) input.chain = spec.chain;
+  if (spec.parked) input.parked = spec.parked;
   input.node = spec.node ?? {};
   input.clock = spec.clock ?? env.T0;
   return input;
 }
 
 async function buildSwarm(checkout, meta, keysJson, dwebVerify) {
+  meta = { ...meta, patches: patchesMeta() };
   const env = await environment(checkout, keysJson);
   env.nodeBodies = new Map();
   env.dwebVerify = dwebVerify;
@@ -331,12 +344,20 @@ const NO_CASE = {
     + 'freedom-cored\'s a_detach_waits_for_a_check_in_flight (tests/swarm_shell.rs) holds the fetch and turns a rule off',
   'vault-soc-recheck': 'no case: it needs the site disconnected between the guard and the signature, where no world change lands; '
     + 'freedom-cored\'s the_vault_decides_a_page_soc_again (tests/swarm_writes.rs) holds the vault\'s owner and revokes the connection',
+  'storage-read-bounds': 'no case: it needs a node that holds a storage read past main\'s 5 s, and the world answers at once; the core\'s '
+    + 'reads have the request\'s deadline and main\'s idle bound',
+  'storage-describe-serial': 'no case: a page\'s adds and their descriptions run one at a time per site in the core, and the reference\'s '
+    + 'cases send one request at a time; freedom-cored\'s swarm engine tests hold a description and queue the next',
+  'connect-uncertain': 'no case: it needs a connect the node never answers because the connection is refused (main\'s `refused`, which the '
+    + 'core\'s `unreachable` doesn\'t tell apart), and the fake node answers every connection; fc-swarm-provider\'s add tests answer the '
+    + 'connect with each failure class',
 };
-const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'reference-check', 'read-data-verified', 'read-pieces',
+const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'reference-check', 'read-data-verified',
   'index-probe', 'index-allocation', 'stamps-one-read', 'deadlines', 'busy', 'reply-bounds', 'reply-syntax', 'batch-depth', 'error-body-bound', 'session-transport',
   'transport-error-text', 'subscribe-proxy', 'history-bound', 'history-blobs', 'store-shapes', 'store-refusal', 'store-error-text', 'own-keys',
   'history-retry', 'legacy-dates', 'identity-references-bound', 'collation', 'owner-read-order', 'detach-timing', 'grant-check-order',
-  'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner'];
+  'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner', 'signed-soc-low-s',
+  'storage-read-bounds', 'storage-describe-serial', 'chain-reply-text', 'connect-uncertain', 'sign-in-expiry'];
 
 function deviationsOf(swarm) {
   const where = Object.fromEntries(DEVIATION_IDS.map((id) => [id, []]));
@@ -355,8 +376,8 @@ function deviationsOf(swarm) {
 }
 
 const SWARM_FORMATS = {
-  reference: 'freedom-browser at meta.freedomBrowserCommit (integration/rust-core, with #1057 and #1062), its main-process modules loaded whole, '
-    + 'over meta.packages: bee-js 13.2.0 and core-sdk 0.2.2 exactly. meta.files is every installed package file the run loaded (Node\'s require '
+  reference: 'freedom-browser at meta.freedomBrowserCommit (integration/rust-core, with #1057 and #1062), its main-process modules loaded whole, with what its main '
+    + 'branch changed in them since (meta.patches: each file of generator/swarm-patches/, main\'s own diff, by SHA-256) applied in memory, over meta.packages: bee-js 13.2.0 and core-sdk 0.2.2 exactly. meta.files is every installed package file the run loaded (Node\'s require '
     + 'cache, the GSOC workers\' included: bee-js, core-sdk, cafe-utility, ethers, better-sqlite3\'s JavaScript, isomorphic-ws and the rest) and each '
     + 'such package\'s package.json, keyed <name>@<version>/<path>, by SHA-256; a package whose native addon the run loaded has every addon it '
     + 'ships digested (better-sqlite3\'s prebuilds, each platform\'s), so the list is the same on any machine. Electron, the identity core (core/vault-backend.js), identity-manager.js\'s own lower modules (profile paths, the node '
@@ -377,13 +398,17 @@ const SWARM_FORMATS = {
   methods: 'a case: its world (origin, the page key; grants, the Swarm grants by key, their autoApprove the site\'s rules; feeds, '
     + 'swarm-feeds.json\'s text before or null; vault, the identity core\'s, which an approved vault.unlock prompt opens; at_execute, the world\'s '
     + 'changes as the dispatcher hands the request to the service, after its checks (vault: locked, the auto-lock firing; custody; rule_off; '
-    + 'name: moved; messaging, connection or feed_access: revoked, the user\'s Settings meanwhile); readiness, getPublishReadiness()\'s answer or '
-    + '"throws"; custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
+    + 'name: moved; messaging, connection, feed_access or act (the site\'s ACT grants): revoked, the user\'s Settings meanwhile); readiness, getPublishReadiness()\'s answer or '
+    + '"throws"; ant, whose node it is where it isn\'t Freedom\'s own antd, the one node known to have Ant\'s PSS mailbox: other, another\'s '
+    + '(no mailbox), or starting, not known yet (the capabilities report the mailbox, and by the time a subscription opens the node is '
+    + 'another\'s); vault_meta, the vault\'s vault-meta.json (identity-manager.js\'s getVaultMeta), none where absent; accounts, '
+    + 'accounts.list\'s wallets as the core answers them, none where absent, or "throws"; document_gone_after, how many messages the document '
+    + 'takes before it is gone (a delivery then fails); custody, whether the agent holds the tab (Agent custody, read live); prompts, the scripted answers in order ({ kind, approve, '
     + 'choices } or { kind, closed }), a prompt with none approved with its default choices (a feed prompt\'s active identity, or its new one '
     + 'where the prompt doesn\'t offer the active one; "always allow" off); keyless, a document with no key; identity_wallet: false, the '
-    + 'Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest, a bzz: document\'s '
-    + 'freedom-manifest.json, which main\'s manifest check fetches through the bzz: handler (an https: or ens: document\'s check answers legacy, '
-    + 'with no fetch); session, a subscribe-proxy case\'s; node, the '
+    + 'Identity & Wallet switch off (settings.json); grants_unavailable, the grant mirror unloaded; manifest and swarm_manifest, a bzz: document\'s '
+    + 'freedom-manifest.json and swarm-manifest.json (the node\'s 404 for one not given), which main\'s manifest check fetches through the bzz: '
+    + 'handler, swarm-manifest.json first (#1160; an https: or ens: document\'s check answers legacy, with no fetch); session, a subscribe-proxy case\'s; node, the '
     + 'fake node\'s declarative state; clock) and its steps. A step goes through main\'s page dispatcher (src/main/page/page-swarm.js, '
     + 'createSwarmDispatchers, loaded whole) with page-requests.js\'s context scripted: the requester attested (one guest, window, frame and '
     + 'navigation, so a case\'s steps are one document\'s), its PageContext, the prompts, the name holding unless the world moves it. Only the '
@@ -399,7 +424,10 @@ const SWARM_FORMATS = {
     + 'effect { custody, outcome: ran | refused }, the guard just before the effect, with its custody reads when a rule answered; world, a change '
     + 'the case scripts), the identity core\'s calls (grant, revoke, touch: the grant mirror\'s writes; sign_soc: the request, its PageContext '
     + 'and authorization), readiness (after_requests node requests in), vault_timer_reset, route_to_setup, page_event (connect) and delivered (a '
-    + 'subscription\'s message), manifest_fetch. `after`: swarm-feeds.json\'s text, its backups, the publish history (getEntries()), and for a '
+    + 'subscription\'s message), manifest_fetch. A step is recorded once none of the node requests the reference sent is on its way (each '
+    + 'has reached the node, or its call ended without reaching it), so a request sent alongside the one whose reply decided the answer '
+    + '(getStorageStatus\'s two GET /stamps at once, under Promise.all) is in the step on every machine, however soon that answer came. '
+    + '`after`: swarm-feeds.json\'s text, its backups, the publish history (getEntries()), and for a '
     + 'manifest case swarm-manifest-grants.json\'s text. A case marked deviation '
     + 'records the reference\'s outcome, and `core` the design\'s (own-keys\' create-feed case: the core\'s { result, requests, after }, the '
     + 'reference\'s own new-feed path for that name).',
@@ -414,14 +442,19 @@ const SWARM_FORMATS = {
     + 'rules: replies tried first, { match: { method, path | prefix }, reply: { status, statusText, headers, json | body_utf8 | body_hex | '
     + 'body_base64 | body_data, chunked + pieces_data (each piece reaches the reader as one frame, whatever the socket\'s reads), cutAfterPieces, declare (a Content-Length longer than the body, then the connection cut), '
     + 'hangUp, delayMs, abortPage (the page gives up as this request arrives: the request\'s signal aborts) }, world (a change to the case\'s world '
-    + 'as the request arrives: custody, rule_off, name) }. Unmatched, the node answers from what it stores: 404 { code, message } for what it lacks, /bzz with SHA-256 of the '
-    + 'body as its reference.',
+    + 'as the request arrives: custody, rule_off, name) }; socket_messages: what the node sends on a subscription\'s socket as it opens, before '
+    + 'the subscription is established (Ant\'s PSS mailbox backlog), { url_includes, utf8, repeat } (repeat > 1 numbers each, "<utf8> <i>"), '
+    + 'each a binary frame on every socket whose URL includes the text. Unmatched, the node answers from what it stores: 404 { code, message } '
+    + 'for what it lacks, /bzz with SHA-256 of the body as its reference. A case records the sockets main opened (`websockets`) and those it '
+    + 'closed (`websockets_closed`), each URL as the node saw it.',
   bodies: 'write-side.json\'s shapes: tar (page-upload.js\'s, for window.swarm, each equal to bee-js\'s collection upload of the same entries; '
     + 'tar-paths cases are bee-js\'s publishCollection, as freedom://publish uses it), file (publishData\'s request; the body is the data), '
     + 'bytes (a large feed entry\'s POST /bytes body, ChunkSplitter\'s root of it and the SOC upload body that wraps that root), soc '
     + '(core-sdk), chunk (POST /chunks: span ‖ payload and the address), pss (the request; the body is the message).',
   trees: 'core-sdk\'s ChunkSplitter: root, span, root payload, and every chunk\'s count and SHA-256 over address ‖ u64_le(span) ‖ payload by address.',
   stamps: 'mapped: bee-js\'s stamp.getAll over one raw batch (the fields Freedom reads, or the error), and swarm-service.js\'s classification; '
+    + 'kept, for a mapped batch, the raw relay and stampedChunks as main\'s batch model keeps them (stamp-service.js\'s normalizeBatch, #1416 '
+    + 'and #1444: a string, a non-negative safe integer, else null); '
     + 'select: selectBestBatch(size, options) over a /stamps answer, its batch or error, and how many /stamps reads it made; where it made '
     + 'two, deviation stamps-one-read, and `core` gives the core\'s one read, with the same batch or error. A mapped batch with a fractional depth '
     + 'or bucketDepth is deviation batch-depth: `core` is the core\'s refusal.',
@@ -429,11 +462,13 @@ const SWARM_FORMATS = {
     + 'entry_exists (from the methods that ran them), metered_read (readFeedPayload over a recording meter: each charge and reserve, refused or not).',
   gsoc: 'bee-js\'s gsocMine (write-side.json\'s shape): the signer\'s index, key, owner and SOC address, or its error.',
   errors: 'http_error: a node error at each call site (bee-js\'s JSON and array-buffer calls, #1057\'s fetchNode, the SOC upload, page-upload.js): '
-    + 'the error\'s class, message and data, and isChunkNotFoundError (fetchNode at 500, which readFeedPayload reads as an empty feed, and at '
-    + '503, which reaches its own text); past 8 KiB, `core` is the same reader over the first 8,192 bytes '
+    + 'the error\'s class, message and data, and isChunkNotFoundError (fetchNode at 500, after which readFeedPayload\'s head probe finds an empty '
+    + 'feed, and at 503, which reaches its own text); past 8 KiB, `core` is the same reader over the first 8,192 bytes '
     + '(error-body-bound). mapping: the method cases that show nodeWriteError\'s and mapChunkReadError\'s mappings.',
   stores: 'feeds: feed-store.js\'s operations from a file\'s text, each result or error, and the files after (backups included); manifests: '
-    + 'permission-manifests.js\'s check, decide, useIndividual, disconnect and get over scripted manifests, the grants and files after; history: '
+    + 'permission-manifests.js\'s check, decide, useIndividual, disconnect and get over scripted manifests (a check\'s `manifest` text and '
+    + '`status`, 200 where absent, answer every fetch it makes, and `fetched` lists those, in order: swarm-manifest.json, then '
+    + 'freedom-manifest.json while the lookup goes on, #1160), the grants and files after; history: '
     + 'publish-history.js\'s operations (after a first session\'s, `seeded`, with a BLOB cell written into one of its rows where `blob` says), the '
     + 'schema, pragmas and rows (a BLOB cell as { blob: hex }). Local time is UTC (generate.js sets TZ). A case marked deviation records the '
     + 'reference\'s outcome, and `core` the core\'s: index-allocation\'s as text, history-bound\'s row count, and for the others what the case '
@@ -457,10 +492,11 @@ const SWARM_FORMATS = {
     + 'answer | answer_typed }, the IPC handler main keeps around the core\'s answer (freedom://publish\'s history wrap, `{ success }`); answer, '
     + 'the core\'s, always typed (D5): { result_typed } or { error_typed }: a node method\'s error is the error its service throws as main\'s callers '
     + 'read it { message, code?, status?, capacity? }, a store op\'s { name, message, code? }; swarm.publish answers normalizeUploadResult\'s '
-    + '{ reference, tag_uid, batch, bytes }, swarm.stamps mapPostageBatch\'s fields then the raw batch\'s exists and propagating (booleans) and '
-    + 'batchTTL (a finite number); requests, every node request (as in `methods`, with its row\'s verdict) and reply { status, status_text, '
-    + 'headers, body { bytes, base64 } up to 8 KiB else { bytes, sha256 } }; fetch { url, answer }, D6\'s shell.swarm_manifest for a check and main\'s '
-    + 'answer ({ status, body_base64 } with at most 8 KiB + 1 bytes, or { failed: true }); files { feeds, manifests } as the step answered. A '
+    + '{ reference, tag_uid, batch, bytes }, swarm.stamps mapPostageBatch\'s fields then the raw batch\'s exists and propagating (booleans), '
+    + 'batchTTL (a finite number), and relay and stampedChunks where main\'s batch model keeps them (#1416, #1444); requests, every node request (as in `methods`, with its row\'s verdict) and reply { status, status_text, '
+    + 'headers, body { bytes, base64 } up to 8 KiB else { bytes, sha256 } }; fetches [{ url, answer }], D6\'s shell.swarm_manifest asks for a '
+    + 'check in order (swarm-manifest.json, then freedom-manifest.json while the lookup goes on: #1160), each with main\'s answer ({ status, '
+    + 'body_base64 } with at most 8 KiB + 1 bytes, or { failed: true }); files { feeds, manifests } as the step answered. A '
     + 'manifest check\'s token is crypto.randomBytes(24) in base64url, the nth SHA-256(`swarm vectors token <n>`)\'s first 24 bytes. concurrent: '
     + 'the steps run at once, as it says. after: the files, the grants and, for swarm.publish and swarm.history, the history (getEntries(), or '
     + 'the rows). A case marked deviation records the reference\'s outcome; `core` holds the core\'s: answers (each step\'s answer, in order), '

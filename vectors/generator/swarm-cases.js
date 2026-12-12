@@ -147,6 +147,11 @@ function methodCases(env) {
   ma('individual', { prompts: [{ kind: 'swarm.manifest', approve: true, choices: { outcome: 'individual' } }] });
   ma('denied', { prompts: [{ kind: 'swarm.manifest', approve: false }] });
   ma('absent', { manifest: undefined });
+  // The name the Swarm provider SWIP uses (#1160): read first, and where
+  // the site has both files, the only one read.
+  const swarmManifest = { ...manifest, schema: 'swarm-manifest/1' };
+  ma('swarm-name', { manifest: undefined, swarm_manifest: swarmManifest });
+  ma('swarm-name-first', { swarm_manifest: { ...swarmManifest, capabilities: { swarm: { publish: manifest.capabilities.swarm.publish } } } });
   add({ id: 'request-access-keyless', method: 'swarm_requestAccess', params: () => undefined, keyless: true });
   add({ id: 'request-access-identity-wallet-off', method: 'swarm_requestAccess', params: () => undefined, identity_wallet: false });
   add({ id: 'capabilities-keyless', method: 'swarm_getCapabilities', params: () => undefined, keyless: true });
@@ -157,13 +162,15 @@ function methodCases(env) {
     add({ id: `capabilities-${reason}`, method: 'swarm_getCapabilities', params: () => undefined, readiness: { ok: false, reason } });
   }
   add({ id: 'capabilities-readiness-throws', method: 'swarm_getCapabilities', params: () => undefined, readiness: 'throws' });
+  for (const ant of ['other', 'starting']) add({ id: `capabilities-${ant}-node`, method: 'swarm_getCapabilities', params: () => undefined, ant });
   add({ id: 'capabilities-not-connected-not-ready', method: 'swarm_getCapabilities', params: () => undefined, grants: {},
     readiness: { ok: false, reason: 'node-stopped' } });
 
   // The grant comes before every gated method's params.
-  for (const method of ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_getUploadStatus',
+  for (const method of ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_publishSingleOwnerChunk', 'swarm_getUploadStatus',
     'swarm_createFeed', 'swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_writeSingleOwnerChunk',
-    'swarm_getSigningIdentity', 'swarm_getMessagingIdentity', 'swarm_sendPss', 'swarm_sendGsoc', 'swarm_subscribe']) {
+    'swarm_getSigningIdentity', 'swarm_getEncryptionKey', 'swarm_deriveSharedSecrets', 'swarm_getMessagingIdentity', 'swarm_sendPss',
+    'swarm_sendGsoc', 'swarm_subscribe', 'swarm_openAct', 'swarm_getStorageOwner', 'swarm_getStorageStatus']) {
     add({ id: `not-connected-${method.slice(6)}`, method, params: () => null, grants: {} });
   }
   add({ id: 'not-connected-unsubscribe-without-page', method: 'swarm_unsubscribe', params: () => null, grants: {}, steps: [
@@ -526,6 +533,126 @@ function methodCases(env) {
     { method: 'swarm_readData', params: () => ({ reference: rootOf(524288) }) },
     { method: 'swarm_readData', params: () => ({ reference: rootOf(1) }) },
   ], deviation: { id: 'read-data-verified', core: 'the same results, read through the verified walk' } });
+  // -------------------------------------------------------------------------
+  // publishSingleOwnerChunk: a SOC the page signed with a key of its own,
+  // never one of Freedom's (the Bee wallet's, an account's).
+  const PAGE_KEY = '5e'.repeat(32);
+  const psid = '24'.repeat(32);
+  const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  const signedBy = (key, identifier, data, span) => {
+    const soc = env.core.makeContentAddressedChunk(data, span === undefined ? undefined : BigInt(span))
+      .toSingleOwnerChunk(new env.core.Identifier(identifier), key);
+    return { owner: soc.owner.toHex(), signature: soc.signature.toHex() };
+  };
+  // The page's params: its chunk, signed as the page's key signs it unless
+  // `over` says otherwise.
+  const signedSoc = (data, over = {}, signed = {}) => ({
+    owner: signedBy(PAGE_KEY, psid, data).owner,
+    identifier: psid,
+    signature: signedBy(signed.key ?? PAGE_KEY, signed.identifier ?? psid, signed.data ?? data, signed.span).signature,
+    data,
+    ...over,
+  });
+  // A signature's bytes changed: `[r, s, v]` from the page's own.
+  const resigned = (data, change) => {
+    const sig = Buffer.from(signedBy(PAGE_KEY, psid, data).signature, 'hex');
+    const [r, s, v] = change(BigInt(`0x${sig.subarray(0, 32).toString('hex')}`), BigInt(`0x${sig.subarray(32, 64).toString('hex')}`), sig[64]);
+    const hex32 = (n) => n.toString(16).padStart(64, '0');
+    return signedSoc(data, { signature: `${hex32(r)}${hex32(s)}${v.toString(16).padStart(2, '0')}` });
+  };
+  const BEE = env.keys.bee.address;
+  const USER0 = env.keys.users.get(0).address;
+  const USER1 = env.keys.users.get(1).address;
+  const DEVICE = env.otherBee.address;
+  const main0 = { index: 0, name: 'Main Wallet', address: USER0, type: 'mnemonic' };
+  const second = { index: 1, name: 'Second', address: USER1, type: 'mnemonic' };
+  const device = { index: 1000000, name: 'Ledger', address: DEVICE, type: 'ledger', path: "m/44'/60'/0'/0/0" };
+  // vault-meta.json and accounts.list's answer of it, unlocked.
+  const metaOf = (wallets, addresses = { userWallet: USER0, beeWallet: BEE }) => ({ addresses, derivedWallets: wallets });
+  const ps = (id, params, over = {}) => add({ id: `publish-soc-${id}`, method: 'swarm_publishSingleOwnerChunk', params,
+    node: { stamps: STAMPS.usable }, vault_meta: metaOf([main0]), accounts: [main0], ...over });
+  const one = signedSoc('x');
+  ps('params-null', () => null);
+  ps('options-key', () => ({ options: { pin: true }, owner: 5 }));
+  ps('owner-missing', () => ({ identifier: 5 }));
+  ps('owner-number', () => ({ owner: 7, identifier: 5 }));
+  ps('owner-short', () => ({ ...one, owner: one.owner.slice(2) }));
+  ps('owner-0X', () => ({ ...one, owner: `0X${one.owner}` }));
+  ps('owner-non-hex', () => ({ ...one, owner: `0x${'zz'.repeat(20)}` }));
+  ps('identifier-missing', () => ({ ...one, identifier: undefined }));
+  ps('identifier-0x', () => ({ ...one, identifier: `0x${psid}` }));
+  ps('identifier-short', () => ({ ...one, identifier: psid.slice(2) }));
+  ps('signature-missing', () => ({ ...one, signature: undefined }));
+  ps('signature-short', () => ({ ...one, signature: one.signature.slice(2) }));
+  ps('signature-0X', () => ({ ...one, signature: `0X${one.signature}` }));
+  ps('signature-non-hex', () => ({ ...one, signature: 'zz'.repeat(65) }));
+  ps('data-missing', () => ({ ...one, data: undefined }));
+  ps('data-number', () => ({ ...one, data: 7 }));
+  ps('data-empty', () => ({ ...one, data: '' }));
+  ps('data-4097', () => ({ ...one, data: bytes('publish-soc/4097', 4097) }));
+  ps('span-negative', () => ({ ...one, span: -1 }));
+  ps('span-string', () => ({ ...one, span: '1' }));
+  // Freedom's own owners, refused before the node: the Bee wallet's (the
+  // core's while unlocked, vault-meta.json's), an account's (a mnemonic
+  // one's, a device's), in any case and with or without 0x.
+  ps('owner-bee-wallet', () => ({ ...one, owner: BEE }));
+  ps('owner-bee-wallet-locked', () => ({ ...one, owner: BEE.slice(2).toLowerCase() }), { vault: 'locked' });
+  ps('owner-bee-wallet-not-in-meta', () => ({ ...one, owner: BEE }), { vault_meta: metaOf([main0], { userWallet: USER0 }) });
+  ps('owner-bee-wallet-no-meta', () => ({ ...one, owner: BEE }), { vault_meta: undefined });
+  ps('owner-user-wallet', () => ({ ...one, owner: USER0.slice(2).toUpperCase() }));
+  ps('owner-user-wallet-locked', () => ({ ...one, owner: USER0 }), { vault: 'locked' });
+  ps('owner-second-account', () => ({ ...one, owner: USER1 }), { vault_meta: metaOf([main0, second]), accounts: [main0, second] });
+  ps('owner-device-account', () => ({ ...one, owner: DEVICE }), { vault_meta: metaOf([main0, device]), accounts: [main0, device] });
+  // An account whose address isn't known: the check can't be made.
+  ps('locked-account-unknown', () => one, { vault: 'locked', vault_meta: metaOf([main0, { index: 1, name: 'Second', type: 'mnemonic' }]),
+    accounts: [main0, { index: 1, name: 'Second', address: null, type: 'mnemonic' }] });
+  ps('locked-bee-wallet-unknown', () => one, { vault: 'locked', vault_meta: metaOf([main0], { userWallet: USER0 }) });
+  ps('no-meta', () => one, { vault_meta: undefined });
+  ps('accounts-unreadable', () => one, { accounts: 'throws' });
+  // The owner's check comes before readiness; a locked vault that knows
+  // every address publishes.
+  for (const reason of NOT_READY) ps(`not-ready-${reason}`, () => one, { readiness: { ok: false, reason } });
+  ps('readiness-throws', () => one, { readiness: 'throws' });
+  ps('owner-before-readiness', () => ({ ...one, owner: BEE }), { readiness: { ok: false, reason: 'node-stopped' } });
+  ps('locked', () => one, { vault: 'locked' });
+  ps('locked-second-account', () => one, { vault: 'locked', vault_meta: metaOf([main0, second]), accounts: [main0, second] });
+  // The signature, checked before a batch is chosen or a row added.
+  ps('recovery-byte-0', () => resigned('x', (r, s, v) => [r, s, v - 27]));
+  ps('recovery-byte-29', () => resigned('x', (r, s, v) => [r, s, v + 2]));
+  ps('signed-by-another', () => signedSoc('x', {}, { key: '6f'.repeat(32) }));
+  ps('signed-for-another-identifier', () => signedSoc('x', {}, { identifier: '25'.repeat(32) }));
+  ps('signed-for-other-data', () => signedSoc('x', {}, { data: 'y' }));
+  ps('signed-for-another-span', () => signedSoc('x', {}, { span: 1048576 }));
+  ps('signature-r-zero', () => resigned('x', (r, s, v) => [0n, s, v]));
+  ps('signature-s-order', () => resigned('x', (r, s, v) => [r, N, v]));
+  ps('signature-zero', () => ({ ...one, signature: `${'00'.repeat(64)}1b` }));
+  // A high s with the other parity recovers the same owner, which bee-js
+  // takes and Ant refuses: the core refuses it before the node.
+  ps('signature-high-s', () => resigned('x', (r, s, v) => [r, N - s, v === 27 ? 28 : 27]), {
+    deviation: { id: 'signed-soc-low-s', core: { error: { code: -32602, message: 'The signature does not recover to owner for this identifier and chunk',
+      data: { reason: 'invalid_signature' } } } } });
+  // Published.
+  ps('one-byte', () => one);
+  ps('0x', () => ({ ...one, owner: `0x${one.owner}`, signature: `0x${one.signature}` }));
+  ps('uppercase', () => ({ owner: one.owner.toUpperCase(), identifier: psid.toUpperCase(), signature: one.signature.toUpperCase(), data: 'x' }));
+  ps('4096', () => signedSoc(bytes('publish-soc/4096', 4096)));
+  ps('span-number', () => signedSoc(u8('root of something larger'), { span: 1048576 }, { span: 1048576 }));
+  ps('span-bigint-max', () => signedSoc(u8('max span'), { span: (1n << 64n) - 1n }, { span: (1n << 64n) - 1n }));
+  ps('span-zero', () => signedSoc(u8('zero span'), { span: 0 }));
+  ps('prompt-rejected', () => one, { prompts: [{ kind: 'swarm.publish', approve: false }] });
+  ps('rule', () => one, { grants: rule({ publish: true }) });
+  ps('rule-in-custody', () => one, { grants: rule({ publish: true }), custody: true });
+  ps('rule-custody-before-write', () => one, { grants: rule({ publish: true }), node: { stamps: STAMPS.usable, rules: [
+    { match: { method: 'GET', path: '/stamps' }, world: { custody: true }, reply: { status: 200, json: STAMPS.usable } }] } });
+  ps('disconnected-at-service', () => one, { at_execute: { connection: 'revoked' } });
+  ps('no-stamps', () => one, { node: { stamps: STAMPS.none } });
+  ps('node-500', () => one, { node: { stamps: STAMPS.usable, rules: [
+    { match: { prefix: '/soc/' }, reply: { status: 500, json: { code: 500, message: 'invalid soc' } } },
+  ] } });
+  ps('node-other-reference', () => one, { node: { stamps: STAMPS.usable, rules: [
+    { match: { prefix: '/soc/' }, reply: { status: 201, json: { reference: 'ab'.repeat(32) } } },
+  ] } });
+
   add({ id: 'read-data-reserve-refused', grants: {}, node: { data: blobs }, steps: [
     { method: 'swarm_readData', params: () => ({ reference: rootOf(4097) }) },
     { method: 'swarm_readData', params: () => ({ reference: rootOf(524288) }) },
@@ -685,6 +812,53 @@ function methodCases(env) {
   gs('no-active-identity', { feeds: feedStore({ [ORIGIN]: { ...originEntry(bee), activeIdentityId: 'app-scoped:9' } }) });
 
   // -------------------------------------------------------------------------
+  // getEncryptionKey and deriveSharedSecrets (#991): the site's own key, under
+  // the signing grant and its rule; keys.json holds each site's.
+  const ek = (id, over = {}) => add({ id: `encryption-key-${id}`, method: 'swarm_getEncryptionKey', params: () => undefined,
+    feeds: storeBee(), ...over });
+  ek('granted');
+  ek('app-scoped', { feeds: storeApp() });
+  ek('other-site', { origin: OTHER, grants: connected(OTHER), feeds: feedStore({ [OTHER]: originEntry(bee) }) });
+  ek('no-feed-grant', { feeds: storeBee({}, false) });
+  ek('no-store', { feeds: null });
+  ek('locked', { ...LOCKS });
+  ek('unlock-prompt', { vault: 'locked' });
+  ek('rule', { grants: rule({ signing: true }) });
+  ek('rule-in-custody', { grants: rule({ signing: true }), custody: true });
+  ek('feeds-rule-only', { grants: rule({ feeds: true }) });
+  ek('feed-access-revoked-at-service', { at_execute: { feed_access: 'revoked' } });
+  ek('disconnected-at-service', { at_execute: { connection: 'revoked' } });
+  ek('prompt-rejected', { prompts: [{ kind: 'swarm.feed', approve: false }] });
+  // Generator G (private key 1), compressed and whole; private key 2's; and
+  // a compressed key whose x is no point's.
+  const G = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  const G_WHOLE = '0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+  const TWO = '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5';
+  const OFF_CURVE = `02${'0'.repeat(63)}5`;
+  const ds = (id, params, over = {}) => add({ id: `shared-secrets-${id}`, method: 'swarm_deriveSharedSecrets', params, feeds: storeBee(), ...over });
+  ds('params-null', () => null);
+  ds('options-key', () => ({ options: { x: 1 }, publicKeys: 5 }));
+  ds('keys-missing', () => ({}));
+  ds('keys-empty', () => ({ publicKeys: [] }));
+  ds('keys-string', () => ({ publicKeys: G }));
+  ds('keys-257', () => ({ publicKeys: Array.from({ length: 257 }, () => G) }));
+  ds('key-number', () => ({ publicKeys: [G, 5] }));
+  ds('key-short', () => ({ publicKeys: [G.slice(2)] }));
+  ds('key-prefix', () => ({ publicKeys: [`05${G.slice(2)}`] }));
+  ds('key-0X', () => ({ publicKeys: [`0X${G}`] }));
+  ds('key-off-curve', () => ({ publicKeys: [G, OFF_CURVE] }));
+  // A request main would refuse is refused before any prompt.
+  ds('key-off-curve-no-feed-grant', () => ({ publicKeys: [OFF_CURVE] }), { feeds: storeBee({}, false) });
+  ds('one', () => ({ publicKeys: [G] }));
+  ds('several', () => ({ publicKeys: [G, G_WHOLE, TWO, `0x${TWO.toUpperCase()}`] }));
+  ds('256', () => ({ publicKeys: Array.from({ length: 256 }, () => TWO) }));
+  ds('no-feed-grant', () => ({ publicKeys: [G] }), { feeds: storeBee({}, false) });
+  ds('locked', () => ({ publicKeys: [G] }), { ...LOCKS });
+  ds('rule', () => ({ publicKeys: [G] }), { grants: rule({ signing: true }) });
+  ds('feed-access-revoked-at-service', () => ({ publicKeys: [G] }), { at_execute: { feed_access: 'revoked' } });
+  ds('prompt-rejected', () => ({ publicKeys: [G] }), { prompts: [{ kind: 'swarm.feed', approve: false }] });
+
+  // -------------------------------------------------------------------------
   // createFeed.
   const cf = (id, params, over = {}) => add({ id: `create-feed-${id}`, method: 'swarm_createFeed', params, feeds: storeBee(),
     node: { stamps: STAMPS.usable }, ...over });
@@ -712,10 +886,11 @@ function methodCases(env) {
   cf('unlock-prompt', () => ({ name: 'blog' }), { vault: 'locked' });
   cf('prompt-rejected', () => ({ name: 'blog' }), { prompts: [{ kind: 'swarm.feed', approve: false }] });
   cf('prompt-closed', () => ({ name: 'blog' }), { prompts: [{ kind: 'swarm.feed', closed: 'navigated' }] });
-  // The user picks the prompt's new app-scoped identity: main makes it the
-  // site's, on the key the prompt showed, and grants feed access.
+  // The user picks the prompt's new app-scoped identity, the site's own
+  // first key (#1155): main makes it the site's, on the key the prompt
+  // showed, and grants feed access.
   cf('prompt-new-identity', () => ({ name: 'blog' }), { feeds: storeBee({}, false),
-    prompts: [{ kind: 'swarm.feed', approve: true, choices: { identity: 'app-scoped:0' } }] });
+    prompts: [{ kind: 'swarm.feed', approve: true, choices: { identity: 'app-scoped:site:0' } }] });
   cf('prompt-ant-wallet', () => ({ name: 'blog' }), { feeds: storeApp(),
     prompts: [{ kind: 'swarm.feed', approve: true, choices: { identity: 'bee-wallet' } }] });
   cf('rule', () => ({ name: 'blog' }), { grants: rule({ feeds: true }) });
@@ -765,18 +940,18 @@ function methodCases(env) {
   const head = (h, extra = {}) => ({ stamps: STAMPS.usable,
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 404, json: { code: 404, message: 'Not Found' } } }],
     probes: [{ key: 'bee', topic: blogTopicStr, targets: h === null ? [] : [h], head: h }], ...extra });
-  for (const h of [null, 0, 1, 2, 3, 7, 8, 1023, 1024]) {
+  for (const h of [null, 0, 1, 2, 3, 6, 7, 8, 1022, 1023, 1024]) {
     uf(`head-${h === null ? 'none' : h}`, () => ({ feedId: 'blog', reference: REF }), { node: head(h), deviation: indexDeviation });
   }
-  uf('head-81-reads', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40 - 1), deviation: indexDeviation });
-  uf('head-past-probe', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40), deviation: indexDeviation });
+  uf('head-80-reads', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40 - 2), deviation: indexDeviation });
+  uf('head-past-probe', () => ({ feedId: 'blog', reference: REF }), { node: head(2 ** 40 - 1), deviation: indexDeviation });
   uf('latest-500-then-probe', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(5),
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 500, json: { code: 500, message: 'wrapped chunk cannot be retrieved' } } }] },
   deviation: indexDeviation });
   uf('latest-503', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(5),
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 503, json: { code: 503, message: 'unavailable' } } }] },
   deviation: indexDeviation });
-  uf('probe-500', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(3), probeFail: { index: 2, status: 500 } },
+  uf('probe-500', () => ({ feedId: 'blog', reference: REF }), { node: { ...head(5), probeFail: { index: 3, status: 500 } },
     deviation: indexDeviation });
   uf('latest-found', () => ({ feedId: 'blog', reference: REF }), { node: { stamps: STAMPS.usable,
     latest: [{ key: 'bee', topic: blogTopicStr, reply: { status: 200, headers: { 'swarm-feed-index': '0000000000000004', 'swarm-feed-index-next': '0000000000000005' }, body_utf8: 'the latest payload' } }] },
@@ -891,7 +1066,7 @@ function methodCases(env) {
   wf('no-stamps', () => ({ name: 'blog', data: 'x' }), { node: { ...head(null), stamps: STAMPS.none }, deviation: undefined });
 
   // -------------------------------------------------------------------------
-  // readFeedEntry (#1057's metered reads).
+  // readFeedEntry (#1057's metered reads, and #1170's latest entry).
   const rfTopicStr = `${ORIGIN}/blog`;
   const rfTopic = topicHex(ORIGIN, 'blog');
   const readNode = (extra = {}) => ({ entries: [
@@ -909,7 +1084,7 @@ function methodCases(env) {
   rf('index-negative', () => ({ name: 'blog', index: -1, topic: undefined }));
   rf('index-string', () => ({ topic: 7, index: '1' }));
   rf('index-null', () => ({ name: 'blog', index: null }), { node: readNode({ latest: [{ key: 'bee', topic: rfTopicStr,
-    reply: { status: 200, headers: { 'swarm-feed-index': '0000000000000000', 'swarm-feed-index-next': '0000000000000001' }, body_utf8: 'entry zero' } }] }) });
+    reply: { status: 200, headers: { 'swarm-feed-index': '0000000000000000', 'swarm-feed-index-next': '0000000000000001' }, body_utf8: 'x' } }] }) });
   rf('topic-number', () => ({ topic: 7 }));
   rf('topic-0x', () => ({ topic: `0x${rfTopic}`, owner: owner('bee') }));
   rf('topic-owner-missing', () => ({ topic: rfTopic }));
@@ -954,47 +1129,93 @@ function methodCases(env) {
     { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee'), index: 2 }) },
     { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee'), index: 4 }) },
   ] });
-  const latestReply = (body, extra = {}) => ({ status: 200, headers: { 'swarm-feed-index': '0000000000000007',
-    'swarm-feed-index-next': '0000000000000008', 'content-type': 'application/octet-stream', ...(extra.headers || {}) }, ...body, ...extra.reply });
-  const latestNode = (reply) => readNode({ latest: [{ key: 'bee', topic: rfTopicStr, reply }] });
-  rf('latest', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: 'the latest' })) });
-  rf('latest-topic', () => ({ topic: rfTopic, owner: owner('bee') }), { node: latestNode(latestReply({ body_utf8: 'the latest' })) });
-  rf('latest-empty-body', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: '' })) });
-  rf('latest-declared-past-max', () => ({ topic: rfTopic, owner: owner('bee') }), { grants: {},
-    node: latestNode(latestReply({ body_data: { seed: 'read-feed/latest', length: 524289 } })) });
-  rf('latest-declared-at-max', () => ({ topic: rfTopic, owner: owner('bee') }), { grants: {},
-    node: latestNode(latestReply({ body_data: { seed: 'read-feed/latest', length: 524288 } })) });
-  rf('latest-declared-past-left', () => null, { grants: {}, feeds: null,
-    node: latestNode(latestReply({ body_data: { seed: 'read-feed/latest', length: 300000 } })), steps: [
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-    ] });
-  rf('latest-chunked', () => ({ name: 'blog' }), { node: latestNode(latestReply({ chunked: true,
-    pieces_data: [{ seed: 'read-feed/piece-1', length: 70000 }, { seed: 'read-feed/piece-2', length: 5 }] })),
-  deviation: { id: 'read-pieces', core: 'reserved per data frame from main; the same result' } });
-  rf('latest-chunked-past-max', () => ({ topic: rfTopic, owner: owner('bee') }), { grants: {},
-    node: latestNode(latestReply({ chunked: true, pieces_data: [{ seed: 'read-feed/piece-1', length: 400000 }, { seed: 'read-feed/piece-2', length: 200000 }] })),
-    deviation: { id: 'read-pieces', core: 'reserved per data frame from main; data_too_large once past maxBytes' } });
-  rf('latest-chunked-past-left', () => null, { grants: {}, feeds: null,
-    node: latestNode(latestReply({ chunked: true, pieces_data: [{ seed: 'read-feed/piece-1', length: 300000 }] })), steps: [
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-      { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee') }) },
-    ], deviation: { id: 'read-pieces', core: 'reserved per data frame from main; what stays charged differs by less than one piece' } });
-  rf('latest-chunked-cut', () => ({ name: 'blog' }), { node: latestNode(latestReply({ chunked: true,
-    pieces_data: [{ seed: 'read-feed/piece-1', length: 1000 }], cutAfterPieces: true })),
-  deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } });
-  rf('latest-declared-short', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: 'short', declare: 50 })),
-    deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } });
+  // The join's stream, cut, short, encoded.
+  const joined = (reply) => readNode({ rules: [{ match: { prefix: '/bytes/' }, reply: { status: 200, ...reply } }] });
+  rf('index-join-chunked', () => ({ name: 'blog', index: 2 }), { node: joined({ chunked: true,
+    pieces_data: [{ seed: 'read-feed/piece-1', length: 4000 }, { seed: 'read-feed/piece-2', length: 97 }] }) });
+  rf('index-join-chunked-longer', () => ({ name: 'blog', index: 2 }), { node: joined({ chunked: true,
+    pieces_data: [{ seed: 'read-feed/piece-1', length: 4000 }, { seed: 'read-feed/piece-2', length: 98 }] }) });
+  const oneText = { deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } };
+  rf('index-join-cut', () => ({ name: 'blog', index: 2 }), { node: joined({ chunked: true,
+    pieces_data: [{ seed: 'read-feed/piece-1', length: 1000 }], cutAfterPieces: true }), ...oneText });
+  rf('index-join-declared-short', () => ({ name: 'blog', index: 2 }), { node: joined({ body_utf8: 'short', declare: 4097 }), ...oneText });
+  rf('index-join-encoded-despite-identity', () => ({ name: 'blog', index: 2 }), {
+    node: joined({ headers: { 'content-encoding': 'br' }, body_utf8: 'not really brotli' }), ...oneText });
+  // The last index a page reads has no next one (2^53, past
+  // Number.MAX_SAFE_INTEGER).
+  const LAST = Number.MAX_SAFE_INTEGER;
+  const lastEntry = { key: 'bee', topic: rfTopicStr, index: LAST, data: { utf8: 'the last' } };
+  rf('index-last', () => ({ name: 'blog', index: LAST }), { node: readNode({ entries: [lastEntry] }) });
+
+  // The latest entry (#1170): the node's lookup (GET /feeds, its body never
+  // read) names the index, and the entry is read there as at an explicit
+  // index; after its 404 or 500 the head probe finds the index, each chunk
+  // it reads charged.
+  const feedIndexHex = (n) => BigInt(n).toString(16).padStart(16, '0');
+  const at = (index, next = BigInt(index) + 1n) => ({ status: 200, headers: { 'swarm-feed-index': feedIndexHex(index),
+    'swarm-feed-index-next': feedIndexHex(next), 'content-type': 'application/octet-stream' }, body_utf8: 'the content the entry points to' });
+  const missing = { status: 404, json: { code: 404, message: 'wrapped chunk cannot be retrieved' } };
+  const latestNode = (reply, extra = {}) => readNode({ latest: [{ key: 'bee', topic: rfTopicStr, reply }], ...extra });
+  const byTopic = () => ({ topic: rfTopic, owner: owner('bee') });
+  const entry = (index, data) => ({ key: 'bee', topic: rfTopicStr, index, data });
+  const entryChunk = (index) => `/chunks/${env.feedSoc('bee', rfTopicStr, index, Buffer.from('x')).address}`;
+  rf('latest', () => ({ name: 'blog' }), { node: latestNode(at(0)) });
+  rf('latest-topic', byTopic, { node: latestNode(at(1)) });
+  // A legacy entry is its own 40 bytes (timestamp ‖ reference), not the
+  // content the node's lookup serves for it.
+  rf('latest-legacy', () => ({ name: 'blog' }), { node: latestNode(at(2), { entries: [entry(2, { hex: `0000000069540400${REF}` })] }) });
+  rf('latest-4097', () => ({ name: 'blog' }), { node: latestNode(at(2)) });
+  rf('latest-past-max', byTopic, { grants: {}, node: latestNode(at(3)) });
+  rf('latest-at-max', byTopic, { grants: {}, node: latestNode(at(4)) });
+  rf('latest-soc-charge-refused', () => null, { grants: {}, feeds: null, node: latestNode(at(4)), steps: [
+    { method: 'swarm_readFeedEntry', params: byTopic },
+    { method: 'swarm_readFeedEntry', params: byTopic },
+  ] });
+  rf('latest-reserve-refused', () => null, { grants: {}, feeds: null, node: latestNode(at(4)), steps: [
+    { method: 'swarm_readFeedEntry', params: () => ({ ...byTopic(), index: 2 }) },
+    { method: 'swarm_readFeedEntry', params: byTopic },
+  ] });
+  rf('latest-last', () => ({ name: 'blog' }), { node: latestNode(at(LAST), { entries: [lastEntry] }) });
+  rf('latest-past-last', () => ({ name: 'blog' }), { node: latestNode(at(2n ** 53n)) });
   rf('latest-no-index', () => ({ name: 'blog' }), { node: latestNode({ status: 200, headers: { 'swarm-feed-index-next': '0000000000000001' }, body_utf8: 'x' }) });
   rf('latest-no-next', () => ({ name: 'blog' }), { node: latestNode({ status: 200, headers: { 'swarm-feed-index': '0000000000000000' }, body_utf8: 'x' }) });
   rf('latest-bad-index', () => ({ name: 'blog' }), { node: latestNode({ status: 200, headers: { 'swarm-feed-index': 'zz', 'swarm-feed-index-next': '01' }, body_utf8: 'x' }) });
-  rf('latest-404', () => ({ name: 'blog' }), { node: latestNode({ status: 404, json: { code: 404, message: 'Not Found' } }) });
-  rf('latest-500', () => ({ name: 'blog' }), { node: latestNode({ status: 500, json: { code: 500, message: 'lookup failed' } }) });
   rf('latest-503-text', () => ({ name: 'blog' }), { node: latestNode({ status: 503, statusText: 'Service Unavailable', body_utf8: 'overloaded' }) });
   rf('latest-error-4097-bytes', () => ({ name: 'blog' }), { node: latestNode({ status: 503, body_data: { seed: 'read-feed/error', length: 4097 } }) });
   rf('latest-error-bom', () => ({ name: 'blog' }), { node: latestNode({ status: 400, body_hex: 'efbbbf227175697465643f22' }) });
-  rf('latest-encoded-despite-identity', () => ({ name: 'blog' }), { node: latestNode(latestReply({ body_utf8: 'not really brotli' }, { headers: { 'content-encoding': 'br' } })),
-    deviation: { id: 'transport-error-text', core: 'one text for the failure class (error)' } });
+  rf('latest-hangs-up', () => ({ name: 'blog' }), { node: latestNode({ hangUp: true }), ...oneText });
+  // The entry's own read, at the index the lookup named.
+  rf('latest-entry-404', () => ({ name: 'blog' }), { node: latestNode(at(7)) });
+  rf('latest-entry-500', () => ({ name: 'blog' }), { node: latestNode(at(0), { rules: [
+    { match: { path: entryChunk(0) }, reply: { status: 500, json: { code: 500, message: 'read chunk failed' } } }] }) });
+  rf('latest-entry-503', () => ({ name: 'blog' }), { node: latestNode(at(0), { rules: [
+    { match: { path: entryChunk(0) }, reply: { status: 503, json: { code: 503, message: 'unavailable' } } }] }) });
+  rf('latest-entry-not-the-soc', () => ({ name: 'blog' }), { node: latestNode(at(0), { rules: [
+    { match: { path: entryChunk(0) }, reply: { status: 200, body_utf8: '\u0005\0\0\0\0\0\0\0hello' } }] }) });
+  rf('latest-join-404', () => ({ name: 'blog' }), { node: latestNode(at(2), { rules: [
+    { match: { prefix: '/bytes/' }, reply: { status: 404, json: { code: 404, message: 'Not Found' } } }] }) });
+  // The head probe.
+  rf('latest-404', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: [] }) });
+  rf('latest-500', () => ({ name: 'blog' }), { node: latestNode({ status: 500, json: { code: 500, message: 'lookup failed' } }, { entries: [] }) });
+  const three = [entry(0, { utf8: 'entry zero' }), entry(1, { utf8: 'entry one' }), entry(2, { utf8: 'entry two' })];
+  rf('latest-404-probe', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: three }) });
+  rf('latest-500-probe', () => ({ name: 'blog' }), { node: latestNode({ status: 500, json: { code: 500, message: 'lookup failed' } }, { entries: three }) });
+  // Updates 0, 1 and 3: the probe steps 1, 3, 7 from index 0, past the gap.
+  rf('latest-404-probe-gap', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: [three[0], three[1], entry(3, { utf8: 'entry three' })] }) });
+  rf('latest-404-probe-wrapped', () => ({ name: 'blog' }), { node: latestNode(missing, {
+    entries: [three[0], { ...entry(1, { seed: 'read-feed/4097', length: 4097 }), wrap: true }] }) });
+  rf('latest-probe-500', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: three, rules: [
+    { match: { path: entryChunk(1) }, reply: { status: 500, json: { code: 500, message: 'read chunk failed' } } }] }) });
+  rf('latest-probe-503', () => ({ name: 'blog' }), { node: latestNode(missing, { entries: three, rules: [
+    { match: { path: entryChunk(1) }, reply: { status: 503, json: { code: 503, message: 'unavailable' } } }] }) });
+  // An entry of all but 2 KiB of the window, then the probe's full chunks,
+  // past what is left: the head itself would fit.
+  rf('latest-probe-charge-refused', () => null, { grants: {}, feeds: null, node: latestNode(missing, { entries: [
+    entry(0, { utf8: 'entry zero' }), entry(1, { seed: 'read-feed/4096', length: 4096 }), entry(2, { utf8: 'the head' }),
+    { ...entry(9, { seed: 'read-feed/522240', length: 522240 }), wrap: true }] }), steps: [
+    { method: 'swarm_readFeedEntry', params: () => ({ ...byTopic(), index: 9 }) },
+    { method: 'swarm_readFeedEntry', params: byTopic },
+  ] });
   rf('anonymous-request-budget', () => null, { grants: {}, feeds: null, steps: [
     ...Array.from({ length: 120 }, () => ({ method: 'swarm_listFeeds', params: () => undefined })),
     { method: 'swarm_readFeedEntry', params: () => ({ topic: rfTopic, owner: owner('bee'), index: 0 }) },
@@ -1133,6 +1354,41 @@ function methodCases(env) {
   su('pss-topic', () => ({ kind: 'pss', topic: 'chat' }));
   su('gsoc-address', () => ({ kind: 'gsoc', address: 'AB'.repeat(32) }));
   su('gsoc-topic', () => ({ kind: 'gsoc', topic: 'chat' }));
+  // `history` (#1162): Ant's PSS mailbox, on Freedom's own antd alone.
+  su('pss-history', () => ({ kind: 'pss', topic: 'chat', history: true }));
+  su('pss-history-false', () => ({ kind: 'pss', topic: 'chat', history: false }));
+  su('pss-history-undefined', () => ({ kind: 'pss', topic: 'chat', history: undefined }));
+  su('gsoc-history', () => ({ kind: 'gsoc', address: 'ab'.repeat(32), history: true }));
+  su('pss-history-string', () => ({ kind: 'pss', history: 'yes' }));
+  su('pss-history-null', () => ({ kind: 'pss', topic: 'chat', history: null }));
+  su('gsoc-history-number', () => ({ kind: 'gsoc', history: 1 }));
+  su('kind-other-history', () => ({ kind: 'feed', history: 1 }));
+  su('pss-history-no-topic', () => ({ kind: 'pss', history: true }));
+  su('pss-history-unreachable', () => ({ kind: 'pss', topic: 'chat', history: true }), {
+    node: { rules: [{ match: { path: '/node' }, reply: { status: 502 } }] } });
+  su('pss-history-other-node', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'other' });
+  su('pss-history-starting-node', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'starting' });
+  su('pss-other-node', () => ({ kind: 'pss', topic: 'chat', history: false }), { ant: 'other' });
+  su('gsoc-history-other-node', () => ({ kind: 'gsoc', address: 'ab'.repeat(32), history: true }), { ant: 'other' });
+  // Refused before the messaging prompt, which stays unused, and no grant is
+  // written (main's renderer, #1157).
+  su('pss-history-other-node-no-grant', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'other', grants: connected(ORIGIN),
+    prompts: [{ kind: 'swarm.messaging', approve: true }] });
+  su('pss-history-string-no-grant', () => ({ kind: 'pss', topic: 'chat', history: 'yes' }), { grants: connected(ORIGIN),
+    prompts: [{ kind: 'swarm.messaging', approve: true }] });
+  su('pss-history-starting-node-no-grant', () => ({ kind: 'pss', topic: 'chat', history: true }), { ant: 'starting', grants: connected(ORIGIN) });
+  // The mailbox's backlog arrives as the socket opens, before the
+  // subscription is established: held, then delivered to the document.
+  const backlog = (repeat) => ({ socket_messages: [{ url_includes: '?history=true', utf8: 'while you were away', repeat }] });
+  su('pss-history-backlog', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(1) });
+  su('pss-history-backlog-document-gone', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(3), document_gone_after: 1 });
+  // More than the page's own outbox holds (64): the subscription closes.
+  su('pss-history-backlog-past-the-page', () => ({ kind: 'pss', topic: 'chat', history: true }), { node: backlog(66) });
+  // A history subscription has a socket of its own: the backlog is its alone.
+  su('pss-history-beside-another', () => null, { node: backlog(1), steps: [
+    { method: 'swarm_subscribe', params: () => ({ kind: 'pss', topic: 'chat' }) },
+    { method: 'swarm_subscribe', params: () => ({ kind: 'pss', topic: 'chat', history: true }) },
+  ] });
   su('grant-prompt-rejected', () => ({ kind: 'pss', topic: 'chat' }), { grants: connected(ORIGIN),
     prompts: [{ kind: 'swarm.messaging', approve: false }] });
   su('messaging-revoked-at-service', () => ({ kind: 'pss', topic: 'chat' }), { at_execute: { messaging: 'revoked' } });
@@ -1170,6 +1426,497 @@ function methodCases(env) {
     { method: 'swarm_unsubscribe', params: () => ({ subscriptionId: 'nope' }), page: false },
   ] });
 
+
+  // -------------------------------------------------------------------------
+  // openAct (#1187): a share the node opens with its own key, after the
+  // user's consent per (site, publisher). The keys are those of 1 and 2 as
+  // private keys; -1's has the same x and an odd y.
+  const G_X = '79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  const G_Y = '483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8';
+  const PUB = `02${G_X}`;
+  const PUB_WHOLE = `04${G_X}${G_Y}`;
+  const PUB2 = '02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5';
+  const ACT_REF = 'a1'.repeat(32);
+  const ACT_HISTORY = 'b2'.repeat(32);
+  const actParams = { reference: ACT_REF, publisher: PUB, historyAddress: ACT_HISTORY };
+  const actShare = (over = {}) => ({ reference: ACT_REF, publisher: PUB, history: ACT_HISTORY, body: 'shared with you', ...over });
+  const actGrant = (publishers, over = {}) => connected(ORIGIN, {
+    act: Object.fromEntries(publishers.map((key) => [key, { grantedAt: T0 - 1000 }])), ...over });
+  const oa = (id, params, over = {}) => add({ id: `open-act-${id}`, method: 'swarm_openAct', params,
+    node: { act: [actShare()] }, ...over });
+  // Main's own check, before any prompt (describeActRequest).
+  oa('params-null', () => null);
+  oa('params-string', () => 'x');
+  oa('options-key', () => ({ ...actParams, options: { cache: true } }));
+  oa('options-array', () => ({ ...actParams, options: [] }));
+  oa('reference-missing', () => ({ ...actParams, reference: undefined }));
+  oa('reference-0x', () => ({ ...actParams, reference: `0x${ACT_REF}` }));
+  oa('reference-short', () => ({ ...actParams, reference: ACT_REF.slice(2) }));
+  oa('publisher-missing', () => ({ ...actParams, publisher: undefined }));
+  oa('publisher-hybrid', () => ({ ...actParams, publisher: `06${G_X}${G_Y}` }));
+  oa('publisher-off-curve', () => ({ ...actParams, publisher: `04${G_X}${G_Y.slice(0, -1)}9` }));
+  oa('publisher-0X', () => ({ ...actParams, publisher: `0X${PUB}` }));
+  oa('history-missing', () => ({ ...actParams, historyAddress: undefined }));
+  oa('history-0x', () => ({ ...actParams, historyAddress: `0x${ACT_HISTORY}` }));
+  oa('timestamp-negative', () => ({ ...actParams, timestamp: -1 }));
+  oa('timestamp-fraction', () => ({ ...actParams, timestamp: 1.5 }));
+  oa('timestamp-string', () => ({ ...actParams, timestamp: '1' }));
+  oa('path-number', () => ({ ...actParams, path: 7 }));
+  oa('path-absolute', () => ({ ...actParams, path: '/index.html' }));
+  oa('path-backslash', () => ({ ...actParams, path: 'a\\b' }));
+  oa('path-dot-dot', () => ({ ...actParams, path: 'a/../b' }));
+  oa('path-empty-segment', () => ({ ...actParams, path: 'a//b' }));
+  oa('path-control', () => ({ ...actParams, path: 'a\u0001b' }));
+  oa('path-lone-surrogate', () => ({ ...actParams, path: 'a\ud800' }));
+  oa('path-1025-bytes', () => ({ ...actParams, path: 'x'.repeat(1025) }));
+  // The user's consent: the prompt, its "always allow", the grant.
+  oa('prompt', () => actParams);
+  oa('prompt-always-allow', () => actParams, { prompts: [{ kind: 'swarm.act', approve: true, choices: { alwaysAllow: true } }] });
+  oa('prompt-rejected', () => actParams, { prompts: [{ kind: 'swarm.act', approve: false }] });
+  oa('prompt-closed', () => actParams, { prompts: [{ kind: 'swarm.act', closed: 'document' }] });
+  oa('granted', () => actParams, { grants: actGrant([PUB]) });
+  oa('granted-whole-key', () => ({ ...actParams, publisher: `0x${PUB_WHOLE.toUpperCase()}` }), { grants: actGrant([PUB]) });
+  oa('granted-other-publisher', () => actParams, { grants: actGrant([PUB2]) });
+  oa('granted-in-custody', () => actParams, { grants: actGrant([PUB]), custody: true });
+  oa('granted-in-custody-unticked', () => actParams, { grants: actGrant([PUB]), custody: true,
+    prompts: [{ kind: 'swarm.act', approve: true, choices: { alwaysAllow: false } }] });
+  // Custody taken, or the grant removed, after the dispatcher read them,
+  // as the request reaches the service: a request the grant answered reads
+  // both again (custody at the read's guard, just before the node opens the
+  // share), and opens nothing; a prompt's request is the user's, and opens.
+  oa('granted-custody-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { custody: true } });
+  oa('granted-revoked-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { act: 'revoked' } });
+  oa('prompt-custody-before-open', () => actParams, { at_execute: { custody: true } });
+  // What the node is asked: the compressed key whatever the page's spelling,
+  // the timestamp when given, a path's segments each encoded.
+  oa('whole-key', () => ({ ...actParams, publisher: PUB_WHOLE }));
+  oa('timestamp', () => ({ ...actParams, timestamp: 1700000000 }), { node: { act: [actShare({ timestamp: 1700000000 })] } });
+  oa('path', () => ({ ...actParams, path: 'docs/a b/ü.txt' }),
+    { node: { act: [actShare({ path: 'docs/a b/ü.txt', contentType: 'text/plain' })] } });
+  oa('path-empty', () => ({ ...actParams, path: '' }), { node: { act: [actShare({ path: '' })] } });
+  oa('reference-128', () => ({ ...actParams, reference: ACT_REF.repeat(2).toUpperCase() }),
+    { node: { act: [actShare({ reference: ACT_REF.repeat(2) })] } });
+  // The node's refusals.
+  oa('no-grantee', () => actParams, { node: { act: [] } });
+  oa('content-not-found', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 404, json: { code: 404, message: 'Not Found' } } }] } });
+  oa('node-400', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 400, json: { code: 400, message: 'invalid header params' } } }] } });
+  oa('node-500', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
+  oa('node-redirect', () => actParams, { node: { rules: [{ match: { prefix: '/bytes/' },
+    reply: { status: 302, headers: { location: 'http://elsewhere.example/' } } }] } });
+  oa('unreachable', () => actParams, { node: { act: [actShare()], rules: [{ match: { path: '/node' }, reply: { status: 500 } }] } });
+
+  // -------------------------------------------------------------------------
+  // The storage extension (#1416, #1444): getStorageOwner, getStorageStatus.
+  // The node wallet is the test vault's Bee wallet; Ant's GET /addresses
+  // must report it.
+  const NODE_WALLET = env.keys.bee.address;
+  const storageGrant = (batches = {}, over = {}) => connected(ORIGIN, { storage: { grantedAt: T0 - 30000, batches }, ...over });
+  const nodeAddresses = (ethereum = NODE_WALLET) => ({ ...addresses, ethereum });
+  const ownerRule = (reply) => ({ addresses: nodeAddresses(), rules: [{ match: { path: '/addresses' }, reply }] });
+  // The chain bridge's per-start capability, as antd quotes it in an error.
+  const CHAIN_CAPABILITY = `${'c0ffee'.repeat(10)}c0de`;
+  const so = (id, over = {}) => add({ id: `storage-owner-${id}`, method: 'swarm_getStorageOwner', params: () => undefined,
+    grants: storageGrant(), node: { addresses: nodeAddresses() }, ...over });
+  so('granted');
+  // ethers' getAddress, as main compares the node's address with the vault's.
+  so('lowercase', { node: { addresses: nodeAddresses(NODE_WALLET.toLowerCase()) } });
+  so('no-0x', { node: { addresses: nodeAddresses(NODE_WALLET.slice(2).toLowerCase()) } });
+  so('upper-case', { node: { addresses: nodeAddresses(`0x${NODE_WALLET.slice(2).toUpperCase()}`) } });
+  so('icap', { node: { addresses: nodeAddresses(env.ethers.getIcapAddress(NODE_WALLET)) } });
+  so('bad-checksum', { node: { addresses: nodeAddresses(NODE_WALLET.replace(/[a-f]/, (c) => c.toUpperCase())) } });
+  so('0X', { node: { addresses: nodeAddresses(`0X${NODE_WALLET.slice(2)}`) } });
+  so('other-address', { node: { addresses: nodeAddresses(env.otherBee.address) } });
+  so('no-ethereum', { node: { addresses: (({ ethereum, ...rest }) => rest)(nodeAddresses()) } });
+  so('ethereum-number', { node: { addresses: nodeAddresses(7) } });
+  so('not-json', { node: ownerRule({ status: 200, body_utf8: 'not json' }) });
+  so('array', { node: ownerRule({ status: 200, json: [NODE_WALLET] }) });
+  so('empty-body', { node: ownerRule({ status: 200, body_utf8: '' }) });
+  // JSON.parse keeps a repeated key's last value.
+  so('repeated-key', { node: ownerRule({ status: 200, body_utf8: `{"ethereum":"${NODE_WALLET}","ethereum":"${env.otherBee.address}"}` }) });
+  so('repeated-key-last', { node: ownerRule({ status: 200, body_utf8: `{"ethereum":"${env.otherBee.address}","ethereum":"${NODE_WALLET}"}` }) });
+  so('escaped', { node: ownerRule({ status: 200, body_utf8: `﻿{"ethereum":"\\u0030x${NODE_WALLET.slice(2)}"}` }) });
+  so('node-500', { node: ownerRule({ status: 500, json: { code: 500, message: 'boom' } }) });
+  // main's #992: antRequest redacts the chain bridge's capability from
+  // every Ant answer's message, here an RPC error antd quotes; the path and
+  // the digits in either case, every one, exactly 64 digits.
+  so('node-500-chain-capability', { node: ownerRule({ status: 500, json: { code: 500,
+    message: `http: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY}): connection closed` } }) });
+  so('node-502-chain-capabilities', { node: ownerRule({ status: 502, json: { code: 502,
+    message: `/ANT-Chain/${CHAIN_CAPABILITY.toUpperCase()} /ant-chain/${CHAIN_CAPABILITY}f /ant-chain/${CHAIN_CAPABILITY.slice(1)}` } }) });
+  so('node-500-no-message', { node: ownerRule({ status: 500, body_utf8: '' }) });
+  so('node-404-empty-message', { node: ownerRule({ status: 404, json: { code: 404, message: '' } }) });
+  so('node-503-message-number', { node: ownerRule({ status: 503, json: { message: 503 } }) });
+  so('node-hangs-up', { node: ownerRule({ hangUp: true }) });
+  so('node-stopped', { nodeStopped: true });
+  so('locked', { vault: 'locked' });
+  // No readiness: the owner is read whatever the node's publish setup.
+  so('not-ready', { readiness: { ok: false, reason: 'node-stopped' } });
+  so('no-storage-grant', { grants: connected(ORIGIN) });
+  so('no-storage-grant-rejected', { grants: connected(ORIGIN), prompts: [{ kind: 'swarm.storage', approve: false }] });
+  so('no-storage-grant-closed', { grants: connected(ORIGIN), prompts: [{ kind: 'swarm.storage', closed: 'document' }] });
+  so('revoked-grant', { grants: connected(ORIGIN, { storage: { batches: {} } }) });
+  so('revoked-at-service', { at_execute: { storage: 'revoked' } });
+  so('locked-at-service', { at_execute: { vault: 'locked' } });
+  // The answer goes out only while the name holds.
+  so('name-moved', { node: { addresses: nodeAddresses(), rules: [{ match: { path: '/addresses' }, world: { name: 'moved' },
+    reply: { status: 200, json: nodeAddresses() } }] } });
+  so('keyless', { keyless: true });
+  so('identity-wallet-off', { identity_wallet: false });
+
+  // getStorageStatus: the site's batches as the node reports them.
+  const STORE_A = 'd4'.repeat(32);
+  const STORE_B = 'e5'.repeat(32);
+  const STORE_C = 'f6'.repeat(32);
+  const STORE_D = '17'.repeat(32);
+  const STORE_E = '28'.repeat(32);
+  const STORE_F = '39'.repeat(32);
+  const STORE_G = '4a'.repeat(32);
+  const STORE_H = '5b'.repeat(32);
+  const STORE_I = '6c'.repeat(32);
+  const STORE_J = '7d'.repeat(32);
+  const RELAY = 'wss://relay.example/chunks/stream';
+  const claim = (relay, addedAt) => ({ relay, addedAt });
+  const claims = {
+    [STORE_B]: claim(null, T0 - 5000),
+    [STORE_A]: claim(RELAY, T0 - 9000),
+    [STORE_C]: claim(null, T0 - 4000),
+    [STORE_D]: claim(null, T0 - 3000),
+    [STORE_E]: claim('wss://other.example/chunks/stream', T0 - 2000),
+    [STORE_F]: claim(null, T0 - 1000),
+    [STORE_G]: claim(RELAY, T0 - 8000),
+    [STORE_H]: claim(null, T0 - 7000),
+    [STORE_I]: claim(null, T0 - 6000),
+    [STORE_J]: claim(null, T0 - 500),
+  };
+  const nodeBatches = [
+    // Stamped 10 chunks through a relay: 40,960 bytes stored.
+    batch({ batchID: STORE_A, depth: 20, utilization: 3, relay: RELAY, stampedChunks: 10 }),
+    // No count: the fullest bucket's figure, of the table's 7.73 GB.
+    batch({ batchID: STORE_B, utilization: 4 }),
+    // Gone from the chain.
+    batch({ batchID: STORE_C, usable: false, exists: false }),
+    // Every bucket full: nothing left.
+    batch({ batchID: STORE_D, usable: false, utilization: 64 }),
+    // On its way, through another relay than the claim's.
+    batch({ batchID: STORE_E, usable: false, propagating: true, relay: RELAY }),
+    // Not usable, and the node says nothing more.
+    batch({ batchID: STORE_F, usable: false, batchTTL: 1000 }),
+    // Out of balance.
+    batch({ batchID: STORE_G, usable: false, batchTTL: 0 }),
+    // A depth outside the table: bee-js's own size.
+    batch({ batchID: STORE_H, depth: 16, bucketDepth: 16, utilization: 0, stampedChunks: 0 }),
+    // An expiry past what a Date holds.
+    batch({ batchID: STORE_I, batchTTL: 1e13 }),
+    // Another site's batch, and the user's own: never listed.
+    batch({ batchID: BATCH_B }),
+  ];
+  const ss = (id, over = {}) => add({ id: `storage-status-${id}`, method: 'swarm_getStorageStatus', params: () => undefined,
+    grants: storageGrant(claims), node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches } }, ...over });
+  ss('batches');
+  ss('empty', { grants: storageGrant() });
+  ss('no-batches-member', { grants: connected(ORIGIN, { storage: { grantedAt: T0 - 30000 } }) });
+  ss('none-on-node', { node: { addresses: nodeAddresses(), stamps: STAMPS.none } });
+  ss('locked', { vault: 'locked' });
+  ss('owner-mismatch', { node: { addresses: nodeAddresses(env.otherBee.address), stamps: { stamps: nodeBatches } } });
+  ss('addresses-500', { node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
+    rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
+  // The batches can't be read: the node's error. main's getStamps reads
+  // /stamps twice at once (bee-js's and its own) and answers on bee-js's
+  // failure, the other read perhaps still on its way: the step is recorded
+  // once it has arrived (FakeNode.settle). The vault is locked, so the
+  // owner isn't read.
+  ss('stamps-500', { vault: 'locked', node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
+    rules: [{ match: { path: '/stamps' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] } });
+  ss('stamps-malformed', { vault: 'locked', node: { addresses: nodeAddresses(), stamps: STAMPS.missingLabel } });
+  // V8's SyntaxError text, which the core gives as one fixed text (reply-syntax).
+  ss('stamps-not-json', { vault: 'locked', node: { addresses: nodeAddresses(),
+    rules: [{ match: { path: '/stamps' }, reply: { status: 200, body_utf8: 'not json' } }] },
+  deviation: { id: 'reply-syntax', core: { error: { code: 4900, message: 'Swarm node reply is not valid JSON', data: { reason: 'node-stopped' } } } } });
+  ss('stamps-hang-up', { vault: 'locked', node: { addresses: nodeAddresses(), rules: [{ match: { path: '/stamps' }, reply: { hangUp: true } }] } });
+  ss('node-stopped', { nodeStopped: true });
+  // The same batch twice: the node's last entry for it.
+  ss('repeated-batch', { grants: storageGrant({ [STORE_A]: claim(null, T0 - 1000) }), node: { addresses: nodeAddresses(),
+    stamps: { stamps: [batch({ batchID: STORE_A, stampedChunks: 1 }), batch({ batchID: STORE_A.toUpperCase(), usable: false, exists: false })] } } });
+  // Claims as no writer leaves them: a relay that isn't a string, an
+  // addedAt that isn't a number.
+  ss('foreign-claims', { grants: storageGrant({ [STORE_J]: { relay: 5, addedAt: 'x' }, [STORE_A]: { relay: '', addedAt: '7' } }) });
+  // A revoked grant's claims, back with the grant the prompt gives.
+  ss('no-storage-grant', { grants: connected(ORIGIN, { storage: { batches: { [STORE_A]: claim(RELAY, T0 - 9000) } } }) });
+  ss('revoked-at-service', { at_execute: { storage: 'revoked' } });
+  ss('name-moved', { node: { addresses: nodeAddresses(), stamps: { stamps: nodeBatches },
+    rules: [{ match: { path: '/addresses' }, world: { name: 'moved' }, reply: { status: 200, json: nodeAddresses() } }] } });
+  ss('later-clock', { clock: T0 + 86400000 });
+
+  // swarm_addBatch's description before its prompt (#1416's describeAddBatch,
+  // the core's swarm.describe): the params, the owner, the batch on chain,
+  // the claim check, and what the prompt shows. The user rejects the add.
+  const ADD = 'a7'.repeat(32);
+  const PRICE = 24000n;
+  // 30 days at today's price: remaining / price blocks of 5 s.
+  const THIRTY_DAYS = PRICE * 17280n * 30n;
+  const onChain = (over = {}) => ({ owner: NODE_WALLET, depth: 22, bucketDepth: 16, immutable: true, normalisedBalance: '5000000000',
+    lastUpdated: '40000000', remaining: String(THIRTY_DAYS), ...over });
+  const chain = (over = {}, batch = {}) => ({ batches: { [ADD]: onChain(batch) }, lastPrice: String(PRICE), ...over });
+  const health = { status: 'ok', version: 'antd/0.5.81', walletScan: { state: 'done', from: 1, scannedThrough: 10, head: 10 } };
+  const addNode = (over = {}) => ({ addresses: nodeAddresses(), health, stamps: STAMPS.usable, ...over });
+  const rejected = [{ kind: 'swarm.storage', approve: false }];
+  const ab = (id, params, over = {}) => add({ id: `add-batch-${id}`, method: 'swarm_addBatch', params, grants: storageGrant(),
+    chain: chain(), node: addNode(), prompts: rejected, ...over });
+  const p = (over = {}) => () => ({ batchId: ADD, ...over });
+  // The params, in main's order.
+  ab('params-null', () => null);
+  ab('params-string', () => 'x');
+  ab('unknown-key', () => ({ batchId: ADD, expires: 1 }));
+  ab('unknown-key-first', () => ({ expires: 1, batchId: 7 }));
+  ab('batch-id-missing', () => ({}));
+  ab('batch-id-number', () => ({ batchId: 7 }));
+  ab('batch-id-short', () => ({ batchId: ADD.slice(2) }));
+  ab('batch-id-non-hex', () => ({ batchId: `${ADD.slice(2)}zz` }));
+  ab('batch-id-0X', () => ({ batchId: `0X${ADD}` }));
+  ab('batch-id-0x', () => ({ batchId: `0x${ADD}` }));
+  ab('batch-id-upper', () => ({ batchId: ADD.toUpperCase() }));
+  ab('batch-id-invalid-relay-bad', () => ({ batchId: 'x', relay: 5 }));
+  // The relay, as WHATWG's URL reads it.
+  const relays = [
+    ['relay-null', null], ['relay-number', 5], ['relay-not-url', 'not a url'], ['relay-empty', ''],
+    ['relay-https', 'https://relay.example/chunks/stream'], ['relay-ws-public', 'ws://relay.example/chunks/stream'],
+    ['relay-ws-localhost', 'ws://localhost:8080/chunks/stream'], ['relay-ws-sub-localhost', 'ws://relay.localhost/chunks/stream'],
+    ['relay-ws-127', 'ws://127.0.0.1/chunks/stream'], ['relay-ws-ipv6', 'ws://[::1]:9/chunks/stream'],
+    ['relay-ws-hex-ipv4', 'ws://0x7f.1/chunks/stream'], ['relay-ws-127-2', 'ws://127.0.0.2/chunks/stream'],
+    ['relay-path', 'wss://relay.example/other'], ['relay-trailing-slash', 'wss://relay.example/chunks/stream/'],
+    ['relay-query', 'wss://relay.example/chunks/stream?x=1'], ['relay-lone-query', 'wss://relay.example/chunks/stream?'],
+    ['relay-hash', 'wss://relay.example/chunks/stream#x'], ['relay-lone-hash', 'wss://relay.example/chunks/stream#'],
+    ['relay-userinfo', 'wss://u:p@relay.example/chunks/stream'], ['relay-user', 'wss://u@relay.example/chunks/stream'],
+    ['relay-default-port', 'wss://relay.example:443/chunks/stream'], ['relay-port', 'wss://relay.example:8443/chunks/stream'],
+    ['relay-dot-segment', 'wss://RELAY.Example/a/../chunks/stream'], ['relay-idn', 'wss://bücher.example/chunks/stream'],
+    ['relay-percent', 'wss://relay.example/ch%75nks/stream'], ['relay-spaces', '  wss://relay.example/chunks/stream\n'],
+    ['relay-upper-scheme', 'WSS://relay.example/chunks/stream'], ['relay-deep', 'wss://relay.example/v1/chunks/stream'],
+    ['relay-backslash', 'wss:\\\\relay.example\\chunks\\stream'],
+  ];
+  for (const [id, relay] of relays) ab(id, p({ relay }));
+  // The owner.
+  ab('locked', p(), { vault: 'locked' });
+  ab('owner-mismatch', p(), { node: addNode({ addresses: nodeAddresses(env.otherBee.address) }) });
+  ab('owner-500', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] }) });
+  ab('owner-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500,
+    json: { code: 500, message: `/ant-chain/${CHAIN_CAPABILITY} unreachable` } } }] }) });
+  // The batch on chain.
+  ab('verified', p({ relay: RELAY }));
+  ab('not-on-chain', p(), { chain: { batches: {}, lastPrice: String(PRICE) } });
+  ab('another-owner', p(), { chain: chain({}, { owner: env.otherBee.address }) });
+  ab('run-out', p(), { chain: chain({}, { remaining: '0' }) });
+  ab('no-price', p(), { chain: chain({ lastPrice: '0' }) });
+  ab('one-unverified', p(), { chain: chain({ unverified: ['remainingBalance'] }) });
+  ab('all-unverified', p(), { chain: chain({ unverified: ['batches', 'remainingBalance', 'lastPrice'] }) });
+  ab('depth-outside-table', p(), { chain: chain({}, { depth: 16, bucketDepth: 16 }) });
+  ab('mutable', p(), { chain: chain({}, { immutable: false, depth: 34 }) });
+  ab('ttl-rounds', p(), { chain: chain({}, { remaining: String(PRICE * 3n + 7n) }) });
+  ab('ttl-past-dates', p(), { chain: chain({}, { remaining: String(PRICE * 10n ** 15n) }) });
+  ab('router-throws', p(), { chain: chain({ throws: { batches: 'No chain source answered' } }) });
+  ab('router-throws-price', p(), { chain: chain({ throws: { lastPrice: 'All sources failed' } }) });
+  // Return data as ethers reads it: extra words ignored, a uint8 and the
+  // flag read from the whole word.
+  const word = (hex) => hex.padStart(64, '0');
+  const tuple = (owner, depth, bucket, flag) => `0x${word(owner.slice(2).toLowerCase())}${word(depth)}${word(bucket)}${word(flag)}${word('1')}${word('2')}`;
+  ab('raw-extra-words', p(), { chain: chain({ raw: { batches: `${tuple(NODE_WALLET, '16', '10', '1')}${word('ff')}` } }) });
+  ab('raw-wide-uint8', p(), { chain: chain({ raw: { batches: tuple(NODE_WALLET, '116', '210', '100') } }) });
+  ab('raw-wide-price', p(), { chain: chain({ raw: { lastPrice: `0x${'ff'.repeat(24)}${word('5dc0').slice(48)}` } }) });
+  // Return data ethers refuses: one fixed text (chain-reply-text).
+  const undecoded = { error: { code: 4900, message: 'Could not read the batch from Gnosis: the reply could not be decoded', data: { reason: 'node-not-ready' } } };
+  const chainText = { id: 'chain-reply-text', core: undecoded };
+  ab('raw-empty', p(), { chain: chain({ raw: { batches: '0x' } }), deviation: chainText });
+  ab('raw-short', p(), { chain: chain({ raw: { batches: tuple(NODE_WALLET, '16', '10', '1').slice(0, -64) } }), deviation: chainText });
+  ab('raw-ragged', p(), { chain: chain({ raw: { remainingBalance: `0x${word('5')}00` } }), deviation: chainText });
+  ab('raw-wide-owner', p(), { chain: chain({ raw: { batches: `0x01${tuple(NODE_WALLET, '16', '10', '1').slice(4)}` } }), deviation: chainText });
+  ab('raw-odd-hex', p(), { chain: chain({ raw: { lastPrice: '0xabc' } }), deviation: chainText });
+  // The claim check: the site's own claim (a re-add), another's, a parked one.
+  const claimed = { [ADD]: claim(RELAY, T0 - 1000) };
+  ab('own-claim', p(), { grants: storageGrant(claimed) });
+  ab('own-claim-rule-in-custody', p(), { grants: storageGrant(claimed, { autoApprove: { publish: false, feeds: false, signing: false,
+    messaging: false, storage: true } }), custody: true });
+  ab('other-site-claim', p(), { grants: { ...storageGrant(), ...connected(OTHER, { storage: { batches: claimed } }) } });
+  ab('other-site-top-level-claim', p(), { grants: { ...storageGrant(), ...connected(OTHER, { batches: claimed }) } });
+  ab('parked-claim', p(), { parked: { [OTHER]: { batches: claimed } } });
+  ab('own-parked-claim', p(), { parked: { [ORIGIN]: { batches: claimed } } });
+  // Ant's wallet scan: the node's listing is whole only once it is done.
+  const scan = (over) => addNode({ health: { ...health, ...over } });
+  ab('scan-scanning', p(), { node: scan({ walletScan: { state: 'scanning', from: 1, scannedThrough: 5, head: 10 } }) });
+  ab('scan-confirming', p(), { node: scan({ walletScan: { state: 'confirming' } }) });
+  ab('scan-state-number', p(), { node: scan({ walletScan: { state: 1 } }) });
+  ab('scan-array', p(), { node: scan({ walletScan: ['done'], version: 'antd/0.5.81' }) });
+  ab('scan-missing-0-5-58', p(), { node: scan({ walletScan: undefined, version: 'antd/0.5.58' }) });
+  ab('scan-missing-v0-5-57', p(), { node: scan({ walletScan: undefined, version: 'antd/v0.5.57' }) });
+  ab('scan-missing-dev', p(), { node: scan({ walletScan: undefined, version: 'antd/dev' }) });
+  ab('scan-missing-spaces', p(), { node: scan({ walletScan: undefined, version: ' antd/0.5.58-rc1 ' }) });
+  ab('scan-missing-bee', p(), { node: scan({ walletScan: undefined, version: '2.6.0-bee' }) });
+  ab('scan-missing-no-version', p(), { node: scan({ walletScan: undefined, version: undefined }) });
+  ab('health-500', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 500, json: { message: 'starting' } } }] }) });
+  // main's #992: the chain bridge's capability redacted from /health's
+  // message, as from every Ant answer antRequest reads.
+  ab('health-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 503,
+    json: { message: `rpc: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY.toUpperCase()})` } } }] }) });
+  ab('health-404', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 404, body_utf8: 'Not Found' } }] }) });
+  ab('health-hangs-up', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { hangUp: true } }] }) });
+  ab('health-not-json', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 200, body_utf8: 'ok' } }] }) });
+  // The node's own batches: one it lists is the node's.
+  const listing = (stamps) => addNode({ stamps: { stamps } });
+  ab('on-node', p(), { node: listing([batch({ batchID: ADD })]) });
+  ab('on-node-spelled', p(), { node: listing([batch(), { batchID: ` 0X${ADD.toUpperCase()} ` }]) });
+  ab('on-node-array-id', p(), { node: listing([{ batchID: [ADD] }]) });
+  ab('on-node-odd-entries', p(), { node: listing([null, 5, 'x', { batchID: null }, { batchID: 7 }, { batchID: { id: ADD } }]) });
+  ab('stamps-500', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, reply: { status: 500, json: { message: 'boom' } } }] }) });
+  ab('stamps-not-json', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, reply: { status: 200, body_utf8: '[' } }] }) });
+  ab('stamps-not-list', p(), { node: addNode({ stamps: { stamps: {} } }) });
+  ab('stamps-hangs-up', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, reply: { hangUp: true } }] }) });
+  // The grant first: its prompt, then the description and the add's prompt.
+  ab('no-storage-grant', p(), { grants: connected(ORIGIN), prompts: [{ kind: 'swarm.storage', approve: true }, ...rejected] });
+  ab('no-storage-grant-rejected', p(), { grants: connected(ORIGIN), prompts: rejected });
+  ab('not-connected', p(), { grants: {} });
+  ab('add-prompt-closed', p(), { prompts: [{ kind: 'swarm.storage', closed: 'document' }] });
+  ab('name-moved', p(), { node: addNode({ rules: [{ match: { path: '/stamps' }, world: { name: 'moved' }, reply: { status: 200, json: STAMPS.usable } }] }) });
+
+  // swarm_addBatch itself (#1416's handleAddBatch and addBatchLocked), once
+  // the user approved it or the site's rule answered a re-add: the grant,
+  // the site's turn and the grant again, the description again, the effect
+  // guard, the add's own checks, the claim, the node's adoption (Ant's
+  // connect), the claim again, and the batch as the status reads it.
+  const approved = [{ kind: 'swarm.storage', approve: true }];
+  const adoptedAs = (over = {}) => ({ stamps: [...STAMPS.usable.stamps, batch({ batchID: ADD, usable: false, propagating: true, ...over })] });
+  const adding = (over = {}) => addNode({ stamps_adopted: adoptedAs(), ...over });
+  const added = (id, params, over = {}) => ab(id, params, { prompts: approved, node: adding(), ...over });
+  const OTHER_RELAY = 'wss://other.example/chunks/stream';
+  const ruled = (batches = claimed) => storageGrant(batches, { autoApprove: { publish: false, feeds: false, signing: false, messaging: false,
+    storage: true } });
+  added('added', p());
+  added('added-relay', p({ relay: RELAY }), { node: adding({ stamps_adopted: adoptedAs({ usable: true, propagating: undefined, relay: RELAY,
+    stampedChunks: 0 }) }) });
+  // Adopted, and not listed yet: the claim, as the status reads it.
+  added('added-not-listed', p({ relay: RELAY }), { node: addNode() });
+  added('added-always-allow', p(), { prompts: [{ kind: 'swarm.storage', approve: true, choices: { alwaysAllow: true } }] });
+  // The status can't read the batches: main's own batch, from the
+  // description.
+  added('added-status-unread', p({ relay: RELAY }), { node: adding({ stamps_adopted: { stamps: {} } }) });
+  // The vault locks as the node adopts: no owner, and the claim as the
+  // status reads it.
+  added('added-locked-after', p(), { node: addNode({ rules: [{ match: { method: 'POST', path: '/v0/storage/connect' }, world: { vault: 'locked' },
+    reply: { status: 201, json: { batchID: ADD } } }] }) });
+  // A re-add: the site's rule answers it, outside Agent custody, or the user
+  // does; no first claim, no limit; the relay, or the claim's own.
+  added('re-add-rule', p({ relay: OTHER_RELAY }), { grants: ruled(), prompts: [] });
+  added('re-add-user', p(), { grants: storageGrant(claimed) });
+  // The batch limit, 16 a site: a 17th first add, and a re-add at 16.
+  const sixteen = (withAdd) => Object.fromEntries(Array.from({ length: 16 }, (_, i) => [
+    withAdd && i === 15 ? ADD : (i + 16).toString(16).padStart(2, '0').repeat(32), claim(null, T0 - 20000 + i)]));
+  added('limit', p(), { grants: storageGrant(sixteen(false)) });
+  added('limit-re-add', p(), { grants: storageGrant(sixteen(true)) });
+  // The site's own claim, parked: the rule answers it as a re-add, and the
+  // add finds no claim of the site's: a first add the user didn't approve.
+  added('not-approved', p(), { grants: ruled({}), prompts: [], parked: { [ORIGIN]: { batches: claimed } } });
+  // Ant's connect, as main reads its answer. A refusal drops the claim; no
+  // answer keeps it, the node may have adopted the batch.
+  const connect = (reply, world) => adding({ rules: [{ match: { method: 'POST', path: '/v0/storage/connect' }, ...(world ? { world } : {}), reply }] });
+  const connectAnswers = [
+    ['connect-403', { status: 403, json: { code: 403, message: 'batch is owned by another address' } }],
+    ['connect-404-batch', { status: 404, json: { code: 404, message: 'Batch Not Found on chain' } }],
+    ['connect-404', { status: 404, json: { code: 404, message: 'Not Found' } }],
+    ['connect-405', { status: 405, body_utf8: '' }],
+    ['connect-501', { status: 501, json: { message: 'connect is not built' } }],
+    ['connect-410', { status: 410, json: { message: 'batch expired' } }],
+    ['connect-400-relay', { status: 400, json: { code: 400, message: 'invalid RELAY url' } }],
+    ['connect-400', { status: 400, json: { code: 400, message: 'invalid batch id' } }],
+    ['connect-400-not-json', { status: 400, body_utf8: 'bad relay' }],
+    ['connect-503', { status: 503, json: { message: 'the node is syncing' } }],
+    ['connect-503-no-message', { status: 503, json: { message: '' } }],
+    ['connect-504', { status: 504, json: { message: 'chain read timed out' } }],
+    ['connect-504-no-message', { status: 504, body_utf8: '' }],
+    ['connect-500', { status: 500, body_utf8: '' }],
+    ['connect-500-message', { status: 500, json: { message: 'boom' } }],
+    ['connect-hangs-up', { hangUp: true }],
+    // The chain bridge's capability in the node's message: redacted, as
+    // main's antRequest redacts every Ant message (#992).
+    ['connect-400-relay-chain-capability', { status: 400, json: { code: 400,
+      message: `relay check failed: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY})` } }],
+    ['connect-504-chain-capability', { status: 504, json: { message: `/ANT-Chain/${CHAIN_CAPABILITY.toUpperCase()} timed out` } }],
+  ];
+  for (const [id, reply] of connectAnswers) added(id, p({ relay: RELAY }), { node: connect(reply) });
+  // A re-add the node refuses keeps the claim the site had.
+  added('re-add-connect-403', p(), { grants: storageGrant(claimed), node: connect({ status: 403, json: { message: 'not the owner' } }) });
+  // The effect guard, after the description's waits: the name, and for a
+  // re-add the rule answered, custody and the rule.
+  added('name-moved-at-service', p(), { at_execute: { name: 'moved' } });
+  added('rule-off-at-service', p(), { grants: ruled(), prompts: [], at_execute: { rule_off: 'storage' } });
+  added('custody-at-service', p(), { grants: ruled(), prompts: [], at_execute: { custody: true } });
+  // The name moves as the node adopts the batch: the claim stays, and the
+  // answer goes out keyless.
+  added('name-moved-at-connect', p(), { node: connect({ status: 201, json: { batchID: ADD } }, { name: 'moved' }) });
+  // The grant, and the vault, as the request reaches the service.
+  added('revoked-at-service', p(), { at_execute: { storage: 'revoked' } });
+  added('locked-at-service', p(), { at_execute: { vault: 'locked' } });
+
+  // swarm_signIn (#1416's handleSignIn and signIn): the ERC-4361 message
+  // main builds for the page's origin, signed by the node wallet in the
+  // identity core's vault, after main's per-call prompt or the site's rule.
+  const NONCE = 'k7Xf2Qp9rTz4';
+  const granted = (origin) => connected(origin, { storage: { grantedAt: T0 - 30000, batches: {} } });
+  const ownerNode = (over = {}) => ({ addresses: nodeAddresses(), ...over });
+  const si = (id, params, over = {}) => add({ id: `sign-in-${id}`, method: 'swarm_signIn', params, grants: storageGrant(),
+    node: ownerNode(), ...over });
+  const n = (over = {}) => () => ({ nonce: NONCE, ...over });
+  si('signed', n());
+  si('expiry', n({ expirationTime: '2026-01-02T00:00:00Z' }));
+  si('expiry-offset-fraction', n({ expirationTime: '2026-06-01T12:00:00.5+02:00' }));
+  si('expiry-undefined', n({ expirationTime: undefined }));
+  si('ruled', n(), { grants: ruled({}), prompts: [] });
+  si('rule-in-custody', n(), { grants: ruled({}), custody: true });
+  si('always-allow', n(), { prompts: [{ kind: 'swarm.storage', approve: true, choices: { alwaysAllow: true } }] });
+  si('rejected', n(), { prompts: [{ kind: 'swarm.storage', approve: false }] });
+  si('closed', n(), { prompts: [{ kind: 'swarm.storage', closed: 'document' }] });
+  si('no-storage-grant', n(), { grants: connected(ORIGIN) });
+  si('not-connected', n(), { grants: {} });
+  si('keyless', n(), { keyless: true });
+  // The params, in main's order, after the prompt.
+  si('params-null', () => null);
+  si('params-string', () => 'abc');
+  si('unknown-key', n({ statement: 'Sign in to x' }));
+  si('nonce-missing', () => ({}));
+  si('nonce-short', n({ nonce: 'abc1234' }));
+  si('nonce-symbol', n({ nonce: 'abcd-1234' }));
+  si('nonce-number', n({ nonce: 12345678 }));
+  si('expiry-number', n({ expirationTime: 1 }));
+  si('expiry-null', n({ expirationTime: null }));
+  si('expiry-date-only', n({ expirationTime: '2026-06-01' }));
+  si('expiry-lowercase-z', n({ expirationTime: '2026-06-01T00:00:00z' }));
+  si('expiry-past', n({ expirationTime: '2025-12-31T23:59:59Z' }));
+  si('expiry-now', n({ expirationTime: '2026-01-01T00:00:00.123Z' }));
+  // An expiry main's pattern takes and Date.parse reads as NaN, which main
+  // signs (freedom-browser #1479): the core refuses it.
+  si('expiry-impossible', n({ expirationTime: '2027-13-45T99:99:99Z' }), { deviation: { id: 'sign-in-expiry',
+    core: { error: { code: -32602, message: 'expirationTime must be an RFC 3339 time', data: { reason: 'invalid_params' } } } } });
+  // Only web origins sign in: https, or http on a loopback host.
+  for (const [id, origin] of [['http-localhost', 'http://localhost:8080'], ['http-ipv6-loopback', 'http://[::1]:9000'],
+    ['https-port', 'https://app.example:8443'], ['http-public', 'http://app.example'], ['ens-name', ENS]]) {
+    si(id, n(), { origin, grants: granted(origin) });
+  }
+  // The owner, as getStorageOwner reads it.
+  si('locked', n(), { vault: 'locked' });
+  si('owner-mismatch', n(), { node: ownerNode({ addresses: nodeAddresses(env.otherBee.address) }) });
+  si('addresses-500', n(), { node: ownerNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] }) });
+  si('node-stopped', n(), { nodeStopped: true });
+  // After the owner's wait: the vault locked, the effect's guard (the
+  // name, the grant; for a sign-in the rule answered, custody and the rule).
+  const atAddresses = (world) => ownerNode({ rules: [{ match: { path: '/addresses' }, world, reply: { status: 200, json: nodeAddresses() } }] });
+  si('locked-at-addresses', n(), { node: atAddresses({ vault: 'locked' }) });
+  si('name-moved-at-addresses', n(), { node: atAddresses({ name: 'moved' }) });
+  si('revoked-at-addresses', n(), { node: atAddresses({ storage: 'revoked' }) });
+  si('rule-off-at-service', n(), { grants: ruled({}), prompts: [], at_execute: { rule_off: 'storage' } });
+  si('custody-at-service', n(), { grants: ruled({}), prompts: [], at_execute: { custody: true } });
+  si('revoked-at-service', n(), { at_execute: { storage: 'revoked' } });
+  si('locked-at-service', n(), { at_execute: { vault: 'locked' } });
+  // Issued At: now, in whole seconds.
+  si('later-clock', n(), { clock: T0 + 86400000 + 4567 });
   return cases;
 }
 

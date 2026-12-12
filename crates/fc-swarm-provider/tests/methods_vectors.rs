@@ -12,7 +12,10 @@
 //! never reaches the core, so it must have made no node request. A step
 //! with `page: false` called the service directly, under the case's
 //! origin. The grants the core reads are the case's, with main's grant
-//! writes before the hand-off applied; the feed store is the case's text;
+//! writes before the hand-off applied, then the case's `at_execute` (Agent
+//! custody taken, or the site's ACT grants removed, as the request reaches
+//! the core: what the live facts and the grant read then answer); the feed
+//! store is the case's text;
 //! the read budgets and the clock carry from step to step.
 //!
 //! **Main and the node.** A fake main answers the core's asks from the
@@ -46,13 +49,14 @@ use fc_json::index::{Index, Kind, Value as V};
 use fc_swarm::tree;
 use fc_swarm::verify::{self, Chunk};
 use fc_swarm_provider::machine::{
-    Call, Failure, Form, Outcome, Reply, leaves_charge, stream_charge, whole_charge,
+    Approval, Call, Failure, Form, Outcome, Reply, leaves_charge, stream_charge, whole_charge,
 };
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::value::Value;
 
-/// The methods this part's machines answer.
-const SEVEN: [&str; 7] = [
+/// The methods this part's machines answer: access and the reads, and
+/// `openAct` (#1187), a read the user consents to per publisher.
+const SEVEN: [&str; 8] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_readChunk",
@@ -60,6 +64,7 @@ const SEVEN: [&str; 7] = [
     "swarm_readSingleOwnerChunk",
     "swarm_readFeedEntry",
     "swarm_listFeeds",
+    "swarm_openAct",
 ];
 
 /// Cases of the seven methods this test doesn't play, each with why. The
@@ -73,16 +78,15 @@ fn core_answer(deviation: &str, core: V<'_, '_>) -> Want {
     }
     let text = string(core);
     match deviation {
-        // The walk, or the pieces, give the reference's answer.
-        "read-data-verified" | "read-pieces" => {
+        // The walk gives the reference's answer.
+        "read-data-verified" => {
             assert!(
                 text.starts_with("the same result")
                     || text
                         .starts_with("the first read through the verified walk; the same results")
                     || text.starts_with("chunk_not_found when a leaf is missing")
                     || text.starts_with("the walk reads a ranged /bytes; its 500 is -32603")
-                    || text.starts_with("the walk refuses the short stream")
-                    || text.starts_with("reserved per data frame from main"),
+                    || text.starts_with("the walk refuses the short stream"),
                 "{deviation}: {text}"
             );
             Want::Reference
@@ -105,6 +109,7 @@ fn row_of(method: &str, params: &Value) -> &'static str {
         "swarm_getCapabilities" => "getCapabilities",
         "swarm_requestAccess" => "requestAccess",
         "swarm_listFeeds" => "listFeeds",
+        "swarm_openAct" => "openAct",
         other => panic!("{other}"),
     }
 }
@@ -122,8 +127,14 @@ fn check_row(id: &str, grammar: V<'_, '_>, row: &str, ran: &Ran, step: &StepView
                 assert!(call.headers.is_empty(), "{id}: no retrieval header");
                 assert_eq!(call.max_bytes, 4201, "{id}");
             }
-            Form::FeedLatest => assert!(call.headers.is_empty(), "{id}"),
+            Form::FeedHead => assert_eq!(
+                call.headers,
+                vec![("swarm-only-root-chunk".to_owned(), "true".to_owned())],
+                "{id}: the header, never the query"
+            ),
             Form::Bytes => {}
+            // The share's own: its row's scenario holds every header.
+            Form::ActBytes | Form::ActBzz => assert_eq!(row, "openAct", "{id}"),
             other => panic!("{id}: {other:?} under {row}"),
         }
     }
@@ -142,22 +153,9 @@ fn check_row(id: &str, grammar: V<'_, '_>, row: &str, ran: &Ran, step: &StepView
             }
         }
         "readFeedEntry_index" => check_feed_index(id, ran, step),
-        "readFeedEntry_latest" => {
-            if let Some(first) = ran.calls.first() {
-                assert!(first.call.max_bytes as u64 <= 5 * 1024 * 1024, "{id}");
-                assert!(first.call.path.starts_with("/feeds/"), "{id}");
-                let topic = first.call.path.rsplit('/').next().unwrap().to_owned();
-                assert_eq!(topic, step.topic(), "{id}: <t>");
-                if let Some(owner) = step.owner() {
-                    assert_eq!(
-                        first.call.path,
-                        format!("/feeds/{owner}/{topic}"),
-                        "{id}: <o>"
-                    );
-                }
-            }
-        }
+        "readFeedEntry_latest" => check_feed_latest(id, ran, step),
         "readData" => check_read_data(id, ran, step),
+        "openAct" => assert!(ran.calls.len() <= 1, "{id}: one share's read"),
         _ => assert!(ran.calls.is_empty(), "{id}: {row} makes no call"),
     }
 }
@@ -196,21 +194,56 @@ fn check_feed_index(id: &str, ran: &Ran, step: &StepView<'_>) {
         "{id}: the SOC's address"
     );
     if let Some(second) = ran.calls.get(1) {
-        let body = first.body.as_ref().unwrap();
-        let span: [u8; 8] = body[97..105].try_into().unwrap();
-        let size = fc_swarm_provider::chunks::data_size(&span);
-        assert!(size > 4096 && size <= 5 * 1024 * 1024, "{id}");
-        let wrapped = verify::address_of(&span, &body[105..]).unwrap();
-        assert_eq!(second.call.form, Form::Bytes, "{id}");
-        assert_eq!(
-            second.call.path,
-            format!("/bytes/{}", hex(&wrapped)),
-            "{id}"
-        );
-        assert!(second.call.headers.is_empty(), "{id}: no range");
-        assert_eq!(second.call.max_bytes as u64, size, "{id}");
-        assert_eq!(second.charge, stream_charge(size as usize), "{id}");
+        check_join(id, first, second);
     }
+}
+
+/// The latest entry: its lookup, then the update chunks (the head probe's,
+/// and the entry's own), each at the address of its `feed`, then the
+/// entry's join. Which index each chunk is at, the scenario says.
+fn check_feed_latest(id: &str, ran: &Ran, step: &StepView<'_>) {
+    let Some((lookup, entry)) = ran.calls.split_first() else {
+        return;
+    };
+    assert_eq!(lookup.call.form, Form::FeedHead, "{id}");
+    let topic = step.topic();
+    let owner = step.owner().unwrap_or_else(|| panic!("{id}: <o>"));
+    assert_eq!(lookup.call.path, format!("/feeds/{owner}/{topic}"), "{id}");
+    let topic: [u8; 32] = unhex(&topic).try_into().unwrap();
+    for (k, logged) in entry.iter().enumerate() {
+        match logged.call.form {
+            Form::Chunk => {
+                let feed = logged
+                    .call
+                    .feed
+                    .unwrap_or_else(|| panic!("{id}: an update's feed"));
+                assert_eq!(hex(&feed.owner), owner, "{id}: one <o>");
+                let address = verify::feed_update_address(&feed.owner, &topic, feed.index);
+                assert_eq!(
+                    logged.call.path,
+                    format!("/chunks/{}", hex(&address)),
+                    "{id}: an update's address"
+                );
+            }
+            Form::Bytes => check_join(id, &entry[k - 1], logged),
+            other => panic!("{id}: {other:?}"),
+        }
+    }
+}
+
+/// A large entry's join: the whole chunk its update wraps, at the size in
+/// its span.
+fn check_join(id: &str, update: &Logged, join: &Logged) {
+    let body = update.body.as_ref().unwrap();
+    let span: [u8; 8] = body[97..105].try_into().unwrap();
+    let size = fc_swarm_provider::chunks::data_size(&span);
+    assert!(size > 4096 && size <= 5 * 1024 * 1024, "{id}");
+    let wrapped = verify::address_of(&span, &body[105..]).unwrap();
+    assert_eq!(join.call.form, Form::Bytes, "{id}");
+    assert_eq!(join.call.path, format!("/bytes/{}", hex(&wrapped)), "{id}");
+    assert!(join.call.headers.is_empty(), "{id}: no range");
+    assert_eq!(join.call.max_bytes as u64, size, "{id}");
+    assert_eq!(join.charge, stream_charge(size as usize), "{id}");
 }
 
 /// readData's admission: the root at the reference, then each chunk an
@@ -441,11 +474,16 @@ fn access_and_reads() {
                 name: method_name,
                 params,
             } = handoff;
+            // The world as the request reaches the core (openAct's custody
+            // taken, or its grant removed, after main's checks).
+            if let Some(change) = case.get("at_execute") {
+                world.change(&key, change);
+            }
             let call = Call {
                 method: method.clone(),
                 params: params.clone(),
                 key: key.clone(),
-                approval: None,
+                approval: approval_of(*step),
             };
             let ran = if method_name.as_deref() == Some("swarm_getCapabilities") {
                 run_with_readiness(&mut world, &node, &call, case)
@@ -517,6 +555,7 @@ fn access_and_reads() {
             "readData",
             "readFeedEntry_index",
             "readFeedEntry_latest",
+            "openAct",
         ]
         .contains(&row.as_str())
         {
@@ -528,9 +567,22 @@ fn access_and_reads() {
     }
     // Every step of these cases, but main's own answers; every honest
     // scenario of their reads.
-    assert_eq!((played, main_answered), (552, 7));
-    assert_eq!(scenarios_used.len(), 96);
+    assert_eq!((played, main_answered), (595, 34));
+    assert_eq!(scenarios_used.len(), 134);
     assert!(total_calls > 100, "{total_calls}");
+}
+
+/// How main approved a step (`openAct`'s `meta.page.act`, the service's
+/// `approval`): `user` after its prompt, `auto` when the site's grant
+/// answered; none for the others.
+fn approval_of(step: V<'_, '_>) -> Option<Approval> {
+    let events = step.get("events")?;
+    let service = events.children().find_map(|e| e.get("service"))?;
+    match service.get("approval").map(string).as_deref() {
+        Some("user") => Some(Approval::User),
+        Some("auto") => Some(Approval::Auto),
+        _ => None,
+    }
 }
 
 /// The feed index lookup (`feeds`' `index_run` cases, from the feed
@@ -550,7 +602,7 @@ fn index_runs() {
         .children()
         .map(|c| (string(get(c, "id")), c))
         .collect();
-    let mut runs = 0;
+    let (mut runs, mut longest) = (0, 0);
     for run in get(index.root(), "feeds")
         .children()
         .filter(|f| get(*f, "kind").is_str("index_run"))
@@ -635,7 +687,7 @@ fn index_runs() {
             probes.next().is_none(),
             "{id}: a probe the core didn't make"
         );
-        assert!(lookup.reads() <= MAX_PROBE_READS, "{id}");
+        longest = longest.max(lookup.reads());
         match (run.get("next_index"), run.get("error")) {
             (Some(n), None) => assert_eq!(outcome, Next::Index(number(n) as u64), "{id}"),
             (None, Some(e)) => {
@@ -650,7 +702,8 @@ fn index_runs() {
         }
         runs += 1;
     }
-    assert_eq!(runs, 15);
+    assert_eq!(runs, 17);
+    assert_eq!(longest, MAX_PROBE_READS, "the longest run");
 }
 
 /// What a node's join of a tree serves (Ant's joiner, as 0009 reads it):

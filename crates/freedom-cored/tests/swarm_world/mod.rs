@@ -20,7 +20,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, dead_code)]
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::rc::Rc;
 
 use base64::Engine as _;
 use fc_json::JsString;
@@ -122,11 +124,10 @@ pub fn named_page(navigation: u64) -> Value {
 /// The id main gives every subscription it opens: the reference's.
 pub const SUBSCRIPTION_ID: &str = "59820d1a24fddf7bceaad40b518018f0";
 
-const FORMS: [Form; 15] = [
+const FORMS: [Form; 17] = [
     Form::Chunk,
     Form::Bytes,
     Form::FeedHead,
-    Form::FeedLatest,
     Form::Tag,
     Form::Addresses,
     Form::Stamps,
@@ -138,6 +139,10 @@ const FORMS: [Form; 15] = [
     Form::SocUp,
     Form::FeedManifest,
     Form::PssSend,
+    Form::ActBytes,
+    Form::ActBzz,
+    // Ant's own (D2): an add's description.
+    Form::Health,
 ];
 
 /// A stream's window (design 0007): 128 KiB.
@@ -170,6 +175,9 @@ pub struct Main {
     pub expected: BTreeSet<u64>,
     pub answers: BTreeMap<u64, Value>,
     last_request: u64,
+    /// Main's requests go as `swarm.describe` (#1416's description of an
+    /// add before its prompt), not `swarm.request`.
+    pub describe: bool,
 }
 
 /// A body the core streams for one of its calls.
@@ -238,6 +246,7 @@ pub fn main_in(
         expected: BTreeSet::new(),
         answers: BTreeMap::new(),
         last_request: 0,
+        describe: false,
     }
 }
 
@@ -296,6 +305,90 @@ impl Played {
     }
 }
 
+/// The chain thread's Gnosis endpoints in a test that reads the chain
+/// (chain 100): a quorum of three, the first also Direct's.
+pub const CHAIN_ENDPOINTS: [&str; 3] = ["g1", "g2", "g3"];
+
+/// Gnosis (chain 100) for `chain.configure`, reading through `read`
+/// (`quorum`: the three agreeing is verified; `direct`: `g1`, unverified).
+pub fn gnosis(read: &[&str]) -> Value {
+    json!({
+        "chain_id": 100,
+        "display_name": "Gnosis",
+        "read_order": read,
+        "broadcast_order": ["direct"],
+        "quorum": { "k": 3, "m": 2, "timeout_ms": 60_000 },
+        "rpc": CHAIN_ENDPOINTS
+            .iter()
+            .map(|e| json!({ "endpoint": e, "user_configured": false }))
+            .collect::<Vec<_>>(),
+        "prover": null,
+        "myotis": false,
+    })
+}
+
+/// Main's RPC for the chain thread's Gnosis reads (`shell.rpc` to
+/// [`CHAIN_ENDPOINTS`]): an `eth_call`'s result by its data, another
+/// method's by its name. Shared with a test's `idle`, which answers what
+/// it held.
+#[derive(Debug, Default)]
+pub struct ChainScript {
+    pub calls: BTreeMap<String, String>,
+    pub methods: BTreeMap<String, String>,
+    /// The `eth_call` data whose requests main holds, unanswered.
+    pub hold: Option<String>,
+    /// Those held, as they came.
+    pub held: Vec<Value>,
+    /// Each request as it came: its endpoint, and its `eth_call` data or
+    /// its method.
+    pub asked: Vec<(String, String)>,
+}
+
+impl ChainScript {
+    /// Main's answer to the chain thread's `shell.rpc` `message`, or `None`
+    /// for one it holds.
+    fn serve(&mut self, message: &Value) -> Option<Value> {
+        let params = &message["params"];
+        let endpoint = params["endpoint"].as_str().unwrap().to_owned();
+        let body: Value = serde_json::from_str(params["body"].as_str().unwrap()).unwrap();
+        let method = body["method"].as_str().unwrap();
+        let (what, result) = if method == "eth_call" {
+            let data = body["params"][0]["data"].as_str().unwrap().to_owned();
+            if self.hold.as_deref() == Some(data.as_str()) {
+                self.asked.push((endpoint, data));
+                self.held.push(message.clone());
+                return None;
+            }
+            let result = self
+                .calls
+                .get(&data)
+                .unwrap_or_else(|| panic!("an unscripted call: {message}"))
+                .clone();
+            (data, result)
+        } else {
+            let result = self
+                .methods
+                .get(method)
+                .unwrap_or_else(|| panic!("an unscripted read: {message}"))
+                .clone();
+            (method.to_owned(), result)
+        };
+        self.asked.push((endpoint, what));
+        Some(rpc_reply(message, &result))
+    }
+}
+
+/// Main's answer to a `shell.rpc` `message`: the endpoint's JSON-RPC
+/// `result`, under the request's own `id`.
+pub fn rpc_reply(message: &Value, result: &str) -> Value {
+    let body: Value = serde_json::from_str(message["params"]["body"].as_str().unwrap()).unwrap();
+    let answer = json!({ "jsonrpc": "2.0", "id": body["id"], "result": result });
+    json!({
+        "status": 200,
+        "body": base64::engine::general_purpose::STANDARD.encode(answer.to_string()),
+    })
+}
+
 /// Main's side of a case: the world it reads, the node it reaches, its
 /// readiness and its subscribe check.
 pub struct Script {
@@ -303,6 +396,12 @@ pub struct Script {
     pub node: Node,
     pub readiness: Result<(), JsString>,
     pub subscribe_check: Option<Result<(), JsString>>,
+    /// Whether the node has Ant's PSS mailbox, as main answers
+    /// `getCapabilities` and as a subscription opens (`logic::mailbox`).
+    pub mailbox: (bool, bool),
+    /// The id main gives the subscription it opens (`SUBSCRIPTION_ID`, or
+    /// the reference's for the step).
+    pub subscription_id: String,
     /// The key the step's request came under, for a node rule's world
     /// change.
     pub key: JsString,
@@ -313,6 +412,10 @@ pub struct Script {
     /// The feed and SOC writes' node, when the case plays one: it answers
     /// every call in `node`'s place.
     pub write_node: Option<WriteNode>,
+    /// Main's RPC for the chain thread's Gnosis reads, when the case plays
+    /// them through the chain thread: shared with the test, which answers
+    /// what it holds.
+    pub chain: Option<Rc<RefCell<ChainScript>>>,
 }
 
 impl Main {
@@ -595,8 +698,13 @@ impl Main {
     pub fn request(&mut self, page: &Value, params: &str) -> u64 {
         let id = self.id();
         self.last_request = id;
+        let method = if self.describe {
+            "swarm.describe"
+        } else {
+            "swarm.request"
+        };
         let frame = format!(
-            r#"{{"type":"request","id":{id},"method":"swarm.request","params":{params},"context":{{"caller":"page","page":{page}}}}}"#
+            r#"{{"type":"request","id":{id},"method":"{method}","params":{params},"context":{{"caller":"page","page":{page}}}}}"#
         );
         self.core
             .send_raw(&crate::common::raw_frame(0x01, frame.as_bytes()));
@@ -850,6 +958,11 @@ impl Main {
                 }
                 if call.method() == "POST" {
                     script.node.upload(call.method(), &call.path, body)
+                } else if matches!(call.form, Form::ActBytes | Form::ActBzz)
+                    && script.node.matching(call.method(), &call.path).is_none()
+                {
+                    // An ACT share, as the node opens it (#1187).
+                    script.node.act_reply(call)
                 } else {
                     script.node.reply(call.method(), &call.path)
                 }
@@ -884,6 +997,18 @@ impl Main {
         let params = &message["params"];
         assert_eq!(message["context"]["caller"], "shell");
         match message["method"].as_str().unwrap() {
+            // The chain thread's read of Gnosis (a description's).
+            "shell.rpc"
+                if params["endpoint"]
+                    .as_str()
+                    .is_some_and(|e| CHAIN_ENDPOINTS.contains(&e)) =>
+            {
+                let chain = script.chain.clone().expect("a case that reads the chain");
+                let answer = chain.borrow_mut().serve(message);
+                if let Some(answer) = answer {
+                    self.answer(id, answer);
+                }
+            }
             "shell.rpc" => {
                 let mut naming = script.naming.take().expect("a name-keyed document");
                 self.serve_rpc(&mut naming, message);
@@ -897,23 +1022,26 @@ impl Main {
                     "publish" => ReadyCheck::Publish,
                     "reachable" => ReadyCheck::Reachable,
                     "subscribe" => ReadyCheck::Subscribe,
+                    "capabilities" => ReadyCheck::Capabilities,
                     other => panic!("check {other}"),
                 };
                 played.ready.push((check, played.calls.len()));
                 let answer = match check {
-                    ReadyCheck::Publish => script.readiness.clone(),
+                    ReadyCheck::Publish | ReadyCheck::Capabilities => script.readiness.clone(),
                     ReadyCheck::Reachable => script.node.reachable(),
                     ReadyCheck::Subscribe => match &script.subscribe_check {
                         Some(Err(reason)) => Err(reason.clone()),
                         _ => script.node.reachable(),
                     },
                 };
-                match answer {
-                    Ok(()) => self.answer(id, json!({ "ok": true })),
-                    Err(reason) => {
-                        self.answer(id, json!({ "ok": false, "reason": reason.as_str() }));
-                    }
+                let mut answer = match answer {
+                    Ok(()) => json!({ "ok": true }),
+                    Err(reason) => json!({ "ok": false, "reason": reason.as_str() }),
+                };
+                if check == ReadyCheck::Capabilities {
+                    answer["pss_history"] = json!(script.mailbox.0);
                 }
+                self.answer(id, answer);
             }
             "shell.swarm_api" => {
                 assert_eq!(params["for"], request);
@@ -1015,11 +1143,24 @@ impl Main {
                     other => panic!("{other}"),
                 };
                 let key = logic::unhex(params["key"].as_str().unwrap());
+                let history = params["history"].as_bool().unwrap();
+                if history && !script.mailbox.1 {
+                    let refused = logic::no_mailbox();
+                    self.answer(
+                        id,
+                        json!({ "failed": {
+                            "reason": refused.reason.unwrap().as_str(),
+                            "message": refused.message.as_str(),
+                        } }),
+                    );
+                    return;
+                }
                 played.opened.push(Subscription {
                     kind,
                     key: key.try_into().unwrap(),
+                    history,
                 });
-                self.answer(id, json!({ "id": SUBSCRIPTION_ID }));
+                self.answer(id, json!({ "id": script.subscription_id }));
             }
             "shell.swarm_unsubscribe" => {
                 played
@@ -1389,10 +1530,45 @@ pub fn grants_json(world: &TestWorld) -> Value {
             "autoApprove": {
                 "publish": rule("publish"), "feeds": rule("feeds"),
                 "signing": rule("signing"), "messaging": rule("messaging"),
+                "storage": rule("storage"),
             },
         });
         if world.messaging.contains(key) {
             entry["messaging"] = json!({ "grantedAt": 1 });
+        }
+        // Its ACT grants (#1187), each publisher's compressed key.
+        let act: serde_json::Map<String, Value> = world
+            .act
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, publisher)| (publisher.clone(), json!({ "grantedAt": 1 })))
+            .collect();
+        if !act.is_empty() {
+            entry["act"] = Value::Object(act);
+        }
+        // Its storage grant and its batch claims (#1416), the claims in
+        // their order, oldest first, as `addedAt`s that keep it.
+        let claims = world.claims.get(key).map(Vec::as_slice).unwrap_or_default();
+        if world.storage.contains(key) || !claims.is_empty() {
+            let batches: serde_json::Map<String, Value> = claims
+                .iter()
+                .zip(1u64..)
+                .map(|(claim, at)| {
+                    let relay = serde_json::from_str::<Value>(
+                        &claim.relay.stringify().unwrap_or_else(|| "null".to_owned()),
+                    )
+                    .unwrap();
+                    (
+                        claim.batch_id.as_str().to_owned(),
+                        json!({ "relay": relay, "addedAt": at }),
+                    )
+                })
+                .collect();
+            entry["storage"] = if world.storage.contains(key) {
+                json!({ "grantedAt": 1, "batches": batches })
+            } else {
+                json!({ "batches": batches })
+            };
         }
         grants.insert(key.as_str().to_owned(), entry);
     }

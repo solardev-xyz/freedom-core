@@ -1028,6 +1028,7 @@ fn only_protocol_2_is_spoken() {
         "dweb.verify",
         "dweb.forget",
         "swarm.request",
+        "swarm.describe",
         "swarm.body",
         "swarm.publish",
         "swarm.feed",

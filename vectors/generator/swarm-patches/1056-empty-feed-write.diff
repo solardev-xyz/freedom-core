@@ -1,0 +1,43 @@
+freedom-browser main's #1056 (524016bca): an empty feed write says it is
+empty, and a feed read without a meter is refused. main's own diff of these
+two files; the context lines are the swarm reference's.
+
+diff --git a/src/main/swarm/feed-service.js b/src/main/swarm/feed-service.js
+index 49241a9..aa28909 100644
+--- a/src/main/swarm/feed-service.js
++++ b/src/main/swarm/feed-service.js
+@@ -708,6 +708,17 @@ async function writeFeedPayload(signer, topicString, data, options = {}) {
+  * @returns {Promise<{ payload: Buffer, index: number, nextIndex: number|null }>}
+  */
+ async function readFeedPayload(ownerAddress, topic, index, meter) {
++  // Every read is metered: a missing meter is the caller's bug, refused here
++  // before anything is asked of the node rather than as a TypeError midway.
++  if (
++    !meter ||
++    !Number.isSafeInteger(meter.maxBytes) ||
++    meter.maxBytes < 0 ||
++    typeof meter.charge !== 'function' ||
++    typeof meter.reserve !== 'function'
++  ) {
++    throw new TypeError('readFeedPayload needs a read meter ({ maxBytes, charge, reserve })');
++  }
+   const bee = getBee();
+   const owner = new EthAddress(ownerAddress);
+ 
+diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
+index 6015a1f..5e41b79 100644
+--- a/src/main/swarm/swarm-provider-ipc.js
++++ b/src/main/swarm/swarm-provider-ipc.js
+@@ -1752,9 +1752,10 @@ async function handleWriteFeedEntry(params, origin, meta) {
+ 
+     // The page's payload, refused by feed-service. Matched by reason, not by
+     // text: a node's malformed answer can read "payload size … exceeds" too,
+-    // and that is the node's failure, a retryable -32603 (#1054).
++    // and that is the node's failure, a retryable -32603 (#1054). The only
++    // payload it refuses is an empty one, so its own text is the message.
+     if (err.reason === 'payload_too_large') {
+-      return { error: { ...ERRORS.INVALID_PARAMS, message: 'Payload exceeds maximum SOC size', data: { reason: 'payload_too_large' } } };
++      return { error: { ...ERRORS.INVALID_PARAMS, message: err.message, data: { reason: 'payload_too_large' } } };
+     }
+ 
+     log.error(`[SwarmProvider] writeFeedEntry failed for ${origin}:`, err.message);

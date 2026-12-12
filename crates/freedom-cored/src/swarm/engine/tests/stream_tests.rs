@@ -6,9 +6,11 @@
 //! `swarm.body`'s refusals and its route's close.
 
 use super::*;
-use fc_swarm_provider::machine::{BodyAbort, stream_charge};
+use fc_swarm_provider::machine::{BodyAbort, Form, stream_charge, whole_charge};
 
-const OWNER: &str = "1111111111111111111111111111111111111111";
+/// The bytes of the entry the reads read: past one chunk, so its join
+/// streams, and enough that the stream's charge is over a chunk call's.
+const ENTRY: usize = 200_000;
 
 /// An engine with `bounds` (the tests' `engine`, which a test's own
 /// `engine` would hide).
@@ -18,50 +20,93 @@ fn fresh(bounds: Bounds) -> Engine {
     moved(bounds)
 }
 
-/// A `readFeedEntry` of the latest entry of topic `t` (one byte, repeated)
-/// by `OWNER`.
-fn latest(t: u8) -> Result<Params, &'static str> {
-    let topic = format!("{t:02x}").repeat(32);
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The key of the feeds the reads read.
+fn key() -> k256::ecdsa::SigningKey {
+    k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap()
+}
+
+/// A `readFeedEntry` at index 0 of topic `t` (one byte, repeated).
+fn read(t: u8) -> Result<Params, &'static str> {
     params(
         "swarm_readFeedEntry",
-        Value::object([("topic", Value::str(&topic)), ("owner", Value::str(OWNER))]),
+        Value::object([
+            ("topic", Value::str(&hex(&[t; 32]))),
+            ("owner", Value::str(&hex(&fc_evm::address_of(&key())))),
+            ("index", Value::int(0)),
+        ]),
         None,
     )
 }
 
-/// The latest entry's head for `len` bytes.
-fn feed_head(len: usize) -> String {
+/// The node's answer to the update [`read`] asks: a SOC that wraps the root
+/// of an entry of [`ENTRY`] bytes.
+fn update(t: u8) -> String {
+    let id = fc_swarm::verify::feed_update_id(&[t; 32], 0);
+    let payload = [0x11; 64];
+    let signed = fc_swarm::sign_soc(&key(), &id, Some(ENTRY as u64), &payload).unwrap();
+    whole(200, &fc_swarm::soc::body(&id, &signed, &payload).unwrap())
+}
+
+/// The head of the entry's join.
+fn join_head() -> String {
     serde_json::json!({ "status": 200, "status_text": "OK", "headers": [
-        ["content-type", "application/octet-stream"], ["content-length", len.to_string()],
-        ["swarm-feed-index", "0000000000000000"], ["swarm-feed-index-next", "0000000000000001"],
+        ["content-type", "application/octet-stream"], ["content-length", ENTRY.to_string()],
     ] })
     .to_string()
 }
 
-/// Request `id`, a latest read, to its streamed call if one goes: main's
-/// ID for its readiness check.
+/// Request `id`, a read of `t`'s entry: main's ID for its readiness check.
 fn to_ready(engine: &mut Engine, io: &mut Fake, id: u64, t: u8) -> u64 {
     engine
-        .request(io, 0, id, latest(t), Some(page(None)))
+        .request(io, 0, id, read(t), Some(page(None)))
         .unwrap();
     let (ready, method, _) = io.last();
     assert_eq!(method, "shell.swarm_ready");
     ready
 }
 
-/// Request `id`, a latest read, to its streamed call: main's ID for it.
-fn to_stream(engine: &mut Engine, io: &mut Fake, id: u64, t: u8) -> u64 {
+/// Request `id`, a read of `t`'s entry, to its update's call: main's ID for
+/// it, whose answer is [`update`].
+fn to_update(engine: &mut Engine, io: &mut Fake, id: u64, t: u8) -> u64 {
     let ready = to_ready(engine, io, id, t);
     engine.response(io, 0, ready, Ok(ok_ready())).unwrap();
     let (call, method, params) = io.last();
     assert_eq!(method, "shell.swarm_api");
-    assert_eq!(params["form"], "feed_latest");
+    assert_eq!(params["form"], "chunk");
+    call
+}
+
+/// Request `id`, a read of `t`'s entry, to its join's streamed call: main's
+/// ID for it.
+fn to_stream(engine: &mut Engine, io: &mut Fake, id: u64, t: u8) -> u64 {
+    let asked = to_update(engine, io, id, t);
+    engine.response(io, 0, asked, Ok(&update(t))).unwrap();
+    let (call, method, params) = io.last();
+    assert_eq!(method, "shell.swarm_api");
+    assert_eq!(params["form"], "bytes");
     assert_eq!(params["stream"], true);
     assert_eq!(io.opens.get(&call), Some(&Codes::SwarmPiece));
     call
 }
 
-/// What a latest read reserves: its `max_bytes`, the site's `maxBytes`.
+/// The entry's bytes, frame by frame, on its join's stream: the frames'
+/// lengths.
+fn send_entry(engine: &mut Engine, io: &mut Fake, call: u64) -> Vec<usize> {
+    let entry = vec![7; ENTRY];
+    entry
+        .chunks(64 * 1024)
+        .map(|frame| {
+            engine.stream_data(io, 0, call, frame.to_vec()).unwrap();
+            frame.len()
+        })
+        .collect()
+}
+
+/// What the join reserves: its `max_bytes`, the entry's size.
 fn read_charge(io: &Fake, call: u64) -> usize {
     let (_, _, params, _) = io.sent.iter().find(|s| s.0 == call).unwrap();
     stream_charge(usize::try_from(params["max_bytes"].as_u64().unwrap()).unwrap())
@@ -82,21 +127,18 @@ fn a_streamed_read_holds_its_slot_and_its_charge_to_its_answer() {
     let charge = read_charge(&io, call);
     assert_eq!(engine.memory_used(), BASE + charge);
     assert_eq!(engine.streams_held(), 1);
-    engine
-        .response(&mut io, 0, call, Ok(&feed_head(10)))
-        .unwrap();
+    engine.response(&mut io, 0, call, Ok(&join_head())).unwrap();
     assert_eq!(io.replied, [(call, Some(None))]);
-    engine
-        .stream_data(&mut io, 0, call, b"the latest".to_vec())
-        .unwrap();
+    let frames = send_entry(&mut engine, &mut io, call);
     // A read lets its bytes go at once: their credit goes back.
-    assert_eq!(io.credits, [(call, 10)]);
+    let credits: Vec<_> = frames.iter().map(|len| (call, *len)).collect();
+    assert_eq!(io.credits, credits);
     assert_eq!(engine.streams_held(), 1);
     engine.stream_end(&mut io, 0, call, None).unwrap();
     let Answer::Result(text) = io.answer_of(1) else {
         panic!()
     };
-    assert!(text.contains("dGhlIGxhdGVzdA=="), "{text}");
+    assert!(text.contains(&fc_swarm_provider::value::encode_base64(&[7; ENTRY])));
     // The stream's slot and route go at its end; its charge, now the
     // result's, once the answer is written.
     assert_eq!(engine.streams_held(), 0);
@@ -130,20 +172,22 @@ fn a_streamed_call_waits_for_a_streams_slot() {
     });
     let mut io = Fake::default();
     let first = to_stream(&mut engine, &mut io, 1, 0xaa);
-    let ready = to_ready(&mut engine, &mut io, 2, 0xbb);
-    engine.response(&mut io, 0, ready, Ok(ok_ready())).unwrap();
+    let asked = to_update(&mut engine, &mut io, 2, 0xbb);
+    engine
+        .response(&mut io, 0, asked, Ok(&update(0xbb)))
+        .unwrap();
     // The second's call holds its charge and its call's slot, and waits.
-    assert_eq!(io.last().0, ready);
+    assert_eq!(io.last().0, asked);
     assert!(
         stages(&engine, 2).contains("Streams"),
         "{:?}",
         stages(&engine, 2)
     );
     engine
-        .response(&mut io, 0, first, Ok(&feed_head(1)))
+        .response(&mut io, 0, first, Ok(&join_head()))
         .unwrap();
-    engine.stream_data(&mut io, 0, first, vec![7]).unwrap();
-    assert_eq!(io.last().0, ready, "still waiting while the first streams");
+    send_entry(&mut engine, &mut io, first);
+    assert_eq!(io.last().0, asked, "still waiting while the first streams");
     engine.stream_end(&mut io, 0, first, None).unwrap();
     let (second, method, params) = io.last();
     assert_eq!(method, "shell.swarm_api");
@@ -165,55 +209,74 @@ fn a_streamed_call_waits_for_a_streams_slot() {
 /// it opened.
 #[test]
 fn a_cancel_at_each_stage_of_a_stream_leaves_nothing() {
-    // Waiting for its charge: the pool holds only the base.
+    // Waiting for its charge: the pool holds only the base and the update's
+    // own call.
     let mut engine = fresh(Bounds {
-        memory: BASE + 1024,
+        memory: BASE + whole_charge(Form::Chunk),
         ..Bounds::default()
     });
     let mut io = Fake::default();
-    let ready = to_ready(&mut engine, &mut io, 1, 0xaa);
-    engine.response(&mut io, 0, ready, Ok(ok_ready())).unwrap();
+    let asked = to_update(&mut engine, &mut io, 1, 0xaa);
+    engine
+        .response(&mut io, 0, asked, Ok(&update(0xaa)))
+        .unwrap();
     assert!(stages(&engine, 1).contains("Memory"));
     engine.cancel(&mut io, 0, 1).unwrap();
     assert!(matches!(io.answer_of(1), Answer::Error(_)));
     engine.written(&mut io, 0, 1).unwrap();
     nothing_held(&engine);
 
-    // Waiting for its call's slot, and for a stream's slot.
-    for (bounds, stage) in [
-        (
-            Bounds {
-                api: 0,
-                ..Bounds::default()
-            },
-            "Slot",
-        ),
-        (
-            Bounds {
-                streams: 0,
-                ..Bounds::default()
-            },
-            "Streams",
-        ),
-    ] {
-        let mut engine = fresh(bounds);
-        let mut io = Fake::default();
-        let ready = to_ready(&mut engine, &mut io, 1, 0xaa);
-        engine.response(&mut io, 0, ready, Ok(ok_ready())).unwrap();
-        assert!(stages(&engine, 1).contains(stage), "{stage}");
-        engine.cancel(&mut io, 0, 1).unwrap();
-        let _ = io.answer_of(1);
-        engine.written(&mut io, 0, 1).unwrap();
-        nothing_held(&engine);
-        assert!(io.forgotten.is_empty(), "nothing routed");
+    // Waiting for its call's slot, which another request's call took.
+    let mut engine = fresh(Bounds {
+        api: 1,
+        ..Bounds::default()
+    });
+    let mut io = Fake::default();
+    let asked = to_update(&mut engine, &mut io, 1, 0xaa);
+    let ready = to_ready(&mut engine, &mut io, 2, 0xbb);
+    engine.response(&mut io, 0, ready, Ok(ok_ready())).unwrap();
+    engine
+        .response(&mut io, 0, asked, Ok(&update(0xaa)))
+        .unwrap();
+    let (other, _, params) = io.last();
+    assert_eq!(params["for"], 2);
+    assert!(stages(&engine, 1).contains("Slot"));
+    engine.cancel(&mut io, 0, 1).unwrap();
+    engine
+        .response(&mut io, 0, other, Ok(&whole(404, b"")))
+        .unwrap();
+    for id in [1, 2] {
+        let _ = io.answer_of(id);
+        engine.written(&mut io, 0, id).unwrap();
     }
+    nothing_held(&engine);
+    assert!(io.forgotten.is_empty(), "nothing routed");
+
+    // Waiting for a stream's slot.
+    let mut engine = fresh(Bounds {
+        streams: 0,
+        ..Bounds::default()
+    });
+    let mut io = Fake::default();
+    let asked = to_update(&mut engine, &mut io, 1, 0xaa);
+    engine
+        .response(&mut io, 0, asked, Ok(&update(0xaa)))
+        .unwrap();
+    assert!(stages(&engine, 1).contains("Streams"));
+    engine.cancel(&mut io, 0, 1).unwrap();
+    let _ = io.answer_of(1);
+    engine.written(&mut io, 0, 1).unwrap();
+    nothing_held(&engine);
+    assert!(io.forgotten.is_empty(), "nothing routed");
 
     // Waiting for the gate, a stream's slot taken.
     let mut engine = fresh(Bounds::default());
     let mut io = Fake::default();
-    let ready = to_ready(&mut engine, &mut io, 1, 0xaa);
+    let asked = to_update(&mut engine, &mut io, 1, 0xaa);
     io.full = true;
-    engine.response(&mut io, 0, ready, Ok(ok_ready())).unwrap();
+    engine
+        .response(&mut io, 0, asked, Ok(&update(0xaa)))
+        .unwrap();
     assert!(stages(&engine, 1).contains("Outbox"));
     assert_eq!(engine.streams_held(), 1);
     engine.cancel(&mut io, 0, 1).unwrap();
@@ -230,9 +293,7 @@ fn a_cancel_at_each_stage_of_a_stream_leaves_nothing() {
     assert_eq!(io.cancels, [call]);
     let _ = io.answer_of(1);
     engine.written(&mut io, 0, 1).unwrap();
-    engine
-        .response(&mut io, 0, call, Ok(&feed_head(5)))
-        .unwrap();
+    engine.response(&mut io, 0, call, Ok(&join_head())).unwrap();
     assert_eq!(engine.streams_held(), 1, "the slot until main's terminal");
     assert!(engine.memory_used() > 0, "the charge until main's terminal");
     engine.stream_retired(&mut io, 0, call).unwrap();
@@ -243,9 +304,7 @@ fn a_cancel_at_each_stage_of_a_stream_leaves_nothing() {
     let mut engine = fresh(Bounds::default());
     let mut io = Fake::default();
     let call = to_stream(&mut engine, &mut io, 1, 0xaa);
-    engine
-        .response(&mut io, 0, call, Ok(&feed_head(5)))
-        .unwrap();
+    engine.response(&mut io, 0, call, Ok(&join_head())).unwrap();
     engine.stream_data(&mut io, 0, call, vec![1, 2]).unwrap();
     engine.cancel(&mut io, 0, 1).unwrap();
     assert_eq!(io.cancels, [call]);
@@ -265,9 +324,7 @@ fn a_cancelled_stream_main_never_ends_ends_the_connection() {
     });
     let mut io = Fake::default();
     let call = to_stream(&mut engine, &mut io, 1, 0xaa);
-    engine
-        .response(&mut io, 0, call, Ok(&feed_head(5)))
-        .unwrap();
+    engine.response(&mut io, 0, call, Ok(&join_head())).unwrap();
     engine.cancel(&mut io, 100, 1).unwrap();
     assert_eq!(engine.next_due(), Some(1100));
     engine.tick(&mut io, 1099).unwrap();
@@ -412,6 +469,7 @@ fn to_upload(engine: &mut Engine, io: &mut Fake, n: u64) -> u64 {
                 params: call.params,
                 approval: call.approval,
                 deadline_ms: None,
+                describe: false,
             }),
             Some(page(None)),
         )

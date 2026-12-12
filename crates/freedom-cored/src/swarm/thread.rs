@@ -126,6 +126,7 @@ use crate::transport::{
 /// own node methods (the shell parents) and the stores' ops.
 pub const METHODS: &[&str] = &[
     "swarm.request",
+    "swarm.describe",
     "swarm.body",
     "swarm.publish",
     "swarm.feed",
@@ -151,9 +152,11 @@ pub const TEST_METHODS: &[&str] = &["test.swarm_world", "test.swarm_feed_change"
 
 /// What the event loop forwards.
 pub enum In {
-    /// `swarm.request` `id`, its params as main sent them.
+    /// `swarm.request` `id`, or `swarm.describe` (`describe`), its params
+    /// as main sent them.
     Request {
         id: u64,
+        describe: bool,
         params: Option<Box<RawValue>>,
         page: Option<PageContext>,
         /// Set by the event loop as it reads main's cancel of the request.
@@ -200,6 +203,14 @@ pub enum In {
     Vault {
         tag: u64,
         answer: Box<VaultAnswer>,
+    },
+    /// The chain thread's reply to the read under `tag` (a storage
+    /// method's): `chain.request`'s reply message, and whether it failed at
+    /// or after the deadline it was given.
+    Chain {
+        tag: u64,
+        payload: Box<[u8]>,
+        past_due: bool,
     },
     /// The writer has written `swarm.request` `id`'s answer, or dropped it.
     Written(u64),
@@ -609,11 +620,17 @@ impl Thread {
         let flow = match message {
             In::Request {
                 id,
+                describe,
                 params,
                 page,
                 cancelled,
             } => {
-                let params = wire::request_params(params.as_deref().map(RawValue::get));
+                let text = params.as_deref().map(RawValue::get);
+                let params = if describe {
+                    wire::describe_params(text)
+                } else {
+                    wire::request_params(text)
+                };
                 self.engine
                     .request_cancellable(&mut self.wire, now, id, params, page, cancelled)
             }
@@ -688,6 +705,13 @@ impl Thread {
             }
             In::Name { tag, verdict } => self.engine.named(&mut self.wire, now, tag, verdict),
             In::Vault { tag, answer } => self.vaulted(now, tag, *answer),
+            In::Chain {
+                tag,
+                payload,
+                past_due,
+            } => self
+                .engine
+                .chain_read(&mut self.wire, now, tag, &payload, past_due),
             In::Written(id) => self.engine.written(&mut self.wire, now, id),
             In::Drained => self.engine.room(&mut self.wire, now),
             In::Mined { lane, ran } => self.engine.mined(&mut self.wire, now, lane, *ran),
@@ -728,7 +752,10 @@ impl Thread {
         {
             use fc_swarm_provider::machine::Event;
             let kind = match &answer {
-                VaultAnswer::Event(Event::Owner(_)) | VaultAnswer::Accounts(_) => "owner",
+                VaultAnswer::Event(
+                    Event::Owner(_) | Event::Ownership(_) | Event::Encryption(_),
+                )
+                | VaultAnswer::Accounts(_) => "owner",
                 VaultAnswer::Event(_) => "sign",
             };
             if !self.parked.is_empty() || crate::testhooks::swarm_hold_parks(kind) {
@@ -849,6 +876,9 @@ impl Thread {
             reset: bool,
             clock: Option<u64>,
             grants: Option<Box<RawValue>>,
+            /// The parked batch claims beside `grants` (#1416's
+            /// `swarm-storage-claims.json`).
+            claims: Option<Box<RawValue>>,
             tags: Option<Vec<(u64, String)>>,
             feeds: Option<String>,
             #[serde(default)]
@@ -897,7 +927,12 @@ impl Thread {
             });
         }
         if let Some(grants) = world.grants {
-            let store = SwarmStore::load(grants.get().as_bytes()).unwrap_or_default();
+            let mut store = SwarmStore::load(grants.get().as_bytes()).unwrap_or_default();
+            if let Some(claims) = world.claims {
+                store.set_parked(
+                    fc_approval::stores::Parked::read(claims.get().as_bytes()).unwrap_or_default(),
+                );
+            }
             *shared
                 .grants
                 .lock()
@@ -1276,22 +1311,9 @@ impl Io for Wire {
     }
 
     fn answer(&mut self, id: u64, answer: Answer) {
-        let mut payload = Zeroizing::new(Vec::new());
-        match &answer {
-            Answer::Result(result) => {
-                payload.reserve(result.len() + 48);
-                payload.extend_from_slice(br#"{"type":"response","id":"#);
-                payload.extend_from_slice(id.to_string().as_bytes());
-                payload.extend_from_slice(br#","result":"#);
-                payload.extend_from_slice(result.as_bytes());
-                payload.push(b'}');
-            }
-            Answer::Error(error) => {
-                if message::write_error(&mut *payload, id, error).is_err() {
-                    return;
-                }
-            }
-        }
+        let Some(payload) = response(id, &answer) else {
+            return;
+        };
         // Over one frame for a main that didn't offer fragments, or over
         // the cap: `too_large` in its place.
         let reply = Reply::new(&self.link, id, payload).or_else(|| {
@@ -1478,6 +1500,12 @@ impl Io for Wire {
         });
     }
 
+    fn chain_read(&mut self, read: crate::phone::ChainRead) {
+        // The event loop outlives this thread, and hands the read to the
+        // chain thread.
+        let _ = self.events.send(Event::SwarmChain(Box::new(read)));
+    }
+
     fn read_manifests(&mut self) -> Option<Vec<u8>> {
         self.files.as_mut()?.read_manifests()
     }
@@ -1651,4 +1679,25 @@ mod tests {
         skew.set(1_001_500);
         assert_eq!(skew.by, 1_500);
     }
+}
+
+/// `swarm.request` `id`'s response, as the writer sends it: in a buffer
+/// wiped when dropped, and `deriveSharedSecrets`' secrets written straight
+/// into theirs ([`wire::secrets_response`]). `None` for an error with an ID
+/// past 0001's.
+pub(super) fn response(id: u64, answer: &Answer) -> Option<Zeroizing<Vec<u8>>> {
+    let mut payload = Zeroizing::new(Vec::new());
+    match answer {
+        Answer::Result(result) => {
+            payload.reserve(result.len() + 48);
+            payload.extend_from_slice(br#"{"type":"response","id":"#);
+            payload.extend_from_slice(id.to_string().as_bytes());
+            payload.extend_from_slice(br#","result":"#);
+            payload.extend_from_slice(result.as_bytes());
+            payload.push(b'}');
+        }
+        Answer::Secrets(secrets) => payload = wire::secrets_response(id, secrets),
+        Answer::Error(error) => message::write_error(&mut *payload, id, error).ok()?,
+    }
+    Some(payload)
 }

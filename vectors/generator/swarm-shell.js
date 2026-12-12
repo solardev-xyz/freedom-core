@@ -35,7 +35,7 @@ const path = require('node:path');
 const { withReference, requestRecord } = require('./swarm-run');
 const { sha256 } = require('./swarm-node');
 const { encode, answer } = require('./swarm-typed');
-const { formOf } = require('./swarm-grammar');
+const { formOf, wholeLookup } = require('./swarm-grammar');
 const { errorRecord } = require('./swarm-sections');
 const C = require('./swarm-cases');
 
@@ -152,7 +152,7 @@ function classify(env, caseId, row, params, raws) {
       stamps();
       const look = next();
       if (!look) break;
-      if (formOf(look) !== 'feed_latest' || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
+      if (!wholeLookup(look) || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
       const owner = look.path.split('/')[2];
       take({ deviation: 'index-probe' });
       while (next() && formOf(next()) === 'chunk') take({ form: 'chunk' });
@@ -169,7 +169,7 @@ function classify(env, caseId, row, params, raws) {
       // index; then the head probe, only after its 404.
       const look = next();
       if (!look) break;
-      if (formOf(look) !== 'feed_latest' || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
+      if (!wholeLookup(look) || !look.path.endsWith(`/${params.topic}`)) fail(look, 'the index lookup is not the topic\'s GET /feeds');
       take({ deviation: 'index-probe' });
       if (look.reply?.status !== 404) break;
       while (next() && formOf(next()) === 'chunk') take({ form: 'chunk' });
@@ -218,8 +218,13 @@ const publishAnswer = (result) => ({ reference: result.reference, tag_uid: resul
 
 /**
  * mapPostageBatch's fields Freedom reads (as `stamps.mapped` writes them),
- * then the raw batch's `exists` and `propagating` where booleans and the
- * node's own `batchTTL` where a finite number: swarm.stamps' answer.
+ * then the raw batch's `exists` and `propagating` where booleans, the
+ * node's own `batchTTL` where a finite number, and its `relay` and
+ * `stampedChunks` where main's batch model keeps them (stamp-service.js's
+ * normalizeBatch, #1416 and #1444: a string; a non-negative safe integer),
+ * and `fundedBy`, always there: the site that added the batch, or null, as
+ * main's getStamps reads it (#1445's findStorageBatchOrigin of its
+ * batchIdKey): swarm.stamps' answer.
  */
 function mappedFields(batch) {
   return {
@@ -230,11 +235,15 @@ function mappedFields(batch) {
   };
 }
 
-function stampAnswer(batch, raw) {
+function stampAnswer(ref, batch, raw) {
   const out = mappedFields(batch);
   if (typeof raw.exists === 'boolean') out.exists = raw.exists;
   if (typeof raw.propagating === 'boolean') out.propagating = raw.propagating;
   if (typeof raw.batchTTL === 'number' && Number.isFinite(raw.batchTTL)) out.batchTTL = raw.batchTTL;
+  const model = ref.load('./stamp-service.js').normalizeBatch(batch, raw);
+  if (model.relay !== null) out.relay = model.relay;
+  if (model.stampedChunks !== null) out.stampedChunks = model.stampedChunks;
+  out.fundedBy = ref.permissions.findStorageBatchOrigin(ref.swarmService.batchIdKey(batch.batchID.toHex()));
   return out;
 }
 
@@ -244,13 +253,15 @@ function stampAnswer(batch, raw) {
  * and the history are recorded around it.
  */
 async function nodeCase(env, spec) {
-  return withReference(env, { node: spec.node, clock: spec.clock ?? T0, ipc: spec.ipc }, async (ref, node, world) => {
+  return withReference(env, { node: spec.node, clock: spec.clock ?? T0, ipc: spec.ipc,
+    ...(spec.grants ? { grants: spec.grants } : {}), ...(spec.parked ? { parked: spec.parked } : {}) }, async (ref, node, world) => {
     if (spec.ipc) {
       ref.publishService.registerPublishIpc();
       ref.history.registerPublishHistoryIpc();
     }
     const before = node.requests.length;
     const out = await spec.run(ref, world, node);
+    await node.settle();
     const step = { caller: spec.caller ?? 'shell', params: spec.params };
     if (spec.parts) step.parts = spec.parts.map((bytes) => ({ bytes: bytes.length, base64: b64(bytes) }));
     if (spec.part_abort) step.part_abort = spec.part_abort;
@@ -265,7 +276,10 @@ async function nodeCase(env, spec) {
       method: spec.method,
       row: spec.row,
       ...(spec.deviation ? { deviation: spec.deviation.id } : {}),
-      world: { node: spec.node ?? {}, clock: spec.clock ?? T0, vault: 'unlocked' },
+      world: { node: spec.node ?? {}, clock: spec.clock ?? T0, vault: 'unlocked',
+        // The Swarm grants' batch claims and the parked ones, which
+        // swarm.stamps' `fundedBy` reads (#1445).
+        ...(spec.grants ? { grants: spec.grants } : {}), ...(spec.parked ? { parked: spec.parked } : {}) },
       steps: [step],
       ...(spec.deviation ? { core: spec.deviation.core } : {}),
       after: { history: ref.history.getEntries() },
@@ -592,25 +606,77 @@ function stampCases(env) {
   const out = [];
   const listed = [C.batch({ batchTTL: 2000 }), C.batch({ batchID: C.BATCH_C, usable: false, propagating: true, batchTTL: 10 }),
     C.batch({ batchID: C.BATCH_B, immutableFlag: false, utilization: 16, depth: 20, exists: false })];
-  const list = (id, nodeSpec, raws) => ({
-    id: `stamps-${id}`, method: 'swarm.stamps', row: 'swarm.stamps', caller: 'chrome', node: nodeSpec, params: {},
+  const list = (id, nodeSpec, raws, over = {}) => ({
+    id: `stamps-${id}`, method: 'swarm.stamps', row: 'swarm.stamps', caller: 'chrome', node: nodeSpec, params: {}, ...over,
     run: (ref) => service('stamp.getAll', [], async () => ref.swarmService.getBee().stamp.getAll(),
-      (batches) => batches.map((b, k) => stampAnswer(b, raws[k])), (batches) => batches.map(mappedFields)),
+      (batches) => batches.map((b, k) => stampAnswer(ref, b, raws[k])), (batches) => batches.map(mappedFields)),
   });
   out.push(list('list', { stamps: { stamps: listed } }, listed));
   out.push(list('list-empty', { stamps: C.STAMPS.none }, []));
   out.push(list('list-node-500', { stamps: STAMPS, rules: [{ match: { method: 'GET', path: '/stamps' }, reply: { status: 500, json: { code: 500, message: 'stamps failed' } } }] }, []));
+  // A relay batch and the chunks the node stamped (#1416, #1444), each
+  // kept only in the type main's batch model keeps.
+  const id = (n) => n.repeat(32);
+  const relays = [
+    C.batch({ relay: 'wss://relay.example/chunks/stream', stampedChunks: 28 }),
+    C.batch({ batchID: id('b2'), relay: '', stampedChunks: 0 }),
+    C.batch({ batchID: id('c3'), relay: 7, stampedChunks: '28' }),
+    C.batch({ batchID: id('d4'), relay: null, stampedChunks: null }),
+    C.batch({ batchID: id('e5'), relay: { href: 'wss://relay.example' }, stampedChunks: 1.5 }),
+    C.batch({ batchID: id('f6'), relay: 'wss://relä.example/ü', stampedChunks: -1 }),
+    C.batch({ batchID: id('a7'), stampedChunks: 2 ** 53 - 1 }),
+    C.batch({ batchID: id('b8'), stampedChunks: 2 ** 53 }),
+    C.batch({ batchID: id('c9'), relay: ['wss://relay.example'], stampedChunks: true }),
+  ];
+  out.push(list('list-relay-chunks', { stamps: { stamps: relays } }, relays));
+  // Which site funds each batch (#1445): the site that added it, with the
+  // grant, a revoked grant's, a top-level record's, a disconnected site's
+  // parked claim, and none (the node's own).
+  const SITE = 'https://site.example';
+  const funded = [C.batch({ batchID: id('1a') }), C.batch({ batchID: id('2b') }), C.batch({ batchID: id('3c') }),
+    C.batch({ batchID: id('4d') }), C.batch({ batchID: id('5e') }), C.batch({ batchID: id('6f').toUpperCase() })];
+  const claim = { relay: null, addedAt: T0 - 1000 };
+  const fundedGrants = {
+    ...C.connected(C.ORIGIN, { storage: { grantedAt: T0 - 9000, batches: { [id('1a')]: claim, [id('6f')]: claim } } }),
+    ...C.connected(SITE, { storage: { batches: { [id('2b')]: claim } } }),
+    ...C.connected(C.OTHER, { batches: { [id('3c')]: claim } }),
+  };
+  out.push(list('list-funded-by', { stamps: { stamps: funded } }, funded,
+    { grants: fundedGrants, parked: { 'https://gone.example': { batches: { [id('4d')]: claim } } } }));
+  // The same as text JSON.stringify can't write: -0, an exponent, past
+  // the doubles, escapes and repeated keys (the last one counts, as
+  // JSON.parse keeps it). A lone surrogate is stamps.mapped's: the pipe's
+  // test reads frames with serde_json, which refuses one.
+  const head = (n) => JSON.stringify(C.batch({ batchID: id(n) })).slice(0, -1);
+  const text = `{"stamps":[${[
+    `${head('a1')},"relay":"wss:\\/\\/r.example\\/\\u0061b","stampedChunks":-0}`,
+    `${head('b2')},"stampedChunks":1e3,"relay":"x","relay":7}`,
+    `${head('c3')},"relay":7,"relay":"\\u00e4\\ud83d\\ude00","stampedChunks":28,"stampedChunks":"28"}`,
+    `${head('d4')},"stampedChunks":"28","stampedChunks":28,"relay":"wss://a.example","relay":null,"relay":"wss://b.example"}`,
+    `${head('e5')},"stampedChunks":1e400}`,
+    `${head('f6')},"stampedChunks":9007199254740993}`,
+    `${head('a7')},"stampedChunks":-0.0e0,"relay":"\\u0000"}`,
+  ].join(',')}]}`;
+  out.push(list('list-relay-chunks-text', { rules: [{ match: { method: 'GET', path: '/stamps' },
+    reply: { status: 200, body: text, headers: { 'content-type': 'application/json' } } }] }, JSON.parse(text).stamps));
   const one = C.batch({ batchTTL: 4000 });
   out.push({
     id: 'stamps-one', method: 'swarm.stamps', row: 'swarm.stamps', node: { rules: [{ match: { method: 'GET', path: `/stamps/${C.BATCH_A}` }, reply: { status: 200, json: one } }] },
     params: { id: C.BATCH_A },
-    run: (ref) => service('stamp.get', [C.BATCH_A], async () => ref.swarmService.getBee().stamp.get(C.BATCH_A), (b) => stampAnswer(b, one), mappedFields),
+    run: (ref) => service('stamp.get', [C.BATCH_A], async () => ref.swarmService.getBee().stamp.get(C.BATCH_A), (b) => stampAnswer(ref, b, one), mappedFields),
+  });
+  const oneRelay = C.batch({ batchTTL: 4000, relay: 'wss://relay.example/chunks/stream', stampedChunks: 1024 });
+  out.push({
+    id: 'stamps-one-relay-chunks', method: 'swarm.stamps', row: 'swarm.stamps',
+    node: { rules: [{ match: { method: 'GET', path: `/stamps/${C.BATCH_A}` }, reply: { status: 200, json: oneRelay } }] },
+    params: { id: C.BATCH_A },
+    run: (ref) => service('stamp.get', [C.BATCH_A], async () => ref.swarmService.getBee().stamp.get(C.BATCH_A), (b) => stampAnswer(ref, b, oneRelay), mappedFields),
   });
   out.push({
     id: 'stamps-one-not-found', method: 'swarm.stamps', row: 'swarm.stamps', node: { rules: [{ match: { method: 'GET', path: `/stamps/${C.BATCH_B}` },
       reply: { status: 404, json: { code: 404, message: 'issuer does not exist' } } }] },
     params: { id: C.BATCH_B },
-    run: (ref) => service('stamp.get', [C.BATCH_B], async () => ref.swarmService.getBee().stamp.get(C.BATCH_B), (b) => stampAnswer(b, {}), mappedFields),
+    run: (ref) => service('stamp.get', [C.BATCH_B], async () => ref.swarmService.getBee().stamp.get(C.BATCH_B), (b) => stampAnswer(ref, b, {}), mappedFields),
   });
   return out;
 }
@@ -680,11 +746,12 @@ async function opsCase(env, spec) {
         step.handler = { channel: handled.channel, ...answer('answer', handled.answer) };
       }
       step.answer = error ? typedError(thrown(error)) : typedResult(value);
-      // D6: main's fetch for a check, and its answer.
-      const fetches = w.events.slice(eventsBefore).filter((e) => e.manifest_fetch);
-      if (fetches.length) {
-        assert.equal(fetches.length, 1, `${spec.id}: one fetch per check`);
-        step.fetch = { url: fetches[0].manifest_fetch, answer: spec.fetch.answered.shift() };
+      // D6: main's fetches for a check, in order, each with its answer: at
+      // most one per manifest file (#1160).
+      const asked = w.events.slice(eventsBefore).filter((e) => e.manifest_fetch);
+      if (asked.length) {
+        assert.ok(asked.length <= 2, `${spec.id}: one fetch per manifest file`);
+        step.fetches = asked.map((e) => ({ url: e.manifest_fetch, answer: spec.fetch.answered.shift() }));
       }
       if (s.after) step.files = storeFiles(w.dir);
       steps.push(step);
@@ -702,15 +769,28 @@ function historyRows(ref) {
     .map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, Buffer.isBuffer(v) ? { blob: v.toString('hex') } : v])));
 }
 
-/** Main's manifest fetches, scripted: each answer as main hands it to the core (D6). */
+/** A manifest file the site doesn't have: the node's 404. */
+const NOT_FOUND = Object.freeze({ status: 404, text: 'Not Found' });
+
+/**
+ * Main's manifest fetches, scripted by check: each entry the site as one
+ * check finds it, its freedom-manifest.json (`text` and `status`, or
+ * `throws`) and, under `swarm`, its swarm-manifest.json, the node's 404
+ * where it isn't given; the last entry for every later check. A check asks
+ * swarm-manifest.json first (#1160), which starts its entry. Each answer
+ * as main hands it to the core (D6).
+ */
 function fetches(list) {
   const answered = [];
-  let at = 0;
+  let at = -1;
   return {
     answered,
     next(url) {
-      const spec = list[Math.min(at, list.length - 1)];
-      at += 1;
+      const swarm = url.endsWith('/swarm-manifest.json');
+      if (swarm) at += 1;
+      assert.ok(at >= 0 && (swarm || url.endsWith('/freedom-manifest.json')), `a manifest fetch out of order: ${url}`);
+      const site = list[Math.min(at, list.length - 1)];
+      const spec = swarm ? (site.swarm ?? NOT_FOUND) : site;
       if (spec.throws) {
         answered.push({ failed: true });
         return { throws: spec.throws };
@@ -1038,6 +1118,9 @@ function manifestCases() {
     return { id, method: 'swarm.manifest', grants: {}, ...over, steps: build({ check, decide, release, chrome }) };
   };
   const get = ({ chrome }) => chrome('get', 'swarm:manifest-get', site, { origin: site });
+  // The same manifest under the name the Swarm provider SWIP uses (#1160).
+  const swarmText = (capabilities, extra = {}) => text(capabilities, { schema: 'swarm-manifest/1', ...extra });
+  const swarm = (capabilities) => ({ swarm: { text: swarmText(capabilities) } });
   return [
     make('manifest-page-allow', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m)],
       { feeds: json(feedStore({}, 0)), fetch: fetches([{ text: text(['publish', 'feeds']) }]) }),
@@ -1072,10 +1155,59 @@ function manifestCases() {
       m.chrome('disconnect', 'swarm:manifest-disconnect', site, { origin: site }),
       get(m)],
     { feeds: json(feedStore({}, 0)), fetch: fetches([{ text: text(['publish', 'feeds']) }]) }),
+    // #1416's `storage` capability through main's page flow: the
+    // connection, the storage grant and its rule; then the chrome's
+    // use-individual, and the capability taken out (revokeStorage).
+    make('manifest-page-storage', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m),
+      m.chrome('use-individual', 'swarm:manifest-use-individual', { origin: site, capability: 'storage' }, { origin: site, capability: 'storage' }), get(m)],
+    { fetch: fetches([{ text: text(['publish', 'storage']) }]) }),
+    make('manifest-page-storage-removed', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), m.check(site, url, true), get(m)],
+      { fetch: fetches([{ text: text(['publish', 'storage']) }, { text: text(['publish']) }]) }),
+    make('manifest-page-storage-release', (m) => [m.check(site, url, true), m.release(0), m.decide(site, 0, 'allow', true)],
+      { fetch: fetches([{ text: text(['storage']) }]) }),
     // The page consents' bound: 64 wait at once; a 65th check drops the
     // oldest, whose decision is then expired.
     make('manifest-page-consent-bound', (m) => [...Array.from({ length: 65 }, () => m.check(site, url, true)),
       m.decide(site, 0, 'allow', true), m.decide(site, 64, 'allow', true)], { fetch: fetches([{ text: text(['publish']) }]) }),
+    // #1160's file names. swarm-manifest.json is read first; where it is
+    // valid, freedom-manifest.json isn't read.
+    make('manifest-name-swarm-first', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m)],
+      { fetch: fetches([{ text: text(['messaging']), ...swarm(['publish']) }]) }),
+    // Neither file: absent, after both fetches.
+    make('manifest-name-neither', (m) => [m.check(site, url, true)], { fetch: fetches([NOT_FOUND]) }),
+    // A fetch that fails ends the lookup: swarm-manifest.json's 503 or
+    // failure is unresolved, freedom-manifest.json unread; and so is
+    // freedom-manifest.json's own 503 after swarm-manifest.json's 403.
+    make('manifest-name-unreachable', (m) => [m.check(site, url, true), { ...m.check(site, url, true), clock: T0 + 2001 },
+      { ...m.check(site, url, true), clock: T0 + 12002 }],
+    { fetch: fetches([{ text: text(['publish']), swarm: { status: 503, text: 'unavailable' } }, { text: text(['publish']), swarm: { throws: 'fetch failed' } },
+      { status: 503, text: 'unavailable', swarm: { status: 403, text: 'Forbidden' } }]) }),
+    // A site's error document, served with a 200 for a path it lacks, at
+    // swarm-manifest.json: freedom-manifest.json still answers.
+    make('manifest-name-error-document', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true)],
+      { fetch: fetches([{ text: text(['publish']), swarm: { text: '<!doctype html><title>App</title>' } }]) }),
+    // Neither valid: the first file that isn't missing decides. Each
+    // check is legacy invalid, but for the last, whose files are both
+    // missing.
+    make('manifest-name-neither-valid', (m) => [m.check(site, url, true), m.check(site, url, true), m.check(site, url, true),
+      m.check(site, url, true), m.check(site, url, true)],
+    { fetch: fetches([{ ...NOT_FOUND, swarm: { text: text(['publish']) } }, { text: 'not json', swarm: { text: text(['publish']) } },
+      { text: 'not json' }, { ...NOT_FOUND, swarm: { status: 403, text: 'Forbidden' } }, NOT_FOUND]) }),
+    // Each file has its own schema: freedom-manifest.json with the new one
+    // is invalid.
+    make('manifest-name-old-file-new-schema', (m) => [m.check(site, url, true)], { fetch: fetches([{ text: swarmText(['publish']) }]) }),
+    // A site that moves to the new name with the same capabilities isn't
+    // asked again: both names fingerprint as freedom-manifest/1.
+    make('manifest-name-renamed', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m), m.check(site, url, true), get(m)],
+      { fetch: fetches([{ text: text(['publish', 'messaging']) }, { ...NOT_FOUND, ...swarm(['publish', 'messaging']) }]) }),
+    // ... but a capability the new file adds is asked for.
+    make('manifest-name-renamed-wider', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), m.check(site, url, true),
+      m.decide(site, 1, 'allow', true), get(m)],
+    { fetch: fetches([{ text: text(['publish']) }, { ...NOT_FOUND, ...swarm(['publish', 'messaging']) }]) }),
+    // A sheet shown from freedom-manifest.json is still decided after a
+    // check reads swarm-manifest.json meanwhile.
+    make('manifest-name-sheet-across-rename', (m) => [m.check(site, url, true), m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m)],
+      { fetch: fetches([{ text: text(['publish']) }, { ...NOT_FOUND, ...swarm(['publish']) }]) }),
   ];
 }
 
@@ -1182,6 +1314,7 @@ async function ownKeyCreateFeedCore(env, spec) {
     const result = await ref.feedService.createFeed(signer, ref.feedService.buildTopicString(origin, name));
     ref.feedStore.setFeed(origin, name, { topic: result.topic, owner: result.owner, manifestReference: result.manifestReference, identityId: identity.id });
     ref.history.updateEntry(row.id, { status: 'completed', ...result });
+    await node.settle();
     const forms = ['stamps', 'feed_manifest'];
     const requests = node.requests.map((r, j) => {
       assert.equal(formOf(r), forms[j], 'createFeed reads /stamps, then posts the manifest');

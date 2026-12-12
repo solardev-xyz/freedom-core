@@ -205,7 +205,7 @@ fn got(message: &Value) -> Got {
     Got::Thrown(read(&result["error_typed"]))
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Expected {
     Value(JsValue),
     Error(JsValue),
@@ -315,27 +315,15 @@ fn every_stores_case_through_the_pipe() {
         *played.entry(kind.to_owned()).or_default() += 1;
     }
     let counts: Vec<(&str, usize)> = played.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    assert_eq!(counts, [("feeds", 27), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 22)]);
 }
 
-/// The index-allocation case's core side: the new identity at index 1.
+/// The index-allocation case's core side: index 1.
 const ALLOCATION_CORE: &str = "allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)";
-
-fn reindexed(entry: &JsValue) -> JsValue {
-    let text = entry
-        .stringify()
-        .replace("app-scoped:0", "app-scoped:1")
-        .replace("\"publisherKeyIndex\":0", "\"publisherKeyIndex\":1")
-        .replace("App-scoped identity 1", "App-scoped identity 2");
-    fc_json::parse(&text).unwrap()
-}
 
 fn core_allocation_file(file: &str) -> String {
     let mut root = fc_json::parse(file).unwrap();
     root.set("nextPublisherKeyIndex", JsValue::Number(2.0));
-    let origins = root.get_mut("origins").unwrap();
-    let app = origins.get("https://app.example").unwrap().clone();
-    origins.set("https://app.example", reindexed(&app));
     root.stringify_pretty()
 }
 
@@ -404,9 +392,8 @@ fn play_feeds(main: &mut Main, case: &JsValue) {
         };
         if allocation {
             assert_eq!(str_of(field(case, "core")), ALLOCATION_CORE, "{id}");
-            if let Expected::Value(value) = &want {
-                want = Expected::Value(reindexed(value));
-            }
+            assert_eq!(want, Expected::Value(JsValue::Number(0.0)), "{id}");
+            want = Expected::Value(JsValue::Number(1.0));
         }
         let call = |main: &mut Main, op: &str, members: &[(&str, JsValue)], caller: &str| {
             let mut own = OwnMain::new(|call, _| panic!("a store op called the node: {call:?}"));
@@ -616,21 +603,29 @@ fn play_manifests(main: &mut Main, case: &JsValue) {
     set_up(main, &dir, field(case, "grants"), T0);
     let core = core_of(case);
     let steps = field(case, "steps").as_array().unwrap();
-    let manifest_call = |main: &mut Main, params: Value, fetch: Option<(u16, Vec<u8>)>| {
-        let fetches = std::cell::Cell::new(0);
-        let site_text = site_text.clone();
-        let mut own = OwnMain::new(|call, _| panic!("a manifest op called the node: {call:?}"));
-        own.manifest = Box::new(|asked: &str| {
-            assert_eq!(asked, format!("{site_text}/freedom-manifest.json"), "{id}");
-            fetches.set(fetches.get() + 1);
-            let (status, body) = fetch.clone().expect("a fetch");
-            Some(fetched(status, &body))
-        });
-        let answer = got(&main.play_own(&mut own, "swarm.manifest", &params, "shell"));
-        drop(own);
-        assert!(fetches.get() <= 1, "{id}");
-        answer
-    };
+    // A check's fetches: the case's text answers each, and they are the
+    // files the step lists, in order (#1160's two).
+    let manifest_call =
+        |main: &mut Main, params: Value, fetch: Option<(u16, Vec<u8>, &JsValue)>| {
+            let want: Vec<String> = fetch.as_ref().map_or_else(Vec::new, |(_, _, files)| {
+                files
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|f| str_of(f).to_owned())
+                    .collect()
+            });
+            let mut own = OwnMain::new(|call, _| panic!("a manifest op called the node: {call:?}"));
+            own.manifest = Box::new(|asked: &str| {
+                let (status, body, _) = fetch
+                    .clone()
+                    .unwrap_or_else(|| panic!("{id}: a fetch of {asked}"));
+                Some(fetched(status, &body))
+            });
+            let answer = got(&main.play_own(&mut own, "swarm.manifest", &params, "shell"));
+            assert_eq!(own.fetches, want, "{id}: the files fetched");
+            answer
+        };
     // store-shapes: neither the file nor its .bak copy is read, so every op
     // fails, and nothing is written.
     if let Some(load) = core.and_then(|core| core.get("load")) {
@@ -685,7 +680,11 @@ fn play_manifests(main: &mut Main, case: &JsValue) {
                         ("eager", JsValue::Bool(eager)),
                     ],
                 );
-                match manifest_call(main, params, Some((status, manifest))) {
+                match manifest_call(
+                    main,
+                    params,
+                    Some((status, manifest, field(step, "fetched"))),
+                ) {
                     Got::Value(answer) => Got::Value(match answer.get("token") {
                         Some(t) => {
                             token = Some(t.clone());
@@ -2118,14 +2117,28 @@ fn shell_swarm_manifest_answers_and_its_bound() {
     main.world(json!({ "reset": true, "clock": T0 }));
     // Answered: a consent.
     let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
-    own.manifest = Box::new(|_| Some(fetched(200, MANIFEST.as_bytes())));
+    // No swarm-manifest.json, so freedom-manifest.json is asked for after
+    // it (#1160).
+    own.manifest = Box::new(|url| {
+        Some(if url.ends_with("/swarm-manifest.json") {
+            fetched(404, b"Not Found")
+        } else {
+            fetched(200, MANIFEST.as_bytes())
+        })
+    });
     let answer = value_of(got(&main.play_own(
         &mut own,
         "swarm.manifest",
         &check(),
         "shell",
     )));
-    assert_eq!(own.fetches, [format!("{SITE}/freedom-manifest.json")]);
+    assert_eq!(
+        own.fetches,
+        [
+            format!("{SITE}/swarm-manifest.json"),
+            format!("{SITE}/freedom-manifest.json")
+        ]
+    );
     assert_eq!(text_at(&answer, "kind"), "consent");
     // A failure main reports: unresolved, with its backoff (a site with
     // no record yet: legacy).
@@ -2156,6 +2169,29 @@ fn shell_swarm_manifest_answers_and_its_bound() {
     assert!(
         started.elapsed() + std::time::Duration::from_millis(2)
             >= std::time::Duration::from_millis(400)
+    );
+    assert_eq!(own.cancels, 1);
+    assert_eq!(text_at(&answer, "reason"), "unresolved");
+    // The second file's fetch has a bound of its own: swarm-manifest.json
+    // missing, freedom-manifest.json unanswered, cancelled at its bound.
+    no_manifests(&mut main);
+    let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+    own.manifest = Box::new(|url| {
+        url.ends_with("/swarm-manifest.json")
+            .then(|| fetched(404, b"Not Found"))
+    });
+    let answer = value_of(got(&main.play_own(
+        &mut own,
+        "swarm.manifest",
+        &check(),
+        "shell",
+    )));
+    assert_eq!(
+        own.fetches,
+        [
+            format!("{SITE}/swarm-manifest.json"),
+            format!("{SITE}/freedom-manifest.json")
+        ]
     );
     assert_eq!(own.cancels, 1);
     assert_eq!(text_at(&answer, "reason"), "unresolved");
@@ -2480,6 +2516,10 @@ fn a_detach_waits_for_a_check_in_flight() {
     let check_id = main.own_request("swarm.manifest", &check(), "shell");
     let message = main.recv();
     assert_eq!(message["method"], "shell.swarm_manifest", "{message}");
+    assert_eq!(
+        message["params"]["url"],
+        format!("{SITE}/swarm-manifest.json")
+    );
     let fetch = message["id"].as_u64().unwrap();
     let revoke = json!({ "store": "swarm", "key": SITE, "what": { "flag": "publish" } });
     approval(&mut main, "approval.revoke", revoke, chrome());
@@ -2488,19 +2528,33 @@ fn a_detach_waits_for_a_check_in_flight() {
         &op_params("get", &[("origin", JsValue::string(SITE))]),
         "shell",
     );
-    // Neither answers while the fetch is out.
-    let quiet = std::time::Instant::now() + std::time::Duration::from_millis(300);
-    while let Some(wire) = main
-        .core
-        .recv_wire_within(quiet.saturating_duration_since(std::time::Instant::now()))
-    {
-        match wire {
-            common::Wire::Message(message) if message["type"] == "event" => {
-                main.core.events.push(message);
+    // Neither answers while a fetch is out.
+    let quiet = |main: &mut Main| {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(300);
+        while let Some(wire) = main
+            .core
+            .recv_wire_within(until.saturating_duration_since(std::time::Instant::now()))
+        {
+            match wire {
+                common::Wire::Message(message) if message["type"] == "event" => {
+                    main.core.events.push(message);
+                }
+                other => panic!("while the fetch is out: {other:?}"),
             }
-            other => panic!("while the fetch is out: {other:?}"),
         }
-    }
+    };
+    quiet(&mut main);
+    // No swarm-manifest.json: the check asks for freedom-manifest.json
+    // (#1160), and the detach still waits for it.
+    main.answer(fetch, fetched(404, b"Not Found"));
+    let message = main.recv();
+    assert_eq!(message["method"], "shell.swarm_manifest", "{message}");
+    assert_eq!(
+        message["params"]["url"],
+        format!("{SITE}/freedom-manifest.json")
+    );
+    let fetch = message["id"].as_u64().unwrap();
+    quiet(&mut main);
     main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
     let first = main.recv();
     assert_eq!(first["id"], check_id, "{first}");
@@ -2559,6 +2613,16 @@ fn a_page_s_connect_after_a_disconnect_stands() {
         &op_params("get", &[("origin", JsValue::string(SITE))]),
         "shell",
     );
+    // No swarm-manifest.json: the check asks for freedom-manifest.json
+    // (#1160), and the detach still waits for it.
+    main.answer(fetch, fetched(404, b"Not Found"));
+    let message = main.recv();
+    assert_eq!(
+        message["params"]["url"],
+        format!("{SITE}/freedom-manifest.json"),
+        "{message}"
+    );
+    let fetch = message["id"].as_u64().unwrap();
     main.answer(fetch, fetched(200, MANIFEST.as_bytes()));
     let first = main.recv();
     assert_eq!(first["id"], check_id, "{first}");
@@ -2798,9 +2862,9 @@ fn every_shell_case_through_the_pipe() {
             ("swarm.feed", 19),
             ("swarm.history", 4),
             ("swarm.identities", 21),
-            ("swarm.manifest", 15),
+            ("swarm.manifest", 27),
             ("swarm.publish", 21),
-            ("swarm.stamps", 5),
+            ("swarm.stamps", 9),
             ("swarm.upload_status", 4),
         ]
     );
@@ -2841,6 +2905,14 @@ fn play_shell_node(main: &mut Main, case: &JsValue, grammar: V<'_, '_>) {
         Some(other) => panic!("{id}: deviation {other}"),
     }
     main.world(json!({ "reset": true, "clock": clock }));
+    if str_of(field(case, "method")) == "swarm.stamps" {
+        // The batch claims `fundedBy` reads (#1445), and none where the
+        // case has none.
+        main.world(json!({
+            "grants": world.get("grants").map_or_else(|| json!({}), json_of),
+            "claims": world.get("parked").map_or_else(|| json!({}), json_of),
+        }));
+    }
     let locked = str_of(field(world, "vault")) == "locked";
     if locked {
         main.set_vault(false);
@@ -3040,22 +3112,27 @@ fn stored_rows(root: &Path) -> JsValue {
     )
 }
 
-/// One store-op step through the pipe: its fetch answered as main answered
-/// it.
+/// One store-op step through the pipe: its fetches answered as main
+/// answered them, in order, each of them asked.
 fn shell_op_step(main: &mut Main, method: &str, step: &JsValue, params: &Value) -> Value {
-    let fetch = step
-        .get("fetch")
-        .filter(|f| !matches!(f, JsValue::Null))
-        .cloned();
+    let fetches: Vec<JsValue> = step
+        .get("fetches")
+        .and_then(JsValue::as_array)
+        .map(<[JsValue]>::to_vec)
+        .unwrap_or_default();
+    let mut answers = fetches.clone().into_iter();
     let mut own = OwnMain::new(|call, _| panic!("a store op called the node: {call:?}"));
     own.manifest = Box::new(move |url: &str| {
-        let fetch = fetch
-            .clone()
+        let fetch = answers
+            .next()
             .unwrap_or_else(|| panic!("an unrecorded fetch of {url}"));
         assert_eq!(url, str_of(field(&fetch, "url")));
         Some(json_of(field(&fetch, "answer")))
     });
-    main.play_own(&mut own, method, params, str_of(field(step, "caller")))
+    let answer = main.play_own(&mut own, method, params, str_of(field(step, "caller")));
+    let asked: Vec<&str> = fetches.iter().map(|f| str_of(field(f, "url"))).collect();
+    assert_eq!(own.fetches, asked, "every fetch main made was asked");
+    answer
 }
 
 fn play_shell_op(main: &mut Main, case: &JsValue) {

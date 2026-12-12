@@ -46,6 +46,7 @@ use fc_swarm_provider::machine::keeper::{HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::ops::{
     self, Call, Caller, Event, Fetch, Grants, Io, Need, Op, Outcome, Refused, Step, Stores, Waiting,
 };
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::Thrown;
 use fc_swarm_provider::stores::feeds::{self, FeedChange, FeedStore, LoadWrite, Owners, Source};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Legacy, LegacyFile, Row, Statement};
@@ -188,7 +189,7 @@ fn value_js(value: &Value) -> JsValue {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum Expected {
     Value(JsValue),
     Error(JsValue),
@@ -264,6 +265,7 @@ fn core_of(case: &JsValue) -> Option<&JsValue> {
 struct VaultKeys {
     bee: [u8; 20],
     publishers: BTreeMap<u32, [u8; 20]>,
+    sites: Vec<(SiteKey, [u8; 20])>,
 }
 
 fn hex20(text: &str) -> [u8; 20] {
@@ -296,7 +298,25 @@ fn vault_keys() -> VaultKeys {
             (*index as u32, hex20(str_of(field(k, "address"))))
         })
         .collect();
-    VaultKeys { bee, publishers }
+    let sites = field(vector, "sitePublisherKeys")
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| {
+            let JsValue::Number(index) = field(k, "index") else {
+                panic!("an index");
+            };
+            (
+                SiteKey::publisher(str_of(field(k, "site")), *index),
+                hex20(str_of(field(k, "address"))),
+            )
+        })
+        .collect();
+    VaultKeys {
+        bee,
+        publishers,
+        sites,
+    }
 }
 
 /// The vault, as the swarm thread asks it: unlocked or locked; with the
@@ -320,6 +340,15 @@ impl Vault<'_> {
                 .get(&index)
                 .copied()
                 .unwrap_or([0xa0 ^ (index as u8); 20]),
+            // A site keys.json derives for, else (the hand-written cases'
+            // sites "a" to "c") an address of its own, as for an index
+            // keys.json lacks.
+            SignKey::SitePublisher(key) => self
+                .keys
+                .sites
+                .iter()
+                .find(|(site, _)| *site == key)
+                .map_or([key.site[0] ^ (key.index as u8); 20], |(_, owner)| *owner),
         })
     }
 
@@ -346,6 +375,12 @@ impl Owners for Vault<'_> {
             .map(|a| fc_evm::checksum_address(&a)))
     }
 
+    fn site_publisher(&mut self, key: SiteKey) -> Result<Option<String>, Thrown> {
+        Ok(self
+            .owner(SignKey::SitePublisher(key))
+            .map(|a| fc_evm::checksum_address(&a)))
+    }
+
     fn wallets(&mut self) -> Result<Vec<JsValue>, Thrown> {
         Ok(Vec::new())
     }
@@ -355,6 +390,8 @@ impl Owners for Vault<'_> {
 /// the key's record if it has none; `revoke` changes only a record it has.
 struct GrantMirror {
     grants: JsValue,
+    /// The clock of the step under way: a storage grant's `grantedAt`.
+    now: u64,
 }
 
 fn grant_record(key: &JsString) -> JsValue {
@@ -387,6 +424,13 @@ impl Grants for GrantMirror {
     fn messaging(&self, key: &JsString) -> bool {
         self.of(key)
             .and_then(|g| g.get("messaging"))
+            .is_some_and(JsValue::truthy)
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        self.of(key)
+            .and_then(|g| g.get("storage"))
+            .and_then(|s| s.get("grantedAt"))
             .is_some_and(JsValue::truthy)
     }
 
@@ -425,6 +469,44 @@ impl Grants for GrantMirror {
                 if enabled || record.is_some() {
                     let mut record = record.unwrap_or_else(|| grant_record(key));
                     record.set("messaging", JsValue::Bool(enabled));
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(true) => {
+                // `grantStorage`: a connected site's, its claims kept.
+                if let Some(mut record) = record {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("grantedAt", JsValue::Number(self.now as f64));
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(false) => {
+                // `revokeStorage`: the grant and its rule go, the claims stay.
+                if let Some(mut record) = record.filter(|r| {
+                    r.get("storage")
+                        .and_then(|s| s.get("grantedAt"))
+                        .is_some_and(JsValue::truthy)
+                }) {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    let mut auto = record.get("autoApprove").cloned().unwrap();
+                    auto.set("storage", JsValue::Bool(false));
+                    record.set("autoApprove", auto);
                     self.grants.set(key.clone(), record);
                 }
             }
@@ -533,13 +615,14 @@ impl World {
         World {
             keeper: Keeper::new(feeds),
             manifests: ManifestStore::new(),
-            grants: GrantMirror { grants },
+            grants: GrantMirror { grants, now: T0 },
             disk: Disk::new(dir),
             tickets: 0,
         }
     }
 
     fn stores(&mut self, now_ms: u64) -> Stores<'_> {
+        self.grants.now = now_ms;
         Stores {
             now_ms,
             keeper: &mut self.keeper,
@@ -634,27 +717,15 @@ fn every_stores_case_through_the_ops() {
         *played.entry(kind.to_owned()).or_default() += 1;
     }
     let counts: Vec<(&str, usize)> = played.iter().map(|(k, n)| (k.as_str(), *n)).collect();
-    assert_eq!(counts, [("feeds", 27), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 22)]);
 }
 
-/// The index-allocation case's core side: the new identity at index 1.
+/// The index-allocation case's core side: index 1.
 const ALLOCATION_CORE: &str = "allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)";
-
-fn reindexed(entry: &JsValue) -> JsValue {
-    let text = entry
-        .stringify()
-        .replace("app-scoped:0", "app-scoped:1")
-        .replace("\"publisherKeyIndex\":0", "\"publisherKeyIndex\":1")
-        .replace("App-scoped identity 1", "App-scoped identity 2");
-    fc_json::parse(&text).unwrap()
-}
 
 fn core_allocation_file(file: &str) -> String {
     let mut root = fc_json::parse(file).unwrap();
     root.set("nextPublisherKeyIndex", JsValue::Number(2.0));
-    let origins = root.get_mut("origins").unwrap();
-    let app = origins.get("https://app.example").unwrap().clone();
-    origins.set("https://app.example", reindexed(&app));
     root.stringify_pretty()
 }
 
@@ -714,9 +785,8 @@ fn play_feeds(case: &JsValue, keys: &VaultKeys) {
         };
         if allocation {
             assert_eq!(str_of(field(case, "core")), ALLOCATION_CORE, "{id}");
-            if let Expected::Value(value) = &want {
-                want = Expected::Value(reindexed(value));
-            }
+            assert_eq!(want, Expected::Value(JsValue::Number(0.0)), "{id}");
+            want = Expected::Value(JsValue::Number(1.0));
         }
         let shell = |world: &mut World, op: &str, members: &[(&str, JsValue)]| {
             outcome_answer(world.play(
@@ -926,7 +996,9 @@ fn play_manifests(case: &JsValue, keys: &VaultKeys) {
                     None => 200,
                     Some(other) => panic!("{id}: status {}", short(other)),
                 };
-                let mut fetched = 0;
+                // The case's text answers every fetch the check makes, and
+                // `fetched` lists them in order (#1160's two files).
+                let mut fetched = Vec::new();
                 let call = params(
                     "check",
                     &[
@@ -936,14 +1008,17 @@ fn play_manifests(case: &JsValue, keys: &VaultKeys) {
                     ],
                 );
                 let answer = world.play(ops::MANIFEST, &call, Caller::Shell, vault, |asked| {
-                    assert_eq!(asked, format!("{site_text}/freedom-manifest.json"), "{id}");
-                    fetched += 1;
+                    fetched.push(JsValue::string(asked));
                     Fetch::Answered {
                         status,
                         body: manifest.clone(),
                     }
                 });
-                assert!(fetched <= 1, "{id}");
+                assert_eq!(
+                    JsValue::Array(fetched).stringify(),
+                    field(step, "fetched").stringify(),
+                    "{id} step {n}: the files fetched"
+                );
                 outcome_answer(answer).map(|answer| match answer.get("token") {
                     Some(t) => {
                         token = Some(t.clone());
@@ -1188,6 +1263,7 @@ fn history_op(world: &mut World, op: &str, members: &[(&str, JsValue)]) -> Outco
     let vault_keys = VaultKeys {
         bee: [0; 20],
         publishers: BTreeMap::new(),
+        sites: Vec::new(),
     };
     let vault = Vault {
         keys: &vault_keys,
@@ -1637,16 +1713,29 @@ fn a_check_that_prunes_a_held_site_waits_after_its_fetch() {
     assert_eq!(
         asks[0].need,
         Need::Manifest {
-            url: "bzz://5a/freedom-manifest.json".to_owned()
+            url: "bzz://5a/swarm-manifest.json".to_owned()
         }
     );
     let before = world.disk.dir.clone();
-    let fetched = Event::Manifest(Fetch::Answered {
-        status: 404,
-        body: Vec::new(),
-    });
+    let missing = || {
+        Event::Manifest(Fetch::Answered {
+            status: 404,
+            body: Vec::new(),
+        })
+    };
+    // swarm-manifest.json missing: freedom-manifest.json is asked for at
+    // once, since nothing is decided yet (#1160).
+    let Step::Asks(next) = op.answer(asks[0].id, missing(), &mut world.stores(T0)) else {
+        panic!("the next file's fetch");
+    };
     assert_eq!(
-        op.answer(asks[0].id, fetched, &mut world.stores(T0)),
+        next[0].need,
+        Need::Manifest {
+            url: "bzz://5a/freedom-manifest.json".to_owned()
+        }
+    );
+    assert_eq!(
+        op.answer(next[0].id, missing(), &mut world.stores(T0)),
         Step::Wait(Waiting::Hold)
     );
     assert_eq!(world.disk.dir, before);
@@ -1797,6 +1886,34 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     assert!(!world.grants.connected(&key("a")));
 }
 
+/// D17 for #1416's `storage` capability: the user's storage grant change
+/// detaches `storageGrant` alone, the connection and the rule still
+/// managed, and the detach itself writes no grant.
+#[test]
+fn a_users_storage_revoke_detaches_the_storage_grant() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let managed = r#"{"version":1,"records":{"a":{"managed":{"connection":["storage"],"storageGrant":["storage"],"autoApprove.storage":["storage"]},"acknowledged":{"storage":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":3}}}"#;
+    let grants = r#"{"a":{"origin":"a","connectedAt":1,"lastUsed":1,"autoApprove":{"publish":false,"feeds":false,"signing":false,"messaging":false,"storage":true},"storage":{"grantedAt":1,"batches":{}}}}"#;
+    let mut world = feeds_world(HELD_FEEDS, grants, Some(managed));
+    let record = |world: &World| {
+        let file = js(&world.disk.dir[manifests::FILE_NAME]);
+        file.get("records").and_then(|r| r.get("a")).cloned()
+    };
+    assert!(world.grants.storage(&key("a")));
+    assert!(ops::detach(
+        &mut world.stores(T0),
+        &key("a"),
+        Projection::StorageGrant
+    ));
+    assert_eq!(
+        record(&world).unwrap().stringify(),
+        r#"{"managed":{"connection":["storage"],"autoApprove.storage":["storage"]},"acknowledged":{"storage":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":4,"detached":{"storageGrant":true}}"#
+    );
+    // The detach writes no grant: the user's revoke is the loop's.
+    assert!(world.grants.storage(&key("a")));
+    assert!(world.grants.auto_approve(&key("a"), Capability::Storage));
+}
+
 /// D17: the manifest store saves only once the grants' file holds what
 /// memory does (`Grants::settle`): a settle that fails fails the save, so a
 /// detach's disconnect commits nothing, its journal included, and the
@@ -1811,6 +1928,9 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
         }
         fn messaging(&self, key: &JsString) -> bool {
             self.0.messaging(key)
+        }
+        fn storage(&self, key: &JsString) -> bool {
+            self.0.storage(key)
         }
         fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
             self.0.auto_approve(key, capability)
@@ -1898,7 +2018,11 @@ fn owners_are_asked_together_and_read_at_the_last_answer() {
         panic!("one more: {step:?}");
     };
     assert_eq!(more.len(), 1);
-    assert_eq!(more[0].need, Need::Owner(SignKey::Publisher(2)));
+    // The site's own first key (#1155), not the counter's next index.
+    assert_eq!(
+        more[0].need,
+        Need::Owner(SignKey::SitePublisher(SiteKey::publisher("a", 0.0)))
+    );
     let Step::Done(outcome) = op.answer(
         more[0].id,
         vault.event(&more[0].need),
@@ -1943,7 +2067,7 @@ fn owners_are_asked_together_and_read_at_the_last_answer() {
         panic!("done");
     };
     assert_eq!(outcome_answer(outcome).unwrap_err().message, "vault busy");
-    // The preview asks the next index's owner.
+    // The preview asks the owner of the site's own next key.
     let mut op = world.op(
         ops::IDENTITIES,
         &params("previewAppScopedIdentity", &[("key", s("b"))]),
@@ -1953,7 +2077,10 @@ fn owners_are_asked_together_and_read_at_the_last_answer() {
         panic!("asks");
     };
     assert_eq!(asks.len(), 1);
-    assert_eq!(asks[0].need, Need::Owner(SignKey::Publisher(3)));
+    assert_eq!(
+        asks[0].need,
+        Need::Owner(SignKey::SitePublisher(SiteKey::publisher("b", 0.0)))
+    );
 }
 
 /// `getEthereumWalletIdentityReferences` through main's op: the active ones
@@ -2319,7 +2446,8 @@ fn the_other_answers() {
         Caller::Chrome,
     )
     .unwrap();
-    assert_eq!(state.get("activeIdentityId"), Some(&s("app-scoped:2")));
+    // The site's own first key (#1155).
+    assert_eq!(state.get("activeIdentityId"), Some(&s("app-scoped:site:0")));
     let state = play(
         &mut world,
         ops::IDENTITIES,
@@ -2935,6 +3063,7 @@ fn main_s_history_ops_refuse_and_fail() {
     let mut manifests = ManifestStore::new();
     let mut grants = GrantMirror {
         grants: JsValue::Null,
+        now: T0,
     };
     let mut io = Failing;
     let mut stores = Stores {
@@ -3094,21 +3223,31 @@ fn shell_world(id: &str, case: &JsValue) -> ShellWorld {
 }
 
 /// An op played to its end at `now`: owners and accounts from the vault,
-/// a check's fetch answered as main answered it (D6).
+/// a check's fetches answered as main answered them (D6), in order, each
+/// of them asked.
 fn shell_play(
     sw: &mut ShellWorld,
     op: &mut Op,
     mut step: Step,
     now: u64,
     vault: Vault<'_>,
-    fetch: Option<&JsValue>,
+    fetches: Option<&JsValue>,
 ) -> Outcome {
+    let fetches = fetches.map_or(&[][..], |f| f.as_array().unwrap());
+    let mut asked = 0;
     loop {
         match step {
-            Step::Done(outcome) => return outcome,
+            Step::Done(outcome) => {
+                assert_eq!(asked, fetches.len(), "every fetch main made was asked");
+                return outcome;
+            }
             Step::Asks(asks) => {
                 let mut last = Step::Ended;
                 for ask in asks {
+                    let fetch = fetches.get(asked);
+                    if matches!(ask.need, Need::Manifest { .. }) {
+                        asked += 1;
+                    }
                     let event = shell_event(sw, &ask.need, vault, fetch);
                     last = op.answer(ask.id, event, &mut sw.world.stores(now));
                 }
@@ -3254,7 +3393,7 @@ fn every_shell_case_through_the_ops() {
                     started,
                     now,
                     vault,
-                    step.get("fetch"),
+                    step.get("fetches"),
                 ));
                 assert_eq!(got, want, "{id} step {k}");
                 sw.world.disk.tokens.clear();
@@ -3308,7 +3447,7 @@ fn every_shell_case_through_the_ops() {
         [
             ("swarm.history", 4),
             ("swarm.identities", 21),
-            ("swarm.manifest", 15)
+            ("swarm.manifest", 27)
         ]
     );
     let deviations: Vec<&str> = deviations.iter().map(String::as_str).collect();

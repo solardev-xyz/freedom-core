@@ -22,6 +22,9 @@
 //!   A journal naming anything else is corrupt.
 //! - **The placeholder,** a regular file at the root's `identity`, comes
 //!   after the marker (MD9): [`needs_placeholder`].
+//! - **A late entry** ([`LATE_ENTRIES`]), one the list gained after builds
+//!   without it had moved profiles, is picked up from a moved profile's
+//!   root at a start: [`pick_up`].
 //!
 //! The crate does no I/O: freedom-cored reads the directory, and asks
 //! [`rollback`], [`roll_forward`] and [`plan_start`] what the state it found
@@ -55,6 +58,8 @@ pub const MOVED_ENTRIES: &[&str] = &[
     "safe-pending.json",
     "dapp-permissions.json",
     "swarm-permissions.json",
+    // #1416's parked storage claims, beside the Swarm grants.
+    "swarm-storage-claims.json",
     "radicle-permissions.json",
     "x402-permissions.json",
     "phone-payments.json",
@@ -460,6 +465,77 @@ pub fn roll_forward(copied: bool, state: EntryState) -> Result<Forward, Unsettle
 /// can't make an identity at the root of a moved profile.
 pub fn needs_placeholder(identity_at_root: Found) -> bool {
     identity_at_root == Found::Missing
+}
+
+/// The entries [`MOVED_ENTRIES`] gained after builds without them had
+/// already moved profiles (0013, "Late entries"): such a build completed
+/// its move and left the entry at the profile's root, where no build from
+/// the reader release looks for it. Each is one regular file that only the
+/// core reads and writes in the Freedom root, so a start can rename it in
+/// alone ([`pick_up`]). No directory, node data, SQLite file (whose `-wal`
+/// must stay with its database) or file main writes is one: what a
+/// completed move leaves beside such an entry is a downgrade's residue,
+/// PRF-9d's to set aside, never this pickup's to merge.
+pub const LATE_ENTRIES: &[&str] = &["swarm-storage-claims.json"];
+
+/// What a start does with a late entry of [`LATE_ENTRIES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickUp {
+    /// Renamed from the root into `freedom/`, as the move renames an entry.
+    Rename,
+    /// A name [`LATE_ENTRIES`] doesn't hold: left where it is.
+    NotLate,
+    /// The profile isn't moved ([`Layout::Root`]), or a journal is pending
+    /// ([`Layout::Pending`], a recovery's to settle): left where it is.
+    NotMoved,
+    /// Nothing at the root: nothing to pick up.
+    Missing,
+    /// `freedom/` holds the name, or its `.moving` copy: the Freedom root's
+    /// is the one read, and both stay as they are.
+    InFreedom,
+    /// At the root, but not a regular file (a symlink, never followed; a
+    /// directory; anything else): left where it is, unread.
+    NotAFile,
+}
+
+impl PickUp {
+    /// The outcome's word, for the log.
+    pub fn word(self) -> &'static str {
+        match self {
+            PickUp::Rename => "renamed",
+            PickUp::NotLate => "not_late",
+            PickUp::NotMoved => "not_moved",
+            PickUp::Missing => "missing",
+            PickUp::InFreedom => "in_freedom",
+            PickUp::NotAFile => "not_a_file",
+        }
+    }
+}
+
+/// Whether a start picks up the root's `name`, a late entry, into a moved
+/// profile's `freedom/` ([`LATE_ENTRIES`]): only once the move is done
+/// ([`Layout::Freedom`]: the marker, and no journal), only a regular file
+/// at the root, and only while nothing is at its name in `freedom/` or as
+/// its `.moving` copy. A rename then leaves nothing at the root, so a later
+/// start finds it [`PickUp::Missing`]; with both there, neither is touched
+/// at any start.
+pub fn pick_up(name: &str, layout: Layout, state: EntryState) -> PickUp {
+    if !LATE_ENTRIES.contains(&name) {
+        return PickUp::NotLate;
+    }
+    if layout != Layout::Freedom {
+        return PickUp::NotMoved;
+    }
+    if !state.at_root.present() {
+        return PickUp::Missing;
+    }
+    if state.moved.present() || state.moving.present() {
+        return PickUp::InFreedom;
+    }
+    if state.at_root != Found::File {
+        return PickUp::NotAFile;
+    }
+    PickUp::Rename
 }
 
 /// A name of [`MOVED_ENTRIES`] at the profile's root, as the caller found
@@ -1052,6 +1128,79 @@ mod tests {
         for there in [Found::File, Found::Dir, Found::Other] {
             assert!(!needs_placeholder(there), "{there:?}");
         }
+    }
+
+    #[test]
+    fn a_late_entry_is_picked_up_only_alone_and_only_after_the_move() {
+        use Found::*;
+        let late = LATE_ENTRIES[0];
+        // Each late entry is one file the list moves.
+        for name in LATE_ENTRIES {
+            assert!(MOVED_ENTRIES.contains(name), "{name}");
+            assert!(name.ends_with(".json"), "{name}");
+        }
+        assert_eq!(late, "swarm-storage-claims.json");
+        assert_eq!(
+            pick_up(late, Layout::Freedom, state(File, Missing, Missing)),
+            PickUp::Rename
+        );
+        // Only after the move, with no journal pending.
+        for layout in [Layout::Root, Layout::Pending] {
+            assert_eq!(
+                pick_up(late, layout, state(File, Missing, Missing)),
+                PickUp::NotMoved
+            );
+        }
+        // Only a late entry: no other name of the list, nor one outside it.
+        for name in [
+            "swarm-permissions.json",
+            "settings.json",
+            "identity",
+            "Cookies",
+        ] {
+            assert_eq!(
+                pick_up(name, Layout::Freedom, state(File, Missing, Missing)),
+                PickUp::NotLate,
+                "{name}"
+            );
+        }
+        // Every cell: a rename only for a regular file at the root alone.
+        for at_root in KINDS {
+            for moved in KINDS {
+                for moving in KINDS {
+                    let s = state(at_root, moved, moving);
+                    let expected = if at_root == Missing {
+                        PickUp::Missing
+                    } else if moved != Missing || moving != Missing {
+                        PickUp::InFreedom
+                    } else if at_root != File {
+                        PickUp::NotAFile
+                    } else {
+                        PickUp::Rename
+                    };
+                    assert_eq!(pick_up(late, Layout::Freedom, s), expected, "{s:?}");
+                }
+            }
+        }
+        assert_eq!(
+            [
+                PickUp::Rename,
+                PickUp::NotLate,
+                PickUp::NotMoved,
+                PickUp::Missing,
+                PickUp::InFreedom,
+                PickUp::NotAFile,
+            ]
+            .map(PickUp::word),
+            [
+                "renamed",
+                "not_late",
+                "not_moved",
+                "missing",
+                "in_freedom",
+                "not_a_file"
+            ]
+        );
     }
 
     fn present(found: Found) -> AtRoot {

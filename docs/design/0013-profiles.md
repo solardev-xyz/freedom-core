@@ -90,6 +90,7 @@ All in the profile's `userData` unless noted. "In place" means `writeFileSync` o
 | RPC API keys | `rpc-api-keys.json` | JSON | in place (`wallet/rpc-manager.js:65`); #945 makes it owner-only and atomic |
 | Grants | `dapp-`, `swarm-`, `radicle-`, `x402-permissions.json` | 0012, *The files* | three in place, Swarm's by rename (0012) |
 | Swarm feeds, manifest grants | `swarm-feeds.json`, `swarm-manifest-grants.json` | JSON | rename (`swarm/feed-store.js:394–395`, `swarm/permission-manifests.js:90–91`) |
+| Swarm storage claims | `swarm-storage-claims.json` (freedom-browser main's #1416) | JSON: disconnected sites' batch claims, 0012's [storage grant](0012-approvals.md#a-pages-storage-grant) | rename; the core's with `swarm-permissions.json` |
 | Payment history | `payment-history.sqlite` | better-sqlite3, WAL, `user_version` 1, table `payments` (`payment-history.js:65–122`); imports `x402-receipts.json` once | SQLite |
 | Publish history | `publish-history.sqlite` | WAL, `user_version` 1, table `publishes` (`swarm/publish-history.js:25–78`) | SQLite |
 | Settings | `settings.json` | JSON | in place (`settings-store.js:277`, `:438`) |
@@ -779,6 +780,16 @@ pub enum KeyStoreError { NotFound, Cancelled, Unavailable, Invalidated, Denied, 
   - **An asynchronous child under main's lock** keeps the refresh going, but main's top level reads stores before the first window (`loadSettings()`, `index.js:546`) and would race the move. A main that dies or stalls mid-move would also let the lock lapse while the child goes on.
   - **Its own refresher** depends on neither. And `spawnSync` is safe here, since main holds no lease while it waits. A long move shows nothing on screen, as today's `migrateUserData` doesn't (`index.js:79–81`).
 
+### Late entries
+
+A name added to the move's list after builds without it had moved profiles misses those moves: such a build completed its move, wrote the marker and left the entry at the profile's root, and the settle path finds the marker and does nothing, while main runs no `profile migrate` for a moved profile at all. The one such entry is `swarm-storage-claims.json` (0012's fifth file, freedom-browser main's #1416), which integration builds before freedom-core#675 didn't list. `fc_profile::layout::LATE_ENTRIES` names it, and `pick_up` decides:
+- **Where:** `serve`, once per start, under its gate and before `confine` (which puts the profile's root out of its reach; 0017's step 5), so before the hello loads any store. It needs `--user-data-dir`, the profile's root, and a `--grant-root` that is that root's `freedom/` itself.
+- **When:** only once the move is done (`freedom/layout.json` a regular file, no journal), only for a regular file at the root (a symlink is never followed and stays, as a directory or anything else does), and only while nothing is at its name in `freedom/` or as its `.moving` name.
+- **How:** one rename into `freedom/`, as the move renames an entry (the same code, Windows's retries on a held rename included), then both directories flushed. A rename that fails (on another device than `freedom/`, held) leaves the file where it is, logged, for the next start; a flush that fails is logged, and a power loss that undoes the rename leaves the file for the next start.
+- **Both there:** `freedom/`'s is the one read, and neither is touched, at that start or any later one.
+
+The pickup takes this one file, not any listed entry left at a moved profile's root. It is a single file only the core reads and writes in the Freedom root, and nothing else writes its name under `serve`'s gate, which the move, a delete and another `serve` of the profile take too. Other entries a completed move finds at the root are a downgrade's residue (PRF-9d sets them aside, unmerged), node data a running node may hold, a SQLite file whose `-wal` must stay with its own database, or stores main writes, so renaming them in on a start would merge or split state. A name the list gains later becomes a late entry only if it is of this kind.
+
 ### Readers, and the downgrade
 
 - **The reader release (PRF-4):**
@@ -1335,6 +1346,8 @@ Where another secret's entry shares the dead key, the set writes `rpc-api-keys.j
 - **Main's sweep runs on the no-key-store branch only.** On a key-store host the core's sweep at each `bee_handoff` takes its place, and on that branch a killed launch's own file waits for the branch's next start. `forgetPreviousSeal` is gone: the core's journal removes the seal.
 
 **2026-12-07, a phone account in one scan (this design and 0012):** the coordinator's call, from the user's test of PHN-3 with a real phone, where adding a phone account took two scans. `accounts.add_remote` writes the new record `unchecked`, with no `addressCheck` (Deviations, `phone-add-unchecked`); its method, parameters and checks are unchanged, and so is `accounts.record_address_check`'s rule (a `matched` record stays matched). Main takes the address from its own connect answer for the window (0012, [One scan](0012-approvals.md#one-scan-amended-2026-12-07)), and the proof moves to `accounts.add_safe`, which already refuses a phone owner that isn't `matched`. `stores.json`'s phone adds carry the core's answer beside the reference's, and the run goes on from the core's file.
+
+**2026-12-12, late entries ([Late entries](#late-entries)):** the coordinator's call, from the review of freedom-core#675, which added `swarm-storage-claims.json` to the move's list. A profile an integration build had already moved without it kept the file at its root, and neither the settle path (the marker alone: `nothing`) nor main (no `profile migrate` once the layout is `freedom`) would ever move it, so its parked claims were stranded. `serve` now renames that one file into `freedom/` at a start, before `confine`, under the rules in [Late entries](#late-entries); no other listed entry is picked up after a move.
 
 ## Options weighed
 

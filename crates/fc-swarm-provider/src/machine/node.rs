@@ -38,9 +38,11 @@ pub enum Form {
     Chunk,
     Bytes,
     FeedHead,
-    FeedLatest,
     Tag,
     Addresses,
+    /// Ant's own `GET /health` (#1416's claim check: its wallet scan and
+    /// version), an Ant-only route (design 0015's D2).
+    Health,
     Stamps,
     Stamp,
     BzzFile,
@@ -50,6 +52,15 @@ pub enum Form {
     SocUp,
     FeedManifest,
     PssSend,
+    /// An ACT share (freedom-browser #1187): `GET /bytes/<r>` with
+    /// `swarm-act-*` headers, which the node opens with its own key.
+    ActBytes,
+    /// An ACT share's file in a manifest: `GET /bzz/<r>/<path>`.
+    ActBzz,
+    /// Ant's adoption of a batch a site paid for (#1416's `connectBatch`):
+    /// `POST /v0/storage/connect` with a JSON body, an Ant-only route
+    /// (design 0015's D2).
+    StorageConnect,
 }
 
 impl Form {
@@ -59,9 +70,9 @@ impl Form {
             Form::Chunk => "chunk",
             Form::Bytes => "bytes",
             Form::FeedHead => "feed_head",
-            Form::FeedLatest => "feed_latest",
             Form::Tag => "tag",
             Form::Addresses => "addresses",
+            Form::Health => "health",
             Form::Stamps => "stamps",
             Form::Stamp => "stamp",
             Form::BzzFile => "bzz_file",
@@ -71,6 +82,9 @@ impl Form {
             Form::SocUp => "soc_up",
             Form::FeedManifest => "feed_manifest",
             Form::PssSend => "pss_send",
+            Form::ActBytes => "act_bytes",
+            Form::ActBzz => "act_bzz",
+            Form::StorageConnect => "storage_connect",
         }
     }
 
@@ -80,31 +94,34 @@ impl Form {
             Form::Chunk
             | Form::Bytes
             | Form::FeedHead
-            | Form::FeedLatest
             | Form::Tag
             | Form::Addresses
+            | Form::Health
             | Form::Stamps
-            | Form::Stamp => "GET",
+            | Form::Stamp
+            | Form::ActBytes
+            | Form::ActBzz => "GET",
             Form::BzzFile
             | Form::BzzTar
             | Form::BytesUp
             | Form::ChunkUp
             | Form::SocUp
             | Form::FeedManifest
-            | Form::PssSend => "POST",
+            | Form::PssSend
+            | Form::StorageConnect => "POST",
         }
     }
 
     /// Whether its reply streams (under `max_bytes`).
     pub fn streams(self) -> bool {
-        matches!(self, Form::Bytes | Form::FeedLatest)
+        matches!(self, Form::Bytes | Form::ActBytes | Form::ActBzz)
     }
 
     /// A whole reply's cap (none for a streamed one: its `max_bytes`).
     pub fn cap(self) -> usize {
         match self {
             Form::Chunk | Form::FeedHead => CHUNK_REPLY_CAP,
-            Form::Bytes | Form::FeedLatest => 0,
+            Form::Bytes | Form::ActBytes | Form::ActBzz => 0,
             Form::Stamps => STAMPS_REPLY_CAP,
             _ => JSON_REPLY_CAP,
         }
@@ -114,7 +131,7 @@ impl Form {
     pub fn json(self) -> bool {
         !matches!(
             self,
-            Form::Chunk | Form::FeedHead | Form::Bytes | Form::FeedLatest
+            Form::Chunk | Form::FeedHead | Form::Bytes | Form::ActBytes | Form::ActBzz
         )
     }
 
@@ -219,6 +236,18 @@ pub enum BodyAbort {
     BodyStreamError,
 }
 
+/// What an ACT share's read names ([`NodeCall::act`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActShare<'a> {
+    /// The reference, lowercase hex (32 or 64 bytes).
+    pub reference: &'a str,
+    /// `Some` for a file in a manifest: its path, each segment encoded.
+    pub path: Option<&'a str>,
+    pub publisher: &'a [u8; 33],
+    pub history: &'a [u8; 32],
+    pub timestamp: Option<u64>,
+}
+
 /// One `shell.swarm_api` call: `{ for, form, method, path, query, headers,
 /// body, max_bytes, stream, feed?, tree? }` without `for`, which is the
 /// request's own. `headers` are the row's; main adds bee-js's `accept`
@@ -281,6 +310,27 @@ impl NodeCall {
         call
     }
 
+    /// An ACT share's read (#1187's `openActShare`): `GET /bytes/<r>` for a
+    /// blob, or `GET /bzz/<r>/<path>` for a file in a manifest, `path`'s
+    /// segments each already encoded; the publisher's compressed key, the
+    /// history's address and the timestamp, when given, as main's headers.
+    pub fn act(share: &ActShare<'_>, max_bytes: usize) -> NodeCall {
+        let (form, path) = match share.path {
+            None => (Form::ActBytes, format!("/bytes/{}", share.reference)),
+            Some(path) => (Form::ActBzz, format!("/bzz/{}/{path}", share.reference)),
+        };
+        let mut call = NodeCall::get(form, path, max_bytes);
+        call.headers
+            .push(("swarm-act-publisher".to_owned(), hex(share.publisher)));
+        call.headers
+            .push(("swarm-act-history-address".to_owned(), hex(share.history)));
+        if let Some(timestamp) = share.timestamp {
+            call.headers
+                .push(("swarm-act-timestamp".to_owned(), timestamp.to_string()));
+        }
+        call
+    }
+
     /// `GET /feeds/<o>/<t>` with `swarm-only-root-chunk: true`: the index
     /// lookup, whose headers alone the core reads.
     pub fn feed_head(owner: &[u8; 20], topic: &[u8; 32]) -> NodeCall {
@@ -292,15 +342,6 @@ impl NodeCall {
         call.headers
             .push(("swarm-only-root-chunk".to_owned(), "true".to_owned()));
         call
-    }
-
-    /// `GET /feeds/<o>/<t>`, the latest entry, streamed.
-    pub fn feed_latest(owner: &[u8; 20], topic: &[u8; 32], max_bytes: usize) -> NodeCall {
-        NodeCall::get(
-            Form::FeedLatest,
-            format!("/feeds/{}/{}", hex(owner), hex(topic)),
-            max_bytes,
-        )
     }
 
     /// `GET /stamps`, whole, at most 1 MiB.
@@ -320,6 +361,35 @@ impl NodeCall {
     /// `GET /addresses`, whole, at most 64 KiB.
     pub fn addresses() -> NodeCall {
         NodeCall::get(Form::Addresses, "/addresses".to_owned(), JSON_REPLY_CAP)
+    }
+
+    /// `GET /health`, whole, at most 64 KiB: Ant's own (#1416).
+    pub fn health() -> NodeCall {
+        NodeCall::get(Form::Health, "/health".to_owned(), JSON_REPLY_CAP)
+    }
+
+    /// `POST /v0/storage/connect` (#1416's `connectBatch`): Ant adopts
+    /// `batch`, bound to `relay` when given; the body as main's
+    /// `antRequest` sends it, `JSON.stringify({ batchId, relay? })`. Its
+    /// answer is whole JSON of at most 64 KiB.
+    pub fn storage_connect(batch: &[u8; 32], relay: Option<&str>) -> NodeCall {
+        let mut members = vec![("batchId", crate::value::Value::str(&hex(batch)))];
+        if let Some(relay) = relay {
+            members.push(("relay", crate::value::Value::str(relay)));
+        }
+        let body = crate::value::Value::object(members)
+            .stringify()
+            .unwrap_or_default();
+        NodeCall {
+            form: Form::StorageConnect,
+            path: "/v0/storage/connect".to_owned(),
+            query: Vec::new(),
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: Some(Body::Base64(body.into_bytes())),
+            max_bytes: JSON_REPLY_CAP,
+            feed: None,
+            tree: None,
+        }
     }
 
     /// `GET /tags/<uid>`, whole.

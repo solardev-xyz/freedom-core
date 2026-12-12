@@ -289,7 +289,7 @@ impl Publish {
             };
         }
         let text = match outcome {
-            Outcome::Result(_) => return None,
+            Outcome::Result(_) | Outcome::Secrets(_) => return None,
             Outcome::Error(failure) => failure.message.clone(),
             Outcome::Cancelled => JsString::from("cancelled"),
             Outcome::Protocol(_) => Failure::internal_error().message,
@@ -766,7 +766,11 @@ pub const OTHER_REFERENCE_MESSAGE: &str = "The Swarm node returned another refer
 /// in its order: the name still binds the key; for a request the site's
 /// rule approved, the agent doesn't hold its tab and the rule stands; the
 /// document is still under its key; the site is still connected.
-fn guard<W: World>(cx: &Cx<'_, W>, live: Live, approval: Option<Approval>) -> Result<(), Failure> {
+pub(crate) fn guard<W: World>(
+    cx: &Cx<'_, W>,
+    live: Live,
+    approval: Option<Approval>,
+) -> Result<(), Failure> {
     if !live.name {
         return Err(no_address());
     }

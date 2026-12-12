@@ -19,10 +19,11 @@
 //!   part (`shell.swarm_part`), a streaming upload's turn, a store write
 //!   (0013's durable write, or the history's statements; a feed-store
 //!   change through SW-1's [`keeper`]), a key's owner and a signature (the
-//!   vault, the signature with SW-1's hold), a topic's turn among the
-//!   writes to it, a GSOC search (the mining lane, [`crate::mining`]), and
-//!   a subscription main opens for the request's document and its close
-//!   (D16).
+//!   vault, the signature with SW-1's hold), the room for a storage
+//!   sign-in's message and then its signature (the vault, the message built
+//!   only once its room is reserved), a topic's turn among the writes to it, a GSOC search (the mining lane,
+//!   [`crate::mining`]), and a subscription main opens for the request's
+//!   document and its close (D16).
 //!   A node call whose body streams is answered
 //!   with main's `swarm.body` and its credit too, and the request writes
 //!   that body ([`Effect::Body`]).
@@ -54,8 +55,10 @@
 //! cancelled is taken and dropped, as is any answer after the outcome.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use fc_json::JsString;
+use zeroize::Zeroizing;
 
 pub mod keeper;
 pub mod node;
@@ -73,6 +76,7 @@ pub use page::Failure;
 use crate::budgets::{self, ReadBudgets};
 use crate::errors::INVALID_PARAMS;
 use crate::methods;
+use crate::site_keys::SiteKey;
 use crate::stores::feeds::FeedChange;
 use crate::stores::history::Statement;
 pub use crate::stores::manifests::Capability;
@@ -82,7 +86,10 @@ use crate::stores::origin::normalize_origin;
 use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
-pub const KNOWN_METHODS: [&str; 21] = [
+///
+/// #1416's `swarm_getStorageOwner`, `swarm_addBatch`,
+/// `swarm_getStorageStatus` and `swarm_signIn` are here.
+pub const KNOWN_METHODS: [&str; 29] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -97,13 +104,21 @@ pub const KNOWN_METHODS: [&str; 21] = [
     "swarm_readChunk",
     "swarm_readData",
     "swarm_writeSingleOwnerChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_readSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
     "swarm_getMessagingIdentity",
     "swarm_subscribe",
     "swarm_unsubscribe",
     "swarm_sendPss",
     "swarm_sendGsoc",
+    "swarm_openAct",
+    "swarm_getStorageOwner",
+    "swarm_addBatch",
+    "swarm_getStorageStatus",
+    "swarm_signIn",
 ];
 
 pub use methods::upload_status::TagOwners;
@@ -114,10 +129,24 @@ pub trait World: Reads {
     fn now(&self) -> u64;
     /// The read budgets (`READ_BUDGETS`' buckets), one for every request.
     fn budgets(&mut self) -> &mut ReadBudgets;
+    /// `hasActGrant(key, publisher)` (freedom-browser #1187): the site may
+    /// open `publisher`'s ACT shares without a prompt (0012, "A page's ACT
+    /// grants"). `publisher` is the compressed key.
+    fn act_grant(&self, key: &JsString, publisher: &[u8; 33]) -> bool;
     /// Which site owns each upload's tag (`tagOwnership`, session-scoped,
     /// at most 4,096: deviation `tag-owners-bound`).
     fn tags(&mut self) -> &mut TagOwners;
+    /// `getStorageBatches(key)` (#1416): the batches the site added, oldest
+    /// first, kept across a storage revoke (the caller checks the grant);
+    /// or the text of what an `addedAt` throws as `Number` reads it.
+    fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString>;
+    /// `findStorageBatchOrigin(batchId)` (#1416): the site that claims the
+    /// batch (64 lowercase hex), live or parked, a revoked grant's
+    /// included.
+    fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString>;
 }
+
+pub use methods::storage::ClaimedBatch;
 
 /// What a streaming upload's turn reserves in the swarm thread's memory:
 /// one incoming and one outgoing window, the chunker's state and a tar
@@ -147,7 +176,8 @@ pub const WAITING_REQUESTS: usize = 256;
 /// where the reference does (page-swarm.js's `guardEffect`), so custody
 /// taken or the rule turned off between main's check and the hand-off
 /// answer `agent_custody` or `not_auto_approved` there (design 0015,
-/// "Methods main calls").
+/// "Methods main calls"). `openAct`'s rule is the site's grant for the
+/// share's publisher, read again at the read's guard (`act_not_granted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Approval {
     User,
@@ -175,9 +205,10 @@ pub struct AskId(pub u64);
 pub struct Ask {
     pub id: AskId,
     pub need: Need,
-    /// What the answer may hold in the swarm thread's memory, reserved
-    /// before the ask goes (design 0015, "The swarm thread's memory"); 0
-    /// for an ask that brings no bytes in.
+    /// What the answer may hold in the swarm thread's memory, or what the
+    /// request will hold (a storage sign-in's room), reserved before the
+    /// ask goes (design 0015, "The swarm thread's memory"); 0 for an ask
+    /// that brings no bytes in.
     pub charge: usize,
 }
 
@@ -190,6 +221,9 @@ pub enum ReadyCheck {
     Reachable,
     /// The probe after the proxy check (question 4).
     Subscribe,
+    /// `getPublishReadiness()`, and whether the node has Ant's PSS mailbox:
+    /// what `getCapabilities` reports.
+    Capabilities,
 }
 
 impl ReadyCheck {
@@ -198,6 +232,7 @@ impl ReadyCheck {
             ReadyCheck::Publish => "publish",
             ReadyCheck::Reachable => "reachable",
             ReadyCheck::Subscribe => "subscribe",
+            ReadyCheck::Capabilities => "capabilities",
         }
     }
 }
@@ -240,6 +275,15 @@ pub enum Need {
     /// `resolveSwarmSigner`), which needs the unlocked vault. Answered
     /// [`Event::Owner`].
     Owner(SignKey),
+    /// The vault: whether one of Freedom's own keys signs as this address
+    /// (identity-manager.js's `getFreedomSigningAddresses`), which needs no
+    /// unlocked vault. Answered [`Event::Ownership`].
+    Ownership([u8; 20]),
+    /// The vault: the site's encryption key (`getSiteEncryptionKey`), which
+    /// needs the unlocked vault: its public key, or, with `keys`
+    /// (compressed, each a point on the curve), what it shares with each.
+    /// Answered [`Event::Encryption`].
+    Encryption { keys: Option<Vec<[u8; 33]>> },
     /// Writes to one topic go one at a time (feed-service.js's
     /// `withWriteLock`): answered [`Event::Locked`] once no other request
     /// holds `topic`, which this request then holds until it ends.
@@ -251,9 +295,9 @@ pub enum Need {
     /// and reads the answer with the rest of its check, in the step that
     /// makes the effect.
     Live,
-    /// `shell.swarm_subscribe { for, kind, key }` (design 0015's D16): main
-    /// opens the subscription for the request's document, under its own
-    /// limits. Answered [`Event::Opened`].
+    /// `shell.swarm_subscribe { for, kind, key, history }` (design 0015's
+    /// D16): main opens the subscription for the request's document, under
+    /// its own limits. Answered [`Event::Opened`].
     Subscribe(Subscription),
     /// `shell.swarm_unsubscribe { id }` (D16): main closes subscription
     /// `id`, which it opened for this request, if it is still open.
@@ -266,6 +310,95 @@ pub enum Need {
     /// connection, as for a peer that breaks the protocol (D13's rule for
     /// a cancelled ask). No close holds its request for ever.
     Unsubscribe { id: JsString, answer_within_ms: u64 },
+    /// One of the core's own chain reads (design 0015's storage methods,
+    /// main's `chainData().request(chainId, 'eth_call', …)`): an
+    /// `eth_call` at `latest`, through the chain thread's router, answered
+    /// [`Event::Chain`]. No main request carries it, and it can't be
+    /// called back: a cancelled read's answer is dropped when it comes.
+    Chain(EthCall),
+    /// The site's turn among its storage adds and their descriptions
+    /// (#1416's per-origin add queue, which the core's descriptions share:
+    /// deviation `storage-describe-serial`): answered [`Event::Locked`] once
+    /// no other request of the site holds it, which this request then
+    /// holds until it ends. The key is the site's (the SHA-256 of its
+    /// origin's UTF-16), in a table of its own, so no feed topic can stand
+    /// for it.
+    StorageTurn([u8; 32]),
+    /// The vault: the Bee wallet's signature over a storage sign-in
+    /// ([`crate::sign_in`]), which the vault reads again and signs only as
+    /// one for the page's own origin and the Bee wallet's own address,
+    /// under the page's storage grant (design 0002's amendment "The Bee
+    /// wallet's storage sign-in"). Answered [`Event::SignedIn`]. It takes
+    /// over the room its request reserved for the message
+    /// ([`Need::SignInRoom`]): the swarm thread moves the message into the
+    /// vault's ask at once, and the room goes once the vault has answered,
+    /// a cancelled ask's too. One whose message is past that room is
+    /// refused, and its message dropped ([`Cx::sign_in`]).
+    SignIn(SignInAsk),
+    /// Memory for a storage sign-in's message before the machine builds it
+    /// ([`Cx::sign_in_room`]), its charge the ask's, reserved first in,
+    /// first out as any other: [`Event::Reserved`] once reserved. The
+    /// request then holds it until its [`Need::SignIn`] takes it over, or
+    /// until its answer.
+    SignInRoom,
+}
+
+/// A storage sign-in for the vault ([`Need::SignIn`]): the message the
+/// machine built, how main approved the request, and whether the agent held
+/// the page's tab at the live facts just asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInAsk {
+    pub message: String,
+    pub approval: Approval,
+    pub agent: bool,
+}
+
+impl SignInAsk {
+    /// What the ask holds of the swarm thread's memory: itself and its
+    /// message's bytes. The page's nonce is bounded only by the request's
+    /// frame, as main's, so a message can be nearly 1 MiB (design 0015,
+    /// "The swarm thread's memory").
+    pub fn charge(&self) -> usize {
+        Self::charge_for(self.message.capacity())
+    }
+
+    /// The charge of an ask whose message will take `bytes`
+    /// ([`crate::sign_in::len`]): the room to reserve before building it.
+    pub fn charge_for(bytes: usize) -> usize {
+        std::mem::size_of::<SignInAsk>().saturating_add(bytes)
+    }
+}
+
+/// Why the vault didn't sign a storage sign-in ([`Event::SignedIn`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInRefusal {
+    /// The vault is locked.
+    Locked,
+    /// The Bee wallet's address isn't the message's: another identity was
+    /// unlocked since the machine read it (main's `NODE_KEY_MISMATCH`).
+    OtherKey,
+    /// The vault's own refusal: the page's storage grant doesn't cover it,
+    /// the message isn't a storage sign-in for the page's origin, or the
+    /// request ended. Its text.
+    Refused(JsString),
+}
+
+/// A contract call the core reads for itself ([`Need::Chain`]): `eth_call`
+/// of `data` at `to`, at the `latest` block, on chain `chain_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EthCall {
+    pub chain_id: u64,
+    pub to: [u8; 20],
+    pub data: Vec<u8>,
+}
+
+/// The chain thread's answer to an [`EthCall`]: the call's return data and
+/// whether the router verified it (main's `{ result, verified }`: a
+/// verified source, not one Direct RPC or a quorum of one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainAnswer {
+    pub result: Vec<u8>,
+    pub verified: bool,
 }
 
 /// How long main has to answer a close ([`Need::Unsubscribe`]) before the
@@ -317,8 +450,88 @@ impl SocKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignKey {
     BeeWallet,
+    /// The counter's publisher key at this index (`m/44'/73406'/{index}'/0/0`).
     Publisher(u32),
+    /// A site's own publisher key.
+    SitePublisher(SiteKey),
 }
+
+/// What the vault answers with a site's encryption key
+/// ([`Need::Encryption`]): never the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Encryption {
+    /// Its public key, compressed.
+    Public([u8; 33]),
+    /// What it shares with each key asked for, in their order.
+    Secrets(Arc<SharedSecrets>),
+}
+
+/// What a site's encryption key shares with each key a page named
+/// (`deriveSharedSecrets`), in the page's order: each shared point's x
+/// coordinate (AGENTS.md rule 3, design 0001's "Secrets in memory").
+///
+/// Held in one buffer, sized before the first is added and never
+/// reallocated, which is wiped when dropped, a request the guard refuses
+/// included. Never printed, serialized or turned into a [`Value`]: the
+/// request ends [`Outcome::Secrets`], and the daemon writes the hex
+/// straight into the answer's own wiped buffer. No `Clone`: the events and
+/// outcomes that carry it share it through an [`Arc`], so a clone of them
+/// copies no secret.
+pub struct SharedSecrets(Zeroizing<Vec<[u8; 32]>>);
+
+impl SharedSecrets {
+    /// Room for `count` secrets.
+    pub fn with_capacity(count: usize) -> Self {
+        SharedSecrets(Zeroizing::new(Vec::with_capacity(count)))
+    }
+
+    /// Adds the next secret, copied from where it was derived. False, and
+    /// nothing added, once the room asked for is full: a reallocation
+    /// would leave the earlier ones behind unwiped.
+    #[must_use]
+    pub fn push(&mut self, secret: &[u8; 32]) -> bool {
+        if self.0.len() == self.0.capacity() {
+            return false;
+        }
+        self.0.push(*secret);
+        true
+    }
+
+    pub fn as_slice(&self) -> &[[u8; 32]] {
+        &self.0
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Never the bytes: how many there are.
+impl std::fmt::Debug for SharedSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SharedSecrets({})", self.0.len())
+    }
+}
+
+/// For tests' comparisons: every byte is compared, whatever differs first.
+impl PartialEq for SharedSecrets {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .flatten()
+                .zip(other.0.iter().flatten())
+                .fold(0u8, |differ, (a, b)| differ | (a ^ b))
+                == 0
+    }
+}
+
+impl Eq for SharedSecrets {}
 
 /// A store write. A write can't be called back: once asked it is made,
 /// and its answer is dropped if the machine no longer waits for it.
@@ -335,6 +548,33 @@ pub enum StoreWrite {
     HistoryInsert(Statement),
     /// `swarm-manifest-grants.json`.
     Manifests(Save),
+    /// A batch claim in the Swarm grants (#1416's `recordStorageBatch` and
+    /// `removeStorageBatch`, which only `swarm_addBatch` makes), written
+    /// through the grant store under its lock (D2) and answered
+    /// [`Event::Claimed`].
+    StorageClaim(ClaimChange),
+}
+
+/// A batch claim's change ([`StoreWrite::StorageClaim`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimChange {
+    /// `recordStorageBatch(key, batch, relay)`: `storage.batches[batch] = {
+    /// relay, addedAt }` under the site's storage grant, at `added_at`
+    /// (`Date.now()`). Refused (`false`) without the grant, for a batch map
+    /// the file can't keep (`storage-batches-shape`), and, as the core
+    /// writes it, for a batch another site claims: no claim is taken from
+    /// another site.
+    Record {
+        key: JsString,
+        /// 64 lowercase hex.
+        batch: String,
+        /// The relay's `href`, or none (`null`).
+        relay: Option<String>,
+        added_at: u64,
+    },
+    /// `removeStorageBatch(key, batch)`: from the site's entry, else from
+    /// its parked claims.
+    Remove { key: JsString, batch: String },
 }
 
 /// A GSOC search (`gsoc::Miner`): the first signer whose SOC address
@@ -375,6 +615,14 @@ pub enum Effect {
 pub enum Event {
     /// `shell.swarm_ready`'s `{ ok: true }` or `{ ok: false, reason }`.
     Ready(Result<(), JsString>),
+    /// Its answer to [`ReadyCheck::Capabilities`]: the same, and
+    /// `pss_history`.
+    Capabilities {
+        ready: Result<(), JsString>,
+        /// The node has Ant's PSS mailbox, or while main can't tell yet,
+        /// may have it.
+        pss_history: bool,
+    },
     /// A whole reply; for a streamed form, an error status (answered
     /// whole, its body at most 8 KiB).
     Reply(Reply),
@@ -413,6 +661,11 @@ pub enum Event {
     /// The vault's answer to [`Need::Owner`]: the owner, `None` while the
     /// vault is locked, or the vault's failure.
     Owner(Result<Option<[u8; 20]>, JsString>),
+    /// The vault's answer to [`Need::Ownership`].
+    Ownership(Ownership),
+    /// The vault's answer to [`Need::Encryption`]: `None` while the vault is
+    /// locked, or the vault's failure.
+    Encryption(Result<Option<Encryption>, JsString>),
     /// The topic is this request's ([`Need::Lock`]).
     Locked,
     /// The live facts ([`Need::Live`]).
@@ -423,6 +676,33 @@ pub enum Event {
     Opened(Result<JsString, OpenFailed>),
     /// Main's answer to [`Need::Unsubscribe`]: closed, or already gone.
     Closed,
+    /// The chain thread's answer to [`Need::Chain`], or the text of the
+    /// error the read failed with (the router's, as main's would throw it).
+    Chain(Result<ChainAnswer, JsString>),
+    /// The vault's answer to [`Need::SignIn`]: the signature, `r ‖ s ‖ v`
+    /// with `v` 27 or 28, or why it didn't sign.
+    SignedIn(Result<[u8; 65], SignInRefusal>),
+    /// A claim write's answer ([`StoreWrite::StorageClaim`]): whether the
+    /// claim was recorded or removed, or the write's failure's text.
+    Claimed(Result<bool, JsString>),
+}
+
+/// Whose key signs as an address, as `getFreedomSigningAddresses` tells
+/// it: its Bee wallet's (the core's while the vault is unlocked, else
+/// `vault-meta.json`'s), `vault-meta.json`'s user wallet's, and every
+/// account's that `accounts.list` gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ownership {
+    /// One of Freedom's own.
+    Freedom,
+    /// None that is known, but not every address is (`complete: false`:
+    /// the vault is locked and an account's or the Bee wallet's isn't
+    /// stored, or the vault has no `vault-meta.json`).
+    Unknown,
+    /// None of Freedom's.
+    Other,
+    /// The list couldn't be read (it threw).
+    Unread,
 }
 
 /// Why main's subscription didn't open (subscription-registry.js's
@@ -499,6 +779,10 @@ pub use methods::read_data::{Job, JobDone};
 pub enum Outcome {
     /// `{ result }`.
     Result(Value),
+    /// `{ result: { sharedSecrets } }`, `deriveSharedSecrets`'s: the
+    /// page's secrets, never a [`Value`]. The daemon writes each one's hex
+    /// straight into the answer's wiped buffer.
+    Secrets(Arc<SharedSecrets>),
     /// `{ error }`.
     Error(Failure),
     /// Cancelled by main or past its deadline: answered `cancelled`. Every
@@ -514,11 +798,13 @@ pub enum Outcome {
 
 /// A subscription for main to open ([`Need::Subscribe`]): `kind` and the
 /// 32-byte `key` it listens on (the GSOC address, or the PSS topic's
-/// hash).
+/// hash), and for PSS whether the node sweeps its mailbox for the topic's
+/// earlier messages too (`history`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subscription {
     pub kind: SubscriptionKind,
     pub key: [u8; 32],
+    pub history: bool,
 }
 
 /// `gsoc` or `pss`.
@@ -585,6 +871,7 @@ enum BodyState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     Ready,
+    Capabilities,
     Whole {
         max: usize,
         body: BodyState,
@@ -604,14 +891,19 @@ enum Kind {
     Sign,
     Write,
     Insert,
+    Claim,
     Turn,
     Reserve,
     Mine,
     Owner,
+    Ownership,
+    Encryption,
     Lock,
     Live,
     Subscribe,
     Unsubscribe,
+    Chain,
+    SignIn,
 }
 
 #[derive(Debug)]
@@ -632,6 +924,7 @@ impl Asks {
         self.next += 1;
         let id = AskId(self.next);
         let kind = match &need {
+            Need::Ready(ReadyCheck::Capabilities) => Kind::Capabilities,
             Need::Ready(_) => Kind::Ready,
             Need::Node(call) if call.stream() => Kind::Stream {
                 max: call.max_bytes as u64,
@@ -654,15 +947,21 @@ impl Asks {
             },
             Need::Sign(_) => Kind::Sign,
             Need::Write(StoreWrite::HistoryInsert(_)) => Kind::Insert,
+            Need::Write(StoreWrite::StorageClaim(_)) => Kind::Claim,
             Need::Write(_) => Kind::Write,
             Need::Upload => Kind::Turn,
             Need::Reserve => Kind::Reserve,
             Need::Mine(_) => Kind::Mine,
             Need::Owner(_) => Kind::Owner,
-            Need::Lock(_) => Kind::Lock,
+            Need::Ownership(_) => Kind::Ownership,
+            Need::Encryption { .. } => Kind::Encryption,
+            Need::Lock(_) | Need::StorageTurn(_) => Kind::Lock,
             Need::Live => Kind::Live,
             Need::Subscribe(_) => Kind::Subscribe,
             Need::Unsubscribe { .. } => Kind::Unsubscribe,
+            Need::Chain(_) => Kind::Chain,
+            Need::SignIn(_) => Kind::SignIn,
+            Need::SignInRoom => Kind::Reserve,
         };
         self.open.insert(
             id,
@@ -685,7 +984,7 @@ impl Asks {
             // comes (a close's within its bound, or the connection ends).
             if !matches!(
                 open.kind,
-                Kind::Hash | Kind::Write | Kind::Insert | Kind::Unsubscribe
+                Kind::Hash | Kind::Write | Kind::Insert | Kind::Claim | Kind::Unsubscribe
             ) {
                 self.effects.push(Effect::Cancel(id));
             }
@@ -715,7 +1014,9 @@ impl Asks {
                 | Kind::Part { head: false, .. },
                 Event::Refused(_),
             ) => true,
-            (Kind::Ready, Event::Ready(_)) => true,
+            (Kind::Ready, Event::Ready(_)) | (Kind::Capabilities, Event::Capabilities { .. }) => {
+                true
+            }
             (Kind::Whole { body, .. }, Event::BodyOpen) => {
                 if *body != BodyState::Waiting {
                     return Err(Protocol::WrongKind);
@@ -818,14 +1119,19 @@ impl Asks {
             | (Kind::Sign, Event::Signed(_))
             | (Kind::Write, Event::Written(_))
             | (Kind::Insert, Event::Inserted(_))
+            | (Kind::Claim, Event::Claimed(_))
             | (Kind::Turn, Event::Turn)
             | (Kind::Reserve, Event::Reserved)
             | (Kind::Mine, Event::Mined(_))
             | (Kind::Owner, Event::Owner(_))
+            | (Kind::Ownership, Event::Ownership(_))
+            | (Kind::Encryption, Event::Encryption(_))
             | (Kind::Lock, Event::Locked)
             | (Kind::Live, Event::Live(_))
             | (Kind::Subscribe, Event::Opened(_))
-            | (Kind::Unsubscribe, Event::Closed) => true,
+            | (Kind::Unsubscribe, Event::Closed)
+            | (Kind::Chain, Event::Chain(_))
+            | (Kind::SignIn, Event::SignedIn(_)) => true,
             _ => return Err(Protocol::WrongKind),
         };
         let cancelled = open.cancelled;
@@ -883,6 +1189,11 @@ impl<W: World> Cx<'_, W> {
     /// `getPermission(origin)`: the site has the connection grant.
     pub fn connected(&self) -> bool {
         self.world.connected(self.origin)
+    }
+
+    /// The site's ACT grant for `publisher` ([`World::act_grant`]).
+    pub fn act_grant(&self, publisher: &[u8; 33]) -> bool {
+        self.world.act_grant(self.origin, publisher)
     }
 
     /// `getReadBudget(origin).maxBytes`.
@@ -1007,6 +1318,56 @@ impl<W: World> Cx<'_, W> {
         self.asks.push(Need::Owner(key), 0)
     }
 
+    /// The vault: whether one of Freedom's keys signs as `owner`.
+    pub fn ownership(&mut self, owner: [u8; 20]) -> AskId {
+        self.asks.push(Need::Ownership(owner), 0)
+    }
+
+    /// The vault: the site's encryption key ([`Need::Encryption`]).
+    pub fn encryption(&mut self, keys: Option<Vec<[u8; 33]>>) -> AskId {
+        self.asks.push(Need::Encryption { keys }, 0)
+    }
+
+    /// One of the core's own chain reads: an `eth_call` ([`Need::Chain`]).
+    pub fn chain(&mut self, call: EthCall) -> AskId {
+        self.asks.push(Need::Chain(call), 0)
+    }
+
+    /// The room for a storage sign-in's message, `bytes`, before the
+    /// message is built ([`Need::SignInRoom`]): [`SignInAsk::charge_for`]
+    /// of [`crate::sign_in::len`] of what [`crate::sign_in::build`] will
+    /// write. Answered [`Event::Reserved`].
+    pub fn sign_in_room(&mut self, bytes: usize) -> AskId {
+        self.asks.push(Need::SignInRoom, bytes)
+    }
+
+    /// The vault: a storage sign-in's signature ([`Need::SignIn`]).
+    ///
+    /// **The caller holds the room first:** it asks
+    /// [`Cx::sign_in_room`] for [`SignInAsk::charge_for`] of the message's
+    /// [`crate::sign_in::len`], and builds the message
+    /// ([`crate::sign_in::build`], which allocates exactly that) only once
+    /// that ask is answered [`Event::Reserved`]; then it asks this, which
+    /// takes the room over and goes to the vault at once. So the swarm
+    /// thread never holds a message its memory doesn't count. A message
+    /// whose [`SignInAsk::charge`] is past the room it holds is refused
+    /// ([`SignInRefusal::Refused`]) and dropped, and the room goes with it.
+    pub fn sign_in(&mut self, ask: SignInAsk) -> AskId {
+        self.asks.push(Need::SignIn(ask), 0)
+    }
+
+    /// The site's turn among its storage adds and descriptions
+    /// ([`Need::StorageTurn`]).
+    pub fn storage_turn(&mut self) -> AskId {
+        use sha2::Digest;
+        let mut hash = sha2::Sha256::new();
+        for unit in self.origin.units() {
+            hash.update(unit.to_be_bytes());
+        }
+        let key: [u8; 32] = hash.finalize().into();
+        self.asks.push(Need::StorageTurn(key), 0)
+    }
+
     /// The topic's turn among the writes to it.
     pub fn lock(&mut self, topic: [u8; 32]) -> AskId {
         self.asks.push(Need::Lock(topic), 0)
@@ -1038,13 +1399,21 @@ enum Running {
     Publish(Box<methods::publish::Publish>),
     UploadStatus(methods::upload_status::UploadStatus),
     Signing(methods::signing::Signing),
+    Encryption(methods::encryption::Encryption),
     CreateFeed(methods::create_feed::CreateFeed),
     FeedWrite(Box<methods::feed_write::FeedWrite>),
     SocWrite(methods::soc_write::SocWrite),
+    SocPublish(methods::soc_publish::SocPublish),
+    OpenAct(methods::open_act::OpenAct),
     Identity(methods::messaging::Identity),
     Pss(methods::messaging::SendPss),
     Gsoc(methods::messaging::SendGsoc),
     Subscribe(methods::messaging::Subscribe),
+    StorageOwner(methods::storage::StorageOwner),
+    StorageStatus(methods::storage::StorageStatus),
+    Describe(methods::add_batch::Describe),
+    Add(Box<methods::add_batch::Add>),
+    SignIn(methods::storage::StorageSignIn),
 }
 
 impl Running {
@@ -1070,6 +1439,7 @@ impl Running {
             Running::CreateFeed(m) => m.closing(outcome),
             Running::FeedWrite(m) => m.closing(outcome),
             Running::SocWrite(m) => m.closing(outcome),
+            Running::SocPublish(m) => m.closing(outcome),
             Running::Subscribe(m) => m.closing(),
             _ => None,
         }
@@ -1249,8 +1619,9 @@ impl Request {
             asks: &mut request.asks,
         };
         let params = &call.params;
+        use methods::soc_write;
         use methods::{access, chunk_reads, feed_read, publish, read_data, upload_status};
-        use methods::{create_feed, feed_write, messaging, signing, soc_write};
+        use methods::{create_feed, encryption, feed_write, messaging, signing, soc_publish};
         let started = match method.as_str() {
             "swarm_requestAccess" => Err(access::request_access(&mut cx)),
             "swarm_getCapabilities" => {
@@ -1277,6 +1648,13 @@ impl Request {
             "swarm_getSigningIdentity" => {
                 signing::Signing::start(&mut cx, call.approval).map(Running::Signing)
             }
+            "swarm_getEncryptionKey" => {
+                encryption::Encryption::key(&mut cx, call.approval).map(Running::Encryption)
+            }
+            "swarm_deriveSharedSecrets" => {
+                encryption::Encryption::secrets(&mut cx, params, call.approval)
+                    .map(Running::Encryption)
+            }
             "swarm_createFeed" => create_feed::CreateFeed::start(&mut cx, params, call.approval)
                 .map(Running::CreateFeed),
             "swarm_updateFeed" => feed_write::FeedWrite::update(&mut cx, params, call.approval)
@@ -1286,9 +1664,15 @@ impl Request {
             "swarm_writeSingleOwnerChunk" => {
                 soc_write::SocWrite::start(&mut cx, params, call.approval).map(Running::SocWrite)
             }
+            "swarm_publishSingleOwnerChunk" => {
+                soc_publish::SocPublish::start(&mut cx, params, call.approval)
+                    .map(Running::SocPublish)
+            }
             "swarm_getMessagingIdentity" => {
                 messaging::Identity::start(&mut cx).map(Running::Identity)
             }
+            "swarm_openAct" => methods::open_act::OpenAct::start(&mut cx, params, call.approval)
+                .map(Running::OpenAct),
             "swarm_sendPss" => {
                 messaging::SendPss::start(&mut cx, params, call.approval).map(Running::Pss)
             }
@@ -1298,6 +1682,18 @@ impl Request {
             "swarm_subscribe" => {
                 messaging::Subscribe::start(&mut cx, params, call.approval).map(Running::Subscribe)
             }
+            "swarm_getStorageOwner" => {
+                methods::storage::StorageOwner::start(&mut cx).map(Running::StorageOwner)
+            }
+            "swarm_getStorageStatus" => {
+                methods::storage::StorageStatus::start(&mut cx).map(Running::StorageStatus)
+            }
+            "swarm_addBatch" => methods::add_batch::Add::start(&mut cx, params, call.approval)
+                .map(|m| Running::Add(Box::new(m))),
+            "swarm_signIn" => {
+                methods::storage::StorageSignIn::start(&mut cx, params, call.approval)
+                    .map(Running::SignIn)
+            }
             other => return Err(NotBuilt(other.to_owned())),
         };
         match started {
@@ -1305,6 +1701,35 @@ impl Request {
             Err(outcome) => request.finish(outcome),
         }
         Ok(request)
+    }
+
+    /// `swarm.describe` (design 0015's amendment "an add's description"):
+    /// main's description of a page's `swarm_addBatch` before its prompt,
+    /// under the call's key and params. Main sends it for that method
+    /// alone; any other is main's bug, answered -32603 `Internal error`.
+    pub fn describe<W: World>(call: &Call, world: &mut W) -> Request {
+        let mut request = Request {
+            origin: JsString::from(normalize_origin(call.key.as_str())),
+            running: None,
+            asks: Asks::default(),
+            outcome: None,
+            after: None,
+        };
+        if !matches!(&call.method, Value::String(s) if *s == "swarm_addBatch") {
+            request.outcome = Some(Outcome::Error(Failure::internal_error()));
+            return request;
+        }
+        let origin = request.origin.clone();
+        let mut cx = Cx {
+            world,
+            origin: &origin,
+            asks: &mut request.asks,
+        };
+        match methods::add_batch::Describe::start(&mut cx, &call.params) {
+            Ok(machine) => request.running = Some(Running::Describe(machine)),
+            Err(outcome) => request.finish(outcome),
+        }
+        request
     }
 
     /// Hands the request main's answer (or a part of it) to ask `id`.
@@ -1356,13 +1781,21 @@ impl Request {
             Running::Publish(m) => m.on(&mut cx, id, event),
             Running::UploadStatus(m) => m.on(&mut cx, id, event),
             Running::Signing(m) => m.on(&mut cx, id, event),
+            Running::Encryption(m) => m.on(&mut cx, id, event),
             Running::CreateFeed(m) => m.on(&mut cx, id, event),
             Running::FeedWrite(m) => m.on(&mut cx, id, event),
             Running::SocWrite(m) => m.on(&mut cx, id, event),
+            Running::SocPublish(m) => m.on(&mut cx, id, event),
+            Running::OpenAct(m) => m.on(&mut cx, id, event),
             Running::Identity(m) => m.on(&mut cx, id, event),
             Running::Pss(m) => m.on(&mut cx, id, event),
             Running::Gsoc(m) => m.on(&mut cx, id, event),
             Running::Subscribe(m) => m.on(&mut cx, id, event),
+            Running::StorageOwner(m) => m.on(&mut cx, id, event),
+            Running::StorageStatus(m) => m.on(&mut cx, id, event),
+            Running::Describe(m) => m.on(&mut cx, id, event),
+            Running::Add(m) => m.on(&mut cx, id, event),
+            Running::SignIn(m) => m.on(&mut cx, id, event),
         };
         if let Step::Done(outcome) = step {
             self.finish(outcome);
@@ -1439,6 +1872,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+    use crate::chunks::hex;
     use crate::stores::feeds::FeedStore;
     use crate::stores::manifests::Capability;
 
@@ -1456,6 +1890,9 @@ mod tests {
         fn messaging(&self, _key: &JsString) -> bool {
             false
         }
+        fn storage(&self, _key: &JsString) -> bool {
+            false
+        }
         fn auto_approve(&self, _key: &JsString, _capability: Capability) -> bool {
             false
         }
@@ -1468,11 +1905,20 @@ mod tests {
         fn now(&self) -> u64 {
             self.now
         }
+        fn act_grant(&self, _: &JsString, _: &[u8; 33]) -> bool {
+            false
+        }
         fn budgets(&mut self) -> &mut ReadBudgets {
             &mut self.budgets
         }
         fn tags(&mut self) -> &mut TagOwners {
             &mut self.tags
+        }
+        fn storage_batches(&self, _key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
+            Ok(Vec::new())
+        }
+        fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
+            None
         }
     }
 
@@ -1494,18 +1940,20 @@ mod tests {
         }
     }
 
-    /// `readFeedEntry` of the latest entry, past its readiness check: the
-    /// request and its `feed_latest` ask.
-    fn latest(w: &mut Plain) -> (Request, AskId) {
-        let (r, id, _) = latest_charged(w);
-        (r, id)
-    }
+    /// The bytes of [`joined`]'s entry: three frames, past its stream's
+    /// first window.
+    const JOINED: usize = 3 * MAX_FRAME;
 
-    /// [`latest`], and what its ask charged.
-    fn latest_charged(w: &mut Plain) -> (Request, AskId, usize) {
+    /// `readFeedEntry` at index 0, past its update (a SOC that wraps the
+    /// root of an entry of [`JOINED`] bytes): the request and its `bytes`
+    /// ask.
+    fn joined(w: &mut Plain) -> (Request, AskId) {
+        let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+        let topic = [0xab; 32];
         let params = Value::object([
-            ("topic", Value::str(&"ab".repeat(32))),
-            ("owner", Value::str(&"cd".repeat(20))),
+            ("topic", Value::str(&hex(&topic))),
+            ("owner", Value::str(&hex(&fc_evm::address_of(&key)))),
+            ("index", Value::int(0)),
         ]);
         let mut r = Request::start(&call("swarm_readFeedEntry", params), w).unwrap();
         let Some(Effect::Ask(ready)) = r.take_effects().pop() else {
@@ -1514,45 +1962,164 @@ mod tests {
         assert_eq!(ready.need, Need::Ready(ReadyCheck::Reachable));
         r.answer(w, ready.id, Event::Ready(Ok(())));
         let Some(Effect::Ask(ask)) = r.take_effects().pop() else {
+            panic!("the update")
+        };
+        let id = fc_swarm::verify::feed_update_id(&topic, 0);
+        let payload = [0x11; 64];
+        let signed = fc_swarm::sign_soc(&key, &id, Some(JOINED as u64), &payload).unwrap();
+        let soc = fc_swarm::soc::body(&id, &signed, &payload).unwrap();
+        r.answer(
+            w,
+            ask.id,
+            Event::Reply(Reply {
+                status: 200,
+                status_text: "OK".into(),
+                headers: Vec::new(),
+                body: soc,
+            }),
+        );
+        let Some(Effect::Ask(ask)) = r.take_effects().pop() else {
             panic!("the stream")
         };
         let Need::Node(node) = &ask.need else {
             panic!("a node call")
         };
-        assert_eq!(node.form, Form::FeedLatest);
-        assert_eq!(node.max_bytes, 5 * 1024 * 1024);
-        (r, ask.id, ask.charge)
+        assert_eq!(node.form, Form::Bytes);
+        assert_eq!(node.max_bytes, JOINED);
+        assert_eq!(ask.charge, stream_charge(JOINED));
+        (r, ask.id)
     }
 
     fn head() -> Event {
         Event::Head(Head {
             status: 200,
             status_text: "OK".into(),
-            headers: vec![
-                ("swarm-feed-index".into(), "0000000000000001".into()),
-                ("swarm-feed-index-next".into(), "0000000000000002".into()),
-            ],
+            headers: Vec::new(),
         })
+    }
+
+    /// A storage sign-in reserves its message's room before the message
+    /// exists, and the sign-in takes that room over: a valid message whose
+    /// nonce fills nearly the request's 1 MiB frame (main bounds the nonce
+    /// only by its grammar) is charged at least its own bytes, by the room
+    /// asked before it is built (design 0015, "The swarm thread's memory").
+    #[test]
+    fn a_sign_in_reserves_its_room_before_its_message() {
+        use crate::sign_in::{SignIn, WebOrigin, build, len, read};
+        let parts = SignIn {
+            origin: WebOrigin::of("https://storage.example").unwrap(),
+            address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".to_owned(),
+            nonce: "a".repeat((1 << 20) - 1024),
+            issued_at: "2026-11-29T12:00:00Z".to_owned(),
+            expiration_time: None,
+        };
+        let mut w = world();
+        let origin = JsString::from("https://storage.example");
+        let mut asks = Asks::default();
+        let mut cx = Cx {
+            world: &mut w,
+            origin: &origin,
+            asks: &mut asks,
+        };
+        let room = SignInAsk::charge_for(len(&parts));
+        let reserve = cx.sign_in_room(room);
+        let Some(Effect::Ask(ask)) = asks.effects.pop() else {
+            panic!("the room")
+        };
+        assert_eq!(
+            (ask.id, &ask.need, ask.charge),
+            (reserve, &Need::SignInRoom, room)
+        );
+        // Answered as a reservation.
+        assert_eq!(asks.admit(reserve, &Event::Reserved), Ok(false));
+        // Built once reserved, within the room to the byte.
+        let message = build(&parts);
+        assert!(read(&message).is_some());
+        assert!(message.len() > (1 << 20) - 1024, "{}", message.len());
+        let mut cx = Cx {
+            world: &mut w,
+            origin: &origin,
+            asks: &mut asks,
+        };
+        let sign_in = SignInAsk {
+            message,
+            approval: Approval::User,
+            agent: false,
+        };
+        assert_eq!(sign_in.charge(), room);
+        let id = cx.sign_in(sign_in);
+        let Some(Effect::Ask(ask)) = asks.effects.pop() else {
+            panic!("the sign-in")
+        };
+        // The room carries it: the ask asks no memory of its own.
+        assert!(matches!(ask.need, Need::SignIn(_)));
+        assert_eq!((ask.id, ask.charge), (id, 0));
+    }
+
+    /// The secrets never grow their buffer, which would leave the earlier
+    /// ones in the old one unwiped; they print as their count; they compare
+    /// by their bytes; and an event or outcome cloned shares them.
+    #[test]
+    fn shared_secrets_stay_in_their_one_buffer() {
+        let mut secrets = SharedSecrets::with_capacity(2);
+        let room = secrets.0.capacity();
+        let at = secrets.as_slice().as_ptr();
+        for n in 0..room {
+            assert!(secrets.push(&[n as u8; 32]));
+        }
+        assert!(!secrets.push(&[0xee; 32]));
+        assert_eq!((secrets.len(), secrets.0.capacity()), (room, room));
+        assert_eq!(secrets.as_slice().as_ptr(), at);
+        assert_eq!(secrets.as_slice()[1], [1; 32]);
+
+        let shared = Arc::new(secrets);
+        let event = Event::Encryption(Ok(Some(Encryption::Secrets(Arc::clone(&shared)))));
+        let printed = format!("{event:?} {:?}", Outcome::Secrets(Arc::clone(&shared)));
+        assert_eq!(
+            printed,
+            format!(
+                "Encryption(Ok(Some(Secrets(SharedSecrets({room}))))) Secrets(SharedSecrets({room}))"
+            )
+        );
+        let Event::Encryption(Ok(Some(Encryption::Secrets(cloned)))) = event.clone() else {
+            panic!("{event:?}");
+        };
+        assert!(Arc::ptr_eq(&cloned, &shared));
+
+        let mut other = SharedSecrets::with_capacity(room);
+        for n in 0..room {
+            let mut secret = [n as u8; 32];
+            if n + 1 == room {
+                secret[31] ^= 1;
+            }
+            assert!(other.push(&secret));
+        }
+        assert_ne!(*shared, other);
+        let mut same = SharedSecrets::with_capacity(room);
+        for secret in shared.as_slice() {
+            assert!(same.push(secret));
+        }
+        assert_eq!(*shared, same);
     }
 
     #[test]
     fn answers_are_read_strictly() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, AskId(99), Event::End);
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::UnknownAsk)));
 
-        let (mut r, id2) = latest(&mut w);
+        let (mut r, id2) = joined(&mut w);
         assert_eq!(id, id2);
         r.answer(&mut w, id, Event::Data(vec![1]));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::BeforeHead)));
 
-        let (mut r, _) = latest(&mut w);
+        let (mut r, _) = joined(&mut w);
         r.answer(&mut w, id, head());
         r.answer(&mut w, id, Event::Data(vec![0; MAX_FRAME + 1]));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::Frame)));
 
-        let (mut r, _) = latest(&mut w);
+        let (mut r, _) = joined(&mut w);
         r.answer(&mut w, id, Event::Ready(Ok(())));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::WrongKind)));
     }
@@ -1560,11 +2127,11 @@ mod tests {
     #[test]
     fn credit_follows_what_the_machine_takes() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, head());
         // Past the first window (two frames): each frame credited back as
         // the machine takes it.
-        for _ in 0..3 {
+        for _ in 0..JOINED / MAX_FRAME {
             r.answer(&mut w, id, Event::Data(vec![7; MAX_FRAME]));
             assert_eq!(
                 r.take_effects(),
@@ -1578,15 +2145,15 @@ mod tests {
         let Some(Outcome::Result(value)) = r.outcome() else {
             panic!("{:?}", r.outcome())
         };
-        assert_eq!(value.get("index"), &Value::int(1));
-        assert_eq!(value.get("nextIndex"), &Value::int(2));
+        assert_eq!(value.get("index"), &Value::int(0));
+        assert_eq!(value.get("nextIndex"), &Value::int(1));
     }
 
     #[test]
     fn a_cancel_ends_it_and_drops_what_comes_after() {
         let mut w = world();
         for terminal in [Event::End, Event::Abort(Abort::Cancelled)] {
-            let (mut r, id) = latest(&mut w);
+            let (mut r, id) = joined(&mut w);
             r.cancel();
             assert_eq!(r.take_effects(), vec![Effect::Cancel(id)]);
             assert_eq!(r.outcome(), Some(&Outcome::Cancelled));
@@ -1605,12 +2172,12 @@ mod tests {
             assert_eq!(r.outcome(), Some(&Outcome::Cancelled));
         }
         // A whole call cancelled before its reply closes on the reply.
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.cancel();
         r.answer(&mut w, id, Event::Failed(Failed::Error));
         assert_eq!(r.open_asks(), 0);
 
-        let (mut r, _) = latest(&mut w);
+        let (mut r, _) = joined(&mut w);
         r.busy();
         assert_eq!(r.outcome(), Some(&Outcome::Error(Failure::busy())));
     }
@@ -1618,12 +2185,40 @@ mod tests {
     #[test]
     fn a_stopped_node_answers_the_references_text() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, Event::Failed(Failed::Stopped));
         assert_eq!(
             r.outcome(),
             Some(&Outcome::Error(Failure::internal(
                 "Swarm node is not ready"
+            )))
+        );
+    }
+
+    /// The latest entry's lookup is read whole, so a node that answers it
+    /// with more than a chunk (one that ignores `swarm-only-root-chunk`)
+    /// fails the read (deviation `reply-bounds`).
+    #[test]
+    fn a_lookup_past_its_cap_fails_the_read() {
+        let mut w = world();
+        let params = Value::object([
+            ("topic", Value::str(&"ab".repeat(32))),
+            ("owner", Value::str(&"cd".repeat(20))),
+        ]);
+        let mut r = Request::start(&call("swarm_readFeedEntry", params), &mut w).unwrap();
+        let Some(Effect::Ask(ready)) = r.take_effects().pop() else {
+            panic!("the ready check")
+        };
+        r.answer(&mut w, ready.id, Event::Ready(Ok(())));
+        let Some(Effect::Ask(lookup)) = r.take_effects().pop() else {
+            panic!("the lookup")
+        };
+        assert!(matches!(&lookup.need, Need::Node(call) if call.form == Form::FeedHead));
+        r.answer(&mut w, lookup.id, Event::Failed(Failed::TooLarge));
+        assert_eq!(
+            r.outcome(),
+            Some(&Outcome::Error(Failure::internal(
+                "Swarm node reply too large"
             )))
         );
     }
@@ -1640,41 +2235,10 @@ mod tests {
         r.answer(&mut w, ready.id, Event::Refused(Rule::Value));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::WrongKind)));
         // A stream past its head is no call main can refuse any more.
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, head());
         r.answer(&mut w, id, Event::Refused(Rule::Value));
         assert_eq!(r.outcome(), Some(&Outcome::Protocol(Protocol::WrongKind)));
-    }
-
-    /// A latest read's frames are reserved in the budget's window as they
-    /// come, and the window can roll between the ask and its frames: the
-    /// bytes it holds never pass what its ask charged.
-    #[test]
-    fn a_latest_read_holds_no_more_than_its_charge_across_windows() {
-        let mut w = world();
-        let key = JsString::from("https://a.example");
-        let max = 5 * 1024 * 1024;
-        w.budgets.consume(&key, true, 0, 0, max as u64 - 1).unwrap();
-        w.now = 59_999;
-        let (mut r, id, charge) = latest_charged(&mut w);
-        w.now = 60_000;
-        r.answer(&mut w, id, head());
-        let mut held = 0usize;
-        while held < max {
-            r.answer(&mut w, id, Event::Data(vec![3; MAX_FRAME]));
-            assert_eq!(r.outcome(), None);
-            assert_eq!(
-                r.take_effects(),
-                vec![Effect::Credit {
-                    id,
-                    bytes: MAX_FRAME
-                }]
-            );
-            held += MAX_FRAME;
-            assert!(stream_charge(held) <= charge, "{held} bytes under {charge}");
-        }
-        r.answer(&mut w, id, Event::End);
-        assert!(matches!(r.outcome(), Some(Outcome::Result(_))));
     }
 
     /// `validateEmptyOptions` over bytes: a `Buffer`'s and a
@@ -1731,7 +2295,7 @@ mod tests {
     #[test]
     fn a_refused_call_is_an_internal_error() {
         let mut w = world();
-        let (mut r, id) = latest(&mut w);
+        let (mut r, id) = joined(&mut w);
         r.answer(&mut w, id, Event::Refused(Rule::Value));
         assert_eq!(
             r.outcome(),

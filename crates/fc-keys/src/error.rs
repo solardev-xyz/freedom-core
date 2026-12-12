@@ -27,6 +27,9 @@ pub enum Error {
     /// accept.
     #[error("invalid keystore: {0}")]
     InvalidKeystore(&'static str),
+    /// Bytes that aren't a SEC1 public key on secp256k1.
+    #[error("not a secp256k1 public key")]
+    InvalidPoint,
     /// BIP-32 derivation failed (an invalid child key; probability ~2^-127).
     #[error("BIP-32 derivation failed")]
     Derivation,

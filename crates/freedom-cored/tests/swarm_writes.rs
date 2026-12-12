@@ -5,11 +5,13 @@
 //! thread's requests from the case ([`swarm_world`]).
 //!
 //! **What is played:** every `methods` case of the Publish methods
-//! (`publishData`, `publishFiles`, `publishChunk`, and `getUploadStatus`
-//! with the uploads before it) and of the Feeds and SOC methods
-//! (`createFeed`, `updateFeed`, `writeFeedEntry`, `writeSingleOwnerChunk`,
-//! `getSigningIdentity`), but `write-soc-no-page`, which no
-//! `swarm.request` reaches. Main's writes before a step's hand-over (a feed
+//! (`publishData`, `publishFiles`, `publishChunk`,
+//! `publishSingleOwnerChunk`, and `getUploadStatus` with the uploads
+//! before it) and of the Feeds and SOC methods (`createFeed`,
+//! `updateFeed`, `writeFeedEntry`, `writeSingleOwnerChunk`,
+//! `getSigningIdentity`), but those [`LEFT_OUT`] names. A page-signed
+//! SOC's owner is checked by the core's vault against the case's
+//! `vault-meta.json`, written as the case has it. Main's writes before a step's hand-over (a feed
 //! prompt's pick of identity and the feed grant, an unlock) are made as
 //! `swarm.identities` will make them, through the core's keeper
 //! (`test.swarm_feed_change`); a case's `at_execute` locks the vault, or
@@ -43,29 +45,38 @@ use fc_swarm_provider::stores::history::{self, Cell};
 use serde_json::json;
 use swarm_world::logic::write_node::WriteNode;
 use swarm_world::logic::{self, Want, get, number, string};
-use swarm_world::{Main, Script, grants_json, page, wire_typed};
+use swarm_world::{Main, SUBSCRIPTION_ID, Script, grants_json, page, wire_typed};
 
-const PUBLISH: [&str; 4] = [
+const PUBLISH: [&str; 5] = [
     "swarm_publishData",
     "swarm_publishFiles",
     "swarm_publishChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_getUploadStatus",
 ];
 
-const FEEDS: [&str; 5] = [
+const FEEDS: [&str; 7] = [
     "swarm_createFeed",
     "swarm_updateFeed",
     "swarm_writeFeedEntry",
     "swarm_writeSingleOwnerChunk",
     "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
 ];
 
-/// Cases of the feed and SOC writes not played, each with why (none of the
-/// uploads').
-const LEFT_OUT: &[(&str, &str)] = &[(
-    "write-soc-no-page",
-    "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
-)];
+/// Cases not played, each with why.
+const LEFT_OUT: &[(&str, &str)] = &[
+    (
+        "write-soc-no-page",
+        "executeSwarmMethod with no page: a swarm.request is always a page's (0011)",
+    ),
+    (
+        "publish-soc-accounts-unreadable",
+        "a vault-meta.json the OS fails to read, which the test's files can't make on every \
+         platform; accounts.rs's signing addresses tests fail the read",
+    ),
+];
 
 /// The row a step's request plays, as swarm-grammar.json names it.
 fn row_of(method: &str) -> &'static str {
@@ -73,12 +84,15 @@ fn row_of(method: &str) -> &'static str {
         "swarm_publishData" => "publishData",
         "swarm_publishFiles" => "publishFiles",
         "swarm_publishChunk" => "publishChunk",
+        "swarm_publishSingleOwnerChunk" => "publishSingleOwnerChunk",
         "swarm_getUploadStatus" => "getUploadStatus",
         "swarm_createFeed" => "createFeed",
         "swarm_updateFeed" => "updateFeed",
         "swarm_writeFeedEntry" => "writeFeedEntry",
         "swarm_writeSingleOwnerChunk" => "writeSingleOwnerChunk",
         "swarm_getSigningIdentity" => "getSigningIdentity",
+        "swarm_getEncryptionKey" => "getEncryptionKey",
+        "swarm_deriveSharedSecrets" => "deriveSharedSecrets",
         other => panic!("{other}"),
     }
 }
@@ -385,6 +399,13 @@ fn expected_feed_history(case: V<'_, '_>, want: Want) -> String {
 /// error, the row ends `failed` with the core's text and nothing the upload
 /// gave.
 fn expected_publish_history(case: V<'_, '_>, want: Want) -> String {
+    // The core refuses a high `s` before the row.
+    if case
+        .get("deviation")
+        .is_some_and(|d| d.is_str("signed-soc-low-s"))
+    {
+        return String::from("[]");
+    }
     let rows =
         fc_json::parse(&get(get(case, "after"), "history").stringify(KeyOrder::Property)).unwrap();
     let message = match (want, case.get("core").and_then(|c| c.get("error"))) {
@@ -445,10 +466,13 @@ fn set_up(
         },
         readiness: logic::publish_readiness(case),
         subscribe_check: None,
+        mailbox: (true, true),
+        subscription_id: SUBSCRIPTION_ID.to_owned(),
         key: logic::js(get(case, "origin")),
         naming: None,
         parts: BTreeMap::new(),
         write_node: feeds.then(|| WriteNode::of(case, keys)),
+        chain: None,
     };
     let mut world = json!({
         "reset": true,
@@ -459,6 +483,14 @@ fn set_up(
         world["feeds"] = json!(string(feeds));
     }
     main.world(world);
+    // vault-meta.json, main's (not moved): the case's, or none.
+    let meta = main.data_dir().join(fc_wallet_state::vault_meta::FILE_NAME);
+    match case.get("vault_meta") {
+        Some(file) => std::fs::write(&meta, file.stringify(KeyOrder::Property)).unwrap(),
+        None => {
+            let _ = std::fs::remove_file(&meta);
+        }
+    }
     vault.set(main, get(case, "vault").is_str("unlocked"));
     script
 }
@@ -502,8 +534,10 @@ fn play_group(main: &mut Main, marker: &Path, group: &[&str]) -> Counts {
     let mut counts = Counts::default();
     let mut scenarios_used = BTreeSet::new();
     let mut left_out_seen = BTreeSet::new();
+    let mut ids = BTreeSet::new();
     for case in get(index.root(), "methods").children() {
         let id = string(get(case, "id"));
+        ids.insert(id.clone());
         let steps: Vec<_> = get(case, "steps").children().collect();
         let methods: Vec<Option<String>> =
             steps.iter().map(|s| s.get("method").map(string)).collect();
@@ -639,12 +673,9 @@ fn play_group(main: &mut Main, marker: &Path, group: &[&str]) -> Counts {
         };
         assert_eq!(history_of(&root), expected, "{id}: the history");
     }
-    let left_out: BTreeSet<String> = if group == FEEDS {
-        LEFT_OUT.iter().map(|(id, _)| (*id).to_owned()).collect()
-    } else {
-        BTreeSet::new()
-    };
-    assert_eq!(left_out_seen, left_out, "every case left out exists");
+    let left_out: BTreeSet<String> = LEFT_OUT.iter().map(|(id, _)| (*id).to_owned()).collect();
+    assert!(left_out.is_subset(&ids), "every case left out exists");
+    assert!(left_out_seen.is_subset(&left_out));
     // Every honest scenario of the group's rows is one a step played.
     for (sid, scenario) in &scenarios {
         let from = string(get(*scenario, "from"));
@@ -677,10 +708,10 @@ fn every_publish_case_plays_through_the_pipe() {
     assert_eq!(
         counts,
         Counts {
-            cases: 178,
-            played: 177,
-            main_answered: 10,
-            scenarios: 86,
+            cases: 243,
+            played: 240,
+            main_answered: 12,
+            scenarios: 101,
         }
     );
     assert_eq!(lines(&marker), 0, "an upload signs nothing");
@@ -695,10 +726,10 @@ fn every_feed_and_soc_case_plays_through_the_pipe() {
     assert_eq!(
         counts,
         Counts {
-            cases: 192,
-            played: 183,
-            main_answered: 11,
-            scenarios: 100,
+            cases: 229,
+            played: 204,
+            main_answered: 27,
+            scenarios: 102,
         }
     );
     assert!(lines(&marker) > 50, "{}", lines(&marker));
@@ -789,6 +820,8 @@ fn not_moved_before_the_move_writes_nothing() {
         "swarm_writeFeedEntry",
         "swarm_writeSingleOwnerChunk",
         "swarm_getSigningIdentity",
+        "swarm_getEncryptionKey",
+        "swarm_deriveSharedSecrets",
     ] {
         let request = format!(
             r#"{{"method":{{"string":"{method}"}},"params":{{"object":[["name",{{"string":"blog"}}]]}},"approval":"user"}}"#
@@ -1453,6 +1486,130 @@ fn an_end_and_a_page_s_signature_are_one_before_the_other() {
         if how == "deadline" {
             assert_eq!(played.soc_posts, 0, "{kind} {how}: nothing uploaded");
         }
+    }
+}
+
+/// A site's own keys (freedom-browser #1155, #991; freedom-core #319),
+/// derived by the real vault: the publisher key its new identity signs
+/// with, its encryption key, and what that shares with others' keys, each
+/// keys.json's; nothing while the vault is locked, or for a site with no
+/// feed grant.
+#[test]
+fn a_sites_own_keys() {
+    const SITE: &str = "https://app.example";
+    let dir = tempfile::tempdir().unwrap();
+    let mut main = signing_main(&marker_in(&dir), &[]);
+    let vectors = Vectors::read();
+    let index = Index::new(&vectors.text).unwrap();
+    let keys_index = Index::new(&vectors.keys).unwrap();
+    let keys = logic::keys(&keys_index);
+    let mut vault = Vault { unlocked: true };
+    let case = case_of(&index, "signing-identity-bee-wallet");
+    let (mut script, _, key) = staged(&mut main, &mut vault, case, &keys, true);
+    assert_eq!(key, SITE);
+
+    let phrase: serde_json::Value = serde_json::from_str(&vectors.keys).unwrap();
+    let phrase = &phrase["vectors"][0];
+    assert_eq!(phrase["id"], "abandon-12");
+    let of = |list: &str, index: Option<u64>| {
+        let keys = phrase[list].as_array().unwrap();
+        let found = keys.iter().find(|k| {
+            k["site"] == SITE && index.is_none_or(|index| k["index"].as_u64() == Some(index))
+        });
+        found.unwrap().clone()
+    };
+    let ask = |main: &mut Main, script: &mut Script, site: &str, method: &str, params: &str| {
+        let request =
+            format!(r#"{{"method":{{"string":"{method}"}},"params":{params},"approval":"user"}}"#);
+        main.play(script, &page(site), &request).outcome
+    };
+    let answer = |outcome: Outcome| -> serde_json::Value {
+        match outcome {
+            Outcome::Result(value) => {
+                serde_json::from_str(value.stringify().unwrap().as_str()).unwrap()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    const NONE: &str = r#"{"object":[]}"#;
+
+    // Its two own identities, each signed for by its own key.
+    for number in 0..2 {
+        let options = json!({ "activate": true, "source": "user" });
+        let made = main.feed_change(
+            json!({ "op": "createAppScopedIdentity", "key": SITE, "options": options }),
+        );
+        let id = format!("app-scoped:site:{number}");
+        assert_eq!(made["value"]["activeIdentityId"], id, "{made}");
+        let got = answer(ask(
+            &mut main,
+            &mut script,
+            SITE,
+            "swarm_getSigningIdentity",
+            NONE,
+        ));
+        let want = of("sitePublisherKeys", Some(number));
+        assert_eq!(
+            got,
+            json!({ "owner": want["address"], "identityMode": "app-scoped" })
+        );
+    }
+
+    // Its encryption key, whatever identity it signs with.
+    let encryption = of("siteEncryptionKeys", None);
+    let public = encryption["publicKey"].as_str().unwrap();
+    let got = answer(ask(
+        &mut main,
+        &mut script,
+        SITE,
+        "swarm_getEncryptionKey",
+        NONE,
+    ));
+    assert_eq!(
+        got,
+        json!({ "publicKey": public.strip_prefix("0x").unwrap(), "curve": "secp256k1" })
+    );
+    let shared = encryption["shared"].as_array().unwrap();
+    let list: Vec<_> = shared
+        .iter()
+        .map(|s| json!({ "string": s["public"] }))
+        .collect();
+    let params = json!({ "object": [["publicKeys", { "array": list }]] }).to_string();
+    let secrets: Vec<_> = shared.iter().map(|s| s["secret"].clone()).collect();
+    let got = answer(ask(
+        &mut main,
+        &mut script,
+        SITE,
+        "swarm_deriveSharedSecrets",
+        &params,
+    ));
+    assert_eq!(got, json!({ "sharedSecrets": secrets }));
+
+    // Locked: no key.
+    vault.set(&mut main, false);
+    for (method, params) in [
+        ("swarm_getEncryptionKey", NONE),
+        ("swarm_deriveSharedSecrets", params.as_str()),
+    ] {
+        let refused = ask(&mut main, &mut script, SITE, method, params);
+        assert_eq!(
+            failure(&refused),
+            (
+                -32603,
+                "Vault must be unlocked to derive encryption keys".to_owned()
+            ),
+            "{method}"
+        );
+    }
+    // Without the feed grant: refused before the vault.
+    vault.set(&mut main, true);
+    main.feed_change(json!({ "op": "revokeFeedAccess", "key": SITE }));
+    for (method, params) in [
+        ("swarm_getEncryptionKey", NONE),
+        ("swarm_deriveSharedSecrets", params.as_str()),
+    ] {
+        let refused = ask(&mut main, &mut script, SITE, method, params);
+        assert_eq!(failure(&refused).0, 4100, "{method}");
     }
 }
 
