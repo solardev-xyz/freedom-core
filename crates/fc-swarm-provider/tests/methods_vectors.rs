@@ -12,7 +12,10 @@
 //! never reaches the core, so it must have made no node request. A step
 //! with `page: false` called the service directly, under the case's
 //! origin. The grants the core reads are the case's, with main's grant
-//! writes before the hand-off applied; the feed store is the case's text;
+//! writes before the hand-off applied, then the case's `at_execute` (Agent
+//! custody taken, or the site's ACT grants removed, as the request reaches
+//! the core: what the live facts and the grant read then answer); the feed
+//! store is the case's text;
 //! the read budgets and the clock carry from step to step.
 //!
 //! **Main and the node.** A fake main answers the core's asks from the
@@ -471,6 +474,11 @@ fn access_and_reads() {
                 name: method_name,
                 params,
             } = handoff;
+            // The world as the request reaches the core (openAct's custody
+            // taken, or its grant removed, after main's checks).
+            if let Some(change) = case.get("at_execute") {
+                world.change(&key, change);
+            }
             let call = Call {
                 method: method.clone(),
                 params: params.clone(),
@@ -559,8 +567,8 @@ fn access_and_reads() {
     }
     // Every step of these cases, but main's own answers; every honest
     // scenario of their reads.
-    assert_eq!((played, main_answered), (592, 34));
-    assert_eq!(scenarios_used.len(), 132);
+    assert_eq!((played, main_answered), (595, 34));
+    assert_eq!(scenarios_used.len(), 134);
     assert!(total_calls > 100, "{total_calls}");
 }
 

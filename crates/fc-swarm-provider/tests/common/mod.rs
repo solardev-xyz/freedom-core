@@ -525,6 +525,11 @@ impl TestWorld {
                 assert_eq!(value, "revoked");
                 self.messaging.remove(key);
             }
+            // The site's ACT grants, every publisher's.
+            "act" => {
+                assert_eq!(value, "revoked");
+                self.act.retain(|(k, _)| k != key);
+            }
             other => panic!("a world change this harness doesn't make: {other}"),
         }
     }

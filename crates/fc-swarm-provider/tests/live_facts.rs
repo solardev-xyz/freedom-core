@@ -27,9 +27,9 @@ use fc_json::index::Index;
 use fc_json::{JsString, JsValue};
 use fc_swarm_provider::machine::node::BodyOut;
 use fc_swarm_provider::machine::{
-    Approval, Ask, AskId, Body, CLOSE_BOUND_MS, Call, Effect, Event, Live, Mined, Need, NodeCall,
-    OpenFailed, Outcome, Ownership, Protocol, ReadyCheck, Request, SignKey, Signed, StoreWrite,
-    Subscription, SubscriptionKind,
+    Approval, Ask, AskId, Body, CLOSE_BOUND_MS, Call, Effect, Event, Form, Live, Mined, Need,
+    NodeCall, OpenFailed, Outcome, Ownership, Protocol, ReadyCheck, Request, SignKey, Signed,
+    StoreWrite, Subscription, SubscriptionKind,
 };
 use fc_swarm_provider::stores::feeds::{FeedChange, Source};
 use fc_swarm_provider::stores::manifests::Capability;
@@ -264,6 +264,8 @@ impl Main {
                 if let Some(Body::Stream { .. }) = call.body {
                     bodies.insert(ask.id, (call, Vec::new()));
                     vec![Event::BodyOpen]
+                } else if matches!(call.form, Form::ActBytes | Form::ActBzz) {
+                    forward(&self.node.act_reply(&call), &call).1
                 } else {
                     let spec = match &call.body {
                         Some(Body::Base64(data)) => {
@@ -1148,6 +1150,182 @@ fn upload_status_answers_no_address_first_whatever_its_handler_said() {
                 main.log.last(),
                 Some(&Asked::Live),
                 "{label}: the live facts last"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// openAct's read.
+
+/// The share's publisher: the key of 1 as a private key, compressed.
+const ACT_PUBLISHER: &str = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+
+fn open_act(approval: Option<Approval>) -> Call {
+    call(
+        "swarm_openAct",
+        Value::object([
+            ("reference", Value::str(&"a1".repeat(32))),
+            ("publisher", Value::str(ACT_PUBLISHER)),
+            ("historyAddress", Value::str(&"b2".repeat(32))),
+        ]),
+        approval,
+    )
+}
+
+/// A main whose node opens the share, for a site that holds the grant for
+/// its publisher.
+fn act_main() -> Main {
+    let mut main = Main::new();
+    main.world.act.insert((key(), ACT_PUBLISHER.to_owned()));
+    main.node.act.push(ActShareSpec {
+        reference: "a1".repeat(32),
+        publisher: ACT_PUBLISHER.to_owned(),
+        history: "b2".repeat(32),
+        timestamp: None,
+        path: None,
+        body: b"shared with you".to_vec(),
+        content_type: "application/octet-stream".to_owned(),
+    });
+    main
+}
+
+/// `openAct`'s read (design 0015, "An ACT share"): its guard asks the live
+/// facts once, after the reachability check and before the share's GET.
+/// A request the site's grant answered (`auto`, or no approval named, as
+/// main's `agentCustodyRefusal` reads it) reads Agent custody and that
+/// grant again there: custody taken while the request waited for admission
+/// or for the probe is `agent_custody`, the grant removed `act_not_granted`,
+/// and the node is asked nothing. The user's prompt is its one answer: in
+/// custody, and with no grant, it opens. The name comes first and the key
+/// last, as at every guard.
+#[test]
+fn open_act_reads_custody_and_the_grant_again_before_the_share() {
+    let auto = Some(Approval::Auto);
+    let user = Some(Approval::User);
+    // Honest: one live ask, then the share's GET.
+    for approval in [user, auto, None] {
+        let mut main = act_main();
+        let outcome = main.honest(&open_act(approval));
+        assert!(
+            matches!(outcome, Outcome::Result(_)),
+            "{approval:?}: {outcome:?}"
+        );
+        assert_eq!(main.lives(), 1, "{approval:?}");
+        assert_eq!(main.after_live(0), &[Asked::Effectful], "{approval:?}");
+    }
+    // Custody taken while the request waited for admission: main's live
+    // answer reads it.
+    for (approval, want) in [
+        (auto, "agent_custody"),
+        (None, "agent_custody"),
+        (user, "result"),
+    ] {
+        let mut main = act_main();
+        main.world.custody = true;
+        let outcome = main.honest(&open_act(approval));
+        assert_eq!(
+            answered(&outcome),
+            want,
+            "admitted in custody, {approval:?}"
+        );
+        assert_eq!(
+            main.log.contains(&Asked::Effectful),
+            want == "result",
+            "admitted in custody, {approval:?}: the share's GET"
+        );
+    }
+    // Changed while the probe ran, as main answers the live facts: what,
+    // the approval, the facts, whether the grant is gone, the answer.
+    let cases = [
+        (
+            "custody taken",
+            auto,
+            facts(true, true, true),
+            false,
+            "agent_custody",
+        ),
+        (
+            "custody taken, no approval named",
+            None,
+            facts(true, true, true),
+            false,
+            "agent_custody",
+        ),
+        (
+            "the grant removed",
+            auto,
+            facts(true, true, false),
+            true,
+            "act_not_granted",
+        ),
+        (
+            "the name first",
+            auto,
+            facts(false, false, true),
+            true,
+            "no_address",
+        ),
+        (
+            "custody before the grant",
+            auto,
+            facts(true, true, true),
+            true,
+            "agent_custody",
+        ),
+        (
+            "the grant before the key",
+            auto,
+            facts(true, false, false),
+            true,
+            "act_not_granted",
+        ),
+        (
+            "the key",
+            auto,
+            facts(true, false, false),
+            false,
+            "no_address",
+        ),
+        (
+            "a prompt's request in custody, no grant",
+            user,
+            facts(true, true, true),
+            true,
+            "result",
+        ),
+        (
+            "a prompt's request, the name moved",
+            user,
+            facts(false, true, false),
+            false,
+            "no_address",
+        ),
+        (
+            "a prompt's request, the key gone",
+            user,
+            facts(true, false, true),
+            false,
+            "no_address",
+        ),
+    ];
+    for (what, approval, at, revoked, want) in cases {
+        let mut main = act_main();
+        let outcome = main.play(&open_act(approval), &mut |_, world| {
+            if revoked {
+                world.act.clear();
+            }
+            at
+        });
+        assert_eq!(answered(&outcome), want, "{what}");
+        assert_eq!(main.lives(), 1, "{what}");
+        let after = main.after_live(0);
+        if want == "result" {
+            assert_eq!(after, &[Asked::Effectful], "{what}: the share's GET");
+        } else {
+            assert!(
+                after.is_empty(),
+                "{what}: asked past the refusal: {after:?}"
             );
         }
     }
