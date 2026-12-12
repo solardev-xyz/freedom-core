@@ -207,7 +207,7 @@ A profile whose move deferred (0013's `deferred` outcomes) keeps its Freedom dat
 2. **Arguments,** checked as in C1.
 3. **Hardening** (0001), then the parent's death signal and its check.
 4. **The gate,** taken and held; the Radicle gate files opened (C3).
-5. **Setup on the only thread:** each missing node root created (C2); the records planned (C6); the receipts copied (C5); the vault's and the journal's files tightened, as the vault's start does today.
+5. **Setup on the only thread:** each missing node root created (C2); the records planned (C6); a moved profile's late entry renamed from its root into the Freedom root (0013, [Late entries](0013-profiles.md#late-entries)); the receipts copied (C5); the vault's and the journal's files tightened, as the vault's start does today.
 6. **`confine`,** with C2's policy. An `Invalid` is exit 77 (`confinement`), as for the services: main reports the core unavailable and doesn't restart it (0010's restart table: never). A mechanism the OS lacks is reported, not fatal (0010 D2).
 7. **The logging thread,** then `serve::run` as today. The hello's answer carries the `Report` under `confinement`, and main logs it with the core's version.
 
