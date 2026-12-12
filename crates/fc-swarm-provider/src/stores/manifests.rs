@@ -248,6 +248,11 @@ impl Projection {
     }
 
     pub fn from_key(key: &str) -> Option<Projection> {
+        Projection::all().find(|p| p.key() == key)
+    }
+
+    /// Every projection a record can manage: each one `from_key` reads.
+    pub fn all() -> impl Iterator<Item = Projection> {
         [
             Projection::Connection,
             Projection::Identity,
@@ -257,7 +262,6 @@ impl Projection {
         ]
         .into_iter()
         .chain(Capability::ALL.map(Projection::AutoApprove))
-        .find(|p| p.key() == key)
     }
 
     /// `IDENTITY_PROJECTIONS`: the ones that mean something only with a
@@ -1424,15 +1428,7 @@ fn new_record() -> JsValue {
 }
 
 fn all_projections() -> impl Iterator<Item = Projection> {
-    [
-        Projection::Connection,
-        Projection::Identity,
-        Projection::FeedGrant,
-        Projection::MessagingGrant,
-        Projection::StorageGrant,
-    ]
-    .into_iter()
-    .chain(Capability::ALL.map(Projection::AutoApprove))
+    Projection::all()
 }
 
 /// `record.detached ||= {}; record.detached.connection = true; delete
@@ -1561,6 +1557,24 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
         Projection::StorageGrant => reads.storage(key),
         Projection::AutoApprove(capability) => reads.auto_approve(key, capability),
     }
+}
+
+/// What takes `projection` back from site `key`, where it still grants:
+/// the effect of a manifest's own `enabled: false` for it
+/// ([`effect_of`]), none where it grants nothing now. The identity has
+/// none: `enabled: false` makes nothing of it.
+pub fn take_back(reads: &impl Reads, key: &JsString, projection: Projection) -> Option<Effect> {
+    if !current_value(reads, key, projection) {
+        return None;
+    }
+    effect_of(
+        reads,
+        key,
+        Operation {
+            projection,
+            enabled: false,
+        },
+    )
 }
 
 /// `applyProjectionValue(origin, projection, enabled)`: the effect, if any,
@@ -1966,6 +1980,57 @@ mod tests {
         );
         assert_eq!(manifest_base("https://abc/"), None);
         assert_eq!(manifest_base("not a url"), None);
+    }
+
+    /// Each projection and each capability numbered, by a match with no
+    /// wildcard: a variant added to either won't compile here until it is
+    /// numbered, and then `every_projection_is_in_all` fails until
+    /// `Projection::all()` (and so a disconnect's take-back, D17) and
+    /// `Capability::ALL` name it.
+    fn number(projection: Projection) -> usize {
+        let capability = |capability: Capability| match capability {
+            Capability::Publish => 0,
+            Capability::Feeds => 1,
+            Capability::Signing => 2,
+            Capability::Messaging => 3,
+            Capability::Storage => 4,
+        };
+        match projection {
+            Projection::Connection => 0,
+            Projection::Identity => 1,
+            Projection::FeedGrant => 2,
+            Projection::MessagingGrant => 3,
+            Projection::StorageGrant => 4,
+            Projection::AutoApprove(c) => 5 + capability(c),
+        }
+    }
+
+    /// The numbers [`number`] gives: 5 projections and 5 rules.
+    const PROJECTIONS: usize = 10;
+
+    /// `Projection::all()` names every projection once, and `from_key`
+    /// reads each back from its key: what a disconnect's take-back (D17)
+    /// goes over can't miss one a manifest can manage, the storage grant
+    /// and its rule among them.
+    #[test]
+    fn every_projection_is_in_all() {
+        let mut seen = [0usize; PROJECTIONS];
+        for projection in Projection::all() {
+            seen[number(projection)] += 1;
+            assert_eq!(
+                Projection::from_key(projection.key()),
+                Some(projection),
+                "{projection:?}"
+            );
+        }
+        assert_eq!(seen, [1; PROJECTIONS], "each projection once");
+        let mut rules = [0usize; 5];
+        for capability in Capability::ALL {
+            rules[number(Projection::AutoApprove(capability)) - 5] += 1;
+        }
+        assert_eq!(rules, [1; 5], "each capability once");
+        assert!(Projection::all().any(|p| p == Projection::StorageGrant));
+        assert!(Projection::all().any(|p| p == Projection::AutoApprove(Capability::Storage)));
     }
 
     #[test]

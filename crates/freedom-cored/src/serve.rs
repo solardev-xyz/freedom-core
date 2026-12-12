@@ -2699,6 +2699,7 @@ impl Core {
                                 key: change.key,
                                 projection: change.projection,
                                 since: change.since,
+                                narrowed: change.narrowed,
                             },
                             None,
                         ) =>

@@ -113,6 +113,10 @@ pub struct Keeper {
     store: FeedStore,
     holds: Vec<Hold>,
     deferred: VecDeque<(Ticket, FeedChange)>,
+    /// The file is behind memory: a narrowing made through a hold whose
+    /// write failed stands in memory alone ([`Keeper::apply_through`]),
+    /// until a write succeeds.
+    behind: bool,
 }
 
 impl Keeper {
@@ -121,6 +125,7 @@ impl Keeper {
             store,
             holds: Vec::new(),
             deferred: VecDeque::new(),
+            behind: false,
         }
     }
 
@@ -160,6 +165,73 @@ impl Keeper {
             return Ran::Deferred;
         }
         Ran::Applied(self.apply(&change, now_ms, write))
+    }
+
+    /// The deferred change under `ticket`, taken back: its wait for a hold
+    /// has run out (design 0015, "SW-1 in the core"). `None` once it has
+    /// applied.
+    pub fn take_deferred(&mut self, ticket: Ticket) -> Option<FeedChange> {
+        let at = self.deferred.iter().position(|(t, _)| *t == ticket)?;
+        self.deferred.remove(at).map(|(_, change)| change)
+    }
+
+    /// `change`, a narrowing (a revoke of the feed grant), made now,
+    /// whatever hold stands: its wait for a hold has run out, or it makes a
+    /// user's disconnect sure (design 0015, D17). The signature the hold
+    /// covers was authorized before it, and may finish; the upload's guard
+    /// then reads the grant as it stands and refuses the upload, as it
+    /// refuses one signed just before a revoke. Unlike any other change, a
+    /// narrowing whose write fails stands in memory all the same, so
+    /// nothing reads the grant it took away, and the file is behind until a
+    /// write succeeds ([`Keeper::settle`]); the write's error is answered.
+    pub fn apply_through(
+        &mut self,
+        change: &FeedChange,
+        now_ms: u64,
+        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+    ) -> Result<ChangeAnswer, ChangeError> {
+        let mut next = self.store.clone();
+        let changed = change.apply(&mut next, now_ms)?;
+        let written = match &changed.write {
+            Some(text) => write(text).map_err(ChangeError::Write),
+            None => Ok(()),
+        };
+        self.store = next;
+        match written {
+            Ok(()) => {
+                if changed.write.is_some() {
+                    self.behind = false;
+                }
+                Ok(ChangeAnswer {
+                    value: changed.value,
+                    detach: changed.detach,
+                })
+            }
+            Err(error) => {
+                self.behind = true;
+                Err(error)
+            }
+        }
+    }
+
+    /// The file written as memory holds it, where a narrowing's failed
+    /// write left it behind; nothing while it is current.
+    pub fn settle(
+        &mut self,
+        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+    ) -> Result<(), ChangeError> {
+        if !self.behind {
+            return Ok(());
+        }
+        let text = self.store.text().map_err(ChangeError::Store)?;
+        write(&text).map_err(ChangeError::Write)?;
+        self.behind = false;
+        Ok(())
+    }
+
+    /// Whether the file is behind memory ([`Keeper::apply_through`]).
+    pub fn behind(&self) -> bool {
+        self.behind
     }
 
     /// Starts a hold on `key`, for the signature the thread now waits for.
@@ -210,6 +282,8 @@ impl Keeper {
         let changed = change.apply(&mut next, now_ms)?;
         if let Some(text) = &changed.write {
             write(text).map_err(ChangeError::Write)?;
+            // The whole store written: whatever was behind is on disk.
+            self.behind = false;
         }
         self.store = next;
         Ok(ChangeAnswer {
@@ -420,6 +494,42 @@ mod tests {
             Some(js(r#""bee-wallet""#))
         );
         assert_eq!((k.holds(), k.deferred()), (0, 0));
+    }
+
+    /// A narrowing made through a hold stands in memory even when its write
+    /// fails, so nothing reads the grant it took away; the file is behind
+    /// until `settle` (or any later change) writes the store.
+    #[test]
+    fn a_narrowing_through_a_hold_stands_in_memory_and_settles() {
+        let mut k = held_world();
+        let mut fail = |_: &str| Err(JsString::from("disk full"));
+        let revoke = FeedChange::RevokeFeedAccess {
+            key: key("a"),
+            source: Source::Manifest,
+        };
+        let Err(err) = k.apply_through(&revoke, NOW, &mut fail) else {
+            panic!("a failed write")
+        };
+        assert_eq!(err.message(), "disk full");
+        assert!(!k.store().has_feed_grant(&key("a")));
+        assert!(k.behind());
+        assert!(k.settle(&mut fail).is_err());
+        assert!(k.behind());
+        let mut written = Vec::new();
+        k.settle(&mut |text: &str| {
+            written.push(text.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!k.behind());
+        assert_eq!(written.len(), 1);
+        assert!(
+            written[0].contains(r#""feedGranted": false"#),
+            "{}",
+            written[0]
+        );
+        // Current: nothing to write.
+        k.settle(&mut |_: &str| panic!("nothing to write")).unwrap();
     }
 
     #[test]
