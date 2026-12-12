@@ -2105,21 +2105,10 @@ impl Vault {
 
     /// Site `key`'s held Swarm grant writes that can go now, handled in
     /// order: one that sends a disconnect of its own holds a connect after
-    /// it again. First, once no disconnect of the site can be made, the
-    /// narrowings that went before that (the connect ahead of them ran out
-    /// of time) are made again, in their place: what came before them and
-    /// ended after them (a manifest decision the start's replay or a detach
-    /// waited for) can't undo them. Their replies went already.
+    /// it again.
     fn held_swarm_writes(&mut self, key: &str) -> Vec<Out> {
         let mut out = Vec::new();
-        for held in self.swarm_writes.take_again(key) {
-            let clocks = self.clocks();
-            let _ =
-                self.approvals
-                    .request(held.id, &held.method, &held.params, &held.context, clocks);
-            self.after_request(&mut out);
-        }
-        while let Some((held, again)) = self.swarm_writes.next(key) {
+        while let Some(held) = self.swarm_writes.next(key) {
             let clocks = self.clocks();
             match self
                 .approvals
@@ -2129,9 +2118,6 @@ impl Vault {
                 Err(error) => self.reply_error(&mut out, held.id, error),
             }
             self.after_request(&mut out);
-            if again {
-                self.swarm_writes.again(key, held);
-            }
         }
         out
     }

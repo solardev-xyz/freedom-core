@@ -49,11 +49,8 @@
 //!   read, and its decision would put the projection back), and the
 //!   site's ops that come after it wait for it ([`OpPhase::Blocked`]): a
 //!   feed grant made after a disconnect isn't taken back by its detach.
-//!   One waits at most [`HOLD_MS`], inside main's 15 s hang watchdog for
-//!   these immediate methods: then a widening or a read ends `busy`, and a
-//!   narrowing (the chrome's `revoke-feed-access`, its manifest
-//!   `disconnect`) runs, and is made again in its place, after the detach
-//!   ([`Turn::Again`]).
+//!   One waits at most [`HOLD_MS`], then ends `busy`, inside main's 15 s
+//!   hang watchdog for these immediate methods.
 //!   While SW-1's hold would defer a feed-store change it makes (a
 //!   disconnect's revoke of a held site's feed grant), it waits for the
 //!   hold's end, as a manifest op does. Once it has run, or at once when
@@ -121,27 +118,13 @@ enum OpPhase {
     Ended,
 }
 
-/// A user's change of a site's Swarm grant, waiting to detach, or a
-/// narrowing made again in its place (D17).
+/// A user's change of a site's Swarm grant, waiting to detach (D17).
 #[derive(Debug, Clone)]
 pub(super) struct Detach {
     /// Its place among the store ops (their tickets' order).
     seq: u64,
     key: JsString,
-    turn: Turn,
-}
-
-/// What a [`Detach`] makes.
-#[derive(Debug, Clone)]
-enum Turn {
-    /// A user's change's detach of `projection`, which the event loop hears
-    /// of once it has run ([`Io::detached`]).
-    Detach(Projection),
-    /// A site's narrowing op that ran at its bound, before the detach it
-    /// waited for: made again here, in its place, so nothing that came
-    /// before it and ends after it (a manifest decision waiting for SW-1's
-    /// hold) wins over it.
-    Again(ops::Narrowing),
+    projection: Projection,
 }
 
 struct OpAsk {
@@ -278,23 +261,6 @@ impl Engine {
             .ops
             .get(&id)
             .is_some_and(|op| self.detach_before(op.op.site_key(), op.op.ticket().0));
-        if blocked {
-            if let Some(op) = self.ops.get_mut(&id).filter(|op| {
-                matches!(
-                    op.phase,
-                    OpPhase::Waiting | OpPhase::Base | OpPhase::Blocked
-                )
-            }) {
-                op.phase = OpPhase::Blocked;
-                op.blocked.get_or_insert(now);
-            }
-            return Ok(());
-        }
-        self.op_run(io, now, id)
-    }
-
-    /// Runs the op as far as it goes, whatever waits before it.
-    fn op_run(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
         let Engine { ops, shared, .. } = self;
         let Some(op) = ops.get_mut(&id) else {
             return Ok(());
@@ -303,6 +269,11 @@ impl Engine {
             op.phase,
             OpPhase::Waiting | OpPhase::Base | OpPhase::Blocked
         ) {
+            return Ok(());
+        }
+        if blocked {
+            op.phase = OpPhase::Blocked;
+            op.blocked.get_or_insert(now);
             return Ok(());
         }
         op.phase = OpPhase::Running;
@@ -674,23 +645,19 @@ impl Engine {
     }
 
     /// D13's waits: an op waiting for a place, its base or a fetch's charge
-    /// for the wait's bound ends `busy`; one that waits for a detach of its
-    /// site past [`HOLD_MS`] (D17) ends `busy` too, unless it only narrows,
-    /// which runs then ([`Engine::op_waited_out`]). Whether one moved.
+    /// for the wait's bound ends `busy`, as does one that waits for a detach
+    /// of its site past [`HOLD_MS`] (D17), the writes behind it going on in
+    /// order. Whether one ended.
     pub(super) fn op_deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<bool, Fault> {
         let wait = self.bounds.wait_ms;
-        let due: Vec<(u64, bool)> = self
+        let due: Vec<u64> = self
             .ops
             .iter()
             .filter(|(_, op)| !op.answered && op.due(wait).is_some_and(|due| due <= now))
-            .map(|(id, op)| (*id, op.phase == OpPhase::Blocked))
+            .map(|(id, _)| *id)
             .collect();
-        for (id, blocked) in &due {
-            if *blocked {
-                self.op_waited_out(io, now, *id)?;
-            } else {
-                self.op_cancel(io, *id, protocol_busy());
-            }
+        for id in &due {
+            self.op_cancel(io, *id, protocol_busy());
         }
         Ok(!due.is_empty())
     }
@@ -779,7 +746,7 @@ impl Engine {
             self.detaches.push_back(Detach {
                 seq: self.next_ticket,
                 key: JsString::from(key),
-                turn: Turn::Detach(projection),
+                projection,
             });
             self.detach_due = true;
         } else {
@@ -819,32 +786,11 @@ impl Engine {
                 at += 1;
                 continue;
             }
+            let Engine { shared, .. } = self;
             let mut changed = Vec::new();
-            let done = match &detach.turn {
-                Turn::Detach(projection) => {
-                    with_stores(&mut self.shared, io, &mut changed, |stores| {
-                        ops::detach(stores, &detach.key, *projection)
-                    })
-                }
-                // As a disconnect's detach makes it.
-                Turn::Again(ops::Narrowing::Disconnect) => {
-                    with_stores(&mut self.shared, io, &mut changed, |stores| {
-                        ops::detach(stores, &detach.key, Projection::Connection)
-                    })
-                }
-                // The change, and the record lets go of the feed grant, as
-                // the user's revoke reports it: a check that was in flight
-                // has written back the record it read since the revoke ran.
-                Turn::Again(ops::Narrowing::Feed(change)) => {
-                    let made = self.feed_again(io, change);
-                    if made {
-                        with_stores(&mut self.shared, io, &mut changed, |stores| {
-                            ops::detach(stores, &detach.key, Projection::FeedGrant)
-                        });
-                    }
-                    made
-                }
-            };
+            let done = with_stores(shared, io, &mut changed, |stores| {
+                ops::detach(stores, &detach.key, detach.projection)
+            });
             if !done {
                 // SW-1's hold defers its feed-store change: tried again at
                 // the hold's end.
@@ -861,9 +807,7 @@ impl Engine {
             for key in changed {
                 io.changed(key.as_str());
             }
-            if let Turn::Detach(_) = detach.turn {
-                io.detached(detach.key.as_str());
-            }
+            io.detached(detach.key.as_str());
         }
         let mut blocked: Vec<(u64, u64)> = self
             .ops
@@ -881,64 +825,6 @@ impl Engine {
             self.op_start(io, now, id)?;
         }
         Ok(moved)
-    }
-}
-
-impl Engine {
-    /// A narrowing's feed-store change made again in its place (D17):
-    /// whether it was made, `false` while SW-1's hold defers it, to be
-    /// tried again at the hold's end. Nobody waits for its answer.
-    fn feed_again(
-        &mut self,
-        io: &mut impl Io,
-        change: &fc_swarm_provider::stores::feeds::FeedChange,
-    ) -> bool {
-        if self.shared.keeper.defers(change) {
-            return false;
-        }
-        self.next_ticket += 1;
-        let ticket = Ticket(self.next_ticket);
-        let wall = io.wall_ms();
-        let mut durable = |text: &str| io.write_feeds(text);
-        let _ = self
-            .shared
-            .keeper
-            .change(ticket, change.clone(), wall, &mut durable);
-        true
-    }
-
-    /// Store op `id`, waiting for a detach of its site past [`HOLD_MS`]
-    /// (D17). A narrowing runs now, as a user's narrowing must not fail for
-    /// waiting, and is queued again in its place, after the detach it
-    /// waited for: every op of its site ahead of it came earlier with the
-    /// same bound and has ended or run, the detaches only narrow, and the
-    /// ops behind it keep waiting. Anything else ends `busy`, changing
-    /// nothing: a widening, or a read, which would show what the detach is
-    /// about to take away.
-    fn op_waited_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
-        let again = self.ops.get(&id).and_then(|op| {
-            let narrowing = op.op.narrowing()?;
-            let key = op.op.site_key()?.clone();
-            Some((op.op.ticket().0, key, narrowing))
-        });
-        let Some((seq, key, narrowing)) = again else {
-            self.op_cancel(io, id, protocol_busy());
-            return Ok(());
-        };
-        let at = self
-            .detaches
-            .iter()
-            .position(|detach| detach.seq > seq)
-            .unwrap_or(self.detaches.len());
-        self.detaches.insert(
-            at,
-            Detach {
-                seq,
-                key,
-                turn: Turn::Again(narrowing),
-            },
-        );
-        self.op_run(io, now, id)
     }
 }
 

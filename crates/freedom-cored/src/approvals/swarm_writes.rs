@@ -28,17 +28,10 @@
 //! - **Bounds:** a write waits at most [`HOLD_MS`]. `approval.grant` and
 //!   `approval.revoke` are immediate methods, which main's hang watchdog
 //!   gives 15 s before it kills the core and everything in flight with
-//!   it; the reference's origin lock waits as long as it takes. A
-//!   widening past its bound that still can't go (a connect) is answered
-//!   `busy` and written nowhere. A narrowing never fails for waiting: it
-//!   only ever waits behind a connect, so it goes as soon as that connect
-//!   runs or ends `busy`, every write ahead of it having come earlier with
-//!   the same bound. One that goes while a disconnect of its site can still
-//!   be made is made again once none can ([`SwarmWrites::again`]), so what
-//!   came before it and ends after it (the start's replay, a manifest op
-//!   the detach waited for) can't undo it. At most [`MAX_HELD`] widenings
-//!   wait, past which one is `busy` at once; a narrowing is always held.
-//!   Main's cancel ends a held write `cancelled`.
+//!   it; the reference's origin lock waits as long as it takes. One past its
+//!   bound that still can't go is answered `busy` and written nowhere, and
+//!   the writes behind it go on in order. At most [`MAX_HELD`] wait, past
+//!   which one is `busy` at once. Main's cancel ends one `cancelled`.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -75,18 +68,8 @@ pub enum Admit {
     Now(Value),
     /// It waits, held.
     Held,
-    /// A widening that would wait, with [`MAX_HELD`] waiting already.
+    /// It would wait, and [`MAX_HELD`] wait already.
     Busy,
-}
-
-/// A held write, with what it is.
-#[derive(Debug)]
-struct Queued {
-    /// A connect: it waits for its site's disconnects.
-    connect: bool,
-    /// An `approval.revoke`: it only takes access away.
-    narrows: bool,
-    write: Held,
 }
 
 /// The order of the sites' Swarm grant writes against their detaches.
@@ -95,13 +78,9 @@ pub struct SwarmWrites {
     /// Per site, the user's changes sent to the swarm thread whose detach
     /// hasn't run, in order: whether each is a disconnect.
     detaching: HashMap<String, VecDeque<bool>>,
-    /// Per site, the writes held, in order.
-    held: HashMap<String, VecDeque<Queued>>,
-    /// The widenings among them: no more than [`MAX_HELD`].
-    widenings: usize,
-    /// Per site, the narrowings that went while a disconnect of the site
-    /// could still be made, in order: made again once none can.
-    again: HashMap<String, Vec<Held>>,
+    /// Per site, the writes held, in order: whether each is a connect.
+    held: HashMap<String, VecDeque<(bool, Held)>>,
+    count: usize,
     /// The swarm thread hasn't yet replayed the journal the last run left.
     starting: bool,
 }
@@ -113,18 +92,10 @@ impl SwarmWrites {
         self.starting = true;
     }
 
-    /// It has: the sites whose writes wait, or whose narrowings are to be
-    /// made again, to let them go.
+    /// It has: the sites whose writes wait, to let them go.
     pub fn recovered(&mut self) -> Vec<String> {
         self.starting = false;
-        let mut sites: Vec<String> = self.held.keys().cloned().collect();
-        sites.extend(
-            self.again
-                .keys()
-                .filter(|site| !self.held.contains_key(*site))
-                .cloned(),
-        );
-        sites
+        self.held.keys().cloned().collect()
     }
 
     /// A user's change sent to the swarm thread to detach. Its site's
@@ -147,8 +118,7 @@ impl SwarmWrites {
     }
 
     /// Request `id`: it goes now, unless it is a Swarm grant write that has
-    /// to wait, which is held until `deadline` at most. A narrowing is
-    /// always held when it has to wait: it never answers `busy`.
+    /// to wait, which is held until `deadline` at most.
     pub fn admit(
         &mut self,
         id: u64,
@@ -157,99 +127,68 @@ impl SwarmWrites {
         context: &Context,
         deadline: Instant,
     ) -> Admit {
-        let Some(kind) = write_of(method, &params, context) else {
+        let Some((site, connect)) = write_of(method, &params, context) else {
             return Admit::Now(params);
         };
-        let behind = self
-            .held
-            .get(&kind.site)
-            .is_some_and(|held| !held.is_empty());
-        if !behind && !(kind.connect && self.disconnecting(&kind.site)) {
+        let behind = self.held.get(&site).is_some_and(|held| !held.is_empty());
+        if !behind && !(connect && self.disconnecting(&site)) {
             return Admit::Now(params);
         }
-        if !kind.narrows {
-            if self.widenings >= MAX_HELD {
-                return Admit::Busy;
-            }
-            self.widenings += 1;
+        if self.count >= MAX_HELD {
+            return Admit::Busy;
         }
-        let write = Held {
+        self.count += 1;
+        let held = Held {
             id,
             method: method.to_owned(),
             params,
             context: context.clone(),
             deadline,
         };
-        self.held.entry(kind.site).or_default().push_back(Queued {
-            connect: kind.connect,
-            narrows: kind.narrows,
-            write,
-        });
+        self.held
+            .entry(site)
+            .or_default()
+            .push_back((connect, held));
         Admit::Held
     }
 
-    /// `site`'s next held write, if it can go now, and whether it is to be
-    /// made again ([`Self::again`]): a narrowing that goes while a
-    /// disconnect of its site can still be made (the connect ahead of it
-    /// ran out of time), which something that came before it and ends after
-    /// it could undo.
-    pub fn next(&mut self, site: &str) -> Option<(Held, bool)> {
-        let disconnecting = self.disconnecting(site);
+    /// `site`'s next held write, if it can go now.
+    pub fn next(&mut self, site: &str) -> Option<Held> {
+        let waiting = self.disconnecting(site);
         let held = self.held.get_mut(site)?;
-        if held.front().is_some_and(|q| q.connect && disconnecting) {
+        if held.front().is_some_and(|(connect, _)| *connect && waiting) {
             return None;
         }
-        let next = held.pop_front()?;
+        let (_, next) = held.pop_front()?;
         if held.is_empty() {
             self.held.remove(site);
         }
-        if !next.narrows {
-            self.widenings -= 1;
-        }
-        Some((next.write, next.narrows && disconnecting))
-    }
-
-    /// A narrowing that went early, to be made again once no disconnect of
-    /// `site` can be made.
-    pub fn again(&mut self, site: &str, write: Held) {
-        self.again.entry(site.to_owned()).or_default().push(write);
-    }
-
-    /// `site`'s narrowings to make again, once no disconnect of the site
-    /// can be made: ahead of its writes still held, which came after them.
-    pub fn take_again(&mut self, site: &str) -> Vec<Held> {
-        if self.disconnecting(site) {
-            return Vec::new();
-        }
-        self.again.remove(site).unwrap_or_default()
+        self.count -= 1;
+        Some(next)
     }
 
     /// The sites whose first held write is due at `now`.
     pub fn due(&self, now: Instant) -> Vec<String> {
         self.held
             .iter()
-            .filter(|(_, held)| held.front().is_some_and(|q| q.write.deadline <= now))
+            .filter(|(_, held)| held.front().is_some_and(|(_, w)| w.deadline <= now))
             .map(|(site, _)| site.clone())
             .collect()
     }
 
     /// `site`'s first held write, taken out if it is due at `now`: one that
-    /// could go has gone ([`Self::next`]), so it is a connect still waiting
-    /// for a disconnect, answered `busy`. A narrowing always goes first.
+    /// could go has gone ([`Self::next`]), so it is answered `busy`.
     pub fn expire(&mut self, site: &str, now: Instant) -> Option<u64> {
         let held = self.held.get_mut(site)?;
-        if !held
-            .front()
-            .is_some_and(|q| !q.narrows && q.write.deadline <= now)
-        {
+        if !held.front().is_some_and(|(_, write)| write.deadline <= now) {
             return None;
         }
-        let expired = held.pop_front()?;
+        let (_, write) = held.pop_front()?;
         if held.is_empty() {
             self.held.remove(site);
         }
-        self.widenings -= 1;
-        Some(expired.write.id)
+        self.count -= 1;
+        Some(write.id)
     }
 
     /// When the first held write is due. A site's are due in the order
@@ -257,7 +196,7 @@ impl SwarmWrites {
     pub fn next_deadline(&self) -> Option<Instant> {
         self.held
             .values()
-            .filter_map(|held| held.front().map(|q| q.write.deadline))
+            .filter_map(|held| held.front().map(|(_, write)| write.deadline))
             .min()
     }
 
@@ -267,16 +206,13 @@ impl SwarmWrites {
         let (site, held) = self
             .held
             .iter_mut()
-            .find(|(_, held)| held.iter().any(|q| q.write.id == id))?;
-        let at = held.iter().position(|q| q.write.id == id)?;
-        let cancelled = held.remove(at)?;
+            .find(|(_, held)| held.iter().any(|(_, write)| write.id == id))?;
+        held.retain(|(_, write)| write.id != id);
         let site = site.clone();
         if held.is_empty() {
             self.held.remove(&site);
         }
-        if !cancelled.narrows {
-            self.widenings -= 1;
-        }
+        self.count -= 1;
         Some(site)
     }
 
@@ -291,19 +227,11 @@ impl SwarmWrites {
     }
 }
 
-/// A Swarm grant write's site, and what it is.
-struct WriteKind {
-    site: String,
-    connect: bool,
-    narrows: bool,
-}
-
-/// The site a Swarm grant write changes, and what it is: an
-/// `approval.grant` (a page's own site, main's named `key`), a widening,
-/// a connect among them; or an `approval.revoke` (its `key`), a
-/// narrowing. `None` for anything else, and for params that don't say,
-/// which the method refuses.
-fn write_of(method: &str, params: &Value, context: &Context) -> Option<WriteKind> {
+/// The site a Swarm grant write changes, and whether it is a connect: an
+/// `approval.grant` (a page's own site, main's named `key`) or an
+/// `approval.revoke` (its `key`) of the Swarm store. `None` for anything
+/// else, and for params that don't say, which the method refuses.
+fn write_of(method: &str, params: &Value, context: &Context) -> Option<(String, bool)> {
     if params.get("store").and_then(Value::as_str) != Some("swarm") {
         return None;
     }
@@ -315,17 +243,9 @@ fn write_of(method: &str, params: &Value, context: &Context) -> Option<WriteKind
                 (CallerKind::Page, Some(page)) => page.origin.clone(),
                 _ => change.get("key")?.as_str()?.to_owned(),
             };
-            Some(WriteKind {
-                site,
-                connect,
-                narrows: false,
-            })
+            Some((site, connect))
         }
-        "approval.revoke" => Some(WriteKind {
-            site: params.get("key")?.as_str()?.to_owned(),
-            connect: false,
-            narrows: true,
-        }),
+        "approval.revoke" => Some((params.get("key")?.as_str()?.to_owned(), false)),
         _ => None,
     }
 }
@@ -440,9 +360,9 @@ mod tests {
         assert!(writes.next(SITE).is_none());
         // The disconnect's: the three go, in order.
         writes.detached(SITE);
-        let ids: Vec<u64> = std::iter::from_fn(|| writes.next(SITE).map(|(w, _)| w.id)).collect();
+        let ids: Vec<u64> = std::iter::from_fn(|| writes.next(SITE).map(|w| w.id)).collect();
         assert_eq!(ids, [1, 2, 3]);
-        assert_eq!(writes.widenings, 0);
+        assert_eq!(writes.count, 0);
         now(&mut writes, "approval.grant", connect(), &page());
     }
 
@@ -485,13 +405,13 @@ mod tests {
         assert_eq!(writes.expire(SITE, at(HOLD_MS - 1)), None);
         assert_eq!(writes.due(at(HOLD_MS)), [SITE]);
         assert_eq!(writes.expire(SITE, at(HOLD_MS)), Some(1));
-        assert_eq!(writes.next(SITE).unwrap().0.id, 2);
+        assert_eq!(writes.next(SITE).unwrap().id, 2);
         assert!(writes.next(SITE).is_none());
         assert_eq!(writes.expire(SITE, at(HOLD_MS)), None);
         assert_eq!(writes.next_deadline(), Some(at(HOLD_MS + 2)));
         writes.detached(SITE);
-        assert_eq!(writes.next(SITE).unwrap().0.id, 3);
-        assert_eq!(writes.widenings, 0);
+        assert_eq!(writes.next(SITE).unwrap().id, 3);
+        assert_eq!(writes.count, 0);
         assert_eq!(writes.next_deadline(), None);
     }
 
@@ -514,7 +434,7 @@ mod tests {
         );
         assert!(writes.next(SITE).is_none());
         assert_eq!(writes.recovered(), [SITE]);
-        assert_eq!(writes.next(SITE).unwrap().0.id, 1);
+        assert_eq!(writes.next(SITE).unwrap().id, 1);
         now(&mut writes, "approval.grant", connect(), &page());
         writes.starting();
         held_until(
@@ -527,7 +447,7 @@ mod tests {
         );
         assert_eq!(writes.due(at(HOLD_MS)), [SITE]);
         assert_eq!(writes.expire(SITE, at(HOLD_MS)), Some(2));
-        assert_eq!(writes.widenings, 0);
+        assert_eq!(writes.count, 0);
     }
 
     /// A held connect stops the drain where a disconnect sent meanwhile
@@ -550,8 +470,8 @@ mod tests {
         );
         held(&mut writes, 3, "approval.grant", connect(), &page());
         writes.detached(SITE);
-        assert_eq!(writes.next(SITE).unwrap().0.id, 1);
-        assert_eq!(writes.next(SITE).unwrap().0.id, 2);
+        assert_eq!(writes.next(SITE).unwrap().id, 1);
+        assert_eq!(writes.next(SITE).unwrap().id, 2);
         // The revoke ran and sent its own disconnect: the connect waits.
         writes.sent(&change(Projection::Connection));
         assert!(writes.next(SITE).is_none());
@@ -564,11 +484,11 @@ mod tests {
         );
         assert_eq!(writes.cancel(3).as_deref(), Some(SITE));
         assert_eq!(writes.cancel(3), None);
-        assert_eq!(writes.next(SITE).unwrap().0.id, 4);
+        assert_eq!(writes.next(SITE).unwrap().id, 4);
         assert!(writes.next(SITE).is_none());
         writes.detached(SITE);
         assert!(writes.held.is_empty() && writes.detaching.is_empty());
-        assert_eq!(writes.widenings, 0);
+        assert_eq!(writes.count, 0);
         // The bound.
         writes.sent(&change(Projection::Connection));
         for id in 0..MAX_HELD as u64 {
@@ -578,91 +498,5 @@ mod tests {
             writes.admit(99, "approval.grant", connect(), &page(), far()),
             Admit::Busy
         ));
-    }
-
-    /// D17: a narrowing never answers `busy`. Past [`MAX_HELD`] widenings
-    /// it is held all the same; at its deadline it has gone already (the
-    /// connect ahead of it ran out first). One that goes while a disconnect
-    /// of its site can still be made is made again once none can, ahead of
-    /// the writes still held, which came after it.
-    #[test]
-    fn a_narrowing_never_answers_busy_and_is_made_again_in_its_place() {
-        let mut writes = SwarmWrites::default();
-        let chrome = Context::chrome();
-        let t0 = Instant::now();
-        let at = |ms| t0 + Duration::from_millis(ms);
-        writes.sent(&change(Projection::Connection));
-        held_until(
-            &mut writes,
-            1,
-            "approval.grant",
-            connect(),
-            &page(),
-            at(HOLD_MS),
-        );
-        for id in 2..=MAX_HELD as u64 {
-            held(&mut writes, id, "approval.grant", connect(), &page());
-        }
-        assert!(matches!(
-            writes.admit(98, "approval.grant", connect(), &page(), far()),
-            Admit::Busy
-        ));
-        let gone = revoke(json!("grant"));
-        held_until(
-            &mut writes,
-            99,
-            "approval.revoke",
-            gone,
-            &chrome,
-            at(HOLD_MS),
-        );
-        // Cancel the connects but the first: the revoke is right behind it.
-        for id in 2..=MAX_HELD as u64 {
-            assert_eq!(writes.cancel(id).as_deref(), Some(SITE));
-        }
-        held_until(
-            &mut writes,
-            100,
-            "approval.grant",
-            connect(),
-            &page(),
-            at(HOLD_MS + 5),
-        );
-        assert_eq!(writes.expire(SITE, at(HOLD_MS)), Some(1));
-        let (revoked, again) = writes.next(SITE).unwrap();
-        assert_eq!((revoked.id, again), (99, true));
-        assert_eq!(
-            writes.expire(SITE, at(HOLD_MS)),
-            None,
-            "the connect's own bound"
-        );
-        writes.again(SITE, revoked);
-        assert!(
-            writes.take_again(SITE).is_empty(),
-            "the disconnect still waits"
-        );
-        writes.detached(SITE);
-        let made_again: Vec<u64> = writes.take_again(SITE).iter().map(|w| w.id).collect();
-        assert_eq!(made_again, [99]);
-        assert_eq!(writes.next(SITE).unwrap().0.id, 100);
-        assert!(writes.again.is_empty() && writes.held.is_empty());
-        assert_eq!(writes.widenings, 0);
-        // At the start, the replay's end lets a narrowing made early go
-        // again.
-        writes.starting();
-        held(&mut writes, 101, "approval.grant", connect(), &page());
-        held(
-            &mut writes,
-            102,
-            "approval.revoke",
-            revoke(json!("grant")),
-            &chrome,
-        );
-        assert_eq!(writes.cancel(101).as_deref(), Some(SITE));
-        let (early, again) = writes.next(SITE).unwrap();
-        assert!(again);
-        writes.again(SITE, early);
-        assert_eq!(writes.recovered(), [SITE]);
-        assert_eq!(writes.take_again(SITE).len(), 1);
     }
 }
