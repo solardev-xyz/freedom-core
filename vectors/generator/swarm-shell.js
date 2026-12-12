@@ -257,6 +257,7 @@ async function nodeCase(env, spec) {
     }
     const before = node.requests.length;
     const out = await spec.run(ref, world, node);
+    await node.settle();
     const step = { caller: spec.caller ?? 'shell', params: spec.params };
     if (spec.parts) step.parts = spec.parts.map((bytes) => ({ bytes: bytes.length, base64: b64(bytes) }));
     if (spec.part_abort) step.part_abort = spec.part_abort;
@@ -1292,6 +1293,7 @@ async function ownKeyCreateFeedCore(env, spec) {
     const result = await ref.feedService.createFeed(signer, ref.feedService.buildTopicString(origin, name));
     ref.feedStore.setFeed(origin, name, { topic: result.topic, owner: result.owner, manifestReference: result.manifestReference, identityId: identity.id });
     ref.history.updateEntry(row.id, { status: 'completed', ...result });
+    await node.settle();
     const forms = ['stamps', 'feed_manifest'];
     const requests = node.requests.map((r, j) => {
       assert.equal(formOf(r), forms[j], 'createFeed reads /stamps, then posts the manifest');

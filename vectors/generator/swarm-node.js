@@ -21,6 +21,7 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const http = require('node:http');
+const { performance } = require('node:perf_hooks');
 
 const SEQ_HEADER = 'x-swarm-vector-seq';
 // Header names the transports add on their own, never a caller's.
@@ -28,6 +29,8 @@ const TRANSPORT_HEADERS = new Set(['host', 'connection', 'content-length', 'tran
   'user-agent', 'accept-language', 'sec-fetch-mode', SEQ_HEADER]);
 // The node's URL in every recorded text: the harness's own port is replaced.
 const NODE_URL = 'http://127.0.0.1:1633';
+// How long settle waits for a request on its way before the run fails.
+const SETTLE_MS = 30000;
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 const hex = (bytes) => Buffer.from(bytes).toString('hex');
@@ -92,6 +95,9 @@ class FakeNode {
     this.feedIndex = new Map(Object.entries(world.feedIndex || {}));
     this.requests = [];
     this.client = new Map();
+    // The sequence numbers of requests on their way: sent by a wrapper, not
+    // yet arrived, and their call not ended (see settle).
+    this.onTheirWay = new Set();
     // A chunked reply's piece lengths, by sequence number (see reframe).
     this.frames = new Map();
     this.seq = 0;
@@ -131,7 +137,27 @@ class FakeNode {
     this.seq += 1;
     const pairs = headerPairs(headers).filter(([name]) => !TRANSPORT_HEADERS.has(name));
     this.client.set(this.seq, { via, method, headers: pairs, url: String(url) });
+    this.onTheirWay.add(this.seq);
     return this.seq;
+  }
+
+  /**
+   * Resolves once no request a wrapper sent is on its way: each has arrived,
+   * or its call ended without arriving (refused, aborted). A call's requests
+   * are recorded after this, so a request the reference sent alongside the
+   * one whose reply decided its answer (two reads at once, under
+   * Promise.all, the first to fail answering) is in the record on every
+   * machine, not only where it outran that answer.
+   */
+  async settle() {
+    const start = performance.now();
+    while (this.onTheirWay.size) {
+      if (performance.now() - start > SETTLE_MS) {
+        const left = [...this.onTheirWay].map((seq) => `${this.client.get(seq).method} ${this.normalize(this.client.get(seq).url)}`);
+        throw new Error(`requests still on their way to the fake node after ${SETTLE_MS} ms: ${left.join(', ')}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
   }
 
   /** Installs the fetch, http.request and WebSocket wrappers; returns their undo. */
@@ -148,12 +174,18 @@ class FakeNode {
       const method = (init.method || 'GET').toUpperCase();
       const seq = node.noteClient('fetch', method, url, init.headers);
       const headers = [...headerPairs(init.headers), [SEQ_HEADER, String(seq)]];
-      return realFetch(url, { ...init, headers }).then((response) => node.reframe(seq, response));
+      const sent = realFetch(url, { ...init, headers }).then((response) => node.reframe(seq, response));
+      // A reply means the request arrived; a failure may come before it could.
+      const ended = () => node.onTheirWay.delete(seq);
+      sent.then(ended, ended);
+      return sent;
     };
     http.request = function request(url, options, callback) {
       assert.ok(typeof options === 'object' && options !== null, 'page-upload passes (url, options, callback)');
       const seq = node.noteClient('http', (options.method || 'GET').toUpperCase(), url, options.headers);
-      return realRequest.call(http, url, { ...options, headers: { ...options.headers, [SEQ_HEADER]: String(seq) } }, callback);
+      const req = realRequest.call(http, url, { ...options, headers: { ...options.headers, [SEQ_HEADER]: String(seq) } }, callback);
+      req.once('close', () => node.onTheirWay.delete(seq));
+      return req;
     };
     globalThis.WebSocket = class FakeWebSocket {
       constructor(url) {
@@ -257,6 +289,7 @@ class FakeNode {
         body,
       };
       this.requests.push(request);
+      this.onTheirWay.delete(seq);
       let reply;
       try {
         reply = await this.answer(request);
