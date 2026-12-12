@@ -44,7 +44,9 @@
 //! which the Swarm store holds beside its entries, so one change under the
 //! one lock keeps both files in step. A disconnect writes the claims file
 //! before `swarm-permissions.json`, a connect after it, so a failed write
-//! leaves a claim in one file or both, never neither ([`ClaimsWrite`]). As
+//! leaves a claim in one file or both, never neither ([`ClaimsWrite`]). A
+//! change that writes both files is `durable: false` when either file's
+//! directory flush failed, in either order. As
 //! main's `loadStorageClaims` has it, a claims file whose text gives no
 //! object is moved aside as `<name>.corrupt-<ms>` and the claims start
 //! empty; one that can't be read is left where it is, read as no claims,
@@ -496,6 +498,12 @@ fn write_slot<S: StoreFile, T>(
             serde_json::json!({ "kind": kind }),
         );
     };
+    // Whether the claims file's write, where this change made one, was
+    // flushed: a change that writes both files is durable only if both are.
+    // The other file's later flush isn't counted on to carry this one's
+    // rename (on Windows it flushes that file alone), and a flush that
+    // failed isn't tried again.
+    let mut claims_done = Done::Durable;
     match &claims {
         // A parked claim removed: the claims file alone, a widening.
         Some((ClaimsWrite::Alone, text)) => {
@@ -517,19 +525,20 @@ fn write_slot<S: StoreFile, T>(
         }
         // A disconnect's park, before the entry goes: dropped if it can't
         // be written, and the disconnect goes on.
-        Some((ClaimsWrite::Before, text)) => {
-            if let Err(kind) = write_claims(text) {
+        Some((ClaimsWrite::Before, text)) => match write_claims(text) {
+            Ok(done) => claims_done = done,
+            Err(kind) => {
                 claims_failed(kind);
                 S::keep_claims(&mut next, slot);
             }
-        }
+        },
         Some((ClaimsWrite::After, _)) | None => {}
     }
     if applied.effect == Effect::Unchanged && !behind {
         let written = Written {
             value: applied.value,
             effect: applied.effect,
-            durable: true,
+            durable: claims_done == Done::Durable,
         };
         return (Ok(written), File::Unchanged);
     }
@@ -541,17 +550,20 @@ fn write_slot<S: StoreFile, T>(
         Ok(done) => {
             // A connect's parked entry goes once its entry is written; if
             // that fails, it stays, in both files.
-            if let Some((ClaimsWrite::After, text)) = &claims
-                && let Err(kind) = write_claims(text)
-            {
-                claims_failed(kind);
-                S::keep_claims(&mut next, slot);
+            if let Some((ClaimsWrite::After, text)) = &claims {
+                match write_claims(text) {
+                    Ok(done) => claims_done = done,
+                    Err(kind) => {
+                        claims_failed(kind);
+                        S::keep_claims(&mut next, slot);
+                    }
+                }
             }
             *slot = next;
             let written = Written {
                 value: applied.value,
                 effect: applied.effect,
-                durable: done == Done::Durable,
+                durable: done == Done::Durable && claims_done == Done::Durable,
             };
             (Ok(written), File::Current)
         }
