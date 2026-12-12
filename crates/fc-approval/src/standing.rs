@@ -273,6 +273,20 @@ pub struct SocAsk<'a> {
     pub feed_grant: bool,
 }
 
+/// A page's storage sign-in, which the core's Swarm machine hands the vault
+/// (design 0002's amendment "The Bee wallet's storage sign-in"), for the
+/// page it's signed for.
+#[derive(Debug, Clone, Copy)]
+pub struct StorageSignIn<'a> {
+    /// The page's key (`PageContext.origin`).
+    pub key: &'a str,
+    /// A standing rule approved it (`approval: auto`), not the user's
+    /// prompt.
+    pub auto: bool,
+    /// The agent holds the page's tab, as the live facts said just before.
+    pub agent: bool,
+}
+
 /// A Radicle request a site's flags may answer
 /// (`radicle-provider-ipc.js`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,6 +482,24 @@ pub fn page_soc(store: &SwarmStore, ask: &SocAsk<'_>) -> Decision {
         store.entry(ask.key).is_some() && ask.feed_grant,
         Reason::NoRule,
     ))
+}
+
+/// The floor of a page's storage sign-in, which the vault checks again
+/// whatever approved it: the site's storage grant (`hasStorageGrant`, which
+/// needs its connection); and, for one a rule approved, the storage rule on
+/// and the tab outside the agent's custody (main's sign-in prompt is skipped
+/// for neither). No rate: main has none.
+pub fn page_sign_in(store: &SwarmStore, ask: &StorageSignIn<'_>) -> Decision {
+    Decision::of(
+        require(store.has_storage(ask.key), Reason::NoRule).and_then(|()| {
+            if ask.auto {
+                require(store.flag(ask.key, SwarmFlag::Storage), Reason::NoRule)
+                    .and_then(|()| outside_custody(Some(ask.agent)))
+            } else {
+                Ok(())
+            }
+        }),
+    )
 }
 
 fn within(admitted: bool) -> Result<(), Reason> {

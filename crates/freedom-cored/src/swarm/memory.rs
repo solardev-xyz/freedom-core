@@ -5,7 +5,9 @@
 //! - **Reserved before use:** a request's base when it is admitted
 //!   ([`fc_swarm_provider::machine::REQUEST_CHARGE`]), and each ask's charge
 //!   before the ask goes (a whole call's at its form's cap, an upload's
-//!   turn, a mining job's, `swarm.publish`'s list's). The pool counts
+//!   turn, a mining job's, `swarm.publish`'s list's, a storage sign-in's
+//!   room, reserved before its message, which can be nearly a request's
+//!   1 MiB frame, is built). The pool counts
 //!   charges, never bytes: what a charge covers is the machine's and the
 //!   transport's to keep within it.
 //! - **First in, first out:** a reservation that doesn't fit, or that
@@ -47,11 +49,12 @@
 //!       keeps a read's charge asks no charge, and a call with none is a
 //!       leaf's own chunk, one at a time, beside a read's kept charge.
 //!   - **Every other charge goes without another grant,** once main, the
-//!     node, the hashing pool, the mining lane or the writer has done its
-//!     part: a call's once the step that takes its reply ends, a stream's
-//!     at its terminal, a mining job's with its answer. So does a read's
-//!     kept charge: its leaves' own chunks wait for a call's slot at most,
-//!     and a slot is an ask's that holds its charge.
+//!     node, the hashing pool, the mining lane, the vault or the writer has
+//!     done its part: a call's once the step that takes its reply ends, a
+//!     stream's at its terminal, a mining job's with its answer, a storage
+//!     sign-in's with the vault's. So does a read's kept charge: its
+//!     leaves' own chunks wait for a call's slot at most, and a slot is an
+//!     ask's that holds its charge.
 //!   - **A holder's charge,** at most `/stamps`' 7.7 MiB, waits only
 //!     behind other holders' and for those charges to go. Holders keep at
 //!     most 54.75 MiB with every base (4 + 18.75 + 32 MiB), and 54.75 + 7.7
@@ -78,8 +81,11 @@
 //!   behind it through if they fit.
 //! - **Releases** are the engine's too, on the design's lifecycle: a call's
 //!   charge once the step that consumes its reply ends (or, cancelled, once
-//!   main's answer has been read and dropped), a request's base at its end
-//!   and once its reply is written, what a request keeps at its answer.
+//!   main's answer has been read and dropped), a storage sign-in's room once
+//!   the vault has answered (cancelled or not: the vault holds its message
+//!   until then), or at its request's answer if no sign-in took it, a
+//!   request's base at its end and once its reply is written, what a request
+//!   keeps at its answer.
 
 use std::collections::VecDeque;
 

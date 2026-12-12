@@ -707,7 +707,7 @@ pub fn run(options: &Options) -> Exit {
         if !core.parked_asks.is_empty() && crate::testhooks::swarm_hold_released() {
             let mut gone = false;
             while let Some((tag, ask)) = core.parked_asks.pop_front() {
-                gone |= !core.swarm_vault(tag, &ask);
+                gone |= !core.swarm_vault(tag, ask);
             }
             if gone {
                 break Exit::Internal;
@@ -1646,13 +1646,16 @@ impl Core {
             self.parked_asks.push_back((tag, ask));
             return true;
         }
-        self.swarm_vault(tag, &ask)
+        self.swarm_vault(tag, ask)
     }
 
     /// The vault's answer to the swarm thread's ask under `tag`, sent to
-    /// it: false once the thread has gone.
-    fn swarm_vault(&mut self, tag: u64, ask: &crate::swarm::engine::VaultAsk) -> bool {
-        let answer = Box::new(self.vault.swarm_vault(ask));
+    /// it: false once the thread has gone. The ask goes first: a storage
+    /// sign-in's message is charged to the thread's memory until the
+    /// answer comes back (design 0015, "The swarm thread's memory").
+    fn swarm_vault(&mut self, tag: u64, ask: Box<crate::swarm::engine::VaultAsk>) -> bool {
+        let answer = Box::new(self.vault.swarm_vault(&ask));
+        drop(ask);
         self.swarm
             .as_ref()
             .is_some_and(|thread| thread.send(swarm::In::Vault { tag, answer }, None))

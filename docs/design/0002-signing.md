@@ -34,7 +34,7 @@ Each returns exactly the bytes ethers or bee-js return today, and each signing m
   - Where ethers is dangerously lenient, the core is stricter. Every such case is listed under [Deviations](#deviations-from-ethers) and has a vector.
 - **Least authority per key.**
   - User accounts sign transactions, messages and typed data.
-  - The Bee wallet and publisher keys sign **only** SOCs.
+  - The Bee wallet and publisher keys sign **only** SOCs, and the Bee wallet one thing more: a page's storage sign-in, which the core builds and the vault reads again ([amendment](#amendment-the-bee-wallets-storage-sign-in-1416), decided 2026-12-12).
   - A SOC's chunk address is computed in the core from the chunk itself, so every SOC signature is bound to a chunk that actually hashes to that address.
   - **Accounts don't sign SOCs.** An account's 32-byte `sign.message` is exactly a SOC signature, so the binding above holds only for keys that sign nothing else. `swarm.sign_soc` refuses account keys, and main no longer offers accounts as feed owners ([Accounts as feed owners](#amendment-accounts-as-feed-owners-89), decided).
 
@@ -58,7 +58,7 @@ The signing methods take `key`:
 | `key` | Key | Derivation (unchanged from 0001) | Allowed in |
 |---|---|---|---|
 | `{ "kind": "account", "index": n }` | user wallet *n* | `m/44'/60'/n'/0/0` | `sign.transaction`, `sign.message`, `sign.typed_data`; never `swarm.sign_soc` ([#89](#amendment-accounts-as-feed-owners-89)) |
-| `{ "kind": "bee_wallet" }` | Bee wallet | `m/44'/60'/0'/0/1`, distinct from every account | `swarm.sign_soc` only; from SWM-9 no method: the SOCs the core's Swarm machine signs ([amendment](#amendment-swarmsign_soc-removed-swm-9)) |
+| `{ "kind": "bee_wallet" }` | Bee wallet | `m/44'/60'/0'/0/1`, distinct from every account | `swarm.sign_soc` only; from SWM-9 no method: the SOCs the core's Swarm machine signs ([amendment](#amendment-swarmsign_soc-removed-swm-9)), and a page's storage sign-in ([amendment](#amendment-the-bee-wallets-storage-sign-in-1416)) |
 | `{ "kind": "publisher", "origin_index": n }` | Swarm publisher key for an origin | `m/44'/73406'/n'/0/0` | `swarm.sign_soc` only; from SWM-9 no method, as the Bee wallet |
 
 - **A site's own keys** (0015, main's #1164 and #1153) are derived inside the core for 0015's machine only, and no method takes them: a site's publisher key `n` at `m/44'/73406'/a'/b'/c'/n'` signs that site's SOCs, and its encryption key at `m/44'/73407'/a'/b'/c'` signs nothing, only agreeing secrets; `a`, `b`, `c` come from SHA-256 of the key's domain and the site's key, each word's top bit cleared.
@@ -536,6 +536,69 @@ The user signed with a Ledger Stax on macOS on MetaMask's test dApp (https://met
 - **eth-sig-util's digest:** MetaMask's test dApp's text, byte for byte, hashes as `@metamask/eth-sig-util` 10.0.1's `TypedDataUtils.eip712Hash(…, "V4")` hashes it, on chain 1 and on Sepolia, and the Ledger's hash-only APDU carries its domain separator and `hashStruct`.
 - **A Ledger** is defined `EIP712Domain`, `Mail` and `Person`, never `Group`, the same stream as for the tree alone, and an unused type's array suffix isn't checked, since it isn't sent.
 - **A Safe type the named type doesn't reach,** under a site's active signing rule: `Mail` beside an unused `SafeTx`, and beside an unused `SafeMessage`, are each asked on the page's prompt, never ruled and never an unprompted `no_rule`, and `approval.check` answers not covered; the same `Mail` without them is signed by the rule, and covered.
+
+## Amendment: the Bee wallet's storage sign-in (#1416)
+
+**Status:** decided by the user on 2026-12-12 (D1 of the storage port's plan), for parity with freedom-browser main's #1416: the Bee wallet signs a page's storage sign-in. Built in the core's vault here; the method that asks for it, `swarm_signIn` (design 0015), comes later in the port.
+
+**What main does.** A storage provider proves to its server that the user's node wallet, which owns the batches it bought, is the one signing in. Main's storage service builds an ERC-4361 message for the page's origin and signs it with the Bee wallet, `m/44'/60'/0'/0/1`, as ethers' `Wallet.signMessage`: EIP-191 `personal_sign` over the message's UTF-8. The message, lines joined by `\n`:
+
+```text
+<host> wants you to sign in with your Ethereum account:     ("http://" before the host for http only)
+<the Bee wallet's address, EIP-55>
+
+Sign in with the key that owns your Swarm storage.
+
+URI: <the page's origin>
+Version: 1
+Chain ID: 100
+Nonce: <the page's, [A-Za-z0-9]{8,}>
+Issued At: <now, whole seconds, Z>
+Expiration Time: <the page's, RFC 3339>                        (only if given)
+Resources:
+- urn:swarm-provider:storage-owner
+```
+
+Only web origins sign in: `https`, or `http` on a loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`). The page supplies the nonce and the expiry and nothing else of the text; main writes the rest.
+
+**This isn't a rule-3 exception.** No key leaves the core: the core builds the message and the vault signs it. It is a second use of a key that until now signed only SOCs, so the goal [Least authority per key](#goals-and-non-goals) and the key table above name it.
+
+**What the core does:**
+- **The message** is `fc-swarm-provider`'s `sign_in` (logic, no I/O): `build` lays it out as main's `buildSiweMessage` does for this sign-in, and `read` reads it back only if it is exactly one. Every line is as built. The URI is `scheme://host`, the first line's host. The origin is a web origin, the address EIP-55, the nonce and the times their grammars. An expiry must be one `Date.parse` reads (0015's deviation `sign-in-expiry`, freedom-browser #1479).
+- **The swarm thread asks `Need::SignIn`,** once the room for the message is reserved (0015's [memory](0015-window-swarm.md#the-swarm-threads-memory)), with the message, how main approved the request (`user` or `auto`) and whether the agent held the tab at the live facts. The vault's ask (`VaultAsk::SignIn`) adds the page's key (`PageContext.origin`) and the request's cancellation.
+- **The vault checks again, whatever the swarm thread says,** as D15 does for a page's SOC:
+  1. the page's storage grant covers it (`fc-approval`'s `page_sign_in`): the grant held (`storage.grantedAt`, which needs the connection); for `auto`, the storage rule on and the tab outside the agent's custody, as main skips its prompt for neither;
+  2. the message reads as a storage sign-in (`sign_in::read`) whose URI is the page's own origin;
+  3. the Bee wallet's address is the message's (main's mismatch check: another identity unlocked since the machine read the address).
+
+  Then the Bee wallet signs the message's EIP-191 digest, unless the request has ended, and the key is wiped (`signing::storage_sign_in`). Refusals: `the page's Swarm grant doesn't cover this sign-in`, `the Bee wallet signs only a storage sign-in for the page's own origin`, the vault locked, the other key.
+- **Nothing else changes:** `sign.message` and the other EVM methods still refuse the Bee wallet (`this key can only sign single-owner chunks`), and no method takes a message from main for it.
+
+**Why it can't be taken for another of the node key's signatures.** The Bee wallet is the Swarm node's key. Ant v0.5.80, which freedom-browser main pinned when #1416 merged, makes and checks these signatures with it, and no others (read at the commit that made it 0.5.80, `71c35dc`, and at v0.5.81, main's pin since: the signing code is the same in both):
+- **SOCs, GSOCs, stamps and pushsync receipts:** EIP-191 over exactly 32 bytes, `keccak256("\x19Ethereum Signed Message:\n32" ‖ digest)` ([Accounts as feed owners](#the-collision)): a SOC's `keccak256(id ‖ address)`, a stamp's postage digest, a receipt's chunk address (`ant-retrieval`'s `verify_receipt`).
+- **The V14 handshake** (Bee 2.7): EIP-191 over `bee-handshake-` ‖ underlay ‖ overlay ‖ network ID, so it ends in the network ID's 8 bytes, big-endian (`ant-crypto`'s `handshake_sign_data`).
+- **The V15 handshake** (Bee 2.8, which Ant tries first): EIP-191 over `bee-handshake-` ‖ underlay ‖ overlay ‖ network ID ‖ nonce ‖ timestamp ‖ chequebook, so it ends in the chequebook's 20 bytes, all zero when the node has none. Hive records carry a peer's address signed the same way, in the connection's layout.
+- **Cheques:** EIP-712, `keccak256(0x19 0x01 ‖ domain ‖ cheque)`, signed as a digest. Ant's own transactions sign the hash of an RLP list.
+
+A sign-in's preimage is `"\x19Ethereum Signed Message:\n" ‖ L ‖ message`, with `L` its decimal length. Two equal EIP-191 preimages have the same length, which fixes the message's (a longer message never has a shorter `L`), so their `L`s and their messages are the same. A sign-in's signature is another's only if the other signs the very same bytes, or through a keccak collision. No message the vault reads as a sign-in is any of those:
+- **Not 32 bytes:** the shortest sign-in (a one-letter host, the shortest nonce, no expiry) is 280 bytes, so `L ‖ message` is at least 283 bytes, where `"32" ‖ digest` is 34. The vault refuses a 32-byte message anyway: it isn't a sign-in.
+- **Not a handshake:** a sign-in is text. Every byte `sign_in::read` accepts is printable ASCII or `\n`: the fixed lines, a host of lowercase letters, digits and `.-_:[]`, an EIP-55 address, an alphanumeric nonce, RFC 3339 times. It has no zero byte. Both layouts carry the network ID's 8 bytes, which the other side checks against its own (Ant refuses another network's handshake, and checks a hive record with its own ID), and Swarm's networks (mainnet 1, the testnet 10) have IDs whose first bytes are zero. V14 ends in those bytes, where a sign-in ends in `ge-owner`; V15 has them 68 bytes from its end, and 20 zero bytes more at its end when there's no chequebook. Even text that fit a layout would need an overlay that hashes from the signer's address, network ID and nonce, a keccak preimage.
+- **Not a cheque or a transaction:** a cheque's preimage begins `0x19 0x01` and an RLP list's with a byte of `0xc0` or more; a sign-in's begins `0x19 0x45` (`E`).
+
+Ant's site-scoped stamping keys (freedom-hq/ant#349) aren't in v0.5.80; they would sign stamps, 32 bytes, with keys other than the node's. A page's own text never reaches the key in any case: the vault reads the message again.
+
+**Checked** (the amendment's open item, closed 2026-12-12 after Codex's review of core #679): against Ant v0.5.80's source, as above, nothing of Ant's makes or checks an EIP-191 signature by the node key over a message that could be a sign-in.
+
+**What a page can get signed, and by whom:**
+- Only a page that holds the storage grant, for its own origin, which main attests (`PageContext.origin`): never another site's domain or URI, and no other text than the fixed lines, its nonce (alphanumerics) and its expiry (an RFC 3339 time).
+- Under `user` approval, main's per-call prompt; under `auto`, the storage rule, never for a tab the agent holds.
+- Every site with the grant learns the same address, a cross-site identifier (0012's "A page's storage grant"), and can sign in with it as often as its rule allows: there is no rate, as in main.
+
+**Tests:**
+- `fc-evm`'s `storage_sign_ins`: `vectors/signing.json`'s `storageSignIns`, ethers' signatures. `swip` is the SWIP storage extension's test vector byte for byte: Foundry's anvil key #0, `https://storage.example`, nonce `8f3a2c1d9e7b4a60`, issued 2026-11-29T12:00:00Z, signature `0xc89c…065c1c`, which the generator checks ethers gives. The anvil key isn't a key Freedom derives, so it is checked here, not at the vault. The others are the `abandon` Bee wallet's: https, a port and an expiry with an offset, `http://localhost`, `http://[::1]`.
+- `fc-swarm-provider`'s `sign_in` tests: the SWIP message built and read back; every vector's message read and built back byte for byte; web origins; the nonce; `Date.parse`'s reading of main's pattern; and 25 texts that aren't a storage sign-in (another statement, chain, version or resource; a second resource; a URI with a path or for another host; http on a public host; a lowercase or misspelled address; milliseconds or an offset in `Issued At`; an impossible expiry; `Not Before`; a trailing newline; CRLF; 32 bytes).
+- `fc-approval`'s `a_page_s_storage_sign_in_needs_its_storage_grant`: the floor's cases.
+- `freedom-cored`'s `the_bee_wallet_signs_only_its_storage_sign_in_for_the_page`: the vault's checks in order, with the vectors' signatures; `a_sign_in_goes_to_the_vault_with_its_page` (the engine); and `sixty_four_sign_ins_near_a_frame_never_pass_the_pool`, with `fc-swarm-provider`'s `a_sign_in_reserves_its_room_before_its_message` and `sign_in_memory` (the allocator: the room counted with nothing allocated, the message built in one allocation of exactly it): the message's memory (0015's [the swarm thread's memory](0015-window-swarm.md#the-swarm-threads-memory)).
 
 ## Open questions
 
