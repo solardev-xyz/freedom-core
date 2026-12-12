@@ -297,6 +297,36 @@ pub enum Need {
     /// [`Event::Chain`]. No main request carries it, and it can't be
     /// called back: a cancelled read's answer is dropped when it comes.
     Chain(EthCall),
+    /// The vault: the Bee wallet's signature over a storage sign-in
+    /// ([`crate::sign_in`]), which the vault reads again and signs only as
+    /// one for the page's own origin and the Bee wallet's own address,
+    /// under the page's storage grant (design 0002's amendment "The Bee
+    /// wallet's storage sign-in"). Answered [`Event::SignedIn`].
+    SignIn(SignInAsk),
+}
+
+/// A storage sign-in for the vault ([`Need::SignIn`]): the message the
+/// machine built, how main approved the request, and whether the agent held
+/// the page's tab at the live facts just asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignInAsk {
+    pub message: String,
+    pub approval: Approval,
+    pub agent: bool,
+}
+
+/// Why the vault didn't sign a storage sign-in ([`Event::SignedIn`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInRefusal {
+    /// The vault is locked.
+    Locked,
+    /// The Bee wallet's address isn't the message's: another identity was
+    /// unlocked since the machine read it (main's `NODE_KEY_MISMATCH`).
+    OtherKey,
+    /// The vault's own refusal: the page's storage grant doesn't cover it,
+    /// the message isn't a storage sign-in for the page's origin, or the
+    /// request ended. Its text.
+    Refused(JsString),
 }
 
 /// A contract call the core reads for itself ([`Need::Chain`]): `eth_call`
@@ -568,6 +598,9 @@ pub enum Event {
     /// The chain thread's answer to [`Need::Chain`], or the text of the
     /// error the read failed with (the router's, as main's would throw it).
     Chain(Result<ChainAnswer, JsString>),
+    /// The vault's answer to [`Need::SignIn`]: the signature, `r ‖ s ‖ v`
+    /// with `v` 27 or 28, or why it didn't sign.
+    SignedIn(Result<[u8; 65], SignInRefusal>),
 }
 
 /// Whose key signs as an address, as `getFreedomSigningAddresses` tells
@@ -785,6 +818,7 @@ enum Kind {
     Subscribe,
     Unsubscribe,
     Chain,
+    SignIn,
 }
 
 #[derive(Debug)]
@@ -840,6 +874,7 @@ impl Asks {
             Need::Subscribe(_) => Kind::Subscribe,
             Need::Unsubscribe { .. } => Kind::Unsubscribe,
             Need::Chain(_) => Kind::Chain,
+            Need::SignIn(_) => Kind::SignIn,
         };
         self.open.insert(
             id,
@@ -1007,7 +1042,8 @@ impl Asks {
             | (Kind::Live, Event::Live(_))
             | (Kind::Subscribe, Event::Opened(_))
             | (Kind::Unsubscribe, Event::Closed)
-            | (Kind::Chain, Event::Chain(_)) => true,
+            | (Kind::Chain, Event::Chain(_))
+            | (Kind::SignIn, Event::SignedIn(_)) => true,
             _ => return Err(Protocol::WrongKind),
         };
         let cancelled = open.cancelled;
@@ -1211,6 +1247,15 @@ impl<W: World> Cx<'_, W> {
     )]
     pub fn chain(&mut self, call: EthCall) -> AskId {
         self.asks.push(Need::Chain(call), 0)
+    }
+
+    /// The vault: a storage sign-in's signature ([`Need::SignIn`]).
+    #[expect(
+        dead_code,
+        reason = "swarm_signIn is its first caller, in a later PR of the storage port"
+    )]
+    pub fn sign_in(&mut self, ask: SignInAsk) -> AskId {
+        self.asks.push(Need::SignIn(ask), 0)
     }
 
     /// The topic's turn among the writes to it.

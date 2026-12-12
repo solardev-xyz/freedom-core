@@ -2014,6 +2014,15 @@ impl Main<'_> {
                 };
                 self.give(request, checker, id, Event::Owner(answer));
             }
+            // A sign-in: the vault's, which makes no node call.
+            Need::SignIn(_) => {
+                let answer = if self.rng.chance(80) {
+                    Ok([0x1b; 65])
+                } else {
+                    Err(fc_swarm_provider::machine::SignInRefusal::Locked)
+                };
+                self.give(request, checker, id, Event::SignedIn(answer));
+            }
             // A chain read: the chain thread's, which makes no node call.
             Need::Chain(_) => {
                 let answer = if self.rng.chance(80) {

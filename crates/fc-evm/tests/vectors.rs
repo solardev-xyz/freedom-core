@@ -315,6 +315,50 @@ fn messages() {
     }
 }
 
+/// `storageSignIns` (design 0002's amendment "The Bee wallet's storage
+/// sign-in"): EIP-191 over each message's UTF-8, as ethers'
+/// `Wallet.signMessage`. `swip` is the SWIP storage extension's own test
+/// vector, under Foundry's anvil key #0, which the generator checks against
+/// the SWIP's signature; the others are the `abandon` Bee wallet's.
+#[test]
+fn storage_sign_ins() {
+    let keys = keys();
+    let cases = load("signing.json")["storageSignIns"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(cases.len(), 5);
+    for case in &cases {
+        let id = case["id"].as_str().unwrap();
+        let message = case["message"].as_str().unwrap();
+        let signature = match case.get("privateKey") {
+            Some(private) => {
+                let bytes = parse_bytes(private.as_str().unwrap(), "key").unwrap();
+                let key = k256::ecdsa::SigningKey::from_slice(&bytes).unwrap();
+                assert_eq!(
+                    fc_evm::checksum_address(&fc_evm::address_of(&key)),
+                    case["address"].as_str().unwrap(),
+                    "{id}"
+                );
+                sign_message(&key, message.as_bytes()).unwrap()
+            }
+            None => {
+                let key = keys[case["keyId"].as_str().unwrap()].signing_key();
+                sign_message(key, message.as_bytes()).unwrap()
+            }
+        };
+        assert_eq!(
+            to_hex(&signature),
+            case["result"]["signature"].as_str().unwrap(),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        cases[0]["result"]["signature"],
+        "0xc89c8332bf0d94987fc1dc3490b18edac0ec4cf4ef96af01e29802fb3218d0ac6b86ccc92ae384d493018698ce7f2d54bf158ab8c1adc6f2ff3d62c5704c065c1c"
+    );
+}
+
 #[test]
 fn typed_data() {
     let keys = keys();

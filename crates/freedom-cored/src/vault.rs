@@ -93,6 +93,13 @@ const MSG_LOCKED: &str = "Vault is locked";
 /// What a page's SOC reads when D15's check refuses it at the vault (design
 /// 0015): the text 0012's page-SOC refusal gave.
 const SOC_NOT_COVERED: &str = "the page's Swarm grant doesn't cover this SOC";
+/// What a storage sign-in reads when the page's storage grant doesn't cover
+/// it at the vault (design 0002's amendment "The Bee wallet's storage
+/// sign-in").
+const SIGN_IN_NOT_COVERED: &str = "the page's Swarm grant doesn't cover this sign-in";
+/// What a message reads that isn't exactly a storage sign-in for its page's
+/// origin: the Bee wallet signs nothing else but SOCs.
+const NOT_A_SIGN_IN: &str = "the Bee wallet signs only a storage sign-in for the page's own origin";
 /// The same for a site's encryption key.
 const ENCRYPTION_NOT_COVERED: &str = "the page's Swarm grant doesn't cover its encryption key";
 const MSG_WEAK: &str = "Password must be at least 8 characters";
@@ -1540,6 +1547,61 @@ impl Vault {
                 VaultAnswer::Event(Event::Encryption(self.swarm_encryption(ask)))
             }
             VaultAsk::Accounts => VaultAnswer::Accounts(self.swarm_accounts()),
+            VaultAsk::SignIn(ask) => VaultAnswer::Event(Event::SignedIn(self.swarm_sign_in(ask))),
+        }
+    }
+
+    /// A page's storage sign-in (design 0002's amendment "The Bee wallet's
+    /// storage sign-in"), checked here whatever the swarm thread says:
+    /// - the page's storage grant covers it ([`fc_approval::standing::page_sign_in`]);
+    /// - the message is exactly a storage sign-in
+    ///   ([`fc_swarm_provider::sign_in::read`]) whose URI is the page's own
+    ///   origin;
+    /// - the Bee wallet's address is the message's.
+    ///
+    /// Then the Bee wallet signs its EIP-191 digest, unless the request has
+    /// ended (as [`Vault::swarm_soc_signature`]), and the key is wiped.
+    pub fn swarm_sign_in(
+        &self,
+        ask: &crate::swarm::engine::SignInVaultAsk,
+    ) -> Result<[u8; 65], fc_swarm_provider::machine::SignInRefusal> {
+        use crate::signing::SignInFailed;
+        use fc_approval::standing::StorageSignIn;
+        use fc_swarm_provider::machine::{Approval, SignInRefusal};
+        let refused = |text: &str| SignInRefusal::Refused(fc_json::JsString::from(text));
+        let floor = StorageSignIn {
+            key: &ask.key,
+            auto: ask.ask.approval == Approval::Auto,
+            agent: ask.ask.agent,
+        };
+        if let Err(reason) = self.approvals.swarm_sign_in_covered(&floor, self.clocks()) {
+            crate::log::warn(
+                "swarm: a storage sign-in the grants don't cover reached the vault",
+                serde_json::json!({ "reason": reason }),
+            );
+            return Err(refused(SIGN_IN_NOT_COVERED));
+        }
+        let message = &ask.ask.message;
+        let Some(sign_in) = fc_swarm_provider::sign_in::read(message)
+            .filter(|sign_in| sign_in.origin.uri() == ask.key)
+        else {
+            crate::log::warn(
+                "swarm: a message that isn't a storage sign-in for its page reached the vault",
+                serde_json::json!({}),
+            );
+            return Err(refused(NOT_A_SIGN_IN));
+        };
+        let signed = ask.cancelled.unless_ended(|| {
+            crate::signing::storage_sign_in(&self.state, &sign_in.address, message)
+        });
+        match signed {
+            None => Err(refused("Cancelled")),
+            Some(Ok(signature)) => Ok(signature),
+            Some(Err(SignInFailed::OtherKey)) => Err(SignInRefusal::OtherKey),
+            Some(Err(SignInFailed::Vault(body))) if body.code == ErrorCode::VaultLocked => {
+                Err(SignInRefusal::Locked)
+            }
+            Some(Err(SignInFailed::Vault(body))) => Err(refused(body.message.as_str())),
         }
     }
 
@@ -5591,5 +5653,147 @@ pub(crate) mod tests {
         let mut vault = vault;
         vault.lock();
         assert_eq!(vault.next_wakeup(), None);
+    }
+
+    /// The vectors' storage sign-ins (`signing.json`'s `storageSignIns`):
+    /// each message by its id.
+    fn sign_ins() -> std::collections::BTreeMap<String, (String, String)> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vectors/signing.json");
+        let vectors: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        vectors["storageSignIns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| {
+                (
+                    case["id"].as_str().unwrap().to_owned(),
+                    (
+                        case["message"].as_str().unwrap().to_owned(),
+                        case["result"]["signature"].as_str().unwrap().to_owned(),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// The Bee wallet's storage sign-in (design 0002's amendment): signed
+    /// only under the page's storage grant (a rule's only with the storage
+    /// rule and outside custody), only for a message that is exactly a
+    /// storage sign-in naming the page's own origin and the Bee wallet's
+    /// own address, and not once its request has ended or the vault is
+    /// locked. What it signs is the vectors' signature.
+    #[test]
+    fn the_bee_wallet_signs_only_its_storage_sign_in_for_the_page() {
+        use crate::swarm::engine::{Cancelled, SignInVaultAsk};
+        use fc_approval::stores::{StoreKind, SwarmFlag};
+        use fc_swarm_provider::machine::{Approval, SignInAsk, SignInRefusal};
+        let site = "https://storage.example";
+        let other = "https://other.example";
+        let cases = sign_ins();
+        let (message, signature) = cases["https/bee-wallet"].clone();
+        let mut vault = unlocked();
+        let root = tempfile::tempdir().unwrap();
+        vault.configure_grants(root.path().to_owned(), vec![StoreKind::Swarm]);
+        let (grants, _) = vault.swarm_grants();
+        let ask = |key: &str, message: &str, approval, agent| SignInVaultAsk {
+            key: key.to_owned(),
+            ask: SignInAsk {
+                message: message.to_owned(),
+                approval,
+                agent,
+            },
+            cancelled: Cancelled::default(),
+        };
+        let user = |key: &str, message: &str| ask(key, message, Approval::User, false);
+        let not_covered = Err(SignInRefusal::Refused(fc_json::JsString::from(
+            SIGN_IN_NOT_COVERED,
+        )));
+        let not_a_sign_in = Err(SignInRefusal::Refused(fc_json::JsString::from(
+            NOT_A_SIGN_IN,
+        )));
+        // Not connected, then connected without the storage grant; and no
+        // page at all (main's own requests have none), which no grant names.
+        assert_eq!(vault.swarm_sign_in(&user(site, &message)), not_covered);
+        assert_eq!(vault.swarm_sign_in(&user("", &message)), not_covered);
+        let _ = grants.lock().unwrap().connect(site, 1);
+        assert_eq!(vault.swarm_sign_in(&user(site, &message)), not_covered);
+        // The grant: the user's prompt signs, in the agent's custody too.
+        assert!(grants.lock().unwrap().grant_storage(site, 1).value);
+        let signed = vault.swarm_sign_in(&user(site, &message)).unwrap();
+        assert_eq!(fc_evm::to_hex(&signed), signature);
+        let in_custody = ask(site, &message, Approval::User, true);
+        assert_eq!(
+            fc_evm::to_hex(&vault.swarm_sign_in(&in_custody).unwrap()),
+            signature
+        );
+        // A rule's: the storage rule, outside custody.
+        let auto = ask(site, &message, Approval::Auto, false);
+        assert_eq!(vault.swarm_sign_in(&auto), not_covered);
+        assert!(
+            grants
+                .lock()
+                .unwrap()
+                .set_flag(site, SwarmFlag::Storage, true)
+                .value
+        );
+        assert_eq!(
+            fc_evm::to_hex(&vault.swarm_sign_in(&auto).unwrap()),
+            signature
+        );
+        let auto_in_custody = ask(site, &message, Approval::Auto, true);
+        assert_eq!(vault.swarm_sign_in(&auto_in_custody), not_covered);
+        // Another page's sign-in, though that page holds its grant too.
+        let _ = grants.lock().unwrap().connect(other, 1);
+        assert!(grants.lock().unwrap().grant_storage(other, 1).value);
+        assert_eq!(vault.swarm_sign_in(&user(other, &message)), not_a_sign_in);
+        // Anything but a storage sign-in: another chain, a resource more,
+        // 32 bytes (a SOC's or a stamp's digest), a page's own text.
+        for text in [
+            message.replace("Chain ID: 100", "Chain ID: 1"),
+            format!("{message}\n- https://example.com/terms"),
+            "a".repeat(32),
+            "Hello, Freedom!".to_owned(),
+        ] {
+            assert_eq!(
+                vault.swarm_sign_in(&user(site, &text)),
+                not_a_sign_in,
+                "{text}"
+            );
+        }
+        // Another address: the SWIP's anvil key's.
+        let (swip, _) = cases["swip"].clone();
+        assert_eq!(
+            vault.swarm_sign_in(&user(site, &swip)),
+            Err(SignInRefusal::OtherKey)
+        );
+        // The loopback sign-ins, for their own pages.
+        for (id, key) in [
+            ("http-localhost-expiry/bee-wallet", "http://localhost:8787"),
+            ("http-ipv6-loopback/bee-wallet", "http://[::1]:3000"),
+            (
+                "https-port-expiry/bee-wallet",
+                "https://app.storage.example:8443",
+            ),
+        ] {
+            let (message, signature) = cases[id].clone();
+            let _ = grants.lock().unwrap().connect(key, 1);
+            assert!(grants.lock().unwrap().grant_storage(key, 1).value);
+            let signed = vault.swarm_sign_in(&user(key, &message)).unwrap();
+            assert_eq!(fc_evm::to_hex(&signed), signature, "{id}");
+        }
+        // Its request ended: nothing signed.
+        let ended = user(site, &message);
+        ended.cancelled.set();
+        assert_eq!(
+            vault.swarm_sign_in(&ended),
+            Err(SignInRefusal::Refused(fc_json::JsString::from("Cancelled")))
+        );
+        // Locked.
+        vault.lock();
+        assert_eq!(
+            vault.swarm_sign_in(&user(site, &message)),
+            Err(SignInRefusal::Locked)
+        );
     }
 }

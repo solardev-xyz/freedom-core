@@ -103,7 +103,7 @@ use fc_approval::safe::{
 };
 use fc_approval::standing::{
     AccountKind, DappAsk, DappRequest, Decision, RadicleAsk, RadicleRequest, Rules, Send,
-    Signed as RuleSigned, SocAsk, Standing, page_soc,
+    Signed as RuleSigned, SocAsk, Standing, StorageSignIn, page_sign_in, page_soc,
 };
 use fc_approval::stores::{
     Applied, CapStore, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, StoreKind, SwarmFlag,
@@ -1569,6 +1569,22 @@ impl Approvals {
     pub fn swarm_soc_covered(&self, ask: &SocAsk<'_>, clocks: Clocks) -> Result<(), &'static str> {
         let store = self.grants.view::<SwarmStore>(clocks.wall_ms / 1000);
         match page_soc(&store, ask) {
+            Decision::Covered => Ok(()),
+            Decision::NotCovered(reason) => Err(reason.name()),
+        }
+    }
+
+    /// A page's storage sign-in, which the swarm thread hands the vault
+    /// (design 0002's amendment "The Bee wallet's storage sign-in"): its
+    /// floor over the Swarm grants as they stand ([`page_sign_in`]), or
+    /// why it isn't covered.
+    pub fn swarm_sign_in_covered(
+        &self,
+        ask: &StorageSignIn<'_>,
+        clocks: Clocks,
+    ) -> Result<(), &'static str> {
+        let store = self.grants.view::<SwarmStore>(clocks.wall_ms / 1000);
+        match page_sign_in(&store, ask) {
             Decision::Covered => Ok(()),
             Decision::NotCovered(reason) => Err(reason.name()),
         }

@@ -398,6 +398,34 @@ pub(crate) fn chunk_owner(state: &VaultState, key: SignKey) -> Result<[u8; 20], 
     Ok(fc_evm::address_of(derived.signing_key()))
 }
 
+/// Why the Bee wallet didn't sign a storage sign-in.
+#[derive(Debug)]
+pub(crate) enum SignInFailed {
+    /// The Bee wallet's address isn't the one the message states.
+    OtherKey,
+    /// The vault's error: locked, or failed.
+    Vault(ErrorBody),
+}
+
+/// A storage sign-in (design 0002's amendment "The Bee wallet's storage
+/// sign-in"): the Bee wallet derived only to check that its address is
+/// `address`, the one the message states, and to sign the message's EIP-191
+/// digest, then dropped (wiped). The caller has read the message as one
+/// ([`fc_swarm_provider::sign_in::read`]); nothing else reaches this key
+/// but a SOC.
+pub(crate) fn storage_sign_in(
+    state: &VaultState,
+    address: &str,
+    message: &str,
+) -> Result<[u8; 65], SignInFailed> {
+    let derived = derive(state, KeyRef::BeeWallet).map_err(SignInFailed::Vault)?;
+    let key = derived.signing_key();
+    if fc_evm::checksum_address(&fc_evm::address_of(key)) != address {
+        return Err(SignInFailed::OtherKey);
+    }
+    fc_evm::sign_message(key, message.as_bytes()).map_err(|e| SignInFailed::Vault(evm_error(e)))
+}
+
 /// A page's SOC inside `swarm.request` (design 0015, `Need::Sign`): its
 /// public work first (fc-swarm's preparation, whose digest covers the
 /// chunk the core computed), then the key derived only to sign that digest

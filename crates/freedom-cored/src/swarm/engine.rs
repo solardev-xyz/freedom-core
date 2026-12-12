@@ -120,8 +120,8 @@ use fc_swarm_provider::machine::shell::{
 use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, ChainAnswer, Effect, EthCall, Event, Failed, Failure,
     Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol, REQUEST_CHARGE,
-    RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets, SignKey,
-    SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World, whole_charge,
+    RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets, SignInAsk,
+    SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -409,6 +409,22 @@ pub enum VaultAsk {
     /// `accounts.list` reads them for main (`getDerivedWallets`), answered
     /// [`VaultAnswer::Accounts`].
     Accounts,
+    /// [`Need::SignIn`]: the Bee wallet's signature over a page's storage
+    /// sign-in, answered [`Event::SignedIn`], once the vault has read the
+    /// message as one for the page's origin and the page's storage grant
+    /// covers it (design 0002's amendment).
+    SignIn(Box<SignInVaultAsk>),
+}
+
+/// A storage sign-in to sign ([`Need::SignIn`]), with the page it's for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignInVaultAsk {
+    /// `PageContext.origin`: the site's key, whose origin alone the message
+    /// may name.
+    pub key: String,
+    pub ask: SignInAsk,
+    /// Its request's cancellation: the vault signs nothing once it is set.
+    pub cancelled: Cancelled,
 }
 
 /// The vault's answer to a [`VaultAsk`].
@@ -2272,6 +2288,21 @@ impl Engine {
                 self.next_vault += 1;
                 let tag = self.next_vault;
                 io.vault(tag, VaultAsk::Owner(*key));
+                self.vaults.insert(tag, (id, ask_id));
+                Stage::Vault(tag)
+            }
+            // Only a page signs in: main's own methods ask for none, and
+            // one with no page names no key the vault's floor covers.
+            Need::SignIn(sign_in) => {
+                let origin = slot.page.as_ref().map_or("", |page| page.origin.as_str());
+                let ask = SignInVaultAsk {
+                    key: origin.to_owned(),
+                    ask: sign_in.clone(),
+                    cancelled: slot.cancelled.clone(),
+                };
+                self.next_vault += 1;
+                let tag = self.next_vault;
+                io.vault(tag, VaultAsk::SignIn(Box::new(ask)));
                 self.vaults.insert(tag, (id, ask_id));
                 Stage::Vault(tag)
             }

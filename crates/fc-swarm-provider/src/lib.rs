@@ -135,6 +135,7 @@ pub mod methods;
 pub mod mining;
 pub mod ops;
 pub mod replies;
+pub mod sign_in;
 pub mod site_keys;
 pub mod stamps;
 pub mod stores;

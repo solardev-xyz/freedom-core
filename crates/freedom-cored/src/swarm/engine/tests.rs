@@ -1772,3 +1772,26 @@ fn a_chain_reads_reply_is_its_data_or_its_errors_text() {
         );
     }
 }
+
+/// A storage sign-in (`Need::SignIn`): a page's goes to the vault with the
+/// page's origin, the machine's message, approval and custody, and the
+/// request's cancellation, and waits there.
+#[test]
+fn a_sign_in_goes_to_the_vault_with_its_page() {
+    use fc_swarm_provider::machine::{Approval, SignInAsk};
+    let sign_in = SignInAsk {
+        message: "storage.example wants you to sign in".to_owned(),
+        approval: Approval::Auto,
+        agent: false,
+    };
+    let mut core = engine(Bounds::default());
+    let mut io = Fake::default();
+    to_node_call(&mut core, &mut io, 1, Some(100_000));
+    core.ask(&mut io, 0, 1, AskId(80), Need::SignIn(sign_in.clone()), 0);
+    let (tag, ask) = io.vaults.pop().unwrap();
+    let VaultAsk::SignIn(ask) = ask else {
+        panic!("{ask:?}");
+    };
+    assert_eq!((ask.key.as_str(), &ask.ask), (SITE, &sign_in));
+    assert!(stages(&core, 1).contains(&format!("Vault({tag})")));
+}
