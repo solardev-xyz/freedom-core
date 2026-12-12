@@ -220,48 +220,76 @@ pub struct SignIn {
     pub expiration_time: Option<String>,
 }
 
-/// The message's lines, as [`build`] joins them.
-fn lines(sign_in: &SignIn) -> Vec<String> {
-    let mut lines = vec![
-        format!("{}{HEADER_TAIL}", sign_in.origin.lead()),
-        sign_in.address.clone(),
-        String::new(),
-        STATEMENT.to_owned(),
-        String::new(),
-        format!("URI: {}", sign_in.origin.uri()),
-        "Version: 1".to_owned(),
-        format!("Chain ID: {CHAIN_ID}"),
-        format!("Nonce: {}", sign_in.nonce),
-        format!("Issued At: {}", sign_in.issued_at),
-    ];
-    if let Some(expiry) = &sign_in.expiration_time {
-        lines.push(format!("Expiration Time: {expiry}"));
+/// `CHAIN_ID` as the message writes it.
+const CHAIN_ID_TEXT: &str = "100";
+
+/// Where [`lay_out`] puts the message's pieces: a count of their bytes
+/// ([`len`]) or the message itself ([`build`]).
+trait Out {
+    fn put(&mut self, text: &str);
+}
+
+impl Out for usize {
+    fn put(&mut self, text: &str) {
+        *self = self.saturating_add(text.len());
     }
-    lines.push("Resources:".to_owned());
-    lines.push(format!("- {RESOURCE}"));
-    lines
+}
+
+impl Out for String {
+    fn put(&mut self, text: &str) {
+        self.push_str(text);
+    }
+}
+
+/// The message, piece by piece, as main's `buildSiweMessage` lays it out
+/// for the storage sign-in, lines joined by `\n`: the one layout [`len`]
+/// counts and [`build`] writes, with no text made on the way.
+fn lay_out(sign_in: &SignIn, out: &mut impl Out) {
+    let origin = &sign_in.origin;
+    // The header: the host, with `http://` for http (ERC-4361 leaves the
+    // scheme out for https, its default).
+    if !origin.https {
+        out.put("http://");
+    }
+    out.put(&origin.host);
+    out.put(HEADER_TAIL);
+    out.put("\n");
+    out.put(&sign_in.address);
+    out.put("\n\n");
+    out.put(STATEMENT);
+    out.put("\n\nURI: ");
+    out.put(if origin.https { "https" } else { "http" });
+    out.put("://");
+    out.put(&origin.host);
+    out.put("\nVersion: 1\nChain ID: ");
+    out.put(CHAIN_ID_TEXT);
+    out.put("\nNonce: ");
+    out.put(&sign_in.nonce);
+    out.put("\nIssued At: ");
+    out.put(&sign_in.issued_at);
+    if let Some(expiry) = &sign_in.expiration_time {
+        out.put("\nExpiration Time: ");
+        out.put(expiry);
+    }
+    out.put("\nResources:\n- ");
+    out.put(RESOURCE);
 }
 
 /// The message's length in bytes, as [`build`] will write it, and the
 /// capacity it will have: what a sign-in reserves for it before building it
-/// (the machine's `Cx::sign_in_room`).
+/// (the machine's `Cx::sign_in_room`). Counted, with nothing allocated.
 pub fn len(sign_in: &SignIn) -> usize {
-    let lines = lines(sign_in);
-    lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1)
+    let mut len = 0;
+    lay_out(sign_in, &mut len);
+    len
 }
 
 /// The message, as main's `buildSiweMessage` lays it out for the storage
-/// sign-in, in a string of exactly [`len`]'s capacity.
+/// sign-in: written into one string of exactly [`len`]'s capacity, its one
+/// allocation.
 pub fn build(sign_in: &SignIn) -> String {
-    let lines = lines(sign_in);
-    let len = lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
-    let mut message = String::with_capacity(len);
-    for (k, line) in lines.iter().enumerate() {
-        if k > 0 {
-            message.push('\n');
-        }
-        message.push_str(line);
-    }
+    let mut message = String::with_capacity(len(sign_in));
+    lay_out(sign_in, &mut message);
     message
 }
 
@@ -353,25 +381,57 @@ mod tests {
     #[test]
     fn the_swip_message_is_built_and_read_back() {
         assert_eq!(build(&swip()), SWIP);
-        // Built in a string of exactly its length: what a sign-in reserves
-        // before building it.
+        assert_eq!(read(SWIP), Some(swip()));
+        // 2026-11-29T12:00:00Z.
+        assert_eq!(issued_at(1_795_953_600_999), "2026-11-29T12:00:00Z");
+    }
+
+    /// [`len`] counts what [`build`] writes, byte for byte, and `build`
+    /// writes it into a string of exactly that capacity: the SWIP's, one
+    /// with an expiry, one with a non-ASCII expiry (no sign-in, but its
+    /// bytes count as UTF-8), the loopback forms, and the longest nonce a
+    /// request's frame can carry.
+    #[test]
+    fn len_counts_what_build_writes() {
+        assert_eq!(CHAIN_ID.to_string(), CHAIN_ID_TEXT);
+        let with = |origin: &str, nonce: &str, expiry: Option<&str>| SignIn {
+            origin: WebOrigin::of(origin).unwrap(),
+            nonce: nonce.to_owned(),
+            expiration_time: expiry.map(str::to_owned),
+            ..swip()
+        };
         for sign_in in [
             swip(),
-            SignIn {
-                nonce: "a".repeat(1 << 20),
-                expiration_time: Some("2026-11-29T13:05:00.5+01:00".to_owned()),
-                ..swip()
-            },
+            with(
+                "https://app.storage.example:8443",
+                "ABCDefgh12345678",
+                Some("2026-11-29T13:05:00.5+01:00"),
+            ),
+            with(
+                "https://storage.example",
+                "8f3a2c1d",
+                Some("2026-11-29T13:05:00Zé🔐"),
+            ),
+            with(
+                "http://localhost:8787",
+                "abcdefgh",
+                Some("2026-11-30T00:00:00Z"),
+            ),
+            with("http://[::1]:3000", "0123456789abcdefABCDEF", None),
+            with("https://storage.example", &"a".repeat(1 << 20), None),
         ] {
             let message = build(&sign_in);
             assert_eq!(
                 (message.len(), message.capacity()),
-                (len(&sign_in), len(&sign_in))
+                (len(&sign_in), len(&sign_in)),
+                "{}",
+                &message[..message.len().min(80)]
             );
+            if message.is_ascii() {
+                assert_eq!(read(&message), Some(sign_in.clone()));
+            }
         }
-        assert_eq!(read(SWIP), Some(swip()));
-        // 2026-11-29T12:00:00Z.
-        assert_eq!(issued_at(1_795_953_600_999), "2026-11-29T12:00:00Z");
+        assert_eq!(len(&swip()), SWIP.len());
     }
 
     #[test]
