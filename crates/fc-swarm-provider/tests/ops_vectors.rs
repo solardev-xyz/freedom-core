@@ -44,7 +44,8 @@ use fc_json::{JsString, JsValue};
 use fc_swarm_provider::machine::SignKey;
 use fc_swarm_provider::machine::keeper::{HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::ops::{
-    self, Call, Caller, Event, Fetch, Grants, Io, Need, Op, Outcome, Refused, Step, Stores, Waiting,
+    self, Call, Caller, Detached, Event, Fetch, Grants, Io, Need, Op, Outcome, Refused, Step,
+    Stores, Waiting,
 };
 use fc_swarm_provider::stores::Thrown;
 use fc_swarm_provider::stores::feeds::{self, FeedChange, FeedStore, LoadWrite, Owners, Source};
@@ -1755,7 +1756,10 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     };
     // The rule the user turned off: detached, the others still managed.
     let feeds_rule = Projection::AutoApprove(Capability::Feeds);
-    assert!(ops::detach(&mut world.stores(T0), &key("a"), feeds_rule));
+    assert_eq!(
+        ops::detach(&mut world.stores(T0), &key("a"), feeds_rule),
+        Detached::Done
+    );
     assert_eq!(
         record(&world).unwrap().stringify(),
         r#"{"managed":{"connection":["feeds"],"feedGrant":["feeds"]},"acknowledged":{"feeds":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":4,"detached":{"autoApprove.feeds":true}}"#
@@ -1763,7 +1767,10 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     // A projection the record doesn't manage is marked detached all the
     // same (the reference's), so no later decision takes it.
     let messaging = Projection::MessagingGrant;
-    assert!(ops::detach(&mut world.stores(T0), &key("a"), messaging));
+    assert_eq!(
+        ops::detach(&mut world.stores(T0), &key("a"), messaging),
+        Detached::Done
+    );
     let after = record(&world).unwrap();
     assert_eq!(after.get("revision"), Some(&JsValue::Number(5.0)));
     assert_eq!(
@@ -1772,26 +1779,27 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     );
     // A site with no record: nothing to change, nothing saved.
     let before = world.disk.dir.clone();
-    assert!(ops::detach(&mut world.stores(T0), &key("b"), feeds_rule));
+    assert_eq!(
+        ops::detach(&mut world.stores(T0), &key("b"), feeds_rule),
+        Detached::Done
+    );
     assert_eq!(world.disk.dir, before);
     // The connection, while the site's SOC holds SW-1: the disconnect would
     // revoke the held site's feed grant, so nothing is made yet.
     world.keeper.hold(HoldId(1), key("a"));
-    assert!(!ops::detach(
-        &mut world.stores(T0),
-        &key("a"),
-        Projection::Connection
-    ));
+    assert_eq!(
+        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection),
+        Detached::Held
+    );
     assert_eq!(world.disk.dir, before);
     let disk = &mut world.disk;
     world
         .keeper
         .release(HoldId(1), T0, &mut |t: &str| disk.write_feeds(t));
-    assert!(ops::detach(
-        &mut world.stores(T0),
-        &key("a"),
-        Projection::Connection
-    ));
+    assert_eq!(
+        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection),
+        Detached::Done
+    );
     assert_eq!(record(&world), None);
     assert!(!world.keeper.store().has_feed_grant(&key("a")));
     assert!(!world.grants.connected(&key("a")));
@@ -1800,7 +1808,8 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
 /// D17: the manifest store saves only once the grants' file holds what
 /// memory does (`Grants::settle`): a settle that fails fails the save, so a
 /// detach's disconnect commits nothing, its journal included, and the
-/// record stays until a detach whose settle succeeds.
+/// record stays until a detach whose settle succeeds. The disconnect fails
+/// closed all the same: the site's feed grant goes.
 #[test]
 fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
     use fc_swarm_provider::stores::manifests::Projection;
@@ -1840,13 +1849,20 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
         grants: &mut unsettled,
         io: disk,
     };
-    assert!(ops::detach(&mut stores, &key("a"), Projection::Connection));
-    assert_eq!(world.disk.dir, before, "nothing saved");
-    assert!(ops::detach(
-        &mut world.stores(T0),
-        &key("a"),
-        Projection::Connection
-    ));
+    assert_eq!(
+        ops::detach(&mut stores, &key("a"), Projection::Connection),
+        Detached::Failed
+    );
+    assert_eq!(
+        world.disk.dir.get(manifests::FILE_NAME),
+        before.get(manifests::FILE_NAME),
+        "nothing of the manifest store saved"
+    );
+    assert!(!world.keeper.store().has_feed_grant(&key("a")), "closed");
+    assert_eq!(
+        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection),
+        Detached::Done
+    );
     let file = js(&world.disk.dir[manifests::FILE_NAME]);
     assert_eq!(file.get("records").and_then(|r| r.get("a")), None);
 }

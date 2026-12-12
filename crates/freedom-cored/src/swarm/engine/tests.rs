@@ -54,6 +54,8 @@ struct Fake {
     changed: Vec<String>,
     /// `swarm-manifest-grants.json`'s texts saved, in order.
     manifest_saves: Vec<String>,
+    /// Every save of `swarm-manifest-grants.json` fails.
+    fail_manifests: bool,
     /// The mining batches handed out, with their lane thread.
     batches: Vec<(u64, fc_swarm_provider::mining::Batch)>,
 }
@@ -120,6 +122,9 @@ impl Io for Fake {
         Ok(())
     }
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
+        if self.fail_manifests {
+            return Err(JsString::from("ENOSPC"));
+        }
         self.manifest_saves.push(save.text.clone());
         Ok(())
     }

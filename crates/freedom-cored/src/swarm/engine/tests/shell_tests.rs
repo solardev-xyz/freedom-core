@@ -1029,6 +1029,192 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
+/// `SITE_BZZ` on the Bee wallet, its feed grant given.
+fn site_feeds() -> fc_swarm_provider::stores::feeds::FeedStore {
+    let feeds = format!(
+        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"{SITE_BZZ}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#
+    );
+    fc_swarm_provider::stores::feeds::FeedStore::load(Some(feeds.as_bytes()), 0, |_| false).store
+}
+
+fn connected(engine: &mut Engine) -> bool {
+    engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .entry(SITE_BZZ)
+        .is_some()
+}
+
+fn feed_granted(engine: &mut Engine) -> bool {
+    engine
+        .shared_mut()
+        .keeper
+        .store()
+        .has_feed_grant(&JsString::from(SITE_BZZ))
+}
+
+/// D17 fails closed. The event loop writes the user's disconnect at once,
+/// so an older manifest decision can connect the site again after it
+/// (deviation `grant-check-order`), and the disconnect's detach is what
+/// takes that back. When the manifest store can't be written, the detach's
+/// transaction fails, and the site's connection and feed grant go all the
+/// same, told to main: the record is left as it was, granting nothing.
+#[test]
+fn a_disconnects_detach_that_cant_save_still_disconnects() {
+    use fc_swarm_provider::machine::keeper::Keeper;
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = managed();
+    let mut io = Fake::default();
+    engine.shared_mut().keeper = Keeper::new(site_feeds());
+    {
+        // The user's revoke, then the older decision's connect.
+        let mut grants = engine.shared_mut().grants.lock().unwrap();
+        let _ = grants.revoke(SITE_BZZ);
+        let _ = grants.connect(SITE_BZZ, 2);
+    }
+    io.fail_manifests = true;
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .unwrap();
+    assert!(!connected(&mut engine), "the disconnect stands");
+    assert!(!feed_granted(&mut engine));
+    assert_eq!(io.changed, [SITE_BZZ]);
+    assert!(io.manifest_saves.is_empty());
+    assert_eq!(io.feed_texts.len(), 1);
+    // A rule's detach that can't save leaves the grants as the user made
+    // them.
+    let mut engine = managed();
+    let mut io = Fake {
+        fail_manifests: true,
+        ..Fake::default()
+    };
+    let publish =
+        Projection::AutoApprove(fc_swarm_provider::stores::manifests::Capability::Publish);
+    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
+    assert!(connected(&mut engine));
+    assert!(io.changed.is_empty());
+}
+
+/// "SW-1 in the core" and main's hang watchdog: `swarm.identities` is an
+/// immediate method, which main kills the core over after 15 s. The
+/// chrome's `revoke-feed-access`, deferred by a feed signature's hold on
+/// its site, waits at most `HOLD_WAIT_MS`, then is made through the hold
+/// and answered: the signature was authorized before, and the upload's
+/// guard refuses its upload. The hold's end makes nothing more.
+#[test]
+fn a_feed_revoke_waiting_on_a_hold_is_made_at_its_bound() {
+    use super::super::store_ops::HOLD_WAIT_MS;
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake::default();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "deferred by the hold");
+    engine.tick(&mut io, HOLD_WAIT_MS - 1).unwrap();
+    assert!(io.answers.is_empty());
+    engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+    assert_eq!(
+        result_of(io.answer_of(1)),
+        r#"{"result_typed":{"boolean":true}}"#
+    );
+    assert!(!feed_granted(&mut engine));
+    let texts = io.feed_texts.len();
+    engine.release_hold(&mut io, HoldId(7));
+    assert_eq!(io.feed_texts.len(), texts, "nothing deferred is left");
+    engine.written(&mut io, HOLD_WAIT_MS, 1).unwrap();
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// The same for the chrome's manifest `disconnect`, which waits for the
+/// hold before its transaction (its feed-grant revoke would be deferred):
+/// at `HOLD_WAIT_MS` it is made through the hold and answered, the record,
+/// the connection and the feed grant gone.
+#[test]
+fn a_manifest_disconnect_waiting_on_a_hold_is_made_at_its_bound() {
+    use super::super::store_ops::HOLD_WAIT_MS;
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    let mut engine = managed();
+    let mut io = Fake::default();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&disconnect),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "waits for the hold");
+    engine.tick(&mut io, HOLD_WAIT_MS - 1).unwrap();
+    assert!(io.answers.is_empty());
+    engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+    assert_eq!(
+        result_of(io.answer_of(1)),
+        r#"{"result_typed":{"boolean":true}}"#
+    );
+    assert_eq!(saved_record(&io, SITE_BZZ), None);
+    assert!(!connected(&mut engine));
+    assert!(!feed_granted(&mut engine));
+    engine.release_hold(&mut io, HoldId(7));
+    engine.written(&mut io, HOLD_WAIT_MS, 1).unwrap();
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// A widening that waits for SW-1's hold (main's `ensureAntWalletIdentity`
+/// with `activate`, which the hold defers) ends `busy` at `HOLD_WAIT_MS`,
+/// its deferred change taken back: the hold's end makes nothing of it.
+#[test]
+fn a_widening_waiting_on_a_hold_ends_busy_at_its_bound_and_makes_nothing() {
+    use super::super::store_ops::HOLD_WAIT_MS;
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake::default();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let ensure = format!(
+        r#"{{"op":"ensureAntWalletIdentity","key":{{"string":"{SITE_BZZ}"}},"options":{{"object":[["activate",{{"boolean":true}}]]}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::IDENTITIES,
+            Some(&ensure),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "deferred by the hold");
+    let store = engine.shared_mut().keeper.store().clone();
+    engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+    assert_eq!(error_of(io.answer_of(1)).code, ErrorCode::Busy);
+    engine.release_hold(&mut io, HoldId(7));
+    assert!(io.feed_texts.is_empty(), "nothing made");
+    assert_eq!(engine.shared_mut().keeper.store(), &store);
+    engine.written(&mut io, HOLD_WAIT_MS, 1).unwrap();
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
 /// An `invalid_argument`'s text is at most 256 bytes, its ellipsis within
 /// the bound, cut at a character's boundary.
 #[test]

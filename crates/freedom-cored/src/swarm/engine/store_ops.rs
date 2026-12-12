@@ -53,6 +53,11 @@
 
 use super::*;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
+
+/// How long a store op waits at most for SW-1's hold (design 0015, "SW-1
+/// in the core"): well inside main's 15 s hang watchdog for the immediate
+/// `swarm.identities` and `swarm.manifest`.
+pub const HOLD_WAIT_MS: Ms = 10_000;
 use fc_swarm_provider::stores::manifests::{Effect as Projected, Projection};
 
 /// `shell.swarm_manifest`'s body at most: the manifest's 8 KiB and a byte,
@@ -83,6 +88,9 @@ pub(super) struct OpSlot {
     gated: bool,
     phase: OpPhase,
     arrived: Ms,
+    /// When it began to wait for SW-1's hold ([`Waiting::Change`],
+    /// [`Waiting::Hold`]).
+    held: Option<Ms>,
     placed: bool,
     pub(super) base: usize,
     pub(super) answered: bool,
@@ -207,6 +215,7 @@ impl Engine {
                 gated,
                 phase: OpPhase::Waiting,
                 arrived: now,
+                held: None,
                 placed: false,
                 base: 0,
                 answered: false,
@@ -314,6 +323,7 @@ impl Engine {
             Step::Asks(asks) => {
                 if let Some(op) = self.ops.get_mut(&id) {
                     op.waiting = Some(Waiting::Answers);
+                    op.held = None;
                 }
                 for ask in asks {
                     self.op_ask(io, now, id, ask);
@@ -324,6 +334,11 @@ impl Engine {
                     return;
                 };
                 op.waiting = Some(waiting);
+                if matches!(waiting, Waiting::Change | Waiting::Hold) {
+                    op.held.get_or_insert(now);
+                } else {
+                    op.held = None;
+                }
                 if waiting == Waiting::Change {
                     self.tickets.insert(op.op.ticket(), Asker::Op(id));
                 }
@@ -636,16 +651,63 @@ impl Engine {
     /// for the wait's bound ends `busy`. Whether one ended.
     pub(super) fn op_deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<bool, Fault> {
         let wait = self.bounds.wait_ms;
-        let due: Vec<u64> = self
+        let due: Vec<(u64, bool)> = self
             .ops
             .iter()
             .filter(|(_, op)| !op.answered && op.due(wait).is_some_and(|due| due <= now))
-            .map(|(id, _)| *id)
+            .map(|(id, op)| (*id, op.held_due().is_some_and(|due| due <= now)))
             .collect();
-        for id in &due {
-            self.op_cancel(io, *id, protocol_busy());
+        for (id, held) in &due {
+            if *held {
+                self.op_held_out(io, now, *id)?;
+            } else {
+                self.op_cancel(io, *id, protocol_busy());
+            }
         }
         Ok(!due.is_empty())
+    }
+
+    /// Op `id`'s wait for SW-1's hold has run out ([`HOLD_WAIT_MS`]):
+    /// `swarm.identities` and `swarm.manifest` are immediate methods, which
+    /// main's hang watchdog gives 15 s before it kills the core. A
+    /// narrowing (the chrome's `revoke-feed-access`, its manifest
+    /// `disconnect`) is made now through the hold and answered: the
+    /// signature the hold covers was authorized before it and may finish,
+    /// and the upload's guard then refuses the upload, as it refuses one
+    /// signed just before a revoke. Anything else ends `busy`, its deferred
+    /// change taken back, so nothing of it is made.
+    fn op_held_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
+        let Some(op) = self.ops.get(&id) else {
+            return Ok(());
+        };
+        let (narrows, waiting, ticket) = (op.op.narrows(), op.waiting, op.op.ticket());
+        match waiting {
+            Some(Waiting::Change) => {
+                self.tickets.remove(&ticket);
+                let change = self.shared.keeper.take_deferred(ticket);
+                if let Some(change) = change.filter(|_| narrows) {
+                    let wall = io.wall_ms();
+                    let mut durable = |text: &str| io.write_feeds(text);
+                    let made = self
+                        .shared
+                        .keeper
+                        .apply_through(&change, wall, &mut durable);
+                    return self.op_input(io, now, id, OpInput::Changed(made));
+                }
+                self.op_cancel(io, id, protocol_busy());
+            }
+            Some(Waiting::Hold) if narrows => {
+                let Engine { ops, shared, .. } = self;
+                let Some(op) = ops.get_mut(&id) else {
+                    return Ok(());
+                };
+                let OpSlot { op, changed, .. } = op;
+                let step = with_stores(shared, io, changed, |stores| op.through_hold(stores));
+                self.op_step(io, now, id, step);
+            }
+            _ => self.op_cancel(io, id, protocol_busy()),
+        }
+        Ok(())
     }
 
     /// The ops' fetches past their bound in all (D13): cancelled at main,
@@ -755,15 +817,27 @@ impl Engine {
             }
             let Engine { shared, .. } = self;
             let mut changed = Vec::new();
-            let done = with_stores(shared, io, &mut changed, |stores| {
+            let detached = with_stores(shared, io, &mut changed, |stores| {
                 ops::detach(stores, &detach.key, detach.projection)
             });
-            if !done {
+            if detached == ops::Detached::Held {
                 // SW-1's hold defers its feed-store change: tried again at
                 // the hold's end.
                 waiting.push(detach.key);
                 at += 1;
                 continue;
+            }
+            if detached == ops::Detached::Failed {
+                // The manifest store can't be read or written. A disconnect
+                // failed closed: the site's connection and feed grant are
+                // off all the same, and its record grants nothing.
+                crate::log::warn(
+                    "a user's Swarm grant change could not detach",
+                    serde_json::json!({
+                        "projection": detach.projection.key(),
+                        "closed": detach.projection == Projection::Connection,
+                    }),
+                );
             }
             self.detaches.remove(at);
             moved = true;
@@ -811,9 +885,18 @@ impl OpSlot {
                     OpStage::Memory(since) => Some(since.saturating_add(wait)),
                     _ => None,
                 })
+                .chain(self.held_due())
                 .min(),
             _ => None,
         }
+    }
+
+    /// When its wait for SW-1's hold runs out: [`HOLD_WAIT_MS`] after it
+    /// began.
+    fn held_due(&self) -> Option<Ms> {
+        self.held
+            .filter(|_| matches!(self.waiting, Some(Waiting::Change | Waiting::Hold)))
+            .map(|since| since.saturating_add(HOLD_WAIT_MS))
     }
 }
 

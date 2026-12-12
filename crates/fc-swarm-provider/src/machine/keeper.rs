@@ -162,6 +162,28 @@ impl Keeper {
         Ran::Applied(self.apply(&change, now_ms, write))
     }
 
+    /// The deferred change under `ticket`, taken back: its wait for a hold
+    /// has run out (design 0015, "SW-1 in the core"). `None` once it has
+    /// applied.
+    pub fn take_deferred(&mut self, ticket: Ticket) -> Option<FeedChange> {
+        let at = self.deferred.iter().position(|(t, _)| *t == ticket)?;
+        self.deferred.remove(at).map(|(_, change)| change)
+    }
+
+    /// `change` made now, whatever hold stands: a narrowing whose wait for
+    /// a hold has run out (a revoke of the feed grant). The signature the
+    /// hold covers was authorized before it, and may finish; the upload's
+    /// guard then reads the grant as it stands and refuses the upload, as
+    /// it refuses one signed just before a revoke.
+    pub fn apply_through(
+        &mut self,
+        change: &FeedChange,
+        now_ms: u64,
+        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+    ) -> Result<ChangeAnswer, ChangeError> {
+        self.apply(change, now_ms, write)
+    }
+
     /// Starts a hold on `key`, for the signature the thread now waits for.
     pub fn hold(&mut self, id: HoldId, key: JsString) {
         let index = self

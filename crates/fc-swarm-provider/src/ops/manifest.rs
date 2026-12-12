@@ -252,6 +252,31 @@ impl Run {
         }
     }
 
+    /// Whether it is the chrome's `disconnect`, which only takes access
+    /// away.
+    pub(crate) fn disconnects(&self) -> bool {
+        matches!(self.op, Op::Disconnect { .. })
+    }
+
+    /// A `disconnect` waiting for SW-1's hold, made now through it
+    /// ([`super::Op::through_hold`]). Nothing else is.
+    pub(crate) fn through_hold(&mut self, stores: &mut Stores<'_>) -> Step {
+        if !matches!(self.phase, Phase::Ready) || !self.disconnects() {
+            return Step::Ended;
+        }
+        if let Err(thrown) = ensure_loaded(stores) {
+            return Step::Done(Outcome::Thrown(thrown));
+        }
+        let now_ms = stores.now_ms;
+        let (store, mut world) = split(stores);
+        world.through_hold = true;
+        match made(&self.op, store, &mut world, now_ms) {
+            Ok(Made::Value(value)) => done(Ok(value)),
+            Ok(Made::Fetch(_)) => done(Err(Thrown::error("Internal error"))),
+            Err(error) => done(Err(thrown(error))),
+        }
+    }
+
     /// The op, once no hold defers it.
     fn ready(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         if let Err(thrown) = ensure_loaded(stores) {
@@ -374,13 +399,24 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
 /// The user changed a projection a manifest manages (the feed store's
 /// report, `detachManagedLater`): the record lets go of it. Like the
 /// reference's, it doesn't fail its caller: a store that can't be read or
-/// written keeps its record.
-pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
-    if ensure_loaded(stores).is_err() {
-        return;
+/// written keeps its record. Whether its transaction ran; when it didn't,
+/// a disconnect is made all the same on the stores it narrows (the site's
+/// feed grant and connection), through SW-1's hold if one stands
+/// ([`super::detach`]: it fails closed).
+pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    let ran = ensure_loaded(stores).is_ok() && {
+        let (store, mut world) = split(stores);
+        store.detach_managed(key, projection, &mut world).is_ok()
+    };
+    if !ran && projection == Projection::Connection {
+        let (_, mut world) = split(stores);
+        world.through_hold = true;
+        let _ = manifests::World::apply(&mut world, key, Effect::FeedGrant(false));
+        if manifests::Reads::connected(&world, key) {
+            let _ = manifests::World::apply(&mut world, key, Effect::Disconnect);
+        }
     }
-    let (store, mut world) = split(stores);
-    let _ = store.detach_managed(key, projection, &mut world);
+    ran
 }
 
 /// Whether SW-1's hold would defer a feed-store change [`detach`] makes
@@ -452,6 +488,7 @@ fn split<'s>(stores: &'s mut Stores<'_>) -> (&'s mut ManifestStore, World<'s>) {
             keeper: &mut *stores.keeper,
             grants: &mut *stores.grants,
             io: &mut *stores.io,
+            through_hold: false,
         },
     )
 }
@@ -463,6 +500,9 @@ struct World<'s> {
     keeper: &'s mut Keeper,
     grants: &'s mut dyn Grants,
     io: &'s mut dyn Io,
+    /// A narrowing's feed-store change is made through SW-1's hold rather
+    /// than deferred: its wait has run out, or it fails a detach closed.
+    through_hold: bool,
 }
 
 impl manifests::Reads for World<'_> {
@@ -493,6 +533,20 @@ impl manifests::World for World<'_> {
                 .apply(key, effect)
                 .map_err(|text| ManifestError::World(WorldError::Write(text)));
         };
+        if self.through_hold && matches!(change, FeedChange::RevokeFeedAccess { .. }) {
+            let io = &mut *self.io;
+            let mut write = |text: &str| io.write_feeds(text);
+            return match self.keeper.apply_through(&change, self.now_ms, &mut write) {
+                Ok(_) => Ok(()),
+                Err(ChangeError::Store(StoreError::Thrown(thrown))) => {
+                    Err(ManifestError::Thrown(thrown))
+                }
+                Err(ChangeError::Store(StoreError::Full)) => {
+                    Err(ManifestError::World(WorldError::FeedsFull))
+                }
+                Err(ChangeError::Write(text)) => Err(ManifestError::World(WorldError::Write(text))),
+            };
+        }
         if self.keeper.defers(&change) {
             return Err(ManifestError::World(WorldError::Held));
         }

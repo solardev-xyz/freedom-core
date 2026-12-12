@@ -302,6 +302,29 @@ impl Op {
         self.ticket
     }
 
+    /// Whether it only takes access away: the chrome's
+    /// `revoke-feed-access`, and its manifest `disconnect`. Once its wait
+    /// for SW-1's hold has run out, it is made through the hold
+    /// ([`Op::through_hold`] for a `disconnect`; the keeper's deferred
+    /// change for a revoke) rather than refused.
+    pub fn narrows(&self) -> bool {
+        match &self.run {
+            Run::Identities(run) => run.narrows(),
+            Run::Manifest(run) => run.disconnects(),
+            Run::History(_) => false,
+        }
+    }
+
+    /// A `swarm.manifest` `disconnect` waiting for SW-1's hold
+    /// ([`Waiting::Hold`]), made now through it: its wait has run out.
+    /// [`Step::Ended`] for any other op.
+    pub fn through_hold(&mut self, stores: &mut Stores<'_>) -> Step {
+        match &mut self.run {
+            Run::Manifest(run) => run.through_hold(stores),
+            Run::Identities(_) | Run::History(_) => Step::Ended,
+        }
+    }
+
     /// The site whose manifest record a `swarm.manifest` op reads or
     /// changes (`check`'s and `decide`'s `key`, the chrome's ops'
     /// `origin`); `None` for `release`, which reads no record, and for
@@ -429,16 +452,37 @@ impl Cx<'_> {
 /// with no record keeps nothing to change. A store that can't be read or
 /// written keeps its record, as the reference only logs that failure.
 ///
-/// `false`, with nothing changed, while SW-1's hold would defer a
-/// feed-store change it makes (the disconnect's revoke of a held site's
+/// [`Detached::Held`], with nothing changed, while SW-1's hold would defer
+/// a feed-store change it makes (the disconnect's revoke of a held site's
 /// feed grant, or a journal it replays): the caller tries again once a
 /// hold ends, as a manifest op waits ([`Waiting::Hold`]).
-pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+///
+/// [`Detached::Failed`] when the store can't be read or one of the
+/// transaction's writes fails. A disconnect then fails closed: it is the
+/// step that corrects a connection an older manifest decision made after
+/// the user's revoke (the event loop writes the revoke at once, design
+/// 0015's deviation `grant-check-order`), so the site's connection and
+/// feed grant are turned off all the same, and the record is left to grant
+/// nothing.
+pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> Detached {
     if manifest::detach_held(stores, key, projection) {
-        return false;
+        return Detached::Held;
     }
-    manifest::detach(stores, key, projection);
-    true
+    if manifest::detach(stores, key, projection) {
+        Detached::Done
+    } else {
+        Detached::Failed
+    }
+}
+
+/// What [`detach`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detached {
+    Done,
+    /// SW-1's hold defers it: nothing changed.
+    Held,
+    /// Its transaction failed (and a disconnect failed closed).
+    Failed,
 }
 
 /// A feed-store change's refusal as its caller reads it: the reference's
