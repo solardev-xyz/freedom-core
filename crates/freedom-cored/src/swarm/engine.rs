@@ -1017,6 +1017,9 @@ pub struct Engine {
     op_ready: VecDeque<(u64, OpInput)>,
     /// The user's Swarm grant changes waiting to detach (D17), in order.
     detaches: VecDeque<store_ops::Detach>,
+    /// More detaches can go than one turn works on: the thread comes back
+    /// to them at once.
+    detach_backlog: bool,
     /// Something that can let a detach go happened since they were last
     /// tried: one came, an op answered, a hold ended.
     detach_due: bool,
@@ -1079,6 +1082,7 @@ impl Engine {
             ops: BTreeMap::new(),
             op_ready: VecDeque::new(),
             detaches: VecDeque::new(),
+            detach_backlog: false,
             detach_due: false,
             mining: Mining::new(),
             mine_queue: VecDeque::new(),
@@ -1661,8 +1665,9 @@ impl Engine {
             self.expire(io, now, id, ask_id)?;
         }
         self.op_tick(io, now)?;
-        // A detach whose narrowing didn't stand on disk tries again (D17).
-        self.detach_due |= self.detaches.iter().any(|d| d.due(now));
+        // A detach whose narrowing didn't stand on disk tries again (D17),
+        // and the detaches one turn left go on.
+        self.detach_due |= self.detach_backlog || self.detaches.iter().any(|d| d.due(now));
         self.watchdog(now);
         self.drive(io, now)
     }
@@ -1739,6 +1744,7 @@ impl Engine {
             .chain(self.retiring.values().copied())
             .chain(self.op_next_due())
             .chain(self.detaches.iter().filter_map(store_ops::Detach::retry_at))
+            .chain(self.detach_backlog.then_some(0))
             .chain(self.mining.due())
             .min()
     }

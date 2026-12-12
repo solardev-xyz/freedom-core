@@ -1694,6 +1694,183 @@ fn a_feeds_rules_detach_turns_it_off_again_after_a_consent_minted_while_it_was_o
     assert!(engine.detaches.is_empty());
 }
 
+/// A check of `site`, eager.
+fn check_params_for(site: &str) -> String {
+    format!(
+        r#"{{"op":"check","key":{{"string":"{site}"}},"url":{{"string":"{site}/index.html"}},"eager":{{"boolean":true}}}}"#
+    )
+}
+
+/// D13 and main's hang watchdog: a check's whole life, from its coming,
+/// fits its three D13 waits (180 s; main's watchdog for it is 195 s), so
+/// time it spends waiting for a detach comes out of them. A check behind a
+/// disconnect whose detach waits for SW-1's hold (a page's feed signature,
+/// up to its request's 300 s) answers `busy` at 180 s, having made nothing.
+#[test]
+fn a_check_blocked_behind_a_held_detach_answers_within_its_budget() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = managed();
+    let mut io = Fake::default();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let _ = shared.grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "the detach waits for the hold");
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(
+        io.sent.is_empty(),
+        "no fetch: the check waits for the detach"
+    );
+    engine.tick(&mut io, 3 * 60_000 - 1).unwrap();
+    assert!(io.answers.is_empty());
+    engine.tick(&mut io, 3 * 60_000).unwrap();
+    assert_eq!(error_of(io.answer_of(1)).code, ErrorCode::Busy);
+    engine.release_hold(&mut io, HoldId(7));
+    engine.room(&mut io, 3 * 60_000).unwrap();
+    assert!(engine.detaches.is_empty());
+    engine.written(&mut io, 3 * 60_000, 1).unwrap();
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// The budget counts a check's own waits, and cuts none of them: a check
+/// that waits 30 s for a place, then 59 s for its fetch, answers.
+#[test]
+fn a_check_not_blocked_keeps_its_own_waits() {
+    let mut engine = moved(Bounds {
+        running: 1,
+        ..Bounds::default()
+    });
+    let mut io = Fake::default();
+    let other = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params_for(other)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (first, _, _) = io.last();
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+    })
+    .to_string();
+    engine.response(&mut io, 30_000, first, Ok(&reply)).unwrap();
+    assert!(io.answers.iter().any(|(id, _)| *id == 1));
+    engine.written(&mut io, 30_000, 1).unwrap();
+    let (second, method, _) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    assert_ne!(second, first);
+    engine.tick(&mut io, 89_000).unwrap();
+    engine
+        .response(&mut io, 89_000, second, Ok(&reply))
+        .unwrap();
+    let text = result_of(io.answer_of(2));
+    assert!(text.contains("consent"), "{text}");
+    engine.written(&mut io, 89_000, 2).unwrap();
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// The detach queue stays bounded: changes of one site's projection fold
+/// into its one pending detach, its latest change's direction kept. Under
+/// a feed file that can't be written, fifty connect and disconnect rounds
+/// and fifty rule changes leave two pending detaches, one per projection.
+#[test]
+fn repeated_changes_keep_one_pending_detach_per_site_and_projection() {
+    use fc_swarm_provider::machine::keeper::Keeper;
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = managed();
+    engine.shared_mut().keeper = Keeper::new(site_feeds());
+    let mut io = Fake {
+        fail_feeds: true,
+        ..Fake::default()
+    };
+    let rule = Projection::AutoApprove(Capability::Publish);
+    for round in 0..50u64 {
+        {
+            let mut grants = engine.shared_mut().grants.lock().unwrap();
+            let _ = grants.connect(SITE_BZZ, round);
+            let _ = grants.revoke(SITE_BZZ);
+        }
+        engine
+            .grant_changed(&mut io, round, SITE_BZZ, Projection::Connection, true)
+            .unwrap();
+        engine
+            .grant_changed(&mut io, round, SITE_BZZ, rule, round % 2 == 0)
+            .unwrap();
+        assert!(engine.detaches.len() <= 2, "round {round}");
+    }
+    assert_eq!(engine.detaches.len(), 2);
+    assert!(!feed_granted(&mut engine));
+    assert!(!connected(&mut engine));
+    // The feed file writable again: both go.
+    io.fail_feeds = false;
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(engine.detaches.is_empty());
+}
+
+/// One turn of the thread works on a bounded share of the detaches that
+/// can go (`DETACH_STEPS`); the rest stay due, and the thread comes back
+/// to them at once, so none waits for long.
+#[test]
+fn a_turn_works_on_a_bounded_share_of_the_due_detaches() {
+    use super::super::store_ops::DETACH_STEPS;
+    use fc_swarm_provider::stores::manifests::Projection;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let down = Arc::new(AtomicBool::new(true));
+    let mut engine = managed();
+    engine.shared_mut().grants_writer = Some(Box::new(FlakyWriter {
+        down: Arc::clone(&down),
+        behind: false,
+    }));
+    let mut io = Fake::default();
+    let sites: Vec<String> = (0..40).map(|n| format!("https://s{n}.example")).collect();
+    for site in &sites {
+        let _ = engine.shared_mut().grants.lock().unwrap().connect(site, 1);
+        engine
+            .grant_changed(&mut io, 0, site, Projection::Connection, true)
+            .unwrap();
+    }
+    assert_eq!(engine.detaches.len(), sites.len(), "each waits to write");
+    down.store(false, Ordering::SeqCst);
+    let mut left = sites.len();
+    while left > 0 {
+        engine.tick(&mut io, 1_000).unwrap();
+        let now = engine.detaches.len();
+        assert_eq!(now, left.saturating_sub(DETACH_STEPS));
+        if now > 0 {
+            assert_eq!(engine.next_due(), Some(0), "back to them at once");
+        }
+        left = now;
+    }
+}
+
 /// An `invalid_argument`'s text is at most 256 bytes, its ellipsis within
 /// the bound, cut at a character's boundary.
 #[test]

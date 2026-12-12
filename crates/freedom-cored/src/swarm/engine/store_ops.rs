@@ -88,6 +88,10 @@ pub(super) struct OpSlot {
     gated: bool,
     phase: OpPhase,
     arrived: Ms,
+    /// A gated op's whole life, from its coming: its D13 waits
+    /// ([`ops::Call::waits`]), within main's watchdog for it, whatever else
+    /// it waits for (a detach of its site, SW-1's hold).
+    budget: Option<Ms>,
     /// When it began to wait for SW-1's hold ([`Waiting::Change`],
     /// [`Waiting::Hold`]).
     held: Option<Ms>,
@@ -145,6 +149,10 @@ impl Detach {
         self.retry_at.is_some_and(|due| due <= now)
     }
 }
+
+/// The detaches the swarm thread works on in one turn, at most: one site's
+/// transaction and its narrowing's writes each.
+pub(super) const DETACH_STEPS: usize = 16;
 
 /// How long a detach whose narrowing didn't stand on disk waits before it
 /// tries again: 1 s, doubling, at most a minute. It keeps trying while the
@@ -227,6 +235,7 @@ impl Engine {
             }
         };
         let gated = call.gated();
+        let waits = Ms::from(call.waits());
         if gated
             && self.running >= self.bounds.running
             && self.admission.len() >= self.bounds.waiting
@@ -243,6 +252,8 @@ impl Engine {
                 gated,
                 phase: OpPhase::Waiting,
                 arrived: now,
+                budget: (waits > 0)
+                    .then(|| now.saturating_add(waits.saturating_mul(self.bounds.wait_ms))),
                 held: None,
                 placed: false,
                 base: 0,
@@ -695,7 +706,11 @@ impl Engine {
             .ops
             .iter()
             .filter(|(_, op)| !op.answered && op.due(wait).is_some_and(|due| due <= now))
-            .map(|(id, op)| (*id, op.phase, op.held_due().is_some_and(|due| due <= now)))
+            .map(|(id, op)| {
+                let held = matches!(op.waiting, Some(Waiting::Change | Waiting::Hold))
+                    && op.phase == OpPhase::Running;
+                (*id, op.phase, held)
+            })
             .collect();
         for (id, phase, held) in &due {
             if *phase == OpPhase::Blocked {
@@ -841,16 +856,32 @@ impl Engine {
     ) -> Result<(), Fault> {
         self.deadlines(io, now)?;
         if self.shared.stores_moved {
-            self.next_ticket += 1;
-            self.detaches.push_back(Detach {
-                seq: self.next_ticket,
-                key: JsString::from(key),
-                projection,
-                narrowed,
-                transacted: false,
-                retry_at: None,
-                tries: 0,
-            });
+            let key = JsString::from(key);
+            // One pending detach per site and projection: a later change of
+            // the same projection is folded into it, its transaction run
+            // again for the latest change, that change's direction kept and
+            // due at once, so repeated changes under a failing write can't
+            // grow the queue.
+            if let Some(pending) = self
+                .detaches
+                .iter_mut()
+                .find(|d| d.key == key && d.projection == projection)
+            {
+                pending.narrowed = narrowed;
+                pending.transacted = false;
+                pending.retry_at = None;
+            } else {
+                self.next_ticket += 1;
+                self.detaches.push_back(Detach {
+                    seq: self.next_ticket,
+                    key,
+                    projection,
+                    narrowed,
+                    transacted: false,
+                    retry_at: None,
+                    tries: 0,
+                });
+            }
             self.detach_due = true;
         }
         self.drive(io, now)
@@ -881,7 +912,16 @@ impl Engine {
         let mut moved = false;
         let mut waiting: Vec<JsString> = Vec::new();
         let mut at = 0;
+        let mut steps = 0;
+        self.detach_backlog = false;
         while let Some(detach) = self.detaches.get(at).cloned() {
+            // A bounded share of the work per turn of the thread: the rest
+            // stays due, and the thread comes back to it once it has taken
+            // what waits in its mailbox ([`Engine::next_due`]).
+            if steps == DETACH_STEPS {
+                self.detach_backlog = true;
+                break;
+            }
             if waiting.contains(&detach.key)
                 || self.manifest_op_before(&detach.key, detach.seq)
                 || detach.retry_at.is_some_and(|due| due > now)
@@ -890,6 +930,7 @@ impl Engine {
                 at += 1;
                 continue;
             }
+            steps += 1;
             let mut changed = Vec::new();
             if !detach.transacted {
                 let detached = with_stores(&mut self.shared, io, &mut changed, |stores| {
@@ -972,7 +1013,8 @@ impl OpSlot {
     /// waits for a place or its base, or after a fetch began to wait for
     /// its charge.
     fn due(&self, wait: Ms) -> Option<Ms> {
-        match self.phase {
+        let budget = self.budget.filter(|_| self.phase != OpPhase::Ended);
+        let own = match self.phase {
             OpPhase::Waiting | OpPhase::Base if self.gated => {
                 Some(self.arrived.saturating_add(wait))
             }
@@ -987,7 +1029,8 @@ impl OpSlot {
                 .min(),
             OpPhase::Blocked if !self.gated => Some(self.arrived.saturating_add(HOLD_WAIT_MS)),
             _ => None,
-        }
+        };
+        own.into_iter().chain(budget).min()
     }
 
     /// When its wait for SW-1's hold runs out: [`HOLD_WAIT_MS`] after it

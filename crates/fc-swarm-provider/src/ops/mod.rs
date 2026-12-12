@@ -124,6 +124,19 @@ impl Call {
             Call::Manifest(op) => matches!(op, manifest::Op::Check { .. }),
         }
     }
+
+    /// How many of D13's waits a gated call can take (design 0015, D13),
+    /// which is what main's hang watchdog for it allows, plus its margin: a
+    /// check its place and base, its fetch's charge and its fetch (main's
+    /// 195 s); an identities op that reads owners its place and base
+    /// (main's 75 s). None for a call that takes no place.
+    pub fn waits(&self) -> u32 {
+        match self {
+            Call::Manifest(manifest::Op::Check { .. }) => 3,
+            Call::Identities(op) if op.reads_owners() => 1,
+            Call::Identities(_) | Call::History(_) | Call::Manifest(_) => 0,
+        }
+    }
 }
 
 /// What the Swarm grants (design 0012's handle, D2) answer and take for a
