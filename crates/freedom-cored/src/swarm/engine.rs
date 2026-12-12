@@ -1661,6 +1661,8 @@ impl Engine {
             self.expire(io, now, id, ask_id)?;
         }
         self.op_tick(io, now)?;
+        // A detach whose narrowing didn't stand on disk tries again (D17).
+        self.detach_due |= self.detaches.iter().any(|d| d.due(now));
         self.watchdog(now);
         self.drive(io, now)
     }
@@ -1736,6 +1738,7 @@ impl Engine {
             .chain(self.closes.values().copied())
             .chain(self.retiring.values().copied())
             .chain(self.op_next_due())
+            .chain(self.detaches.iter().filter_map(store_ops::Detach::retry_at))
             .chain(self.mining.due())
             .min()
     }

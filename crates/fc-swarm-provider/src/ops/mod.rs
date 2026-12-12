@@ -458,32 +458,39 @@ impl Cx<'_> {
 /// hold ends, as a manifest op waits ([`Waiting::Hold`]).
 ///
 /// [`Detached::Failed`] when the store can't be read or one of the
-/// transaction's writes fails. A disconnect then fails closed: it is the
-/// step that corrects a connection an older manifest decision made after
-/// the user's revoke (the event loop writes the revoke at once, design
-/// 0015's deviation `grant-check-order`), so the site's connection and
-/// feed grant are turned off all the same, and the record is left to grant
-/// nothing.
-///
-/// `narrowed`: the user's change took access away (a rule turned off, the
-/// messaging grant revoked, a revoke). The change is made again on the
-/// grants, whatever a manifest decision that came before it and ran after
-/// it projected: in the reference the decision comes first, under the
-/// site's lock, and the user's change last.
-pub fn detach(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    narrowed: bool,
-) -> Detached {
+/// transaction's writes fails: the record is left as it was. What the
+/// user's change took away is made sure of by [`close`] all the same.
+pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> Detached {
     if manifest::detach_held(stores, key, projection) {
         return Detached::Held;
     }
-    if manifest::detach(stores, key, projection, narrowed) {
+    if manifest::detach(stores, key, projection) {
         Detached::Done
     } else {
         Detached::Failed
     }
+}
+
+/// The user's narrowing of site `key`'s `projection` (a disconnect, a rule
+/// turned off, the messaging grant revoked), made sure of after its
+/// detach (design 0015, D17), whether that ran or failed: made again on
+/// the stores it narrows, wherever they still grant it, and written. The
+/// event loop writes the user's change at once (deviation
+/// `grant-check-order`), so a manifest decision that came before it can
+/// run after it and give back what it took away; in the reference the
+/// decision comes first, under the site's lock, and the user's change
+/// last. A disconnect turns off the site's feed grant (through SW-1's hold,
+/// if one stands, as a narrowing whose wait has run out is) and its
+/// connection; a rule, the rule; the messaging grant, the grant and its
+/// rule.
+///
+/// Whether it all stands on disk, files a failed write left behind written
+/// too (the feed store's and the grants'). `false` when a write failed:
+/// the narrowing stands in memory all the same, so nothing reads what it
+/// took away, and the caller tries again; a crash before a write succeeds
+/// reloads the files as they were.
+pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    manifest::close(stores, key, projection)
 }
 
 /// What [`detach`] did.
@@ -492,7 +499,7 @@ pub enum Detached {
     Done,
     /// SW-1's hold defers it: nothing changed.
     Held,
-    /// Its transaction failed (and a disconnect failed closed).
+    /// Its transaction failed: the record is left as it was.
     Failed,
 }
 

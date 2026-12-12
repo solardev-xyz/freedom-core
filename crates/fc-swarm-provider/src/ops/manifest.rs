@@ -399,50 +399,54 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
 /// The user changed a projection a manifest manages (the feed store's
 /// report, `detachManagedLater`): the record lets go of it. Like the
 /// reference's, it doesn't fail its caller: a store that can't be read or
-/// written keeps its record. Whether its transaction ran; when it didn't,
-/// a disconnect is made all the same on the stores it narrows (the site's
-/// feed grant and connection), through SW-1's hold if one stands
-/// ([`super::detach`]: it fails closed).
-pub(crate) fn detach(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    narrowed: bool,
-) -> bool {
-    let ran = ensure_loaded(stores).is_ok() && {
+/// written keeps its record. Whether its transaction ran.
+pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    ensure_loaded(stores).is_ok() && {
         let (store, mut world) = split(stores);
         store.detach_managed(key, projection, &mut world).is_ok()
+    }
+}
+
+/// The user's narrowing that a detach of `projection` makes sure of
+/// ([`super::close`]), made again on the stores it narrows and written:
+/// whether it stands on disk.
+pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    let (_, mut world) = split(stores);
+    world.through_hold = true;
+    let effects: &[Effect] = match projection {
+        Projection::Connection => &[Effect::FeedGrant(false), Effect::Disconnect],
+        Projection::AutoApprove(capability) => &[Effect::Flag {
+            capability,
+            enabled: false,
+        }],
+        Projection::MessagingGrant => &[Effect::Messaging(false)],
+        Projection::FeedGrant | Projection::Identity => &[],
     };
-    if narrowed {
-        // The user's narrowing of a rule or the messaging grant, again.
-        let (_, mut world) = split(stores);
-        let again = match projection {
-            Projection::AutoApprove(capability)
-                if manifests::Reads::auto_approve(&world, key, capability) =>
-            {
-                Some(Effect::Flag {
-                    capability,
-                    enabled: false,
-                })
+    let mut durable = true;
+    for effect in effects {
+        // Only where it still grants: a narrowing that finds nothing
+        // writes nothing.
+        let grants = match *effect {
+            Effect::Disconnect => manifests::Reads::connected(&world, key),
+            Effect::Flag { capability, .. } => {
+                manifests::Reads::auto_approve(&world, key, capability)
             }
-            Projection::MessagingGrant if manifests::Reads::messaging(&world, key) => {
-                Some(Effect::Messaging(false))
-            }
-            _ => None,
+            Effect::Messaging(_) => manifests::Reads::messaging(&world, key),
+            Effect::FeedGrant(_) => manifests::Reads::feeds(&world).has_feed_grant(key),
+            _ => false,
         };
-        if let Some(effect) = again {
-            let _ = manifests::World::apply(&mut world, key, effect);
+        if grants {
+            durable &= manifests::World::apply(&mut world, key, *effect).is_ok();
         }
     }
-    if !ran && projection == Projection::Connection {
-        let (_, mut world) = split(stores);
-        world.through_hold = true;
-        let _ = manifests::World::apply(&mut world, key, Effect::FeedGrant(false));
-        if manifests::Reads::connected(&world, key) {
-            let _ = manifests::World::apply(&mut world, key, Effect::Disconnect);
-        }
-    }
-    ran
+    // A file a failed write left behind, this time or an earlier one.
+    let io = &mut *world.io;
+    durable &= world
+        .keeper
+        .settle(&mut |text: &str| io.write_feeds(text))
+        .is_ok();
+    durable &= world.grants.settle().is_ok();
+    durable
 }
 
 /// Whether SW-1's hold would defer a feed-store change [`detach`] makes

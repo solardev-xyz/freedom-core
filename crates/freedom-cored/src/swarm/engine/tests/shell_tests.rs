@@ -1038,10 +1038,70 @@ fn a_detach_waits_for_a_hold_on_its_site() {
 
 /// `SITE_BZZ` on the Bee wallet, its feed grant given.
 fn site_feeds() -> fc_swarm_provider::stores::feeds::FeedStore {
+    site_feeds_granted(true)
+}
+
+/// `SITE_BZZ` on the Bee wallet, its feed grant given or not.
+fn site_feeds_granted(granted: bool) -> fc_swarm_provider::stores::feeds::FeedStore {
     let feeds = format!(
-        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"{SITE_BZZ}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#
+        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"{SITE_BZZ}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":{granted},"grantedAt":1,"feeds":{{}}}}}}}}"#
     );
     fc_swarm_provider::stores::feeds::FeedStore::load(Some(feeds.as_bytes()), 0, |_| false).store
+}
+
+/// The Swarm grants' writer in memory, whose writes fail while `down` is
+/// set, as `GrantsFile` fails: a narrowing stands in memory all the same
+/// and leaves the file behind, which `settle` writes once writes work.
+struct FlakyWriter {
+    down: Arc<std::sync::atomic::AtomicBool>,
+    behind: bool,
+}
+
+impl FlakyWriter {
+    fn down(&self) -> bool {
+        self.down.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl GrantsWriter for FlakyWriter {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        let mut store = grants.lock().unwrap();
+        let mut next = store.clone();
+        let effect = change(&mut next).effect;
+        if !self.down() {
+            *store = next;
+            self.behind = false;
+            return GrantWritten {
+                effect,
+                error: None,
+            };
+        }
+        let error = Some(JsString::from("The Swarm grants could not be written"));
+        if effect == GrantEffect::Narrowing {
+            *store = next;
+            self.behind = true;
+            return GrantWritten { effect, error };
+        }
+        GrantWritten {
+            effect: GrantEffect::Unchanged,
+            error,
+        }
+    }
+
+    fn settle(&mut self, _grants: &Mutex<SwarmStore>) -> Option<JsString> {
+        if !self.behind {
+            return None;
+        }
+        if self.down() {
+            return Some(JsString::from("The Swarm grants could not be written"));
+        }
+        self.behind = false;
+        None
+    }
 }
 
 fn connected(engine: &mut Engine) -> bool {
@@ -1520,6 +1580,118 @@ fn a_manifest_disconnect_waiting_for_a_detach_is_made_at_its_bound() {
         engine.written(&mut io, HOLD_WAIT_MS, id).unwrap();
     }
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// D17: the narrowing a disconnect's detach makes sure of stands on disk
+/// before the detach goes. Its transaction fails (the manifest store can't
+/// be saved), and the feed store's writes fail too, or the grants', or
+/// both: the site's feed grant and connection go in memory all the same,
+/// so nothing reads them, and main is told; the detach stays, tried again
+/// 1 s later, then 2 s after that while writes still fail. Once they work,
+/// the files are written as memory holds them, and the detach goes.
+#[test]
+fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_tried_again() {
+    use fc_swarm_provider::machine::keeper::Keeper;
+    use fc_swarm_provider::stores::manifests::Projection;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for (feeds_down, grants_down) in [(true, false), (false, true), (true, true)] {
+        let down = Arc::new(AtomicBool::new(grants_down));
+        let mut engine = managed();
+        let shared = engine.shared_mut();
+        shared.grants_writer = Some(Box::new(FlakyWriter {
+            down: Arc::clone(&down),
+            behind: false,
+        }));
+        shared.keeper = Keeper::new(site_feeds());
+        {
+            // The user's revoke, then an older decision's connect.
+            let mut grants = shared.grants.lock().unwrap();
+            let _ = grants.revoke(SITE_BZZ);
+            let _ = grants.connect(SITE_BZZ, 2);
+        }
+        let mut io = Fake {
+            fail_manifests: true,
+            fail_feeds: feeds_down,
+            ..Fake::default()
+        };
+        engine
+            .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, true)
+            .unwrap();
+        let case = format!("feeds down {feeds_down}, grants down {grants_down}");
+        assert!(!connected(&mut engine), "{case}");
+        assert!(!feed_granted(&mut engine), "{case}");
+        assert_eq!(io.changed, [SITE_BZZ], "{case}");
+        assert_eq!(engine.detaches.len(), 1, "kept: {case}");
+        engine.tick(&mut io, 999).unwrap();
+        assert_eq!(engine.detaches.len(), 1, "{case}");
+        let mut now = 1_000;
+        if feeds_down && grants_down {
+            // Still failing: kept, the next try 2 s later.
+            engine.tick(&mut io, now).unwrap();
+            assert_eq!(engine.detaches.len(), 1, "{case}");
+            assert_eq!(engine.next_due(), Some(3_000), "{case}");
+            now = 3_000;
+        }
+        io.fail_feeds = false;
+        down.store(false, Ordering::SeqCst);
+        engine.tick(&mut io, now).unwrap();
+        assert!(engine.detaches.is_empty(), "written: {case}");
+        assert!(!engine.shared_mut().keeper.behind(), "{case}");
+        if feeds_down {
+            let file: serde_json::Value =
+                serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+            assert_eq!(file["origins"][SITE_BZZ]["feedGranted"], false, "{case}");
+        }
+        assert!(!connected(&mut engine), "{case}");
+    }
+}
+
+/// A manifest asking for feeds.
+const FEEDS_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Feeds","description":"Feeds on Swarm","capabilities":{"swarm":{"feeds":{"why":"To keep your feeds"}}}}"#;
+
+/// D17's fail-open, exactly as Codex's review of #689 laid it out: the
+/// site has its feeds rule on but not its feed grant, so a check mints a
+/// consent for `feeds`; the user allows it, then turns the feeds rule off
+/// before the swarm thread applies the decision, which then reads the rule
+/// off and turns it on. The rule's detach turns it off again; the feed
+/// grant the user allowed stands.
+#[test]
+fn a_feeds_rules_detach_turns_it_off_again_after_a_consent_minted_while_it_was_on() {
+    use fc_swarm_provider::machine::keeper::Keeper;
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake::default();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds_granted(false));
+    {
+        let mut grants = shared.grants.lock().unwrap();
+        let _ = grants.connect(SITE_BZZ, 1);
+        let _ = grants.set_flag(SITE_BZZ, SwarmFlag::Feeds, true);
+    }
+    let token = consent_token(&mut engine, &mut io, FEEDS_MANIFEST);
+    let feeds_rule = |engine: &mut Engine| {
+        engine
+            .shared_mut()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Feeds)
+    };
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(SITE_BZZ, SwarmFlag::Feeds, false);
+    decide_allow(&mut engine, &mut io, 2, &token);
+    assert!(feeds_rule(&mut engine), "the decision turned it back on");
+    let rule = Projection::AutoApprove(Capability::Feeds);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, true)
+        .unwrap();
+    assert!(!feeds_rule(&mut engine), "the user's off stands");
+    assert!(feed_granted(&mut engine));
+    assert!(engine.detaches.is_empty());
 }
 
 /// An `invalid_argument`'s text is at most 256 bytes, its ellipsis within

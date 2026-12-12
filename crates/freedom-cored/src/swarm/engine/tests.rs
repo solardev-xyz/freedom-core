@@ -44,7 +44,7 @@ struct Fake {
     hashes: Vec<(u64, AskId, Job)>,
     /// `swarm-feeds.json`'s texts written, in order.
     feed_texts: Vec<String>,
-    /// The next feed store write fails.
+    /// Every feed store write fails while set.
     fail_feeds: bool,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
@@ -115,7 +115,7 @@ impl Io for Fake {
         self.batches.push((lane, batch));
     }
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
-        if std::mem::take(&mut self.fail_feeds) {
+        if self.fail_feeds {
             return Err(JsString::from("disk full"));
         }
         self.feed_texts.push(text.to_owned());

@@ -123,8 +123,34 @@ pub(super) struct Detach {
     seq: u64,
     key: JsString,
     projection: Projection,
-    /// The user's change took access away: made again on the grants.
+    /// The user's change took access away: made sure of once the
+    /// transaction has run or failed ([`ops::close`]).
     narrowed: bool,
+    /// Its transaction has run, or failed.
+    transacted: bool,
+    /// Its narrowing didn't stand on disk yet: tried again then.
+    retry_at: Option<Ms>,
+    /// How many times its narrowing has failed to stand on disk.
+    tries: u32,
+}
+
+impl Detach {
+    /// When it tries again to make its narrowing stand on disk.
+    pub(super) fn retry_at(&self) -> Option<Ms> {
+        self.retry_at
+    }
+
+    /// Whether that time has come by `now`.
+    pub(super) fn due(&self, now: Ms) -> bool {
+        self.retry_at.is_some_and(|due| due <= now)
+    }
+}
+
+/// How long a detach whose narrowing didn't stand on disk waits before it
+/// tries again: 1 s, doubling, at most a minute. It keeps trying while the
+/// core runs; the narrowing stands in memory meanwhile.
+fn retry_after(tries: u32) -> Ms {
+    (1_000u64 << tries.saturating_sub(1).min(6)).min(60_000)
 }
 
 struct OpAsk {
@@ -821,6 +847,9 @@ impl Engine {
                 key: JsString::from(key),
                 projection,
                 narrowed,
+                transacted: false,
+                retry_at: None,
+                tries: 0,
             });
             self.detach_due = true;
         }
@@ -853,42 +882,68 @@ impl Engine {
         let mut waiting: Vec<JsString> = Vec::new();
         let mut at = 0;
         while let Some(detach) = self.detaches.get(at).cloned() {
-            if waiting.contains(&detach.key) || self.manifest_op_before(&detach.key, detach.seq) {
+            if waiting.contains(&detach.key)
+                || self.manifest_op_before(&detach.key, detach.seq)
+                || detach.retry_at.is_some_and(|due| due > now)
+            {
                 waiting.push(detach.key);
                 at += 1;
                 continue;
             }
-            let Engine { shared, .. } = self;
             let mut changed = Vec::new();
-            let detached = with_stores(shared, io, &mut changed, |stores| {
-                ops::detach(stores, &detach.key, detach.projection, detach.narrowed)
-            });
-            if detached == ops::Detached::Held {
-                // SW-1's hold defers its feed-store change: tried again at
-                // the hold's end.
-                waiting.push(detach.key);
-                at += 1;
-                continue;
+            if !detach.transacted {
+                let detached = with_stores(&mut self.shared, io, &mut changed, |stores| {
+                    ops::detach(stores, &detach.key, detach.projection)
+                });
+                if detached == ops::Detached::Held {
+                    // SW-1's hold defers its feed-store change: tried again
+                    // at the hold's end.
+                    waiting.push(detach.key);
+                    at += 1;
+                    continue;
+                }
+                if detached == ops::Detached::Failed {
+                    // The manifest store can't be read or written: the
+                    // record stays as it was, and grants nothing once the
+                    // narrowing below stands.
+                    crate::log::warn(
+                        "a user's Swarm grant change could not detach",
+                        serde_json::json!({ "projection": detach.projection.key() }),
+                    );
+                }
+                if let Some(entry) = self.detaches.get_mut(at) {
+                    entry.transacted = true;
+                }
             }
-            if detached == ops::Detached::Failed {
-                // The manifest store can't be read or written. A disconnect
-                // failed closed: the site's connection and feed grant are
-                // off all the same, and its record grants nothing.
-                crate::log::warn(
-                    "a user's Swarm grant change could not detach",
-                    serde_json::json!({
-                        "projection": detach.projection.key(),
-                        "closed": detach.projection == Projection::Connection,
-                    }),
-                );
-            }
-            self.detaches.remove(at);
-            moved = true;
-            // A disconnect that narrowed a grant (one given again since the
-            // user's revoke) tells main, as a projection does.
+            // The user's narrowing, made sure of: again wherever a decision
+            // that came before it gave it back, and on disk.
+            let durable = !detach.narrowed
+                || with_stores(&mut self.shared, io, &mut changed, |stores| {
+                    ops::close(stores, &detach.key, detach.projection)
+                });
+            // A narrowing that took a grant (one an older decision gave
+            // again) tells main, as a projection does; it stands in memory
+            // whether written or not.
             for key in changed {
                 io.changed(key.as_str());
             }
+            if !durable {
+                let tries = detach.tries.saturating_add(1);
+                let wait = retry_after(tries);
+                crate::log::warn(
+                    "a user's Swarm narrowing could not be written: it stands in memory, and is tried again",
+                    serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
+                );
+                if let Some(entry) = self.detaches.get_mut(at) {
+                    entry.tries = tries;
+                    entry.retry_at = Some(now.saturating_add(wait));
+                }
+                waiting.push(detach.key);
+                at += 1;
+                continue;
+            }
+            self.detaches.remove(at);
+            moved = true;
         }
         let mut blocked: Vec<(u64, u64)> = self
             .ops
