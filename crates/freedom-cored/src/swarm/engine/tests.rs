@@ -1477,6 +1477,299 @@ fn a_batch_claim_is_written_through_the_grants() {
     assert_eq!(holder(), None);
 }
 
+/// A whole JSON reply of `status`.
+fn json_reply(status: u16, body: &[u8]) -> String {
+    serde_json::json!({
+        "status": status,
+        "status_text": if status < 300 { "OK" } else { "Error" },
+        "headers": [["content-type", "application/json"]],
+        "body_base64": fc_swarm_provider::value::encode_base64(body),
+    })
+    .to_string()
+}
+
+/// The Swarm grants' writer as the swarm thread's: `swarm-permissions.json`
+/// and the claims file written to disk (`grants::write_swarm`).
+struct FileWriter(crate::grants::SwarmFile);
+
+impl GrantsWriter for FileWriter {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        match crate::grants::write_swarm(grants, &self.0, |store| change(store)) {
+            Ok(written) => GrantWritten {
+                effect: written.effect,
+                error: None,
+            },
+            Err(_) => GrantWritten {
+                effect: GrantEffect::Unchanged,
+                error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
+            },
+        }
+    }
+}
+
+/// The add's stages a cancel lands at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddStop {
+    /// The guard's live facts out: nothing claimed yet.
+    BeforeClaim,
+    /// Claimed, the connect waiting at the gate: never sent.
+    ClaimedNotSent,
+    /// The connect out at the node.
+    Connecting,
+    /// The connect out at the node, and no cancel.
+    AtConnect,
+    /// Adopted and claimed again, the status's vault read out.
+    Adopted,
+    /// No cancel: the add answers.
+    Done,
+}
+
+const ADD_BATCH: &str = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7";
+const ADD_RELAY: &str = "wss://relay.example/chunks/stream";
+const ADD_OWNER: [u8; 20] = [0x11; 20];
+
+/// A 32-byte ABI word.
+fn word(low: &[u8]) -> String {
+    format!(
+        "{}{}",
+        "00".repeat(32 - low.len()),
+        fc_swarm_provider::chunks::hex(low)
+    )
+}
+
+/// SITE's add of [`ADD_BATCH`] through the engine, every ask answered as
+/// main, the vault and the chain answer it, up to `stop`, where the request
+/// is cancelled. The grants are on disk in `dir`: what the claims left
+/// there is the file's.
+fn add_until(dir: &std::path::Path, stop: AddStop) -> (Fake, Engine) {
+    let mut grants = crate::grants::Grants::new();
+    grants.configure(
+        dir.to_path_buf(),
+        vec![fc_approval::stores::StoreKind::Swarm],
+        0,
+    );
+    grants
+        .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+        .unwrap();
+    grants
+        .write::<SwarmStore, _>(|s| s.grant_storage(SITE, 1))
+        .unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.grants_writer = Some(Box::new(FileWriter(grants.swarm_file().unwrap())));
+    let mut core = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let add = Params {
+        method: Value::str("swarm_addBatch"),
+        params: Value::object([
+            ("batchId", Value::str(ADD_BATCH)),
+            ("relay", Value::str(ADD_RELAY)),
+        ]),
+        approval: Some(fc_swarm_provider::machine::Approval::User),
+        deadline_ms: None,
+        describe: false,
+    };
+    core.request(&mut io, 0, 1, Ok(add), Some(page(None)))
+        .unwrap();
+    let owner = |core: &mut Engine, io: &mut Fake| {
+        let (tag, ask) = io.vaults.last().cloned().unwrap();
+        assert_eq!(ask, VaultAsk::Owner(SignKey::BeeWallet));
+        core.vaulted(
+            io,
+            0,
+            tag,
+            VaultAnswer::Event(Event::Owner(Ok(Some(ADD_OWNER)))),
+        )
+        .unwrap();
+    };
+    let node = |core: &mut Engine, io: &mut Fake, form: &str, body: &str| {
+        let (call, method, params) = io.last();
+        assert_eq!(
+            (method, params["form"].as_str()),
+            ("shell.swarm_api", Some(form))
+        );
+        core.response(io, 0, call, Ok(&json_reply(200, body.as_bytes())))
+            .unwrap();
+    };
+    let addresses = format!(r#"{{"ethereum":"0x{}"}}"#, "11".repeat(20));
+    // The description again: the owner, the batch on chain, Ant's health
+    // and batches.
+    owner(&mut core, &mut io);
+    node(&mut core, &mut io, "addresses", &addresses);
+    let batch = format!(
+        "0x{}{}{}{}{}{}",
+        word(&ADD_OWNER),
+        word(&[22]),
+        word(&[16]),
+        word(&[1]),
+        word(&[]),
+        word(&[])
+    );
+    for result in [
+        batch,
+        format!("0x{}", word(&[0x0f, 0x42, 0x40])),
+        format!("0x{}", word(&[0x5d, 0xc0])),
+    ] {
+        let read = io.chain_reads.last().unwrap().tag;
+        let payload = serde_json::json!({ "result": { "result": result, "verified": true } });
+        core.chain_read(&mut io, 0, read, payload.to_string().as_bytes(), false)
+            .unwrap();
+    }
+    node(
+        &mut core,
+        &mut io,
+        "health",
+        r#"{"walletScan":{"state":"done"}}"#,
+    );
+    node(&mut core, &mut io, "stamps", r#"{"stamps":[]}"#);
+    // The effect's guard: main's recheck of the document.
+    let (recheck, method, _) = io.last();
+    assert_eq!(method, "approval.recheck");
+    if stop == AddStop::BeforeClaim {
+        core.cancel(&mut io, 0, 1).unwrap();
+        return (io, core);
+    }
+    if stop == AddStop::ClaimedNotSent {
+        io.full = true;
+    }
+    core.response(&mut io, 0, recheck, Ok(r#"{"live":true,"agent":false}"#))
+        .unwrap();
+    if stop == AddStop::ClaimedNotSent {
+        assert_ne!(io.last().2["form"], "storage_connect");
+        core.cancel(&mut io, 0, 1).unwrap();
+        io.full = false;
+        core.drive(&mut io, 0).unwrap();
+        return (io, core);
+    }
+    let (connect, _, params) = io.last();
+    assert_eq!(params["form"], "storage_connect");
+    if stop == AddStop::Connecting {
+        core.cancel(&mut io, 0, 1).unwrap();
+        return (io, core);
+    }
+    if stop == AddStop::AtConnect {
+        return (io, core);
+    }
+    core.response(
+        &mut io,
+        0,
+        connect,
+        Ok(&json_reply(201, ADD_BATCH.as_bytes())),
+    )
+    .unwrap();
+    // The status: the vault's address, then the node's batches and owner.
+    if stop == AddStop::Adopted {
+        core.cancel(&mut io, 0, 1).unwrap();
+        return (io, core);
+    }
+    owner(&mut core, &mut io);
+    node(&mut core, &mut io, "stamps", r#"{"stamps":[]}"#);
+    node(&mut core, &mut io, "addresses", &addresses);
+    let (recheck, method, _) = io.last();
+    assert_eq!(method, "approval.recheck");
+    core.response(&mut io, 0, recheck, Ok(r#"{"live":true,"agent":false}"#))
+        .unwrap();
+    (io, core)
+}
+
+/// `swarm_addBatch` cancelled at each of its own stages (#1416; Codex's
+/// review of core #683): what the claims left in `swarm-permissions.json`
+/// on disk. Before the claim, nothing; once claimed (the connect not yet
+/// sent, out at the node, or answered), the claim stays, the site's, with
+/// its relay, as an uncertain connect leaves it; the node never asked
+/// after a cancel. Uncancelled, the add answers with the claim in place.
+#[test]
+fn an_add_cancelled_at_each_stage_leaves_its_claim_as_it_stood() {
+    for stop in [
+        AddStop::BeforeClaim,
+        AddStop::ClaimedNotSent,
+        AddStop::Connecting,
+        AddStop::Adopted,
+        AddStop::Done,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut io, _core) = add_until(dir.path(), stop);
+        let answer = io.answer_of(1);
+        if stop == AddStop::Done {
+            let Answer::Result(text) = answer else {
+                panic!("{stop:?}: {answer:?}")
+            };
+            assert!(text.contains(r#"["added",{"boolean":true}]"#), "{text}");
+        } else {
+            assert_eq!(answer, cancelled(), "{stop:?}");
+        }
+        let file = std::fs::read_to_string(dir.path().join("swarm-permissions.json")).unwrap();
+        let store = SwarmStore::load(file.as_bytes()).unwrap();
+        let claimed = store
+            .storage_batch_origin(ADD_BATCH)
+            .map(|k| k.as_str().to_owned());
+        let connects = io
+            .sent
+            .iter()
+            .filter(|(_, _, params, _)| params["form"] == "storage_connect")
+            .count();
+        match stop {
+            AddStop::BeforeClaim => {
+                assert_eq!(claimed, None, "{stop:?}");
+                assert_eq!(connects, 0, "{stop:?}");
+            }
+            AddStop::ClaimedNotSent => {
+                assert_eq!(claimed.as_deref(), Some(SITE), "{stop:?}");
+                assert_eq!(connects, 0, "{stop:?}: no connect after the cancel");
+            }
+            AddStop::Connecting | AddStop::AtConnect | AddStop::Adopted | AddStop::Done => {
+                assert_eq!(claimed.as_deref(), Some(SITE), "{stop:?}");
+                assert_eq!(connects, 1, "{stop:?}");
+            }
+        }
+        if claimed.is_some() {
+            let batches = store.storage_batches(SITE).unwrap();
+            assert_eq!(batches.len(), 1, "{stop:?}");
+            assert_eq!(
+                batches[0].relay,
+                fc_json::JsValue::string(ADD_RELAY),
+                "{stop:?}"
+            );
+        }
+    }
+}
+
+/// Ant's connect has main's own two minutes (`CONNECT_TIMEOUT_MS`; Codex's
+/// review of core #683), under a page request's 300 s: past them the call
+/// is cancelled at main and the add reads it as main reads its timeout,
+/// uncertain, 4900 `The node did not answer`, the claim kept.
+#[test]
+fn the_connect_ends_at_main_s_two_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut io, mut core) = add_until(dir.path(), AddStop::AtConnect);
+    let (connect, _, params) = io.last();
+    assert_eq!(params["form"], "storage_connect");
+    let bound = fc_swarm_provider::methods::add_batch::CONNECT_MS;
+    core.tick(&mut io, bound - 1).unwrap();
+    assert!(!io.cancels.contains(&connect), "not before its bound");
+    assert!(io.answers.is_empty());
+    core.tick(&mut io, bound).unwrap();
+    assert!(io.cancels.contains(&connect), "cancelled at its bound");
+    let answer = io.answer_of(1);
+    let Answer::Result(text) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(text.contains("The node did not answer"), "{text}");
+    let file = std::fs::read_to_string(dir.path().join("swarm-permissions.json")).unwrap();
+    let store = SwarmStore::load(file.as_bytes()).unwrap();
+    assert_eq!(
+        store
+            .storage_batch_origin(ADD_BATCH)
+            .map(|k| k.as_str().to_owned())
+            .as_deref(),
+        Some(SITE),
+        "the claim kept"
+    );
+}
+
 /// A request's own reservation (`swarm.publish`'s list, design 0015's "A
 /// folder's list"): it takes room in the own budget
 /// ([`memory::OWN_BUDGET`]), first in, first out; once granted, it is the

@@ -2480,7 +2480,7 @@ impl Engine {
             Need::Write(_) => return,
         };
         // D13, under a parent with no total deadline: the ask's own bound.
-        let (total, idle_watch) = match slot.bound {
+        let (mut total, idle_watch) = match slot.bound {
             Deadline::Swarm => (None, false),
             Deadline::Idle => match ask_bound(Deadline::Idle, &need) {
                 AskBound::Total(_) | AskBound::BodyThenReply { .. } => {
@@ -2490,6 +2490,13 @@ impl Engine {
                 AskBound::Deadline | AskBound::None => (None, false),
             },
         };
+        // Ant's connect has main's own bound, whatever the request's
+        // deadline (#1416's `CONNECT_TIMEOUT_MS`): past it, `failed: error`,
+        // as main reads its timeout.
+        if matches!(&need, Need::Node(call) if call.form == Form::StorageConnect) {
+            let connect = fc_swarm_provider::methods::add_batch::CONNECT_MS;
+            total = Some(total.map_or(connect, |bound| bound.min(connect)));
+        }
         slot.asks.insert(
             ask_id,
             Ask {

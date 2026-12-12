@@ -51,9 +51,29 @@ pub struct Params {
     pub describe: bool,
 }
 
+/// The methods whose request is only ever main's after its prompt or a
+/// standing rule, so `approval` must be there (#1416's `swarm_addBatch`): an
+/// absent one is main's malformed hand-off, refused before any effect,
+/// never read as either.
+const APPROVAL_REQUIRED: [&str; 1] = ["swarm_addBatch"];
+
 /// Reads `swarm.request`'s params: their message names what is wrong, a
-/// fixed text, never input.
+/// fixed text, never input. A method that needs an approval
+/// ([`APPROVAL_REQUIRED`]) without one is refused.
 pub fn request_params(text: Option<&str>) -> Result<Params, &'static str> {
+    let params = read_params(text)?;
+    let needs = matches!(
+        &params.method,
+        Value::String(name) if APPROVAL_REQUIRED.iter().any(|m| *name == *m)
+    );
+    if needs && params.approval.is_none() {
+        return Err("swarm.request needs an approval for this method");
+    }
+    Ok(params)
+}
+
+/// `swarm.request`'s params, read strictly, whatever the method.
+fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
     let value = fc_json::parse(text.ok_or("swarm.request needs params")?)
         .map_err(|_| "swarm.request's params aren't JSON")?;
     let JsValue::Object(members) = &value else {
@@ -103,7 +123,7 @@ pub fn request_params(text: Option<&str>) -> Result<Params, &'static str> {
 /// `swarm.request`'s are; it has no approval of its own: main describes a
 /// request before its prompt.
 pub fn describe_params(text: Option<&str>) -> Result<Params, &'static str> {
-    let params = request_params(text)?;
+    let params = read_params(text)?;
     if params.approval.is_some() {
         return Err("swarm.describe takes no approval");
     }
@@ -773,6 +793,29 @@ mod tests {
         ] {
             assert!(request_params(bad).is_err(), "{bad:?}");
         }
+        // swarm_addBatch is main's only after its prompt or the site's rule:
+        // with no approval it is a malformed hand-off, whatever it adds.
+        let add = |approval: &str| {
+            request_params(Some(&format!(
+                r#"{{"method":{{"string":"swarm_addBatch"}},"params":{{"object":[]}}{approval}}}"#
+            )))
+        };
+        assert!(add("").is_err());
+        assert_eq!(
+            add(r#","approval":"user""#).unwrap().approval,
+            Some(Approval::User)
+        );
+        assert_eq!(
+            add(r#","approval":"auto""#).unwrap().approval,
+            Some(Approval::Auto)
+        );
+        // Its description has none.
+        assert!(
+            describe_params(Some(
+                r#"{"method":{"string":"swarm_addBatch"},"params":{"object":[]}}"#
+            ))
+            .is_ok()
+        );
     }
 
     #[test]
