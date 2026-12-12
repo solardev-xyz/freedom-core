@@ -6,7 +6,8 @@
 //!   ([`fc_swarm_provider::machine::REQUEST_CHARGE`]), and each ask's charge
 //!   before the ask goes (a whole call's at its form's cap, an upload's
 //!   turn, a mining job's, `swarm.publish`'s list's, a storage sign-in's
-//!   message, which can be nearly a request's 1 MiB frame). The pool counts
+//!   room, reserved before its message, which can be nearly a request's
+//!   1 MiB frame, is built). The pool counts
 //!   charges, never bytes: what a charge covers is the machine's and the
 //!   transport's to keep within it.
 //! - **First in, first out:** a reservation that doesn't fit, or that
@@ -80,10 +81,11 @@
 //!   behind it through if they fit.
 //! - **Releases** are the engine's too, on the design's lifecycle: a call's
 //!   charge once the step that consumes its reply ends (or, cancelled, once
-//!   main's answer has been read and dropped), a storage sign-in's once the
-//!   vault has answered (cancelled or not: the vault holds its message until
-//!   then), a request's base at its end and once its reply is written, what
-//!   a request keeps at its answer.
+//!   main's answer has been read and dropped), a storage sign-in's room once
+//!   the vault has answered (cancelled or not: the vault holds its message
+//!   until then), or at its request's answer if no sign-in took it, a
+//!   request's base at its end and once its reply is written, what a request
+//!   keeps at its answer.
 
 use std::collections::VecDeque;
 

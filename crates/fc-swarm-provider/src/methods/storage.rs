@@ -478,33 +478,20 @@ struct SignInParams {
     expiry: Option<String>,
 }
 
-/// A sign-in message's bytes beside the page's nonce, its expiry and its
-/// origin (twice): its fixed lines, the address and `Issued At`, with room
-/// for the answer's address and signature beside the message.
-const SIGN_IN_FIXED: usize = 1024;
-
 impl SignInParams {
-    /// What the request keeps of its sign-in from the reservation to its
-    /// answer: the message, built once, and the answer around it. The page's
-    /// nonce is bounded only by the request's frame, as main's, so this can
-    /// be nearly 1 MiB, past what a request's base charge holds.
-    fn held(&self) -> usize {
-        SIGN_IN_FIXED
-            .saturating_add(self.nonce.len())
-            .saturating_add(self.expiry.as_ref().map_or(0, String::len))
-            .saturating_add(self.origin.uri().len().saturating_mul(2))
-    }
-
-    /// `buildSiweMessage` for the page's origin, signed in as `address`,
-    /// `Issued At` `now` in whole seconds: the one place the message is made.
-    fn message(self, address: &str, now: u64) -> String {
-        sign_in::build(&sign_in::SignIn {
+    /// The message's parts (`buildSiweMessage`'s): the page's origin,
+    /// signed in as `address` (EIP-55), its nonce, `Issued At` `now` in
+    /// whole seconds, its expiry. Made once: the room the message needs and
+    /// the message itself are both read from them ([`sign_in::len`],
+    /// [`sign_in::build`]).
+    fn parts(self, address: String, now: u64) -> sign_in::SignIn {
+        sign_in::SignIn {
             origin: self.origin,
-            address: address.to_owned(),
+            address,
             nonce: self.nonce,
             issued_at: sign_in::issued_at(now),
             expiration_time: self.expiry,
-        })
+        }
     }
 }
 
@@ -582,31 +569,34 @@ fn sign_in_params(params: &Value, origin: &JsString, now: u64) -> Result<SignInP
 }
 
 enum SignInStage {
-    /// The swarm thread's memory for what the request keeps of its sign-in
-    /// ([`SignInParams::held`]), reserved before the message is built.
-    Reserve(AskId, SignInParams),
     Vault(AskId, SignInParams),
     Addresses {
         id: AskId,
         owner: [u8; 20],
         params: SignInParams,
     },
-    /// The live facts for the effect's guard, after the owner's wait.
+    /// The room for the message ([`Cx::sign_in_room`]), reserved before
+    /// it is built.
+    Room {
+        id: AskId,
+        parts: sign_in::SignIn,
+    },
+    /// The live facts for the effect's guard, read once the room is
+    /// granted, just before the signature.
     Guard {
         id: AskId,
-        message: String,
-        address: String,
+        parts: sign_in::SignIn,
     },
-    /// The vault's signature.
+    /// The vault's signature, the message moved into its ask.
     Sign {
         id: AskId,
-        message: String,
-        address: String,
+        parts: sign_in::SignIn,
     },
     /// The live facts, before the answer goes out.
     Live {
         id: AskId,
-        answer: Value,
+        parts: sign_in::SignIn,
+        signature: [u8; 65],
     },
     Gone,
 }
@@ -636,19 +626,12 @@ impl StorageSignIn {
         let params = sign_in_params(params, cx.origin, cx.world.now())?;
         Ok(StorageSignIn {
             approval,
-            stage: SignInStage::Reserve(cx.hold_memory(params.held()), params),
+            stage: SignInStage::Vault(cx.owner(SignKey::BeeWallet), params),
         })
     }
 
     pub(crate) fn on<W: World>(&mut self, cx: &mut Cx<'_, W>, id: AskId, event: Event) -> Step {
         match std::mem::replace(&mut self.stage, SignInStage::Gone) {
-            SignInStage::Reserve(asked, params) if asked == id => {
-                if event != Event::Reserved {
-                    return fail(Failure::internal_error());
-                }
-                self.stage = SignInStage::Vault(cx.owner(SignKey::BeeWallet), params);
-                Step::Wait
-            }
             SignInStage::Vault(asked, params) if asked == id => match vault_owner(event) {
                 Ok(Ok(Some(owner))) => {
                     self.stage = SignInStage::Addresses {
@@ -672,42 +655,49 @@ impl StorageSignIn {
                     Ok(Ok(address)) => address,
                     Ok(Err(failure)) | Err(failure) => return fail(failure),
                 };
-                let message = params.message(&address, cx.world.now());
-                self.stage = SignInStage::Guard {
-                    id: cx.live(),
-                    message,
-                    address,
+                // The parts once, then the room for the message they make,
+                // before it is built.
+                let parts = params.parts(address, cx.world.now());
+                let room = SignInAsk::charge_for(sign_in::len(&parts));
+                self.stage = SignInStage::Room {
+                    id: cx.sign_in_room(room),
+                    parts,
                 };
                 Step::Wait
             }
-            SignInStage::Guard {
-                id: asked,
-                message,
-                address,
-            } if asked == id => {
+            SignInStage::Room { id: asked, parts } if asked == id => {
+                if event != Event::Reserved {
+                    return fail(Failure::internal_error());
+                }
+                // Custody read now, just before the effect: the room may
+                // have waited.
+                self.stage = SignInStage::Guard {
+                    id: cx.live(),
+                    parts,
+                };
+                Step::Wait
+            }
+            SignInStage::Guard { id: asked, parts } if asked == id => {
                 let Some(live) = live_of(&event) else {
                     return fail(Failure::internal_error());
                 };
                 if let Err(failure) = sign_in_guard(cx, live, self.approval) {
                     return fail(failure);
                 }
+                // Built in the room just granted and moved into the
+                // vault's ask: the machine keeps no copy.
                 let ask = SignInAsk {
-                    message: message.clone(),
+                    message: sign_in::build(&parts),
                     approval: self.approval,
                     agent: live.agent,
                 };
                 self.stage = SignInStage::Sign {
                     id: cx.sign_in(ask),
-                    message,
-                    address,
+                    parts,
                 };
                 Step::Wait
             }
-            SignInStage::Sign {
-                id: asked,
-                message,
-                address,
-            } if asked == id => {
+            SignInStage::Sign { id: asked, parts } if asked == id => {
                 let signature = match event {
                     Event::SignedIn(Ok(signature)) => signature,
                     // main's epoch and keys check.
@@ -721,25 +711,32 @@ impl StorageSignIn {
                     }
                     _ => return fail(Failure::internal_error()),
                 };
-                let answer = Value::object([
-                    ("message", Value::str(&message)),
-                    ("signature", Value::str(&format!("0x{}", hex(&signature)))),
-                    ("address", Value::str(&address)),
-                ]);
                 self.stage = SignInStage::Live {
                     id: cx.live(),
-                    answer,
+                    parts,
+                    signature,
                 };
                 Step::Wait
             }
-            SignInStage::Live { id: asked, answer } if asked == id => {
+            SignInStage::Live {
+                id: asked,
+                parts,
+                signature,
+            } if asked == id => {
                 // The signature goes out only while the name still binds
                 // the key (page-swarm.js, after the service's wait).
                 match live_of(&event) {
-                    Some(live) if live.holds() => done(answer),
-                    Some(_) => fail(no_address()),
-                    None => fail(Failure::internal_error()),
+                    Some(live) if live.holds() => {}
+                    Some(_) => return fail(no_address()),
+                    None => return fail(Failure::internal_error()),
                 }
+                // The message the vault signed, made again from its parts
+                // for the answer.
+                done(Value::object([
+                    ("message", Value::str(&sign_in::build(&parts))),
+                    ("signature", Value::str(&format!("0x{}", hex(&signature)))),
+                    ("address", Value::str(&parts.address)),
+                ]))
             }
             _ => fail(Failure::internal_error()),
         }

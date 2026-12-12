@@ -2285,10 +2285,47 @@ fn a_chain_reads_reply_is_its_data_or_its_errors_text() {
     }
 }
 
-/// A storage sign-in (`Need::SignIn`): a page's goes to the vault once its
-/// charge is reserved, with the page's origin, the machine's message,
-/// approval and custody, and the request's cancellation, and waits there.
-/// The message moves to the vault: the engine keeps no copy of it.
+/// Request `id`, a `readChunk` main cancelled at once, its readiness check
+/// still out: its machine has its answer and drops what the engine hands it
+/// after, so the asks a test makes on its slot run in the engine alone, as
+/// a sign-in's machine would make them (no method makes one yet).
+fn answered_request(core: &mut Engine, io: &mut Fake, id: u64) {
+    let (_, reference) = chunk();
+    core.request(io, 0, id, read_chunk(&reference, None), Some(page(None)))
+        .unwrap();
+    core.cancel(io, 0, id).unwrap();
+    assert_eq!(io.answer_of(id), cancelled());
+}
+
+/// The bytes of the storage sign-in messages the engine and the vault hold:
+/// each ask's own (none, once moved to the vault) and each the vault hasn't
+/// answered.
+fn messages_held(core: &Engine, io: &Fake) -> usize {
+    let asks: usize = core
+        .slots
+        .values()
+        .flat_map(|slot| slot.asks.values())
+        .map(|ask| match &ask.need {
+            Need::SignIn(sign_in) => sign_in.message.capacity(),
+            _ => 0,
+        })
+        .sum();
+    let vault: usize = io
+        .vaults
+        .iter()
+        .map(|(_, ask)| match ask {
+            VaultAsk::SignIn(ask) => ask.ask.message.capacity(),
+            _ => 0,
+        })
+        .sum();
+    asks + vault
+}
+
+/// A storage sign-in (`Need::SignIn`): a page's goes to the vault at once, in
+/// the room its request reserved for the message (`Need::SignInRoom`), with
+/// the page's origin, the machine's message, approval and custody, and the
+/// request's cancellation, and waits there. The message moves to the vault:
+/// the engine keeps no copy of it.
 #[test]
 fn a_sign_in_goes_to_the_vault_with_its_page() {
     use fc_swarm_provider::machine::{Approval, SignInAsk};
@@ -2297,47 +2334,38 @@ fn a_sign_in_goes_to_the_vault_with_its_page() {
         approval: Approval::Auto,
         agent: false,
     };
-    let charge = sign_in.charge();
+    let room = sign_in.charge();
     let mut core = engine(Bounds::default());
     let mut io = Fake::default();
-    to_node_call(&mut core, &mut io, 1, Some(100_000));
-    core.ask(
-        &mut io,
-        0,
-        1,
-        AskId(80),
-        Need::SignIn(sign_in.clone()),
-        charge,
-    );
+    answered_request(&mut core, &mut io, 1);
+    core.ask(&mut io, 0, 1, AskId(79), Need::SignInRoom, room);
     core.drive(&mut io, 0).unwrap();
+    assert_eq!(
+        (core.slots[&1].sign_in_room, core.memory_used()),
+        (room, BASE + room)
+    );
+    core.ask(&mut io, 0, 1, AskId(80), Need::SignIn(sign_in.clone()), 0);
     let (tag, ask) = io.vaults.pop().unwrap();
     let VaultAsk::SignIn(ask) = ask else {
         panic!("{ask:?}");
     };
     assert_eq!((ask.key.as_str(), &ask.ask), (SITE, &sign_in));
     assert!(stages(&core, 1).contains(&format!("Vault({tag})")));
-    assert_eq!(core.memory_used(), BASE + call_charge() + charge);
-    let Some(Need::SignIn(kept)) = core.slots[&1].asks.get(&AskId(80)).map(|ask| &ask.need) else {
-        panic!("the sign-in's ask")
-    };
-    assert_eq!(kept.message.capacity(), 0);
+    // The ask holds the room now, and no copy of the message.
+    assert_eq!(
+        (core.slots[&1].sign_in_room, core.memory_used()),
+        (0, BASE + room)
+    );
+    assert_eq!(messages_held(&core, &io), 0);
 }
 
-/// A storage sign-in is charged its message before it goes to the vault,
-/// and keeps the charge until the vault answers (design 0015, "The swarm
-/// thread's memory"). The page's nonce has no bound but the request's
-/// 1 MiB frame, as main's, so a sign-in can be nearly 1 MiB: 64 running
-/// requests with one each never take the pool past its 64 MiB. Those that
-/// don't fit wait for their charge, first in, first out, as any charge
-/// does; one cancelled at the vault keeps its charge until the vault has
-/// answered; one still waiting at its request's deadline is `busy`.
-/// `swarm_signIn` (#1416) reserves what it keeps of its sign-in (its
-/// message, built once, and its answer) before it builds the message, and
-/// keeps it until its answer. The page's nonce is bounded only by the
-/// request's frame, as main's, so 64 running sign-ins with nonces near
-/// 1 MiB would keep more than the pool uncharged: those whose reservation
-/// fits go on to the vault, the rest wait for it, and the pool never passes
-/// its bound.
+/// `swarm_signIn` (#1416) through the engine: the owner's read, then the
+/// room for its message, reserved before the message is built
+/// (`Cx::sign_in_room`). The page's nonce is bounded only by the request's
+/// frame, as main's, so 64 running sign-ins with nonces near 1 MiB would
+/// need more room than the pool: those whose room fits go on to their
+/// effect's guard (main's recheck), the rest wait for theirs, and the pool
+/// never passes its bound.
 #[test]
 fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
     use fc_protocol::frame::MAX_PAYLOAD;
@@ -2349,126 +2377,189 @@ fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
     let mut io = Fake::default();
     let nonce = "a".repeat(MAX_PAYLOAD - 4096);
     let running = RUNNING_REQUESTS;
-    // Uncharged, the nonces alone would pass the pool.
+    // Uncharged, the messages alone would pass the pool.
     assert!(running * (BASE + nonce.len()) > memory::POOL);
     for id in 1..=running as u64 {
-        let sign_in = params(
-            "swarm_signIn",
-            Value::object([("nonce", Value::str(&nonce))]),
-            Some(100_000),
-        )
-        .map(|p| Params {
+        let sign_in = Params {
+            method: Value::str("swarm_signIn"),
+            params: Value::object([("nonce", Value::str(&nonce))]),
             approval: Some(fc_swarm_provider::machine::Approval::User),
-            ..p
-        });
-        core.request(&mut io, 0, id, sign_in, Some(page(None)))
+            deadline_ms: Some(100_000),
+            describe: false,
+        };
+        core.request(&mut io, 0, id, Ok(sign_in), Some(page(None)))
             .unwrap();
     }
-    core.drive(&mut io, 0).unwrap();
-    // Those whose reservation fit asked the vault for the Bee wallet's
-    // address, in order; each holds nearly its nonce beside its base.
-    let fit = io.vaults.len();
-    assert!(fit >= 1 && fit < running, "{fit}");
-    assert!(
-        io.vaults
+    // The vault's Bee wallet, then the node's address, for each.
+    let owner = [0x11; 20];
+    for (tag, ask) in std::mem::take(&mut io.vaults) {
+        assert_eq!(ask, VaultAsk::Owner(SignKey::BeeWallet));
+        core.vaulted(
+            &mut io,
+            0,
+            tag,
+            VaultAnswer::Event(Event::Owner(Ok(Some(owner)))),
+        )
+        .unwrap();
+    }
+    let addresses = format!(r#"{{"ethereum":"0x{}"}}"#, "11".repeat(20));
+    let mut replied = std::collections::BTreeSet::new();
+    loop {
+        let calls: Vec<u64> = io
+            .sent
             .iter()
-            .all(|(_, ask)| *ask == VaultAsk::Owner(SignKey::BeeWallet))
-    );
+            .filter(|(_, method, params, _)| {
+                *method == "shell.swarm_api" && params["form"] == "addresses"
+            })
+            .map(|(core_id, _, _, _)| *core_id)
+            .filter(|core_id| !replied.contains(core_id))
+            .collect();
+        if calls.is_empty() {
+            break;
+        }
+        for call in calls {
+            replied.insert(call);
+            core.response(&mut io, 0, call, Ok(&json_reply(200, addresses.as_bytes())))
+                .unwrap();
+        }
+    }
+    // Those whose room fit asked main's recheck for their guard; the rest
+    // wait for their room, and nothing of them went.
+    let rechecks = io
+        .sent
+        .iter()
+        .filter(|(_, method, _, _)| *method == "approval.recheck")
+        .count();
+    assert!(rechecks >= 1 && rechecks < running, "{rechecks}");
     let used = core.memory_used();
     assert!(used <= memory::POOL, "{used}");
-    assert!(used >= running * BASE + fit * nonce.len(), "{used}");
-    // The rest wait for their reservation, and nothing of them went.
-    for id in fit as u64 + 1..=running as u64 {
-        assert!(stages(&core, id).contains("Memory"), "{id}");
-    }
+    assert!(used >= running * BASE + rechecks * nonce.len(), "{used}");
+    let waiting = (1..=running as u64)
+        .filter(|id| stages(&core, *id).contains("Memory"))
+        .count();
+    assert_eq!(rechecks + waiting, running);
     assert!(core.memory.most() <= memory::POOL);
 }
 
+/// A storage sign-in reserves its message's room before the message exists,
+/// and keeps it until the vault answers (design 0015, "The swarm thread's
+/// memory"). The page's nonce has no bound but the request's 1 MiB frame, as
+/// main's, so a sign-in can be nearly 1 MiB: 64 running requests with one
+/// each never take the pool past its 64 MiB, and at every step the messages
+/// the engine and the vault hold are within what the pool counts. Rooms
+/// that don't fit wait, first in, first out, as any charge does, with no
+/// message built; one cancelled at the vault keeps its room until the vault
+/// has answered; and a sign-in that comes without its room (what an engine
+/// that let a message wait for its charge would keep) is refused, and
+/// nothing of it is kept.
 #[test]
 fn sixty_four_sign_ins_near_a_frame_never_pass_the_pool() {
     use fc_protocol::frame::MAX_PAYLOAD;
     use fc_swarm_provider::machine::{Approval, SignInAsk, SignInRefusal};
-    use fc_swarm_provider::sign_in::{SignIn, WebOrigin, build, read};
-    let message = build(&SignIn {
+    use fc_swarm_provider::sign_in::{SignIn, WebOrigin, build, len, read};
+    let parts = SignIn {
         origin: WebOrigin::of(SITE).unwrap(),
         address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".to_owned(),
         nonce: "a".repeat(MAX_PAYLOAD - 1024),
         issued_at: "2026-11-29T12:00:00Z".to_owned(),
         expiration_time: None,
-    });
-    assert!(read(&message).is_some());
+    };
+    assert!(read(&build(&parts)).is_some());
+    let room = SignInAsk::charge_for(len(&parts));
+    assert!(room > MAX_PAYLOAD - 1024, "{room}");
     let sign_in = || SignInAsk {
-        message: message.clone(),
+        message: build(&parts),
         approval: Approval::User,
         agent: false,
     };
-    let charge = sign_in().charge();
-    assert!(charge > MAX_PAYLOAD - 1024, "{charge}");
     let running = RUNNING_REQUESTS;
     // Uncharged, they would hold more than the pool.
-    assert!(running * (BASE + charge) > memory::POOL);
+    assert!(running * (BASE + room) > memory::POOL);
     let mut core = engine(Bounds::default());
     let mut io = Fake::default();
-    let (_, reference) = chunk();
-    let deadline = 100_000;
     let ids = 1..=running as u64;
     for id in ids.clone() {
-        core.request(
-            &mut io,
-            0,
-            id,
-            read_chunk(&reference, Some(deadline)),
-            Some(page(None)),
-        )
-        .unwrap();
+        answered_request(&mut core, &mut io, id);
     }
     assert_eq!(core.memory_used(), running * BASE);
-    for id in ids.clone() {
-        core.ask(&mut io, 0, id, AskId(80), Need::SignIn(sign_in()), charge);
-    }
-    core.drive(&mut io, 0).unwrap();
-    // The sign-ins that fit beside every base went to the vault, in order;
-    // the rest wait for their charge, and nothing of them went.
-    let fit = (memory::POOL - running * BASE) / charge;
-    assert!(fit < running, "{fit}");
-    let asked = |io: &Fake, core: &Engine| -> Vec<u64> {
-        io.vaults
+    // What the pool counts beside the bases holds every message there is.
+    let within = |core: &Engine, io: &Fake| {
+        let held = messages_held(core, io);
+        let charged = core.memory_used() - running * BASE;
+        assert!(
+            held <= charged,
+            "{held} bytes of messages, {charged} charged"
+        );
+    };
+    let granted = |core: &Engine| -> Vec<u64> {
+        core.slots
             .iter()
-            .map(|(tag, _)| core.vaults.get(tag).map_or(0, |(id, _)| *id))
+            .filter(|(_, slot)| slot.sign_in_room > 0)
+            .map(|(id, _)| *id)
             .collect()
     };
-    assert_eq!(asked(&io, &core), (1..=fit as u64).collect::<Vec<_>>());
-    assert_eq!(core.memory_used(), running * BASE + fit * charge);
+    // Each reserves its room first: those that fit beside every base are
+    // granted, in order; the rest wait, and no message exists for them.
+    for id in ids.clone() {
+        core.ask(&mut io, 0, id, AskId(79), Need::SignInRoom, room);
+    }
+    core.drive(&mut io, 0).unwrap();
+    let fit = (memory::POOL - running * BASE) / room;
+    assert!(fit < running, "{fit}");
+    assert_eq!(granted(&core), (1..=fit as u64).collect::<Vec<_>>());
     for id in fit as u64 + 1..=running as u64 {
         assert!(stages(&core, id).contains("Memory"), "{id}");
     }
-    // Cancelled at the vault, the first keeps its charge: the vault still
-    // holds its message, and nothing more goes.
-    let (tag, _) = io.vaults[0];
-    core.cancel_ask(&mut io, 0, 1, AskId(80));
-    core.drive(&mut io, 0).unwrap();
+    // Once its room is granted, the machine builds the message and asks the
+    // sign-in, which goes to the vault at once.
+    let sign = |core: &mut Engine, io: &mut Fake, id: u64| {
+        core.ask(io, 0, id, AskId(80), Need::SignIn(sign_in()), 0);
+        core.drive(io, 0).unwrap();
+    };
+    for id in 1..=fit as u64 {
+        sign(&mut core, &mut io, id);
+        within(&core, &io);
+    }
     assert_eq!(io.vaults.len(), fit);
-    assert_eq!(core.memory_used(), running * BASE + fit * charge);
-    // The vault answers: the answer is dropped, the charge goes, and the
-    // first that waited goes to the vault in its room.
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
+    assert!(messages_held(&core, &io) >= fit * (MAX_PAYLOAD - 1024));
+    // The vault answers the first: its room goes, and the next is granted.
+    let (tag, _) = io.vaults.remove(0);
+    let signed = Event::SignedIn(Ok([1; 65]));
+    core.vaulted(&mut io, 0, tag, VaultAnswer::Event(signed))
+        .unwrap();
+    assert!(granted(&core).contains(&(fit as u64 + 1)));
+    sign(&mut core, &mut io, fit as u64 + 1);
+    within(&core, &io);
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
+    // Cancelled at the vault, the second keeps its room: the vault still
+    // holds its message, and nothing more is granted.
+    let (tag, _) = io.vaults[0];
+    core.cancel_ask(&mut io, 0, 2, AskId(80));
+    core.drive(&mut io, 0).unwrap();
+    assert!(!granted(&core).contains(&(fit as u64 + 2)));
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
+    within(&core, &io);
+    // The vault answers it: the answer is dropped, the room goes, and the
+    // next is granted in its place.
+    io.vaults.remove(0);
     let refused = Event::SignedIn(Err(SignInRefusal::Refused(JsString::from("Cancelled"))));
     core.vaulted(&mut io, 0, tag, VaultAnswer::Event(refused))
         .unwrap();
-    assert!(io.answers.is_empty());
-    assert_eq!(io.vaults.len(), fit + 1);
-    assert_eq!(asked(&io, &core).last(), Some(&(fit as u64 + 1)));
-    assert_eq!(core.memory_used(), running * BASE + fit * charge);
-    assert!(core.memory.most() <= memory::POOL);
-    // At the deadline, a request whose sign-in still waits for its charge
-    // is `busy`; one whose sign-in is at the vault is cancelled.
-    core.tick(&mut io, deadline).unwrap();
-    for id in fit as u64 + 2..=running as u64 {
-        assert_eq!(
-            io.answer_of(id),
-            Answer::Result(wire::error_typed(&Failure::busy())),
-            "{id}"
-        );
+    assert!(granted(&core).contains(&(fit as u64 + 2)));
+    sign(&mut core, &mut io, fit as u64 + 2);
+    within(&core, &io);
+    // A sign-in without its room, whose room still waits: refused at once,
+    // nothing sent to the vault, and nothing of its message kept.
+    let out = io.vaults.len();
+    for id in fit as u64 + 3..=running as u64 {
+        assert!(stages(&core, id).contains("Memory"), "{id}");
+        core.ask(&mut io, 0, id, AskId(81), Need::SignIn(sign_in()), 0);
+        core.drive(&mut io, 0).unwrap();
+        within(&core, &io);
+        assert!(!core.slots[&id].asks.contains_key(&AskId(81)), "{id}");
     }
-    assert_eq!(io.answer_of(2), cancelled());
+    assert_eq!(io.vaults.len(), out);
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
     assert!(core.memory.most() <= memory::POOL);
 }

@@ -219,7 +219,8 @@ struct Played {
     claims: Vec<(ClaimChange, bool)>,
     /// The storage sign-ins asked of the vault.
     signed_in: Vec<fc_swarm_provider::machine::SignInAsk>,
-    /// The memory the request reserved for what it keeps ([`Need::Reserve`]).
+    /// The room the request reserved for its sign-in's message
+    /// ([`Need::SignInRoom`]).
     reserved: usize,
 }
 
@@ -363,7 +364,8 @@ fn play_with(
                 Event::Owner(Ok(world.bee_wallet))
             }
             Need::Live => Event::Live(world.live()),
-            Need::Reserve => {
+            // A sign-in's room for its message, before it is built.
+            Need::SignInRoom => {
                 reserved += ask.charge;
                 Event::Reserved
             }
@@ -968,14 +970,10 @@ fn sign_ins() {
         assert_eq!(played_.signed_in.len(), wants.len(), "{id}: the sign-ins");
         for (ask, want) in played_.signed_in.iter().zip(&wants) {
             assert!(get(*want, "message").is_str(&ask.message), "{id}");
-            // The message the request keeps is within what it reserved
-            // before building it, its answer's address and signature too.
-            assert!(
-                played_.reserved >= ask.message.len() + 42 + 132,
-                "{id}: {} reserved for a {}-byte message",
-                played_.reserved,
-                ask.message.len()
-            );
+            // The room reserved before the message was built is exactly
+            // the ask's charge: one room, the message's own bytes.
+            assert_eq!(played_.reserved, ask.charge(), "{id}");
+            assert_eq!(ask.message.capacity(), ask.message.len(), "{id}");
             assert!(get(*want, "approval").is_str(match ask.approval {
                 Approval::User => "user",
                 Approval::Auto => "auto",
