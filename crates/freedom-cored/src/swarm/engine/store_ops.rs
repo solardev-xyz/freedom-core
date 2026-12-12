@@ -49,6 +49,8 @@
 //!   read, and its decision would put the projection back), and the
 //!   site's ops that come after it wait for it ([`OpPhase::Blocked`]): a
 //!   feed grant made after a disconnect isn't taken back by its detach.
+//!   One waits at most [`HOLD_MS`], then ends `busy`, inside main's 15 s
+//!   hang watchdog for these immediate methods.
 //!   While SW-1's hold would defer a feed-store change it makes (a
 //!   disconnect's revoke of a held site's feed grant), it waits for the
 //!   hold's end, as a manifest op does. Once it has run, or at once when
@@ -57,6 +59,7 @@
 //!   go (a page's connect that came after a disconnect).
 
 use super::*;
+use crate::approvals::swarm_writes::HOLD_MS;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
 use fc_swarm_provider::stores::manifests::{Effect as Projected, Projection};
 
@@ -88,6 +91,8 @@ pub(super) struct OpSlot {
     gated: bool,
     phase: OpPhase,
     arrived: Ms,
+    /// When it began to wait for a detach of its site ([`OpPhase::Blocked`]).
+    blocked: Option<Ms>,
     placed: bool,
     pub(super) base: usize,
     pub(super) answered: bool,
@@ -212,6 +217,7 @@ impl Engine {
                 gated,
                 phase: OpPhase::Waiting,
                 arrived: now,
+                blocked: None,
                 placed: false,
                 base: 0,
                 answered: false,
@@ -267,6 +273,7 @@ impl Engine {
         }
         if blocked {
             op.phase = OpPhase::Blocked;
+            op.blocked.get_or_insert(now);
             return Ok(());
         }
         op.phase = OpPhase::Running;
@@ -638,7 +645,9 @@ impl Engine {
     }
 
     /// D13's waits: an op waiting for a place, its base or a fetch's charge
-    /// for the wait's bound ends `busy`. Whether one ended.
+    /// for the wait's bound ends `busy`, as does one that waits for a detach
+    /// of its site past [`HOLD_MS`] (D17), the writes behind it going on in
+    /// order. Whether one ended.
     pub(super) fn op_deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<bool, Fault> {
         let wait = self.bounds.wait_ms;
         let due: Vec<u64> = self
@@ -822,12 +831,15 @@ impl Engine {
 impl OpSlot {
     /// When a wait of its ends `busy` (D13): 60 s after it came while it
     /// waits for a place or its base, or after a fetch began to wait for
-    /// its charge.
+    /// its charge; and [`HOLD_MS`] after it began to wait for a detach of
+    /// its site (D17), well inside main's 15 s hang watchdog for these
+    /// immediate methods.
     fn due(&self, wait: Ms) -> Option<Ms> {
         match self.phase {
             OpPhase::Waiting | OpPhase::Base if self.gated => {
                 Some(self.arrived.saturating_add(wait))
             }
+            OpPhase::Blocked => self.blocked.map(|since| since.saturating_add(HOLD_MS)),
             OpPhase::Running => self
                 .asks
                 .values()

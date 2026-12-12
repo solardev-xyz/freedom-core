@@ -25,13 +25,16 @@
 //!   Otherwise a write goes at once: no narrowing waits while nothing of its
 //!   site does, and while a connect waits the site has no connection to
 //!   keep (its disconnect took it out).
-//! - **Bounds:** at most [`MAX_HELD`] writes wait, past which one is
-//!   `busy`. Each waits for its site's detaches, which wait only for the
-//!   site's earlier store ops and SW-1's hold, each with its own bound
-//!   (D13), and none of which waits for a held write or for main. Main's
-//!   cancel ends a held write `cancelled`.
+//! - **Bounds:** a write waits at most [`HOLD_MS`]. `approval.grant` and
+//!   `approval.revoke` are immediate methods, which main's hang watchdog
+//!   gives 15 s before it kills the core and everything in flight with
+//!   it; the reference's origin lock waits as long as it takes. One past its
+//!   bound that still can't go is answered `busy` and written nowhere, and
+//!   the writes behind it go on in order. At most [`MAX_HELD`] wait, past
+//!   which one is `busy` at once. Main's cancel ends one `cancelled`.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
 use fc_protocol::message::{CallerKind, Context};
 use fc_swarm_provider::stores::manifests::Projection;
@@ -42,13 +45,20 @@ use super::SwarmChange;
 /// The Swarm grant writes that wait at most, every site's together.
 pub const MAX_HELD: usize = 64;
 
-/// A held write: the request as main sent it.
+/// How long a held write, or a site's store op that waits for a detach on
+/// the swarm thread, waits at most (design 0015, D17): well inside main's
+/// 15 s hang watchdog for an immediate method.
+pub const HOLD_MS: u64 = 10_000;
+
+/// A held write: the request as main sent it, and when it is answered
+/// `busy` if it can't go by then.
 #[derive(Debug)]
 pub struct Held {
     pub id: u64,
     pub method: String,
     pub params: Value,
     pub context: Context,
+    pub deadline: Instant,
 }
 
 /// What [`SwarmWrites::admit`] does with a request.
@@ -108,8 +118,15 @@ impl SwarmWrites {
     }
 
     /// Request `id`: it goes now, unless it is a Swarm grant write that has
-    /// to wait, which is held.
-    pub fn admit(&mut self, id: u64, method: &str, params: Value, context: &Context) -> Admit {
+    /// to wait, which is held until `deadline` at most.
+    pub fn admit(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        context: &Context,
+        deadline: Instant,
+    ) -> Admit {
         let Some((site, connect)) = write_of(method, &params, context) else {
             return Admit::Now(params);
         };
@@ -126,6 +143,7 @@ impl SwarmWrites {
             method: method.to_owned(),
             params,
             context: context.clone(),
+            deadline,
         };
         self.held
             .entry(site)
@@ -147,6 +165,39 @@ impl SwarmWrites {
         }
         self.count -= 1;
         Some(next)
+    }
+
+    /// The sites whose first held write is due at `now`.
+    pub fn due(&self, now: Instant) -> Vec<String> {
+        self.held
+            .iter()
+            .filter(|(_, held)| held.front().is_some_and(|(_, w)| w.deadline <= now))
+            .map(|(site, _)| site.clone())
+            .collect()
+    }
+
+    /// `site`'s first held write, taken out if it is due at `now`: one that
+    /// could go has gone ([`Self::next`]), so it is answered `busy`.
+    pub fn expire(&mut self, site: &str, now: Instant) -> Option<u64> {
+        let held = self.held.get_mut(site)?;
+        if !held.front().is_some_and(|(_, write)| write.deadline <= now) {
+            return None;
+        }
+        let (_, write) = held.pop_front()?;
+        if held.is_empty() {
+            self.held.remove(site);
+        }
+        self.count -= 1;
+        Some(write.id)
+    }
+
+    /// When the first held write is due. A site's are due in the order
+    /// they came.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.held
+            .values()
+            .filter_map(|held| held.front().map(|(_, write)| write.deadline))
+            .min()
     }
 
     /// Main's cancel of request `id`: its site, if it was held there (the
@@ -203,6 +254,8 @@ fn write_of(method: &str, params: &Value, context: &Context) -> Option<(String, 
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use std::time::Duration;
+
     use fc_protocol::message::PageContext;
     use fc_swarm_provider::stores::manifests::Capability;
     use serde_json::json;
@@ -240,16 +293,32 @@ mod tests {
         }
     }
 
+    /// A deadline none of the tests reaches.
+    fn far() -> Instant {
+        Instant::now() + Duration::from_secs(3600)
+    }
+
     fn held(writes: &mut SwarmWrites, id: u64, method: &str, params: Value, context: &Context) {
+        held_until(writes, id, method, params, context, far());
+    }
+
+    fn held_until(
+        writes: &mut SwarmWrites,
+        id: u64,
+        method: &str,
+        params: Value,
+        context: &Context,
+        deadline: Instant,
+    ) {
         assert!(matches!(
-            writes.admit(id, method, params, context),
+            writes.admit(id, method, params, context, deadline),
             Admit::Held
         ));
     }
 
     fn now(writes: &mut SwarmWrites, method: &str, params: Value, context: &Context) {
         assert!(matches!(
-            writes.admit(9, method, params, context),
+            writes.admit(9, method, params, context, far()),
             Admit::Now(_)
         ));
     }
@@ -297,11 +366,64 @@ mod tests {
         now(&mut writes, "approval.grant", connect(), &page());
     }
 
+    /// A held write still waiting at its deadline is taken out, to be
+    /// answered `busy`; the writes behind it go on, in order: one that can
+    /// go goes, and a connect waits on, to its own deadline.
+    #[test]
+    fn a_write_past_its_bound_is_taken_out_and_the_ones_behind_go_on() {
+        let mut writes = SwarmWrites::default();
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        writes.sent(&change(Projection::Connection));
+        held_until(
+            &mut writes,
+            1,
+            "approval.grant",
+            connect(),
+            &page(),
+            at(HOLD_MS),
+        );
+        let messaging = revoke(json!("messaging"));
+        held_until(
+            &mut writes,
+            2,
+            "approval.revoke",
+            messaging,
+            &Context::chrome(),
+            at(HOLD_MS + 1),
+        );
+        held_until(
+            &mut writes,
+            3,
+            "approval.grant",
+            connect(),
+            &page(),
+            at(HOLD_MS + 2),
+        );
+        assert_eq!(writes.next_deadline(), Some(at(HOLD_MS)));
+        assert!(writes.due(at(HOLD_MS - 1)).is_empty());
+        assert_eq!(writes.expire(SITE, at(HOLD_MS - 1)), None);
+        assert_eq!(writes.due(at(HOLD_MS)), [SITE]);
+        assert_eq!(writes.expire(SITE, at(HOLD_MS)), Some(1));
+        assert_eq!(writes.next(SITE).unwrap().id, 2);
+        assert!(writes.next(SITE).is_none());
+        assert_eq!(writes.expire(SITE, at(HOLD_MS)), None);
+        assert_eq!(writes.next_deadline(), Some(at(HOLD_MS + 2)));
+        writes.detached(SITE);
+        assert_eq!(writes.next(SITE).unwrap().id, 3);
+        assert_eq!(writes.count, 0);
+        assert_eq!(writes.next_deadline(), None);
+    }
+
     /// At the start, every connect waits for the journal's replay; nothing
-    /// else does.
+    /// else does. A replay that takes longer than the bound (a large
+    /// journal, a slow disk) leaves a connect held to its deadline, no
+    /// longer.
     #[test]
     fn at_the_start_connects_wait_for_the_journals_replay() {
         let mut writes = SwarmWrites::default();
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
         writes.starting();
         held(&mut writes, 1, "approval.grant", connect(), &page());
         now(
@@ -314,6 +436,18 @@ mod tests {
         assert_eq!(writes.recovered(), [SITE]);
         assert_eq!(writes.next(SITE).unwrap().id, 1);
         now(&mut writes, "approval.grant", connect(), &page());
+        writes.starting();
+        held_until(
+            &mut writes,
+            2,
+            "approval.grant",
+            connect(),
+            &page(),
+            at(HOLD_MS),
+        );
+        assert_eq!(writes.due(at(HOLD_MS)), [SITE]);
+        assert_eq!(writes.expire(SITE, at(HOLD_MS)), Some(2));
+        assert_eq!(writes.count, 0);
     }
 
     /// A held connect stops the drain where a disconnect sent meanwhile
@@ -361,7 +495,7 @@ mod tests {
             held(&mut writes, id, "approval.grant", connect(), &page());
         }
         assert!(matches!(
-            writes.admit(99, "approval.grant", connect(), &page()),
+            writes.admit(99, "approval.grant", connect(), &page(), far()),
             Admit::Busy
         ));
     }

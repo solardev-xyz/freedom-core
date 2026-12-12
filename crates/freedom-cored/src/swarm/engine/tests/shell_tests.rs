@@ -1111,6 +1111,78 @@ fn a_feed_grant_after_a_disconnect_waits_for_its_detach_and_stands() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
+/// D17 and main's hang watchdog: `swarm.identities` and `swarm.manifest`
+/// are immediate methods, which main kills the core over after 15 s, so a
+/// site's op that waits for a detach past `HOLD_MS` ends `busy`, changing
+/// nothing, while the detach still waits for a check in flight. The site's
+/// op behind it still runs, once the detach has.
+#[test]
+fn a_site_op_waiting_past_its_bound_for_a_detach_ends_busy() {
+    use crate::approvals::swarm_writes::HOLD_MS;
+    use fc_swarm_provider::machine::keeper::Keeper;
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = managed();
+    let mut io = Fake::default();
+    engine.shared_mut().keeper = Keeper::new(site_feeds());
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .unwrap();
+    let op = |name: &str| format!(r#"{{"op":"{name}","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    let identities = |engine: &mut Engine, io: &mut Fake, now, id, name: &str| {
+        engine
+            .op(
+                io,
+                now,
+                id,
+                ops::IDENTITIES,
+                Some(&op(name)),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+    };
+    identities(&mut engine, &mut io, 0, 2, "grantFeedAccess");
+    identities(&mut engine, &mut io, 5_000, 3, "hasFeedGrant");
+    engine.tick(&mut io, HOLD_MS - 1).unwrap();
+    assert!(io.answers.is_empty());
+    engine.tick(&mut io, HOLD_MS).unwrap();
+    assert_eq!(error_of(io.answer_of(2)).code, ErrorCode::Busy);
+    assert!(io.answers.is_empty(), "the later op waits on");
+    let feeds = io.feed_texts.len();
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+    })
+    .to_string();
+    engine
+        .response(&mut io, HOLD_MS + 1, fetch, Ok(&reply))
+        .unwrap();
+    let answered: Vec<u64> = io.answers.iter().map(|(id, _)| *id).collect();
+    assert_eq!(answered, [1, 3]);
+    assert_eq!(io.detached, [SITE_BZZ]);
+    // The detach's revoke alone: the grant that ended `busy` made nothing.
+    assert_eq!(io.feed_texts.len(), feeds + 1);
+    assert_eq!(
+        result_of(io.answer_of(3)),
+        r#"{"result_typed":{"boolean":false}}"#
+    );
+    for id in 1..=3 {
+        engine.written(&mut io, HOLD_MS + 1, id).unwrap();
+    }
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
 /// D17 and a crash: the manifest store's journal the last run left (a
 /// disconnect's, cut off before its commit) is replayed as the thread
 /// starts, before any op: the record goes, the connection it finds is
