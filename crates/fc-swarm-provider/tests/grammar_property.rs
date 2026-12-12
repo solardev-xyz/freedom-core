@@ -1974,7 +1974,9 @@ impl Main<'_> {
                 }
             }
             Need::Upload => self.give(request, checker, id, Event::Turn),
-            Need::Reserve => self.give(request, checker, id, Event::Reserved),
+            Need::Reserve | Need::SignInRoom => {
+                self.give(request, checker, id, Event::Reserved);
+            }
             Need::Lock(_) => self.give(request, checker, id, Event::Locked),
             // From the case's world, as the synchronous reads it replaces
             // read it, with no roll (no random cancel or `busy` first): every
