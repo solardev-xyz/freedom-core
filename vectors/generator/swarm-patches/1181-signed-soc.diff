@@ -1,0 +1,435 @@
+freedom-browser main's #1181 (c0dbebf2b): swarm_publishSingleOwnerChunk, a
+Single Owner Chunk the page signed itself, stamped by the node. main's own
+diff of identity-manager.js, chunk-service.js and swarm-provider-ipc.js,
+with these places written by hand, where integration's code is its own:
+- getFreedomSigningAddresses reads the Bee wallet's address from the core
+  (getBeeWalletAddress), where main holds the keys (getDerivedKeys, which
+  also gave it the user wallet's: account 0, whose address the wallet list
+  gives too);
+- publishSignedSingleOwnerChunk takes the guard and signal publishChunk
+  takes, and uploads through integration's uploadSingleOwnerChunk;
+- the handler takes the page's meta, reports its payload's copy, and runs
+  the upload under the write guard as handlePublishChunk does, a refusal
+  then failing the history row.
+And all by hand, since main's renderer holds the publish tier there: the
+method joins integration's page dispatcher's uploads (page-swarm.js: the
+publish rule, the prompt and its view, whose `owner` is one the method
+accepts; page-methods.js: the uploads' class and timeout).
+
+diff --git a/src/main/identity-manager.js b/src/main/identity-manager.js
+index 810c73e..a558009 100644
+--- a/src/main/identity-manager.js
++++ b/src/main/identity-manager.js
+@@ -1341,6 +1341,49 @@ async function getDerivedWallets(caller = null) {
+   return vaultBackend.accounts.list(caller);
+ }
+ 
++/**
++ * The addresses Freedom-held keys a page could get a signature from sign as:
++ * the Ant node key and every wallet account (mnemonic and device accounts
++ * alike, since `personal_sign` of 32 bytes is a Single Owner Chunk
++ * signature). Readable while the vault is locked, from vault-meta.json.
++ *
++ * App-scoped publisher keys are not listed: they sign nothing but SOC
++ * digests of Freedom's own writes, and need the mnemonic to derive.
++ *
++ * @returns {Promise<{ addresses: Set<string>, complete: boolean }>}
++ *   lower-case bare-hex addresses; `complete` is false when an account's
++ *   address is not known (a locked vault with an older record, or a vault
++ *   whose vault-meta.json is missing or unreadable).
++ */
++async function getFreedomSigningAddresses() {
++  const addresses = new Set();
++  const add = (address) => {
++    if (typeof address === 'string' && address) {
++      addresses.add(address.replace(/^0x/i, '').toLowerCase());
++    }
++  };
++  const beeWallet = await getBeeWalletAddress();
++  add(beeWallet);
++
++  const meta = getVaultMeta();
++  if (!meta) {
++    // No vault holds no identity. A vault whose meta is missing or
++    // unreadable lists accounts nowhere else, so the list is not complete.
++    return { addresses, complete: !(await hasVault()) };
++  }
++
++  let complete = true;
++  add(meta.addresses?.beeWallet);
++  add(meta.addresses?.userWallet);
++  if (!beeWallet && !meta.addresses?.beeWallet) complete = false;
++
++  for (const wallet of await getDerivedWallets()) {
++    if (wallet.address) add(wallet.address);
++    else complete = false;
++  }
++  return { addresses, complete };
++}
++
+ /**
+  * Refuse a device account address that is malformed or already in the
+  * wallet list, or a wallet list that doesn't exist yet: main's check before
+@@ -2051,6 +2094,7 @@ module.exports = {
+   getWalletRecord,
+   findWalletRecordByAddress,
+   getDerivedWallets,
++  getFreedomSigningAddresses,
+   getActiveWalletIndex,
+   setActiveWalletIndex,
+   createDerivedWallet,
+diff --git a/src/main/page/page-methods.js b/src/main/page/page-methods.js
+index 090095b..94cd752 100644
+--- a/src/main/page/page-methods.js
++++ b/src/main/page/page-methods.js
+@@ -89,7 +89,12 @@ const GROUPS = [
+   ['swarm', CLASS.PERMISSION_FREE, ['swarm_readChunk', 'swarm_readSingleOwnerChunk'], SHORT_MS],
+   ['swarm', CLASS.PERMISSION_FREE, ['swarm_readData'], LONG_MS],
+   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_requestAccess', 'swarm_getCapabilities'], SHORT_MS],
+-  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk'], LONG_MS],
++  [
++    'swarm',
++    CLASS.NAME_REVALIDATED,
++    ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk', 'swarm_publishSingleOwnerChunk'],
++    LONG_MS,
++  ],
+   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getUploadStatus'], SHORT_MS],
+   [
+     'swarm',
+diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
+index 4b393f0..776c3ca 100644
+--- a/src/main/page/page-swarm.js
++++ b/src/main/page/page-swarm.js
+@@ -69,7 +69,8 @@
+  *
+  * PRQ-7c: publishing, with its prompt (`swarm.publish`):
+  *
+- *   - `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`: the
++ *   - `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`,
++ *     `swarm_publishSingleOwnerChunk` (a chunk the page signed itself): the
+  *     manifest checked first, as for messaging; a site that isn't
+  *     connected is refused; otherwise main prompts (`swarm.publish`, with
+  *     main's view of what the page would publish), unless the site's
+@@ -147,6 +148,7 @@ const SWARM_PUBLISH_METHODS = Object.freeze([
+   'swarm_publishData',
+   'swarm_publishFiles',
+   'swarm_publishChunk',
++  'swarm_publishSingleOwnerChunk',
+   'swarm_getUploadStatus',
+ ]);
+ 
+@@ -190,7 +192,12 @@ const NO_WAIT = new Set(['swarm_listFeeds']);
+ const SEND_METHODS = new Set(['swarm_sendPss', 'swarm_sendGsoc']);
+ 
+ // The uploads a site's publish rule may answer.
+-const UPLOAD_METHODS = new Set(['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk']);
++const UPLOAD_METHODS = new Set([
++  'swarm_publishData',
++  'swarm_publishFiles',
++  'swarm_publishChunk',
++  'swarm_publishSingleOwnerChunk',
++]);
+ 
+ // The writes that need publishing set up, and the node's reasons that say
+ // it isn't (`checkSwarmPreFlight`): a failure for one of them takes the
+@@ -287,8 +294,9 @@ const boundedText = (value, max) =>
+  * The publish prompt's view (design 0011, "What a prompt shows"): the method
+  * and the kind of upload, main's own; of the page's, the sizes main measured,
+  * and its text only as far as each field's bound: a data upload's content
+- * type and name, and the first paths of a files upload, each as the method
+- * accepts a path.
++ * type and name, the first paths of a files upload, each as the method
++ * accepts a path, and a page-signed chunk's owner, as the method accepts an
++ * owner.
+  */
+ function publishView(method, params) {
+   if (method === 'swarm_publishFiles') {
+@@ -306,6 +314,14 @@ function publishView(method, params) {
+   }
+   const size = payloadBytes(params?.data) ?? 0;
+   if (method === 'swarm_publishChunk') return { method, kind: 'chunk', size };
++  if (method === 'swarm_publishSingleOwnerChunk') {
++    // The key the page signed it with, as the method accepts an owner;
++    // Freedom signs nothing.
++    const owner = typeof params?.owner === 'string' ? params.owner.replace(/^0x/, '') : '';
++    const view = { method, kind: 'soc', size };
++    if (/^[0-9a-fA-F]{40}$/.test(owner)) view.owner = `0x${owner}`;
++    return view;
++  }
+   const view = { method, kind: 'data', size };
+   const contentType = boundedText(params?.contentType, MAX_VIEW_TEXT_BYTES);
+   if (contentType !== undefined) view.contentType = contentType;
+diff --git a/src/main/swarm/chunk-service.js b/src/main/swarm/chunk-service.js
+index 106c97b..d49ed78 100644
+--- a/src/main/swarm/chunk-service.js
++++ b/src/main/swarm/chunk-service.js
+@@ -319,6 +319,81 @@ async function writeSingleOwnerChunk(signer, identifier, data, options = {}) {
+   };
+ }
+ 
++/**
++ * Publish a Single Owner Chunk the caller signed itself (#647). Nothing is
++ * signed here: the chunk is rebuilt from its parts (identifier ‖ signature ‖
++ * span ‖ payload) and must validate as the SOC at keccak256(identifier ‖
++ * owner), i.e. the signature must recover to `owner` over the SOC digest of
++ * `identifier` and the inner content-addressed chunk's address. Only then is
++ * it stamped with the node's batch, and the bytes that validated are the
++ * ones uploaded.
++ *
++ * @param {{ owner: string, identifier: string, signature: string,
++ *   data: Uint8Array, span?: bigint }} params - owner/identifier/signature as
++ *   hex (owner and signature may carry 0x). `onVerified` runs once the
++ *   chunk validated, before a batch is chosen or anything is uploaded.
++ *   `guard(send)` and `signal` as publishChunk takes them.
++ */
++async function publishSignedSingleOwnerChunk({ owner, identifier, signature, data, span, onVerified, guard, signal }) {
++  const bee = getBee({ signal });
++  const signatureBytes = Buffer.from(String(signature).replace(/^0x/, ''), 'hex');
++  // An Ethereum signature's recovery byte is 27 or 28. bee-js treats every
++  // value but 27 as 28, so a 0/1-style or junk byte would pass here under an
++  // owner the node may recover differently; refuse it instead.
++  const v = signatureBytes[64];
++  if (signatureBytes.length !== 65 || (v !== 27 && v !== 28)) {
++    throw makeSemanticError('invalid_signature', 'signature must end in a recovery byte of 27 or 28');
++  }
++
++  const chunk = bee.makeContentAddressedChunk(data, span);
++  const ownerAddress = new EthAddress(owner);
++  const socIdentifier = new Identifier(identifier);
++  const expectedAddress = bee.calculateSingleOwnerChunkAddress(socIdentifier, ownerAddress);
++  const raw = Buffer.concat([
++    Buffer.from(socIdentifier.toUint8Array()),
++    signatureBytes,
++    Buffer.from(chunk.data),
++  ]);
++
++  let soc;
++  try {
++    soc = bee.unmarshalSingleOwnerChunk(raw, expectedAddress);
++  } catch (err) {
++    throw makeSemanticError(
++      'invalid_signature',
++      'The signature does not recover to owner for this identifier and chunk',
++      err
++    );
++  }
++  if (!soc.owner.equals(ownerAddress)) {
++    throw makeSemanticError('invalid_signature', 'The signature does not recover to owner');
++  }
++  onVerified?.();
++
++  const batchId = await selectChunkBatch(signal);
++  const send = () => uploadSingleOwnerChunk(
++    bee,
++    batchId,
++    {
++      owner: soc.owner.toHex(),
++      identifier: soc.identifier.toUint8Array(),
++      signature: soc.signature.toHex(),
++      span: soc.span.toBigInt(),
++      payload: soc.payload.toUint8Array(),
++      socAddress: soc.address.toHex(),
++    },
++    { pin: true, deferred: false }
++  );
++  if ((guard ? await guard(send) : await send()) === null) return null;
++
++  return {
++    reference: toHex(soc.address),
++    owner: soc.owner.toChecksum(),
++    identifier: soc.identifier.toHex(),
++    batchIdUsed: batchId,
++  };
++}
++
+ async function readSingleOwnerChunk(params) {
+   const bee = getBee();
+   const { address, owner, identifier } = params;
+@@ -365,6 +440,7 @@ module.exports = {
+   readData,
+   dataSizeFromSpan,
+   writeSingleOwnerChunk,
++  publishSignedSingleOwnerChunk,
+   readSingleOwnerChunk,
+   uploadSingleOwnerChunk,
+   spanToResult,
+diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
+index 2bb724f..2a08974 100644
+--- a/src/main/swarm/swarm-provider-ipc.js
++++ b/src/main/swarm/swarm-provider-ipc.js
+@@ -36,6 +36,7 @@ const {
+   readDataRoot,
+   readData,
+   writeSingleOwnerChunk,
++  publishSignedSingleOwnerChunk,
+   readSingleOwnerChunk,
+ } = require('./chunk-service');
+ const { addEntry, updateEntry } = require('./publish-history');
+@@ -47,6 +48,8 @@ const { isBatchNotYetKnownError, BATCH_NOT_YET_KNOWN_MESSAGE } = require('./ant-
+ const { isNoUsableBatchError } = require('./batch-errors');
+ const { resolveSwarmSigner, getIdentityMode } = require('./swarm-signer');
+ const { ETHEREUM_WALLET_MODE, ETHEREUM_WALLET_UNAVAILABLE } = require('./removed-identity-mode');
++const { getFreedomSigningAddresses } = require('../identity-manager');
++const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
+ const { resetVaultAutoLockTimer } = require('../vault-timer');
+ const log = require('electron-log');
+ 
+@@ -244,6 +247,7 @@ const KNOWN_METHODS = [
+   'swarm_readChunk',
+   'swarm_readData',
+   'swarm_writeSingleOwnerChunk',
++  'swarm_publishSingleOwnerChunk',
+   'swarm_readSingleOwnerChunk',
+   'swarm_getSigningIdentity',
+   'swarm_getMessagingIdentity',
+@@ -549,6 +553,12 @@ async function executeSwarmMethod(method, params, origin, meta) {
+       return result;
+     }
+ 
++    if (method === 'swarm_publishSingleOwnerChunk') {
++      const result = await handlePublishSingleOwnerChunk(params, normalizedOrigin, meta);
++      if (result.result) resetVaultAutoLockTimer();
++      return result;
++    }
++
+     if (method === 'swarm_getUploadStatus') {
+       return handleGetUploadStatus(params, normalizedOrigin);
+     }
+@@ -636,6 +646,8 @@ async function handleGetCapabilities(origin) {
+       features: ['messaging'],
+       extensions: {
+         publisherSigning: true,
++        // swarm_publishSingleOwnerChunk: a SOC the page signed (#647).
++        pageSignedSingleOwnerChunks: true,
+       },
+       limits: {
+         maxDataBytes: LIMITS.maxDataBytes,
+@@ -1246,6 +1258,128 @@ async function handleWriteSingleOwnerChunk(params, origin, meta) {
+   }
+ }
+ 
++/**
++ * Handle swarm_publishSingleOwnerChunk: publish a Single Owner Chunk the page
++ * signed itself, stamped by the node (#647). Connection tier, like
++ * swarm_publishChunk: no Freedom key is used, so the feed/signing grant is
++ * not needed. The signature must recover to `owner` for this identifier and
++ * chunk before anything is stamped.
++ *
++ * An owner that is one of Freedom's own signing addresses (the Ant node key,
++ * a wallet account) is refused (SW-1, #950): a page can ask a wallet account
++ * for a `personal_sign` of 32 bytes, which is exactly a SOC signature, and
++ * would then write raw SOCs, another site's feed entries included, as that
++ * shared owner. App-scoped publisher keys sign only Freedom's own writes, so
++ * under one a page can publish only a chunk already signed for the network.
++ */
++async function handlePublishSingleOwnerChunk(params, origin, meta) {
++  if (!params || typeof params !== 'object') {
++    return invalidParams('params is required');
++  }
++
++  const optionsError = validateEmptyOptions(params.options);
++  if (optionsError) return optionsError;
++
++  const owner = normalizeAddress(params.owner);
++  if (!/^[0-9a-fA-F]{40}$/.test(owner)) {
++    return invalidParams('owner must be a valid 40-character hex address', 'invalid_owner');
++  }
++
++  const identifierError = validateHexString(params.identifier, 32, 'invalid_identifier', 'identifier');
++  if (identifierError) return identifierError;
++
++  const signatureError = validateHexString(params.signature, 65, 'invalid_signature', 'signature', {
++    allow0xPrefix: true,
++  });
++  if (signatureError) return signatureError;
++
++  const { payload, error } = validateChunkPayload(params.data);
++  if (error) return { error };
++  reportCopy(meta, 'payload');
++
++  const span = validateSpan(params.span);
++  if (!span.ok) {
++    return invalidParams('span must be a non-negative unsigned 64-bit integer', 'invalid_span');
++  }
++
++  let held;
++  try {
++    held = await getFreedomSigningAddresses();
++  } catch (err) {
++    log.error(`[SwarmProvider] Freedom signing addresses unavailable for ${origin}:`, err.message);
++    return { error: { ...ERRORS.INTERNAL_ERROR, message: 'Could not check the owner against Freedom identities' } };
++  }
++  if (held.addresses.has(owner.toLowerCase())) {
++    return {
++      error: {
++        ...ERRORS.UNAUTHORIZED,
++        message: 'The owner is one of Freedom\'s own identities; use swarm_writeSingleOwnerChunk or a feed method',
++        data: { reason: 'freedom_identity' },
++      },
++    };
++  }
++  if (!held.complete) {
++    return {
++      error: {
++        ...ERRORS.INTERNAL_ERROR,
++        message: `${VAULT_LOCKED_MESSAGE}: an account address is not known while the vault is locked`,
++        data: { reason: 'vault_locked' },
++      },
++    };
++  }
++
++  const preFlight = await checkSwarmPreFlight();
++  if (!preFlight.ok) {
++    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: `Node not available: ${preFlight.reason}`, data: { reason: preFlight.reason } } };
++  }
++
++  let historyEntry = null;
++  let refused = null;
++  try {
++    const result = await publishSignedSingleOwnerChunk({
++      owner,
++      identifier: params.identifier,
++      signature: params.signature,
++      data: payload,
++      span: span.value,
++      onVerified: () => {
++        historyEntry = addEntry({
++          type: 'soc',
++          name: 'Signed SOC chunk',
++          status: 'uploading',
++          origin,
++          bytesSize: payload.length,
++        });
++      },
++      guard: (send) => guardWrite(meta, origin, send, (answer) => { refused = answer; }),
++      signal: writeSignal(meta),
++    });
++    if (refused) {
++      updateEntry(historyEntry.id, { status: 'failed', errorMessage: refused.error.message });
++      return refused;
++    }
++    updateEntry(historyEntry.id, {
++      status: 'completed',
++      reference: result.reference,
++      batchIdUsed: result.batchIdUsed,
++    });
++    return {
++      result: {
++        reference: result.reference,
++        owner: result.owner,
++        identifier: result.identifier,
++      },
++    };
++  } catch (err) {
++    if (err.reason === 'invalid_signature') {
++      return invalidParams(err.message, 'invalid_signature');
++    }
++    if (historyEntry) updateEntry(historyEntry.id, { status: 'failed', errorMessage: err.message });
++    log.error(`[SwarmProvider] publishSingleOwnerChunk failed for ${origin}:`, err.message);
++    return nodeWriteError(err);
++  }
++}
++
+ /**
+  * Handle swarm_readSingleOwnerChunk: permission-free SOC read.
+  */

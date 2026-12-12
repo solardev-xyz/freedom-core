@@ -45,7 +45,8 @@
 //!   `swarm.upload_status`). With `FREEDOM_CORED_TEST_METHODS`, `test.swarm_world` sets the
 //!   swarm thread's world between the cases one core plays (D11): its read
 //!   budgets, tags' owners and stores afresh (`swarm-feeds.json` removed and
-//!   a new publish history), its `Date.now()`, the Swarm grants in memory,
+//!   a new publish history), its `Date.now()`, the Swarm grants in memory
+//!   (with `claims`, their parked batch claims),
 //!   tags' owners, `swarm-feeds.json`'s text, or the stores read again from
 //!   their files (and, asked `peak`, answers the most its memory pool
 //!   held at once since it was last asked, and asked `parked`, the vault

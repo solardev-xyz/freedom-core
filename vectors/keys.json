@@ -104,6 +104,250 @@
           "originIndex": 2147483647
         }
       ],
+      "sitePublisherKeys": [
+        {
+          "privateKey": "0xe8c40d1181a08310f246a713aea7361bd32f6850e648f5d316f69b36a502f458",
+          "publicKey": "0x027af53405244aa935fe7aaa18b9a9b5ef8f88805f1e40f028092f4b275e07c7ff",
+          "address": "0x503f3954CD2F37dc3d30C870BB0bfCAcEbe280e1",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/0'",
+          "site": "myapp.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0x929146d8d41efc48f6f7775cac420211f09fc20bba32c602d7025ce8ac4ba8f7",
+          "publicKey": "0x037a480abd7c63f57d72d1ad01b64d235a29a22b7dafb989a1a7bec2d706b21268",
+          "address": "0x2aF0A2C773114575eDd623248B01dc3392faB4F1",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/1'",
+          "site": "myapp.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0xb568d6466a041117fdb26d21f1dd0556927788c71d380bee16021befeb06d1ba",
+          "publicKey": "0x02aa7d41a6ce953274cdff72ab7a4b8783101d50dccb5d24e4b7a10f9e8287190f",
+          "address": "0xfe8A08B4A06eDeFe47139B668959cba22DCC2A7B",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/2147483647'",
+          "site": "myapp.eth",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x7e3ea9d8e4f6c89836b34c02475f34fa928346154cd903db523df5c801074ead",
+          "publicKey": "0x03a6501b873d7b3cd528fb6a06df635e92e4469bb227138b85dce1711e97efb600",
+          "address": "0x82530F1f2acc21f69bBc18638d080D261550919a",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/0'",
+          "site": "https://app.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0x00d0d7fb6a0fc41f9d7bb6552119b69a3f5c8d4b19c89ff2888035f79e8e4f74",
+          "publicKey": "0x02c6323507382c2eb470fd414746b68ff8eebd1013a8254ee64f2dfee966f3380a",
+          "address": "0x4EfFE4634431d2f9013A08aCD7d15bE8090f8359",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/1'",
+          "site": "https://app.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x6e076163a804fa4a5effb2f82234fd74d2c6c3bff9988151179dc158b74c4f29",
+          "publicKey": "0x03ffef4a0fa2fa1001562c20026c6e99b20aeef99cf78718e6bd358e8cce3ce6d2",
+          "address": "0x791c8D16A81cA03E5942Dd886c43789b8c397F38",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/2147483647'",
+          "site": "https://app.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x1255a7f7ceadaf6bf0dd30abb5200c02cca5c3fcb46c29632a23ca8c2f504208",
+          "publicKey": "0x033543c19be35c78ba74690e15864ea9fd8b1f70e8647cf240f5958a68feaa134c",
+          "address": "0xf013992544366F80f067B827Bf3fd4887002cC6F",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/0'",
+          "site": "https://other.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0xa3e08b70fdc6122b8d63326ce214e2430c2b3ea15e07312e18f4f46cfe0a7581",
+          "publicKey": "0x035e0a9fec3791e970085cc23a244a03945599f82aa0e0ca528a5d1f294148c663",
+          "address": "0x2AD16504E370bee8b4698cCD1eD956942DbD4144",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/1'",
+          "site": "https://other.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x896da1fbc0c423e99aee05545a1c2c7d0466fc54e8434a59bfdd2a915588e406",
+          "publicKey": "0x03c586cfb23f2bbf04f52815bceca15da615c9fe60eddca08033d477a06a053809",
+          "address": "0xF9dEB19424f18A1a5700BadFe9999162cBCA6F1c",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/2147483647'",
+          "site": "https://other.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x4a584dc12eb39e548d8522e2778234fe4f3f2fa647e529fc41d390b11c6f0a5d",
+          "publicKey": "0x038cd54575f8bc7e20f1d267a3d5dfdc5f0e8bc4e13b091e42db52cbf1fc450315",
+          "address": "0x8aCb5Ae1141cdee55a7A5D5DF4e3acB76A2BbfDe",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/0'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 0
+        },
+        {
+          "privateKey": "0xb417ec949e6c1e9af41f8136d4a4d698636abd963cbbe7b4b1a8bad36507197f",
+          "publicKey": "0x030d4e4bd012c1f07ff8868c44436871747b39d5f3c3bef8c048460f6f73554e5e",
+          "address": "0x03517CCDBE9e0E8Ebb058003c3D91eCccd28EdF9",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/1'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 1
+        },
+        {
+          "privateKey": "0xc24ffda58be69838470fe48a9f837b50b8e153c0bc7b0633144f36e7afbb9b2a",
+          "publicKey": "0x03b843afecc0bf3bdc72ad18da8e63605a1bfd03d97ff501a685a970c7822fe96f",
+          "address": "0x902135b2Da061e1aE52c9368f3B974225eDAd964",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/2147483647'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0xf8592cc35a71823c5e209f3441a110de6d5febd8c0f5294bd5148cbd2f7415a0",
+          "publicKey": "0x02768ec437ef2a00c13196a931eff28c42b8c3e073efd4323b8f1170e727a53919",
+          "address": "0x7FD9ECA14750e78F71F8A5c5106304daa5AAEBBe",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/0'",
+          "site": "møøse.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0x6b40425eea2fad44073ec722d71eac54340e8fc362aa15d6f378f50da74c5258",
+          "publicKey": "0x03a9f2b900476400b1da9095e1b7be367f3589fd430245affb408fdca1e2d2f6e0",
+          "address": "0x4C1B826976c996Aa0DcD6100f184d15E7A41fB69",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/1'",
+          "site": "møøse.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x0ef609c16413bc9ffcd2c79ebbca33a37566f6c45e52459ad1f7ab3d93896fa3",
+          "publicKey": "0x02721280dea84afd07e665423e1dd4979868839b18ee6bc2765afa699325ad2cab",
+          "address": "0x90408DC5FA36211061DF0732b9F5573dF21bdaCa",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/2147483647'",
+          "site": "møøse.eth",
+          "index": 2147483647
+        }
+      ],
+      "siteEncryptionKeys": [
+        {
+          "privateKey": "0x28b5d6dec9248d69a3f9eef3a5ff50b959ca732712edf5376983f37fc5e8bbd1",
+          "publicKey": "0x035d600fe9b13fb91f71e00fb423c133ab67e809999712b67149bc86287d271d7e",
+          "path": "m/44'/73407'/1359753964'/1747624480'/1277407076'",
+          "site": "myapp.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "5d600fe9b13fb91f71e00fb423c133ab67e809999712b67149bc86287d271d7e"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "5d600fe9b13fb91f71e00fb423c133ab67e809999712b67149bc86287d271d7e"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "ba6f305451ef361d0627ff26e3fb27703da0a4bb668143d8eb0c246baba3de29"
+            },
+            {
+              "public": "035d600fe9b13fb91f71e00fb423c133ab67e809999712b67149bc86287d271d7e",
+              "secret": "b57a4611a2be85496998be01b369fc5d51188ce9325cd8084e47665761f0593a"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x125343c3e2053de9bb69f130586db17a4bf7c709a7ba946457bfb0c31b303c7b",
+          "publicKey": "0x02a23d3914661db15898150d406c20d7ca92966c70d67b472b6408c9554f5b340a",
+          "path": "m/44'/73407'/1442521543'/453165253'/135890723'",
+          "site": "https://app.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "a23d3914661db15898150d406c20d7ca92966c70d67b472b6408c9554f5b340a"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "a23d3914661db15898150d406c20d7ca92966c70d67b472b6408c9554f5b340a"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "6de2bfed93f3a6b33861a0748b4226502b386731b8c2ac82147cbcb0637025dd"
+            },
+            {
+              "public": "02a23d3914661db15898150d406c20d7ca92966c70d67b472b6408c9554f5b340a",
+              "secret": "7f8f0650a6ecce571c51b47b87a6340af0ca1dd5fd763452940e1e38cd4eaf08"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x8474db7b34eb3680ef65ea14d43e6cc5a607b3a2d237c91544b8e6884f1fb9a9",
+          "publicKey": "0x0283ccd48366e07c2ab87898227287e707eaf6224be75f999bd8c06c486887b6b5",
+          "path": "m/44'/73407'/365402310'/2076045250'/1569353621'",
+          "site": "https://other.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "83ccd48366e07c2ab87898227287e707eaf6224be75f999bd8c06c486887b6b5"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "83ccd48366e07c2ab87898227287e707eaf6224be75f999bd8c06c486887b6b5"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "7740804656b0b6530255b7dc138c789f0dc8f77c67b878c1b4cf9b7d8c49b75b"
+            },
+            {
+              "public": "0283ccd48366e07c2ab87898227287e707eaf6224be75f999bd8c06c486887b6b5",
+              "secret": "bda2cae44a4734e264c54a6b1abdaa64e9b58ad0478c87ece9bb572af818f593"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xfa536fca0ff2dc72871a87cd19636f8648c8dd329e13bf178f9605ec635b6ed5",
+          "publicKey": "0x037e38bda264bdad75fcf121d79458bca61c730c19f70e21fc5898b0610d2d66a4",
+          "path": "m/44'/73407'/1301474304'/1411201871'/182715752'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "7e38bda264bdad75fcf121d79458bca61c730c19f70e21fc5898b0610d2d66a4"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "7e38bda264bdad75fcf121d79458bca61c730c19f70e21fc5898b0610d2d66a4"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "8d02f173447e523758ce05b962fd7dda98140e37714984be505bedf4b195e5b2"
+            },
+            {
+              "public": "037e38bda264bdad75fcf121d79458bca61c730c19f70e21fc5898b0610d2d66a4",
+              "secret": "7ea331cb127daa1e6ca6cedb12ac369f24afd50e420c3ce19d013f6ad69ab6fc"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x6ada6e7385a69d57f9ca678f0f8fa739c9534f065482f6c84597bd456312cd17",
+          "publicKey": "0x022f3d81be8881da4119e8ebb028d5414f309c25d004acc60e6f366d6a958a8feb",
+          "path": "m/44'/73407'/59595774'/593728252'/585538372'",
+          "site": "møøse.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "2f3d81be8881da4119e8ebb028d5414f309c25d004acc60e6f366d6a958a8feb"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "2f3d81be8881da4119e8ebb028d5414f309c25d004acc60e6f366d6a958a8feb"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "f5c6a7085e8630adba666617e76e433e7c301b2542dc1a6fff3320b6da3daf92"
+            },
+            {
+              "public": "022f3d81be8881da4119e8ebb028d5414f309c25d004acc60e6f366d6a958a8feb",
+              "secret": "343d1486893b4973774e05cea8bfdef8d9fe9fa426e7a36862b08852a455a092"
+            }
+          ]
+        }
+      ],
       "radicleKey": {
         "path": "m/44'/73404'/0'/0'/0'",
         "privateKey": "b262e62fc6a558fd045ca68dd7000e30a135f678bc0816935e13ebe6a97e14bd",
@@ -197,6 +441,250 @@
           "address": "0x24e6656Fd806990A6759fD470AEa65c8De46c446",
           "path": "m/44'/73406'/2147483647'/0/0",
           "originIndex": 2147483647
+        }
+      ],
+      "sitePublisherKeys": [
+        {
+          "privateKey": "0x457f392fda90728247c0174a29dff030a6d59d784a16c0c2cf6887941fd9d7da",
+          "publicKey": "0x0357958febe00e8f2c22e1862ffaf561bb6c7c2b8562cb6b4b856119dce055aa56",
+          "address": "0x5e24D08EC8Ae462eA7bA9359C367DE299f235702",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/0'",
+          "site": "myapp.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0x66e77b334cd1023328ba8e925e8f33d10ddd647529b6c862ac6b65d906df72ff",
+          "publicKey": "0x03d785d708c76be7908e3c78e66db95bc5e08605cc41fa1b5f6399e6f534b0a8f5",
+          "address": "0x9718cd6C496B1E38Bb1bE263ca8088CE15B6c6BE",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/1'",
+          "site": "myapp.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x62707703318ccf23af80b108726118c1bfc390d4b010a8a8da9bace88f548545",
+          "publicKey": "0x03c355af87b70ffc4896fe9e9f5c6d5a3637dc981fc8a5bea863f5b9200eea361a",
+          "address": "0xAc8F36B0D224300AC231769f7Af95fdEe223f7be",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/2147483647'",
+          "site": "myapp.eth",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0xe41a8bf9713d64d7c2fcbddcf3c823a6a883e423d90aaba0a6889951dcb355bf",
+          "publicKey": "0x02adb8c87f8d0f67f4774a9046f5ffb08b2629251bfcccc21986c779f0f4144c05",
+          "address": "0x1b298AD8814eD1cF1F1F0f6b1B304DF1A6543Db0",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/0'",
+          "site": "https://app.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0xe3f6ad0c4bc2911aa7a2fb3926f5108a09279653ea1797b775a9b4ba75270d11",
+          "publicKey": "0x02100d56ba1abc4190699e9400db4a41e288022bf6c425857de20d1bb1444e59ef",
+          "address": "0x968D24c1f8780cE4b20b72ddfa6D233211aD528E",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/1'",
+          "site": "https://app.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x7c87f9fcb9190e043da05c0349bbff211f56fd5607e9547fa9c562391f57a7c0",
+          "publicKey": "0x0308d55777f9405a139a4e24864be8c274a2c1c9d95c148a9294b1fb852e7870c6",
+          "address": "0x8c4f4c7d3e9640d378F6DDacE4A2E57B8Af3900A",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/2147483647'",
+          "site": "https://app.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0xcfce964bca6ccf956e2a3409bc32038c8b08cfc6f0ffd44b26ffc50cc103fcc9",
+          "publicKey": "0x038d0d11cffa8288f7daa6afc2bd6fb822abf96d87fbceb3e84f6181eb767bb8ed",
+          "address": "0x58C8cd41cEA2e10a0Cf9eBCAE65C37C154C024C5",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/0'",
+          "site": "https://other.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0x3e1ba4a46c715539ac68c12af0185b2a3d9ed8ea805164453f302aebea2d33a8",
+          "publicKey": "0x027156718fc7898ccd19c0d1b975f04ad94f47a797d2a53f63433f2c6b42199ad5",
+          "address": "0x95B66a8eeddAeDAbffa10a72D7AcC9A52E8EF48B",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/1'",
+          "site": "https://other.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0xfb2f79cdd86502d16e6a142cc4e3de60e42b45e690565a798e61c2dd8cd4a313",
+          "publicKey": "0x03d41bfe6915aeecab4da364482bb24ddc486523877985a4acca7cc405c4645fff",
+          "address": "0x88bebF3De14D26ad1b2D8e96093023E359dF8B66",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/2147483647'",
+          "site": "https://other.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x8e8e141db86c8c5a26503a2f5e2a7d809159630e7218041b316c06d53a7ac040",
+          "publicKey": "0x037643ab08a6d54bff36c9e318bd45c95905ff1e332577a2c2af8570b00209721f",
+          "address": "0x3a74d78f575345e68F8997596f0ba2b4ae17c2cA",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/0'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 0
+        },
+        {
+          "privateKey": "0xa7117da6766e2e065bf303902644da40d9192fb10d20fbc3d85688371a2d58c8",
+          "publicKey": "0x02edd9eb69634f6481abad96c9725d74bf2dc5d35ea6d46791245802bcf54e457d",
+          "address": "0xf6d74d2F1eDE488eF0c3Fc7b3E6052bA12A09832",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/1'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 1
+        },
+        {
+          "privateKey": "0xf36b4344007968c2ef3f2deddf0f4348dfe7a3398b8d02c556382e577c29974c",
+          "publicKey": "0x02dfd765438c5139be0e71e6073973630508fbc23362c05fb6312055ccc470cc77",
+          "address": "0x4C5188F97f1336b1Df0597b9d05dBD50603361ef",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/2147483647'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x39a98c0cb6b39f26eacc2e677778b546ef8be06bc461d7dc672fe21b2c677551",
+          "publicKey": "0x022dbb8db0a7aa02e054edd659b3ca40bfa76316ee5f3b6504f67879461c1490b9",
+          "address": "0xF20e3F5882f1199719357Bf72417BEA83b4166E7",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/0'",
+          "site": "møøse.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0xdbe30bf87ae3da7f4e824cd2f820485124863b6106bbcdcad4663de35b91f831",
+          "publicKey": "0x02cee234750ce2fdecbfd01e394e4eff6487b3b6e4bed32964d0be2d4946e639b5",
+          "address": "0x9CB3833ac65FA17B3A4F12CD88891326b6380a60",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/1'",
+          "site": "møøse.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x52d6f09839b801060325f04b09b0151f0af4c7412ee6c8ce429b0e20c3734570",
+          "publicKey": "0x024229b2db16b4017870998dffddcae2e47029b7fe70e67efdb3cc702aba2eec07",
+          "address": "0xD480a133e5df3ac50414e01e26f728f8A2A94678",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/2147483647'",
+          "site": "møøse.eth",
+          "index": 2147483647
+        }
+      ],
+      "siteEncryptionKeys": [
+        {
+          "privateKey": "0xe31f2c5b5b471a9152313c4b2ae442de897d26a3b53ee44837cb44bdf233f2ab",
+          "publicKey": "0x03b89c49e09b4a022004aaa6e61efea1ec192f22ec3e3b2677d62caefccb4f4e8b",
+          "path": "m/44'/73407'/1359753964'/1747624480'/1277407076'",
+          "site": "myapp.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "b89c49e09b4a022004aaa6e61efea1ec192f22ec3e3b2677d62caefccb4f4e8b"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "b89c49e09b4a022004aaa6e61efea1ec192f22ec3e3b2677d62caefccb4f4e8b"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "e26c08a8834e829907682a420ebcf7352d7e8b50ec6ab46f871f88ed89f7a148"
+            },
+            {
+              "public": "03b89c49e09b4a022004aaa6e61efea1ec192f22ec3e3b2677d62caefccb4f4e8b",
+              "secret": "eb5d15d7632d6aa76711a9615fd8783bcfbb3512b784e84b1aa5ef863dc0464e"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xda930646db46af82512f12bbb7ee54485717a254cfa4d0408fb1be17e7ff19a6",
+          "publicKey": "0x027e80205e32ee82885cad8a5d705122dba54ebbff506707be385edb9921232908",
+          "path": "m/44'/73407'/1442521543'/453165253'/135890723'",
+          "site": "https://app.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "7e80205e32ee82885cad8a5d705122dba54ebbff506707be385edb9921232908"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "7e80205e32ee82885cad8a5d705122dba54ebbff506707be385edb9921232908"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "ebfb0cd5647ca4f4bcc00cbc842720fb63e25d777bb49c2521a791d5daa11550"
+            },
+            {
+              "public": "027e80205e32ee82885cad8a5d705122dba54ebbff506707be385edb9921232908",
+              "secret": "fee4c905e704a07b3c4ff3f27df9403fb344e0495533351784f2be2f39f863f7"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x80cb7edc61dbe9ada8d3c781c622ea34cd3ddcf8e6efa600796285c73532e2f1",
+          "publicKey": "0x0364cf9d393cf2a8af4c059ecbc290d7f6212e3809e28e2cd890149e4d77fd9414",
+          "path": "m/44'/73407'/365402310'/2076045250'/1569353621'",
+          "site": "https://other.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "64cf9d393cf2a8af4c059ecbc290d7f6212e3809e28e2cd890149e4d77fd9414"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "64cf9d393cf2a8af4c059ecbc290d7f6212e3809e28e2cd890149e4d77fd9414"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "8209691143c6d63a9986af09da9d91b2f889cee61f35a78e313bd7dedab1ffb7"
+            },
+            {
+              "public": "0364cf9d393cf2a8af4c059ecbc290d7f6212e3809e28e2cd890149e4d77fd9414",
+              "secret": "d211c724689ce50d3b6d9bd9700766f2eca1f65d79b63b9278c29c1e7397ea37"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x2af1a392afc1f3220267537d8c221a47eab2c6448390d68c309d617ea5f73851",
+          "publicKey": "0x02a64ab318f8b9e819251cd461e3cae0c47a26026d0fc0be2b7e010ce690c43ea1",
+          "path": "m/44'/73407'/1301474304'/1411201871'/182715752'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "a64ab318f8b9e819251cd461e3cae0c47a26026d0fc0be2b7e010ce690c43ea1"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "a64ab318f8b9e819251cd461e3cae0c47a26026d0fc0be2b7e010ce690c43ea1"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "48fb938e87d6b7e910a8740e27a49a9cdbaf32fb206b0e379877c654b0f60820"
+            },
+            {
+              "public": "02a64ab318f8b9e819251cd461e3cae0c47a26026d0fc0be2b7e010ce690c43ea1",
+              "secret": "fce352acb99458c1102e4668d8d68b050ea419bf3863087db18e818c60f50828"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x6124e9fdabc3c95f500736a4020d4f01eeb9edf838d215f99c637e057c9851a3",
+          "publicKey": "0x022d81151ef4e2773c9094a50d6fd7aead334bebd7daffc189a5b20cea65ff54db",
+          "path": "m/44'/73407'/59595774'/593728252'/585538372'",
+          "site": "møøse.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "2d81151ef4e2773c9094a50d6fd7aead334bebd7daffc189a5b20cea65ff54db"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "2d81151ef4e2773c9094a50d6fd7aead334bebd7daffc189a5b20cea65ff54db"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "352ddaa101c1eafe7a6b762f706660b8fccf68aec5d4e08ec347cab8216e3109"
+            },
+            {
+              "public": "022d81151ef4e2773c9094a50d6fd7aead334bebd7daffc189a5b20cea65ff54db",
+              "secret": "de749a9b42d97b0228d3230a082c8da6f9e9582c5342c3956d6009fcb5926da4"
+            }
+          ]
         }
       ],
       "radicleKey": {
@@ -294,6 +782,250 @@
           "originIndex": 2147483647
         }
       ],
+      "sitePublisherKeys": [
+        {
+          "privateKey": "0xb12abd8b54fa5c0880f2769a0914c661eca5fc2fd619f8dc8c31d242c78c8e1e",
+          "publicKey": "0x02950da2bb941abf6b40961db809f21d8aacdc8dcef599794bf9102e36ba29f83a",
+          "address": "0x643d614F86146Af2b62436F5C08caA11C69eeB87",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/0'",
+          "site": "myapp.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0x6c4d3d57ccd2ef2c50119bb333ec56fd7e29ed9758350ee176a5670f0f4bcb58",
+          "publicKey": "0x02461f7b45aa6dbd910f2748c9d427a9cb44e68ad6b414ccaf74ef306d8bf70b49",
+          "address": "0x864cef7eddbc61418F14789861E7908Ee2329Ad3",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/1'",
+          "site": "myapp.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0xca0b5cd332bf4bf2bd788ab629d5788cd0e7321f052d387bbc8df0ae99ea5938",
+          "publicKey": "0x03057ae91642e8719023db024a35230f21e9140b04b837afe690d35071f48666c7",
+          "address": "0x8e93eb1703fBF5b3D688D51016c7b84f1A9Ced8A",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/2147483647'",
+          "site": "myapp.eth",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x6ce608c9b8201939212b08b26e8a50696a0875f09e11a5c4e5bdbb728fb65d62",
+          "publicKey": "0x02c98dead6795fd558e104680f0f3208be40d96f17b78413028dff996daee6cf3c",
+          "address": "0x48975b7FdCb546299CA69E8FA87033b08eb00ea1",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/0'",
+          "site": "https://app.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0xcd6a5e0be021c818f33c2797275445f17ec60589ab6d3985991702999aa7cb58",
+          "publicKey": "0x0266c1ca54a8af3e0e112f0c0f24db2c3413822404445f2366e324ca98b38a2e50",
+          "address": "0x56f1755CbDCaE385C48FA010d2332FDda40aD905",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/1'",
+          "site": "https://app.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x1ee421da7aa1ca4976d18c79c75ff9c7a7d8cfc942c58a47f940583442d27790",
+          "publicKey": "0x03ba359db8ed2e33aef4c5838171888ce2f9c445be45bc4f5f3211e2e40b2c7e6a",
+          "address": "0xBbA9f0B6b7ef30d95FceE8503EBd9A33957914B7",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/2147483647'",
+          "site": "https://app.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0xc49c0de995a5e088279497dbaf75794846ab0e33281eb93a5546f2e2072ce89b",
+          "publicKey": "0x026aa035ad34995d189845f1552989e4ba4b58f3a22f2adba43189f37cab88d5f7",
+          "address": "0x5c7C37b72604885FA973fD5d9e3498C45D135ea8",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/0'",
+          "site": "https://other.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0xa63e402856df0ca85a38b80e0cf4804f6a99a02c803c7f439b05b00c0d4565dc",
+          "publicKey": "0x031e96ef824801f41db8cad37fa507790c705f922ad6739ac6068f5b8d6c751387",
+          "address": "0x74a24e807A61955cf7cF25Fdb7f7660C0Fd5C99a",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/1'",
+          "site": "https://other.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x2ed306d2fdfecea873bfc786be2593c4c0d3149a866b8d29a996d66cb912d955",
+          "publicKey": "0x034ab82c95eb828c9d3bf5b25c3bc905012298b91057f8c8c6f2a06b291030b8b1",
+          "address": "0x3B729A5b23eb56caEc06Eb6fDBe631A8dE0F4dF6",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/2147483647'",
+          "site": "https://other.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x9d50753150be605959549dbce7072a3411a7457814eebd04c8ac72e8a8fdb7ce",
+          "publicKey": "0x021ec26de6050336a5172b3798ca611108d12cbf4c3a892c10ae700f68649f760d",
+          "address": "0x56050D1520744295FEfEBBFdC669841e78C1055D",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/0'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 0
+        },
+        {
+          "privateKey": "0x15972620d6f48df197ad9a6de32cffd04c03665a988fe0dd59d1912ba7c9c07a",
+          "publicKey": "0x029e3fde333e817b597be78a8b0af121c645af076114049462d5ccb68bd8cfb2a7",
+          "address": "0x26D3e7b16c2a03bA2E0FdEe1Cb5cd1B789e2c89a",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/1'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 1
+        },
+        {
+          "privateKey": "0x8276cdfd2f63b7f7abbe6791b54aad040b27b647a252ce2821620ec478a2a75b",
+          "publicKey": "0x02fd1e50f5f367b79a7ede5fc8cef0e6051f7163b6450e067c4be1db252d2e37fc",
+          "address": "0x25FD31e92DF263fd95232497B0e52f6543Af210e",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/2147483647'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x4410f9772e0c00c9e0e0e12b21dc8cfa94d3d47d51b7dd032e617c05527e8804",
+          "publicKey": "0x02484d41f3a1c4ef06855eaa5e1060dcf74febc5ae6d8d09231396885cd62fcfab",
+          "address": "0xF96E16E8946a082bd9db430885411FF71204Aa29",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/0'",
+          "site": "møøse.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0xbb485b55a720c6d3d408c410747bc05b13bfff1c5019e5a425e91accbbb0ff5b",
+          "publicKey": "0x026c7bab7573af3655faba5680982e1d94bc34b94c88ca98e9611a9c5feb3b6295",
+          "address": "0x08E043c752a4d8700074819629AA6487c8a1Bfa2",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/1'",
+          "site": "møøse.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x19138e3f857c56d94884cecc2ee40871b3d3e2c1bcf87184ecee4fad6cacbb28",
+          "publicKey": "0x021b1d137734335ac9ecbbefaf63bbce7844065c9867e6c361aad0d0e7829ab843",
+          "address": "0x3028890d60e7d417B68c5ea49B48A6e90c8B3428",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/2147483647'",
+          "site": "møøse.eth",
+          "index": 2147483647
+        }
+      ],
+      "siteEncryptionKeys": [
+        {
+          "privateKey": "0xa075667c48d07326ef96b469e4a17f1f604aedb340ca79873419d614e604ea88",
+          "publicKey": "0x03149718e28e9ea4c91a91e75829a4f1017bcb6ab2b219d5e0cb9a6de690f273ce",
+          "path": "m/44'/73407'/1359753964'/1747624480'/1277407076'",
+          "site": "myapp.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "149718e28e9ea4c91a91e75829a4f1017bcb6ab2b219d5e0cb9a6de690f273ce"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "149718e28e9ea4c91a91e75829a4f1017bcb6ab2b219d5e0cb9a6de690f273ce"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "e3113cdc4fa8655e70061d35473eaceaa34d1613a5204dbcc06e5e2470a554e6"
+            },
+            {
+              "public": "03149718e28e9ea4c91a91e75829a4f1017bcb6ab2b219d5e0cb9a6de690f273ce",
+              "secret": "b2157c902085646a87e0a3c4f50d95f216717d15fb267374cb15afc116d220cb"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xf1dd73e41613ba5e50019a743a206414b9945575731f39793cf377c6dde8a512",
+          "publicKey": "0x0320faefdbfb8efbeb9e5c7cb0a649f57b1f3b6e35b8d29032fc13d2e4f5947cf2",
+          "path": "m/44'/73407'/1442521543'/453165253'/135890723'",
+          "site": "https://app.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "20faefdbfb8efbeb9e5c7cb0a649f57b1f3b6e35b8d29032fc13d2e4f5947cf2"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "20faefdbfb8efbeb9e5c7cb0a649f57b1f3b6e35b8d29032fc13d2e4f5947cf2"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "aa565251e64459ef72ec6d2c296f82ab035c275bdc69e5b915b84dbc8086f091"
+            },
+            {
+              "public": "0320faefdbfb8efbeb9e5c7cb0a649f57b1f3b6e35b8d29032fc13d2e4f5947cf2",
+              "secret": "121fd254766d01499a03dae43ffa8a7dcc2ddead2a5430b99349f85947e2721e"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x4d5470c0fa0378738167549c6a08e16bcda4516c0ef3dce385acd39c13ee22de",
+          "publicKey": "0x0393ebe9a371240f1a161778c7a1116b90bfb22f8db514101e8ea45518194c5b3e",
+          "path": "m/44'/73407'/365402310'/2076045250'/1569353621'",
+          "site": "https://other.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "93ebe9a371240f1a161778c7a1116b90bfb22f8db514101e8ea45518194c5b3e"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "93ebe9a371240f1a161778c7a1116b90bfb22f8db514101e8ea45518194c5b3e"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "09dcc622bb38f0c731a2299bb934521e8ef807dd5a29d6770f743b56b164f714"
+            },
+            {
+              "public": "0393ebe9a371240f1a161778c7a1116b90bfb22f8db514101e8ea45518194c5b3e",
+              "secret": "cb960e9e44bd9a2c9ca24c47b437084507bdacc2cd1b61a0976d167cbcc79490"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xea5f9be7fe11cbbaf88f245b3f4342e8d743885b96b7bfff4c90a59dc99c81ab",
+          "publicKey": "0x03cf185e1a18c26bf7c859a2616c3494aa453eb0212a789495d424921c5eecaf6d",
+          "path": "m/44'/73407'/1301474304'/1411201871'/182715752'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "cf185e1a18c26bf7c859a2616c3494aa453eb0212a789495d424921c5eecaf6d"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "cf185e1a18c26bf7c859a2616c3494aa453eb0212a789495d424921c5eecaf6d"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "d17d728c78fd7d05cb4ed98174c375e752c3b04496a8a7793f94390db2c38231"
+            },
+            {
+              "public": "03cf185e1a18c26bf7c859a2616c3494aa453eb0212a789495d424921c5eecaf6d",
+              "secret": "a10ddd0fd456bde71e6177464a71fd95df2c2b897742467efbdae5762e774811"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x82b552e2e8935c4d0d0604246911485ff63367c710441964808720629c37dc9e",
+          "publicKey": "0x02978f31bb91045bbee12e61d75ccf2c3d1e1dc9a5a7a4783065834c52fc381951",
+          "path": "m/44'/73407'/59595774'/593728252'/585538372'",
+          "site": "møøse.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "978f31bb91045bbee12e61d75ccf2c3d1e1dc9a5a7a4783065834c52fc381951"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "978f31bb91045bbee12e61d75ccf2c3d1e1dc9a5a7a4783065834c52fc381951"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "f871405baf16495a1c05d2a86156928854a991d424befda981c290418fcc3c64"
+            },
+            {
+              "public": "02978f31bb91045bbee12e61d75ccf2c3d1e1dc9a5a7a4783065834c52fc381951",
+              "secret": "3fc59fea004f09ddf5a0bcc36194c95946e2b5aa8617b263b20dfc67f89639e6"
+            }
+          ]
+        }
+      ],
       "radicleKey": {
         "path": "m/44'/73404'/0'/0'/0'",
         "privateKey": "4cde184bf7f8c878043678a3b609f7738020ba56fb58c93fe377fa970da8cf11",
@@ -387,6 +1119,250 @@
           "address": "0xB2953db6fFAE6fc9538Ff52434642C57572BEDA5",
           "path": "m/44'/73406'/2147483647'/0/0",
           "originIndex": 2147483647
+        }
+      ],
+      "sitePublisherKeys": [
+        {
+          "privateKey": "0xd40d571709022fb669e3f5e289dd2ab739e417934a29806f6c7784c4b35d42f8",
+          "publicKey": "0x02062e78970e100348d386dd797a863a95692f8d3037a80509393b1156b7d06616",
+          "address": "0xF28885202637D4e76532dCcF9b35f3C5dddDc7b8",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/0'",
+          "site": "myapp.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0xb104ca872a6affa029ee434034039d6d1d1d474c83f69af13484619207440903",
+          "publicKey": "0x039f43e357d679c52d8a73135e3ca62f86b4165410d6dbffa6299e579365b79476",
+          "address": "0x19C8B9b01f6E0BeEcA4e9433492Ed34C2eA7Abbd",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/1'",
+          "site": "myapp.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0xfc84e2690d1b691e4642c53e9d42d7a995ee66979f1d63cc301a8fe2f96057af",
+          "publicKey": "0x035852492a0fb89bbe07d20607f2c707a9a303f009493deed312fcb21840724ace",
+          "address": "0x815E18cd2edC283C5699f9bffB71cE5Afb1E227F",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/2147483647'",
+          "site": "myapp.eth",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x08da5bf5f8f05286a6e5234c19d4b0888052bd60efa5696e693ee1dc839b516b",
+          "publicKey": "0x03a5c00a4b0e2e3803b92270e6cc7d72d3503b6bbf1492f4c0fd9242cd36f7c3c0",
+          "address": "0x88ED2b190D4237B6f321281312b05ecF5ADb5433",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/0'",
+          "site": "https://app.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0x1616295f28c437335dcccf7d1d1fd1d92e7e1a456db7670a41fbc65efcec7f00",
+          "publicKey": "0x03c7b60e06cd2ac76e9d83ddab2e0656eb2c1394aaca59db44563b4dc3f29162a0",
+          "address": "0x5Af58f583C60B84981bFC0fDF6a040026aC0B92B",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/1'",
+          "site": "https://app.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x8c9601d15db1ef6bcfcd324126492985a4482f43044f30872b4f441772d9911c",
+          "publicKey": "0x036cec81a9683fa6165da0b4ead9ea9477fc599e3608bb96ca3ba7d4134227bf36",
+          "address": "0xA85c7D4150271e86B95F0aA6112aa1fD3D4eb553",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/2147483647'",
+          "site": "https://app.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x5ed9668b5798c93070745b8daa21b022dfb1ad6d73ae54774415005df12f092c",
+          "publicKey": "0x03fdea5c659e6bc663ceca715658b682d3fbe73be4f5d5f46bfbd829ab2d78ed60",
+          "address": "0x90dAbB50B72B1dFC0D5FF77606a514782baD7079",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/0'",
+          "site": "https://other.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0xb10e191e21eeab2251f4a9635b7abb4026db8156e47ce667afb3ee5a898fe06d",
+          "publicKey": "0x0308b01ab990275d4d9d0eaa748c71ce21b46878a1b03cb23452eafe941033f6d0",
+          "address": "0xfCc6E90049929ED06c637992C46f1BD4E803C519",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/1'",
+          "site": "https://other.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0xa1e99228129715b6d3ffb12679ec645e4a432cd6eb216882f8fb110116ce51c3",
+          "publicKey": "0x032b726b862d58e48e0cc154eaa696c8714bc3679f2d23a528b508b8b462704781",
+          "address": "0xd61b54122FD8e728409cA2e285d092e551f0F853",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/2147483647'",
+          "site": "https://other.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0xda0276919e686c65cea3927edb844df90613494ced561ccd1ca775e71e2124cc",
+          "publicKey": "0x0373c6f84e330051b39ef779355958aa3812d0da89f04045773d1437b72c1667b1",
+          "address": "0x2f9630e9882f11F4Ef712867DFF6325fa41076ad",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/0'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 0
+        },
+        {
+          "privateKey": "0x47fb3037a4647488b5abffdb33f49b7cecf24d65ecac5c432f93ddb134675e52",
+          "publicKey": "0x03ce7bc8c31ec42f779883e8f6277715db96d5c24efa9974609fdfce1a030465b8",
+          "address": "0xaA452C133607Bd14CA09E8000622496454A9E27e",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/1'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 1
+        },
+        {
+          "privateKey": "0xd9cb2c0f1c23b314f2857628e89fbbd772528d2d08c9c3f2e7eb3b1ff1c3aa38",
+          "publicKey": "0x02bdd30c5a89fc3c796550d676dd6d1d430a67cfd9d4df8b9ca5cbabf8ae8182ec",
+          "address": "0x7fF68E20d3b86751Cb389a43F73c0e03EA6FA332",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/2147483647'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x5f7a5ec276fc44116823934da9ef150de47f5c24f31fa8b751c76884cb884b90",
+          "publicKey": "0x02497e3d86b2fbd577d16e28f12cada42115117b793274bf237093626d70a73bda",
+          "address": "0x819572E52DE904a2E95e67d26D9f6279bf6C0C47",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/0'",
+          "site": "møøse.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0x23a495b7783e368e958025190e481908ebe7fdac10cb4c2fab04eb1fddf32c33",
+          "publicKey": "0x03df17a53093efff2ffec5310f9547933049db2ca14c1ea1f3f624813e64f3a35d",
+          "address": "0x6Abb7160b46B764519eA08dDB3d84Ac3679FF621",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/1'",
+          "site": "møøse.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x82f93d0c226fc6d22e66d3ec51460e122c54d13e55c8b076b7e2e16f815e644e",
+          "publicKey": "0x039381b886ea184c1122197c420d61f439abcb7cb54bdb496eb8a80d6c15512e9a",
+          "address": "0xe0F1d35f9637419d984290A92b5f6562A543c2c4",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/2147483647'",
+          "site": "møøse.eth",
+          "index": 2147483647
+        }
+      ],
+      "siteEncryptionKeys": [
+        {
+          "privateKey": "0xd21574c278a995e3d81a8b0898f4ed979a627e366a2a811507e5c9d5fb419580",
+          "publicKey": "0x03c9a83def445f7ef73b43e45b4fbda569e98430b8c9b2be2fd3b17f1c29292c0e",
+          "path": "m/44'/73407'/1359753964'/1747624480'/1277407076'",
+          "site": "myapp.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "c9a83def445f7ef73b43e45b4fbda569e98430b8c9b2be2fd3b17f1c29292c0e"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "c9a83def445f7ef73b43e45b4fbda569e98430b8c9b2be2fd3b17f1c29292c0e"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "34da9210265784f7e7f62413bc5c63ae5f034757e23ad50a75ed2fbd23ffae81"
+            },
+            {
+              "public": "03c9a83def445f7ef73b43e45b4fbda569e98430b8c9b2be2fd3b17f1c29292c0e",
+              "secret": "bf7ba69939d6a14438ba2b804a890ea2dbefb2e5489636a19b7282fd595adb99"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x7041b8a46faf08310068cb86c1dd80f40e593e460a3878f36d97e72ea13320cd",
+          "publicKey": "0x0354f0a1b2592aa42640604c6939ba1fafd32fb830ce973f04a7f751ef136206d7",
+          "path": "m/44'/73407'/1442521543'/453165253'/135890723'",
+          "site": "https://app.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "54f0a1b2592aa42640604c6939ba1fafd32fb830ce973f04a7f751ef136206d7"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "54f0a1b2592aa42640604c6939ba1fafd32fb830ce973f04a7f751ef136206d7"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "b1c7a48784334f706ba84b21ac9ae25c008770c31dedeff251bf6e8803d6b764"
+            },
+            {
+              "public": "0354f0a1b2592aa42640604c6939ba1fafd32fb830ce973f04a7f751ef136206d7",
+              "secret": "55392d2ba6ff9c433db67d53394e13f3f2dc69d6afe8b5f37a383b186d7684eb"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xf6075871c099be9900de2e2534646f9db9a1a52b3eb97be8e2500f70a7747acc",
+          "publicKey": "0x03291683c1159582bf85ceb72bbddcd6796d2caf53c6cb2869739c452579aa3ee2",
+          "path": "m/44'/73407'/365402310'/2076045250'/1569353621'",
+          "site": "https://other.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "291683c1159582bf85ceb72bbddcd6796d2caf53c6cb2869739c452579aa3ee2"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "291683c1159582bf85ceb72bbddcd6796d2caf53c6cb2869739c452579aa3ee2"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "0efd501b825f88f733173c80205a01725c928f8c78af95784c3ead095c0ad045"
+            },
+            {
+              "public": "03291683c1159582bf85ceb72bbddcd6796d2caf53c6cb2869739c452579aa3ee2",
+              "secret": "9bbbe53ce8c6c5b809e089f389db71168e69ba1d24da7ce6c1f9482e70b182ad"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x0ab5d73a0dc51b54b5657a6bc41dd1c9cab88d9dd972fdca07cb323ffb38c3da",
+          "publicKey": "0x0375dfa5a37b93d216c8fc73447c04b2842e4efdd6f4dd97e8139c8eec3de7c805",
+          "path": "m/44'/73407'/1301474304'/1411201871'/182715752'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "75dfa5a37b93d216c8fc73447c04b2842e4efdd6f4dd97e8139c8eec3de7c805"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "75dfa5a37b93d216c8fc73447c04b2842e4efdd6f4dd97e8139c8eec3de7c805"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "b05ca3c048def8ade5bec3064e57e20b37732d171a97c246d97ba58a6acc3e0a"
+            },
+            {
+              "public": "0375dfa5a37b93d216c8fc73447c04b2842e4efdd6f4dd97e8139c8eec3de7c805",
+              "secret": "3009cfad62e0a1a40ad7b25d06f3cecb658cca02a02365310be33dd55e1bc503"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xfff2a96ff90d20eb6710214dfd467254d5e2b644cb0327d6706f0fadc66dc1bd",
+          "publicKey": "0x0316801a5f5a42747e795fc0feefdd12e8346f8431658ca328fbdbf5195192c6a1",
+          "path": "m/44'/73407'/59595774'/593728252'/585538372'",
+          "site": "møøse.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "16801a5f5a42747e795fc0feefdd12e8346f8431658ca328fbdbf5195192c6a1"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "16801a5f5a42747e795fc0feefdd12e8346f8431658ca328fbdbf5195192c6a1"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "a748cfa4bb3c0ecb5a44ba5da6d336f96d20d6512d2288b7ae86287e937db552"
+            },
+            {
+              "public": "0316801a5f5a42747e795fc0feefdd12e8346f8431658ca328fbdbf5195192c6a1",
+              "secret": "1280a5a226e276baccc250858414ab778056b98a6f63b3d7f0db634b4a327929"
+            }
+          ]
         }
       ],
       "radicleKey": {
@@ -484,6 +1460,250 @@
           "originIndex": 2147483647
         }
       ],
+      "sitePublisherKeys": [
+        {
+          "privateKey": "0x32aa8f31bc33b12b3be68f14c8d75558a31ef66639f6a0f3cd3e81aba196710b",
+          "publicKey": "0x024d3d27e8983686145a2bb25e64cc8f732288ca1f0340d32b8fb3a0ca779d3a82",
+          "address": "0xeE0CdaaFa32a37a96a842fa7640C6b99fEFe84F8",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/0'",
+          "site": "myapp.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0xe190faa2bfb45917240788f11f995e908df2f3a197beabbe5dbdd2f77c45147c",
+          "publicKey": "0x02e06c8dc8d2b53e4414eaa2dc0e07a6e729e0516984396e86d4495edff73ef457",
+          "address": "0x56e436d620D4F1C0300dA119980978f61f5FC6cD",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/1'",
+          "site": "myapp.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x5a2df498d49cdcd0d36565c9e792f2cab95d3e4426ed189c13bb0f437c40b7f6",
+          "publicKey": "0x034d67e87ab96c29853f3149781ca5f5b0b7449cde934b234d9edc2425a8c6fa0f",
+          "address": "0x3D4f58C8843dE5482b0B63089027C28d638E168E",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/2147483647'",
+          "site": "myapp.eth",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x0164dafc2d6e55b71ff1fd0e1a8cc7efa1e01bc510ebb8849501adfb83f8cb64",
+          "publicKey": "0x03ffdf99461f1d44506a77f5d96e5d9ee9b4a7e288bdd672ef3e4d493fdd48d0d7",
+          "address": "0x44e09eB0DC0241d5e6104B97DF34A3f61AEAf5a7",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/0'",
+          "site": "https://app.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0xf600df1a2fecec1086ac0c0784a445e18b818aa731f9b2c739bdc205d80d71f9",
+          "publicKey": "0x03d1b7e9e6bb7da5af54c20c30433dd6771906e27b62459026898bc63e72004489",
+          "address": "0x6AAa61418366910B8F10d3dBb9a50BCCf7920f73",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/1'",
+          "site": "https://app.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0xd8f7d43dc5612d4aa0fc2ec034fba3dd27d24c37f6947ee3279fd26a8e8b50e4",
+          "publicKey": "0x033bb2e0a02e641a51ff841ea34aae5993058c00c212d96e3999f82d354bc27d3f",
+          "address": "0xC18F75CC94EF117e65f7Bb3F0b14d504196fA48d",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/2147483647'",
+          "site": "https://app.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x4e17f51027c8f189d85918fc8c86fb4830b559dc2dd06f8e9268beee13c04034",
+          "publicKey": "0x026b17a31f4dd29c76b21c7a3f95abd573b37e09cd1ed3e155ddb16f4f6a3364ad",
+          "address": "0xBCd9093d51143ccEE7D316e31Ca048E28c823826",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/0'",
+          "site": "https://other.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0x0ee68f337c7b01c405c54339dc67195789dea22cf0288af1a3ffd7ce1d11b193",
+          "publicKey": "0x036ede322503e781c4a4199c3ad5b697a298c9915d3f6dcda42f10ace6ed833263",
+          "address": "0xEc6347E15cD3c18dAB8120d4e83A073Ec0AE5022",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/1'",
+          "site": "https://other.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0xc0ca1148a8e24f5fdf85198ae55cdfad8f574bff235cada311f33c3cc947ac01",
+          "publicKey": "0x026ef44228f50a5c6e70a6dfbfedcc036716ff94c3c5583b08f5c4303eb7b93210",
+          "address": "0x08ef054ac930A000c87CbcD5135b6c600BA39844",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/2147483647'",
+          "site": "https://other.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x49b1cc9ff922048c8bcbea386544b8b0c1ccdaccfffbf2f51ddefb843f0bb05b",
+          "publicKey": "0x035ac77ae58617562fe191723165a1432e157384fc6684eef13cb2d5e556e7a889",
+          "address": "0xc263c520A2997c533752ba4c56CD2B2991C1a06b",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/0'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 0
+        },
+        {
+          "privateKey": "0xf3fb308e0e3e80bc1821bc0798aabad9bd63d8f6c3db793b4f0db0c44964e86f",
+          "publicKey": "0x033b3823bbf36b02d1979704593394f092b3522b4759c0eaa93020e792961f0c50",
+          "address": "0x3C95D583Bf5809bdB3379FC669A4dDBFF2Cc8A13",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/1'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 1
+        },
+        {
+          "privateKey": "0x1f803a9845f8e128e35b07de18d872b76a26b84aebf7782ed42ec25dd5d112a8",
+          "publicKey": "0x02c7990c8f14ce86e2cdaffd72011eae3398aec49edb02e83eec8a76cc2491bcab",
+          "address": "0xd59B1F144BC1b72A342b6D227402221415Bd7a7f",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/2147483647'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x52e2af13d30e21c881205500103b0cf4f25ba60b9a412b2d02eabaa2689bc77a",
+          "publicKey": "0x0274f76f437705f4fd7093d233a1933987b5d3bd25b646ddb070628eea2c88cce0",
+          "address": "0xDC4f606610648ee861845a827a4E6AD09a64AAb3",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/0'",
+          "site": "møøse.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0xf4fdaf5111aac8a56fe499d0bd7d5d84faa60a61c2b532413609610f7cce37a3",
+          "publicKey": "0x021cb6120a719d51918a26275c0932b229017d9575b6f6d07a794e8ff050c3c038",
+          "address": "0x22DbC9A90399192Fd1aFA5A8c905D48834075125",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/1'",
+          "site": "møøse.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x6274ea7314bd2db20634d5c41bc464712e116cc1995a55a8beeca4c5f1a57b6f",
+          "publicKey": "0x022f9c8dcafd927edea875950ee41d77d26d7e3e9ba602e095c43f256759fa0986",
+          "address": "0x253665b9fd63A669557C95A883E2E1Fe3E8eaA34",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/2147483647'",
+          "site": "møøse.eth",
+          "index": 2147483647
+        }
+      ],
+      "siteEncryptionKeys": [
+        {
+          "privateKey": "0xf27eb9fb3ad8ac017ea0e9d5f471da97cf5e88a1f300ec8761c5b866bfe666c7",
+          "publicKey": "0x0306188151429ff03d11ec6ab4b4a436952633ebcdf580cf0cede672088c5c878e",
+          "path": "m/44'/73407'/1359753964'/1747624480'/1277407076'",
+          "site": "myapp.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "06188151429ff03d11ec6ab4b4a436952633ebcdf580cf0cede672088c5c878e"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "06188151429ff03d11ec6ab4b4a436952633ebcdf580cf0cede672088c5c878e"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "5886571ddcc5f44c247230d173f81877de4115b43f1b45af998bbb0b33d855d1"
+            },
+            {
+              "public": "0306188151429ff03d11ec6ab4b4a436952633ebcdf580cf0cede672088c5c878e",
+              "secret": "20f5eb235111ecd936c41c637946bfe8e8020d3eb2d9a914e081155407c3ac88"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x5d955076ea444a7bbec4d8302a392a0f2be903955ae1341cfcf3d7d050b88ed9",
+          "publicKey": "0x02ed5f982d00dc27ba1fa37f68dc8fe76238520452bc14896b0587dc45f3286136",
+          "path": "m/44'/73407'/1442521543'/453165253'/135890723'",
+          "site": "https://app.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "ed5f982d00dc27ba1fa37f68dc8fe76238520452bc14896b0587dc45f3286136"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "ed5f982d00dc27ba1fa37f68dc8fe76238520452bc14896b0587dc45f3286136"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "3f8effdbc9f20b811647567359d610bccb9cb48a569a3550c85998c6eb230452"
+            },
+            {
+              "public": "02ed5f982d00dc27ba1fa37f68dc8fe76238520452bc14896b0587dc45f3286136",
+              "secret": "f6cccf15a3b3b7c17b81bef077ff25bb4dce2b90bd8cbf056fbaf2c21b219ac7"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x70f1e68567cc7c093091b72afd9dfa87827d80fcc9807a90258b202ed12ccdb2",
+          "publicKey": "0x02b58f6b29c83084712fd61c73b62691ab6865122b44837ac1180291455dfc76ff",
+          "path": "m/44'/73407'/365402310'/2076045250'/1569353621'",
+          "site": "https://other.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "b58f6b29c83084712fd61c73b62691ab6865122b44837ac1180291455dfc76ff"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "b58f6b29c83084712fd61c73b62691ab6865122b44837ac1180291455dfc76ff"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "6d3a4b14453359feb324bfe9e541b3ae07d0b135c91879bec385d1d5033d5d68"
+            },
+            {
+              "public": "02b58f6b29c83084712fd61c73b62691ab6865122b44837ac1180291455dfc76ff",
+              "secret": "a6f3e84141bbd9c87cfb94dbd906af7748c682d4b9b2f6bcae4d95cc2c59a9ea"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x1544d83538f36fb4112558d459514616a578da9b8fa6b999a2bd4a3312e92b06",
+          "publicKey": "0x026a70a0bf311dbb64cd12a5172bec1a173f5659311316fa448218d1c9caf83960",
+          "path": "m/44'/73407'/1301474304'/1411201871'/182715752'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "6a70a0bf311dbb64cd12a5172bec1a173f5659311316fa448218d1c9caf83960"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "6a70a0bf311dbb64cd12a5172bec1a173f5659311316fa448218d1c9caf83960"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "4c419c23987dbff18b3f70139c4cd1fea586b6e27d7143cb8308ed81a86754dc"
+            },
+            {
+              "public": "026a70a0bf311dbb64cd12a5172bec1a173f5659311316fa448218d1c9caf83960",
+              "secret": "27fccc47787b9be293f8352e0e7c4ea39ba9ec4b7055b430d40e3f7978b8be6f"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xf3e0a45e3d28979cb02f354100a0b51d8a11964416c9e1499350b55ea962c40f",
+          "publicKey": "0x039d77b34946450b99deb27c71bbed6273df702a60898ff00cf46ce1a25f479151",
+          "path": "m/44'/73407'/59595774'/593728252'/585538372'",
+          "site": "møøse.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "9d77b34946450b99deb27c71bbed6273df702a60898ff00cf46ce1a25f479151"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "9d77b34946450b99deb27c71bbed6273df702a60898ff00cf46ce1a25f479151"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "cd65825dabc45d39dec85a43fbda3b41b74e7c50bd74d4ce448e539ab8566e6f"
+            },
+            {
+              "public": "039d77b34946450b99deb27c71bbed6273df702a60898ff00cf46ce1a25f479151",
+              "secret": "a1e4c39373dcd28f5d669303d480f805553dac6070942d4378146f5cf2ecc58f"
+            }
+          ]
+        }
+      ],
       "radicleKey": {
         "path": "m/44'/73404'/0'/0'/0'",
         "privateKey": "20eee50a441e55f840693b78d29f0b6ee31d25c1247f53b320ec46937cd2c925",
@@ -577,6 +1797,250 @@
           "address": "0x38850Aab20f4C46B5589CD69EBDEB5F2B374DeA5",
           "path": "m/44'/73406'/2147483647'/0/0",
           "originIndex": 2147483647
+        }
+      ],
+      "sitePublisherKeys": [
+        {
+          "privateKey": "0x5f2ddd71427acd714ca704a5f6f8ad839e9cef31222081cd59bbd05cd1ccf3f6",
+          "publicKey": "0x0325d9035132d2bb1f7502c81d3ad6eec7293ee29eb102861b0b84f23b54f5222d",
+          "address": "0x1a6Eb7C6a45EC7cF2387C13800b177a46D859dDA",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/0'",
+          "site": "myapp.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0x68c51a30bbc911de59d1a3c5a416ccb073886ebe4cf8e77b9aff55538a25d9a8",
+          "publicKey": "0x024351dfba1822476f255a90c10f20345ae76d7b325028c8e908fdad1f28a57d2f",
+          "address": "0xb224540fE46471ba14409C05f8037BfdFc36ff56",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/1'",
+          "site": "myapp.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x23669fe6469a8358723342cb81722947f9a06738d97b36d026a4dc544570a58e",
+          "publicKey": "0x03d2dcef3fe74d8d40aea4e2e5bc1e3261a041c98c505cac2e6f2fc3e37217be9d",
+          "address": "0x8D0B3Aaf70E059410693D22B73d800Feb4a5Bc10",
+          "path": "m/44'/73406'/407696474'/1227618452'/2121415264'/2147483647'",
+          "site": "myapp.eth",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0xc0f29dab5db71dc8350ba88d31a4f053f0e0fc408803740c74c270ef4c4ab8ed",
+          "publicKey": "0x0388a2272ea476156d751319024bd6cd63510518e1d85b7101a3e5e28d21a4ce5b",
+          "address": "0x2F72A71e31B893EDeAf65A282Bf24E66F41f2B1a",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/0'",
+          "site": "https://app.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0x224d692978cd31c6fa7db9c545d82c3179169422f271de2394103f2cf4b3ffad",
+          "publicKey": "0x03200a668168aeb0bc52c53632af2b974a66d5190998cd26774a7790dd891ba678",
+          "address": "0x5D242F99333EffeD7dAFc3541aDDe737558f40cb",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/1'",
+          "site": "https://app.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x406dafa3f5e80c3f1846f37b918ad45980fb75e0342756c1cc3519fdf2011b82",
+          "publicKey": "0x024325500e517be21eee7045e8b2bc1064d5efe37e83dfc00059ac2511d5106ed1",
+          "address": "0xa1ee78bb8a9a6BC5f749E0bEce2d786f88F4f359",
+          "path": "m/44'/73406'/1935217620'/499639311'/811860896'/2147483647'",
+          "site": "https://app.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x94dddd0827acfd1616ca6fa4bad7584856ee511d969278af26371e74d26029a0",
+          "publicKey": "0x0333f1e7765c20f05b02cfacd913317de1c75a9cb343b6d6b78030a636233a2450",
+          "address": "0x57AA503bD945575e810E7dFAFdb3489DF76Cb562",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/0'",
+          "site": "https://other.example",
+          "index": 0
+        },
+        {
+          "privateKey": "0x6a894a7f529b80ad5127d1b979dc61644865150683f72b92c9260c979afe37d3",
+          "publicKey": "0x0320c8ed54f9e6d0afa64b43838f239e9f7704434afe520096526836d733821e94",
+          "address": "0xdFE846638B015db2274091964c309d1a3b591A57",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/1'",
+          "site": "https://other.example",
+          "index": 1
+        },
+        {
+          "privateKey": "0x5fe713f0d4e5aea667b307abc63f48a3bf1b708244a1e4a49517e4e7c8495593",
+          "publicKey": "0x02b600fc7295c3c3832252a4bbb1cdb59dfaabbc8d57ffbbf221165eb60f17b983",
+          "address": "0x2398c46e349570A8c3316e63eead7FA5BFCa99BF",
+          "path": "m/44'/73406'/1235295106'/1291824573'/1498497901'/2147483647'",
+          "site": "https://other.example",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0xe23ef6ca43f3f6fe12c18166f8981ac41696b42ebdcf0e0cc20148f207a8875d",
+          "publicKey": "0x028b652b9c859c58cac47df4589cbe2625cbe4239291d3f7e9b62acec1f0b192af",
+          "address": "0xFB749E5522d936E9E458ae583d447c73a900A815",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/0'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 0
+        },
+        {
+          "privateKey": "0xe2f057869a6aed2d7a2c67117933bc700af7efb3df03f663b986d23dc8288f9f",
+          "publicKey": "0x03a13d7f74a53e5f5ff21f8ad4a40acbc7f446105e0d656e871d0d96e1b6f9618b",
+          "address": "0x9B84d8D5c6930DB507c538F717c5aa477A2F8d95",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/1'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 1
+        },
+        {
+          "privateKey": "0xc65d283f057827e92dde356450c405eab943cc1249a07c5994acf9bc32f9a5c0",
+          "publicKey": "0x032501b921ec4be5639eed619f2f6b0e8deaff71e9e97ec6c57593f9bd7d22fb32",
+          "address": "0x147e933BCE14E59bCaebd1817E9FC89966Dc38a8",
+          "path": "m/44'/73406'/1162779603'/78532375'/1360017480'/2147483647'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "index": 2147483647
+        },
+        {
+          "privateKey": "0x89feef794e26f760bad6bea32f458c7298317b6162919d790f6a0fb5329c87a9",
+          "publicKey": "0x03f9e2e4df6e9f4ef71cd1db818908ab58bbd0105be1248a6bd657eef3b4e42462",
+          "address": "0x39A1533892fD5d460DcfA490353BcC12dd4fde0f",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/0'",
+          "site": "møøse.eth",
+          "index": 0
+        },
+        {
+          "privateKey": "0xb31a029f720b727d63d32a15357081b6d7c4a43a396cd008e20c88c2e7e131f3",
+          "publicKey": "0x02a5b69e86145a74b8a16e74d5d45a1f7bb0e5a6c397c4836752b31d1fe02a7697",
+          "address": "0x4359244c1E4496D3361479a1E639A21F1c0693D9",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/1'",
+          "site": "møøse.eth",
+          "index": 1
+        },
+        {
+          "privateKey": "0x425ba1dc9e6f639921c7aa618b3e11cfeaba9849d0a9217727c4b47b70bf8ca1",
+          "publicKey": "0x021cbedc961080968b461701d45e2982f83ca3f89e6a5e678039e125e0bf36dcde",
+          "address": "0x2D32788180AbB655708edB9143459Cd1d109bf06",
+          "path": "m/44'/73406'/400089778'/293318383'/1065961867'/2147483647'",
+          "site": "møøse.eth",
+          "index": 2147483647
+        }
+      ],
+      "siteEncryptionKeys": [
+        {
+          "privateKey": "0x347fefca5a093f6b7876df4fd2fecfb2efcd7e1e0faa5e7396fa052062fd7c6f",
+          "publicKey": "0x03da0e97ba2798a88b071f4734eef79e71eebf0b3732c9f19419867bd806213136",
+          "path": "m/44'/73407'/1359753964'/1747624480'/1277407076'",
+          "site": "myapp.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "da0e97ba2798a88b071f4734eef79e71eebf0b3732c9f19419867bd806213136"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "da0e97ba2798a88b071f4734eef79e71eebf0b3732c9f19419867bd806213136"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "eb67a5a8c0dbda7607e219691b77fef24aeb27d2bdae77bb378488dcbadf1c6b"
+            },
+            {
+              "public": "03da0e97ba2798a88b071f4734eef79e71eebf0b3732c9f19419867bd806213136",
+              "secret": "278530b85964c7afe6b2326a2005bf96c56edb82e9476e039ba880e20de9c672"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xac1e5d0d483d31045fc756917bd90ff680f57e20ffd7ee050dc9a698384be174",
+          "publicKey": "0x02c2cedff664380db965a89478fa64efb7d27e214bfe0e3b78bbf828d19d15d761",
+          "path": "m/44'/73407'/1442521543'/453165253'/135890723'",
+          "site": "https://app.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "c2cedff664380db965a89478fa64efb7d27e214bfe0e3b78bbf828d19d15d761"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "c2cedff664380db965a89478fa64efb7d27e214bfe0e3b78bbf828d19d15d761"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "95c378bf296fc00483921ab39e25002a32d3abeedd4edbfc0c8355bc39a658fe"
+            },
+            {
+              "public": "02c2cedff664380db965a89478fa64efb7d27e214bfe0e3b78bbf828d19d15d761",
+              "secret": "26aef08c2163230e5c6e8e3c73412fc4e535967d77e1d9492a8e4bf45f5e7a7c"
+            }
+          ]
+        },
+        {
+          "privateKey": "0xedd90c38f694b979f18f771728a21969c46ea75cff3c9f6384d197f40b87cd0b",
+          "publicKey": "0x0316f1285c17d20b0a9fb42d3cc70e6e5da291c7334fa1a05797e9297fc83015f7",
+          "path": "m/44'/73407'/365402310'/2076045250'/1569353621'",
+          "site": "https://other.example",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "16f1285c17d20b0a9fb42d3cc70e6e5da291c7334fa1a05797e9297fc83015f7"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "16f1285c17d20b0a9fb42d3cc70e6e5da291c7334fa1a05797e9297fc83015f7"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "57c8eba90dee72d43187e608acaff614c4c209e7625830c5995c55df92c972ad"
+            },
+            {
+              "public": "0316f1285c17d20b0a9fb42d3cc70e6e5da291c7334fa1a05797e9297fc83015f7",
+              "secret": "c7ea2c395c2be866a69dbca767b8f9d8d0b67aedcb5d117e11cf86b00590452c"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x4290a9f0411c9611dc99b0cc2b62e7748c373e605b65c734a9b29fbfd9a5d378",
+          "publicKey": "0x0210417bb19646fd4304ed325e35c64195e5e0b32afe1fe9cbfda502ccb5308eba",
+          "path": "m/44'/73407'/1301474304'/1411201871'/182715752'",
+          "site": "bzz://abababababababababababababababababababababababababababababababab",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "10417bb19646fd4304ed325e35c64195e5e0b32afe1fe9cbfda502ccb5308eba"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "10417bb19646fd4304ed325e35c64195e5e0b32afe1fe9cbfda502ccb5308eba"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "a1da72396bae3e233a6a04ab41f367e614ca8684f43253f7db76c653f875d5c1"
+            },
+            {
+              "public": "0210417bb19646fd4304ed325e35c64195e5e0b32afe1fe9cbfda502ccb5308eba",
+              "secret": "86aab6488e1db0fff7470b9b05bab4aa3c1ac433a3d7eb47c2c5699aa142f5f1"
+            }
+          ]
+        },
+        {
+          "privateKey": "0x235463a3b1fa140b556305c3654ef7a5e2a082f26c8c03cb457aacef672c5837",
+          "publicKey": "0x0311fab159dd744deeb840a94faf54eeb9d5f06769a80454edf71ff45e53b812f0",
+          "path": "m/44'/73407'/59595774'/593728252'/585538372'",
+          "site": "møøse.eth",
+          "shared": [
+            {
+              "public": "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+              "secret": "11fab159dd744deeb840a94faf54eeb9d5f06769a80454edf71ff45e53b812f0"
+            },
+            {
+              "public": "0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8",
+              "secret": "11fab159dd744deeb840a94faf54eeb9d5f06769a80454edf71ff45e53b812f0"
+            },
+            {
+              "public": "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+              "secret": "078987094c8d30b23f34faacddd5205f927909e2a14abde4c2b10a464ec1ed6e"
+            },
+            {
+              "public": "0311fab159dd744deeb840a94faf54eeb9d5f06769a80454edf71ff45e53b812f0",
+              "secret": "d3ecb357485cecc3687a30f2dba297c209002f733f4e796faa0ae41a26c7cb3e"
+            }
+          ]
         }
       ],
       "radicleKey": {

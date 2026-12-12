@@ -960,12 +960,14 @@ dependencies = [
  "fc-evm",
  "fc-json",
  "fc-swarm",
+ "fc-wallet-state",
  "k256",
  "rusqlite",
  "sha2",
  "thiserror",
  "tracking-allocator",
  "url",
+ "zeroize",
 ]
 
 [[package]]

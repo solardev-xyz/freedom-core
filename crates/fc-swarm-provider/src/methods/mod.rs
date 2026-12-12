@@ -2,10 +2,13 @@
 //! (`requestAccess`, `getCapabilities`), the Reads (`readChunk`,
 //! `readData`, `readSingleOwnerChunk`, `readFeedEntry`, `listFeeds`), the
 //! feed index lookup the feed writes use, the Publish group
-//! (`publishData`, `publishFiles`, `publishChunk`, `getUploadStatus`), the
+//! (`publishData`, `publishFiles`, `publishChunk`,
+//! `publishSingleOwnerChunk`, `getUploadStatus`), the
 //! feed and SOC writes (`createFeed`, `updateFeed`, `writeFeedEntry`,
-//! `writeSingleOwnerChunk`, `getSigningIdentity`) and Messaging
-//! (`getMessagingIdentity`, `sendPss`, `sendGsoc`, `subscribe`); and main's
+//! `writeSingleOwnerChunk`, `getSigningIdentity`), the site's encryption
+//! key (`getEncryptionKey`, `deriveSharedSecrets`) and Messaging
+//! (`getMessagingIdentity`, `sendPss`, `sendGsoc`, `subscribe`), the
+//! storage extension's reads (`getStorageOwner`, `getStorageStatus`); and main's
 //! own node methods, the shell parents ([`crate::machine::shell`]):
 //! `swarm.publish`, `swarm.feed`, `swarm.stamps` and `swarm.upload_status`.
 
@@ -17,13 +20,16 @@ use crate::machine::{Cx, Event, Failure, Live, Outcome, World};
 use crate::value::Value;
 
 pub mod access;
+pub mod add_batch;
 mod body;
 pub mod chunk_reads;
 pub mod create_feed;
+pub mod encryption;
 pub mod feed_index;
 pub mod feed_read;
 pub mod feed_write;
 pub mod messaging;
+pub mod open_act;
 pub mod publish;
 pub mod read_data;
 pub(crate) mod shell_feed;
@@ -31,7 +37,9 @@ pub mod shell_publish;
 pub(crate) mod shell_stamps;
 pub(crate) mod shell_status;
 pub mod signing;
+pub mod soc_publish;
 pub mod soc_write;
+pub mod storage;
 pub mod upload_status;
 pub(crate) mod writes;
 
@@ -76,6 +84,10 @@ pub mod limits {
     /// messaging-service.js's `MAX_TARGET_DEPTH`.
     pub const MAX_TARGET_DEPTH: u64 = 3;
     pub const MAX_SUBSCRIPTIONS: u64 = 32;
+    /// shared-secrets-request.js's `MAX_SHARED_SECRET_KEYS`.
+    pub const MAX_SHARED_SECRET_KEYS: u64 = 256;
+    /// storage-service.js's `MAX_STORAGE_BATCHES_PER_ORIGIN` (#1416).
+    pub const MAX_STORAGE_BATCHES_PER_ORIGIN: u64 = super::storage::MAX_STORAGE_BATCHES_PER_ORIGIN;
 }
 
 impl From<Failure> for Outcome {

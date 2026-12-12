@@ -26,6 +26,10 @@ fc-json = { path = "../fc-json" }
 # links fc-evm, fc-naming and serde_json, all logic crates the core
 # already links.
 fc-safe = { path = "../fc-safe" }
+# An ACT grant's publisher (freedom-browser #1187) is a point on secp256k1,
+# held by its compressed key: the curve crate fc-evm and fc-keys already
+# link, with only the arithmetic it needs.
+k256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 # Token bytes come from the caller's RNG (AGENTS rule 2).
 rand_core = "0.10"
 # preserve_order: the typed-data view lists `types`' names in the order the

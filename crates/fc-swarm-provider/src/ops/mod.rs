@@ -127,12 +127,14 @@ impl Call {
 
     /// How many of D13's waits a gated call can take (design 0015, D13),
     /// which is what main's hang watchdog for it allows, plus its margin: a
-    /// check its place and base, its fetch's charge and its fetch (main's
-    /// 195 s); an identities op that reads owners its place and base
-    /// (main's 75 s). None for a call that takes no place.
+    /// check its place and base, then for each of its two manifest files
+    /// (#1160: `swarm-manifest.json`, then `freedom-manifest.json`) the
+    /// fetch's charge and the fetch, five (main's 315 s); an identities op
+    /// that reads owners its place and base (main's 75 s). None for a call
+    /// that takes no place.
     pub fn waits(&self) -> u32 {
         match self {
-            Call::Manifest(manifest::Op::Check { .. }) => 3,
+            Call::Manifest(manifest::Op::Check { .. }) => 5,
             Call::Identities(op) if op.reads_owners() => 1,
             Call::Identities(_) | Call::History(_) | Call::Manifest(_) => 0,
         }
@@ -146,11 +148,13 @@ pub trait Grants {
     fn connected(&self, key: &JsString) -> bool;
     /// `permissions.hasMessagingGrant(key)`.
     fn messaging(&self, key: &JsString) -> bool;
+    /// `permissions.hasStorageGrant(key)`.
+    fn storage(&self, key: &JsString) -> bool;
     /// `permissions.getAutoApprove(key, capability)`.
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// One of a projection's grant effects ([`Effect::Connect`],
-    /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`]),
-    /// written durably as main's own change; the write's text if it fails.
+    /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`],
+    /// [`Effect::Storage`]), written durably as main's own change; the write's text if it fails.
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString>;
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands

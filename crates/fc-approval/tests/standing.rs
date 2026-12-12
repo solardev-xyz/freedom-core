@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use fc_approval::fee::{Evidence, Fees};
 use fc_approval::standing::{
     AccountKind, Clocks, DappAsk, DappRequest, Decision, RadicleAsk, RadicleRequest, Reason, Rules,
-    Send, Signed, SocAsk, Standing, SwarmAsk, SwarmRequest, page_soc, swarm,
+    Send, Signed, SocAsk, Standing, StorageSignIn, SwarmAsk, SwarmRequest, page_sign_in, page_soc,
+    swarm,
 };
 use fc_approval::stores::{
     DappStore, RULE_TTL_MS, RadicleFlag, RadicleStore, SwarmFlag, SwarmStore,
@@ -820,6 +821,74 @@ fn a_page_s_soc_needs_its_grant() {
     // A disconnect ends it.
     assert!(store.revoke(SITE).value);
     assert_eq!(page_soc(&store, &ask(true)).reason(), Some(Reason::NoRule));
+}
+
+/// A page's storage sign-in at the vault (design 0002's amendment): the
+/// site's storage grant, and for a rule's the storage rule and no custody.
+/// Another site's grant, the other rules and the messaging grant change
+/// nothing; a revoke and a disconnect end it.
+#[test]
+fn a_page_s_storage_sign_in_needs_its_storage_grant() {
+    let mut store = SwarmStore::new();
+    let ask = |auto, agent| StorageSignIn {
+        key: SITE,
+        auto,
+        agent,
+    };
+    let every = [(false, false), (false, true), (true, false), (true, true)];
+    let covered = |store: &SwarmStore| {
+        every.map(|(auto, agent)| page_sign_in(store, &ask(auto, agent)).is_covered())
+    };
+    // Not connected, or another site's grant: nothing.
+    assert_eq!(covered(&store), [false; 4]);
+    let other = "https://other.example";
+    let _ = store.connect(other, T);
+    assert!(store.grant_storage(other, T).value);
+    for flag in SwarmFlag::ALL {
+        assert!(store.set_flag(other, flag, true).value);
+    }
+    assert_eq!(covered(&store), [false; 4]);
+    // Connected, every other rule and the messaging grant: nothing yet.
+    let _ = store.connect(SITE, T);
+    for flag in SwarmFlag::ALL
+        .into_iter()
+        .filter(|f| *f != SwarmFlag::Storage)
+    {
+        assert!(store.set_flag(SITE, flag, true).value);
+    }
+    assert!(store.grant_messaging(SITE, T).value);
+    assert_eq!(covered(&store), [false; 4]);
+    assert_eq!(
+        page_sign_in(&store, &ask(false, false)).reason(),
+        Some(Reason::NoRule)
+    );
+    // The storage grant: the user's prompt, in custody or not; a rule's needs
+    // the rule.
+    assert!(store.grant_storage(SITE, T).value);
+    assert_eq!(covered(&store), [true, true, false, false]);
+    assert_eq!(
+        page_sign_in(&store, &ask(true, false)).reason(),
+        Some(Reason::NoRule)
+    );
+    // The rule: outside custody only.
+    assert!(store.set_flag(SITE, SwarmFlag::Storage, true).value);
+    assert_eq!(covered(&store), [true, true, true, false]);
+    assert_eq!(
+        page_sign_in(&store, &ask(true, true)).reason(),
+        Some(Reason::Custody)
+    );
+    // No rate.
+    for _ in 0..100 {
+        assert!(page_sign_in(&store, &ask(true, false)).is_covered());
+    }
+    // The revoke takes the grant and the rule; a grant again, then a
+    // disconnect.
+    assert!(store.revoke_storage(SITE).value);
+    assert_eq!(covered(&store), [false; 4]);
+    assert!(store.grant_storage(SITE, T).value);
+    assert_eq!(covered(&store), [true, true, false, false]);
+    assert!(store.revoke(SITE).value);
+    assert_eq!(covered(&store), [false; 4]);
 }
 
 #[test]

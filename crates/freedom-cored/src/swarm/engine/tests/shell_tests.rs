@@ -531,8 +531,9 @@ fn the_ops_door() {
         .unwrap();
     assert_eq!(engine.memory_used(), REQUEST_CHARGE);
     let (tag, ask) = io.vaults.pop().unwrap();
+    // The preview's new identity is the site's own key (#1164).
     assert!(
-        matches!(ask, VaultAsk::Owner(SignKey::Publisher(_))),
+        matches!(ask, VaultAsk::Owner(SignKey::SitePublisher(_))),
         "{ask:?}"
     );
     engine
@@ -574,11 +575,26 @@ fn a_check_fetches_through_main_and_a_decision_projects() {
     assert_eq!(method, "shell.swarm_manifest");
     assert_eq!(
         params,
-        serde_json::json!({ "for": 1, "url": format!("{SITE_BZZ}/freedom-manifest.json") })
+        serde_json::json!({ "for": 1, "url": format!("{SITE_BZZ}/swarm-manifest.json") })
     );
     assert_eq!(
         io.sent.last().unwrap().3,
         MANIFEST_MOST.div_ceil(3) * 4 + ENVELOPE
+    );
+    assert_eq!(
+        engine.memory_used(),
+        REQUEST_CHARGE + store_ops::MANIFEST_CHARGE
+    );
+    // No swarm-manifest.json: the check asks for freedom-manifest.json
+    // (#1160), the first fetch's room released before the second's is
+    // reserved.
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    engine.response(&mut io, 0, fetch, Ok(&missing)).unwrap();
+    let (fetch, method, params) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    assert_eq!(
+        params,
+        serde_json::json!({ "for": 1, "url": format!("{SITE_BZZ}/freedom-manifest.json") })
     );
     assert_eq!(
         engine.memory_used(),
@@ -943,6 +959,18 @@ fn a_detach_keeps_its_place_among_the_sites_ops() {
         r#"{"result_typed":{"null":true}}"#
     );
     assert!(io.answers.is_empty());
+    // No swarm-manifest.json: the check asks for freedom-manifest.json
+    // (#1160), and the detach and the site's op still wait.
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    engine.response(&mut io, 0, fetch, Ok(&missing)).unwrap();
+    let (fetch, method, params) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    assert_eq!(params["url"], format!("{SITE_BZZ}/freedom-manifest.json"));
+    assert!(io.answers.is_empty());
+    assert!(
+        io.manifest_saves.is_empty(),
+        "the detach waits for the check"
+    );
     // The check's manifest: it answers and keeps the record it read, with
     // what it observed; then the detach; then the site's op.
     let reply = serde_json::json!({
@@ -1297,6 +1325,18 @@ fn a_widening_waiting_on_a_hold_ends_busy_at_its_bound_and_makes_nothing() {
 /// A manifest asking for messaging.
 const MESSAGING_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Chat","description":"Chat on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"}}}}"#;
 
+/// `manifest` as the check's first file serves it: #1160's
+/// `swarm-manifest.json` takes `swarm-manifest/1`, so the check reads it at
+/// its first fetch and asks for no `freedom-manifest.json`. The consent's
+/// fingerprint is the same for either file.
+fn first_file(manifest: &str) -> String {
+    manifest.replacen(
+        r#""schema":"freedom-manifest/1""#,
+        r#""schema":"swarm-manifest/1""#,
+        1,
+    )
+}
+
 /// A first check of `SITE_BZZ` with `manifest`, answered: its consent's
 /// token, the check answered and written.
 fn consent_token(engine: &mut Engine, io: &mut Fake, manifest: &str) -> String {
@@ -1314,7 +1354,7 @@ fn consent_token(engine: &mut Engine, io: &mut Fake, manifest: &str) -> String {
     assert_eq!(method, "shell.swarm_manifest");
     let reply = serde_json::json!({
         "status": 200,
-        "body_base64": fc_swarm_provider::value::encode_base64(manifest.as_bytes()),
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(manifest).as_bytes()),
     })
     .to_string();
     engine.response(io, 0, fetch, Ok(&reply)).unwrap();
@@ -1500,7 +1540,7 @@ fn a_manifest_op_waiting_for_a_detach_ends_busy_at_its_bound() {
     // The check and the detach go on.
     let reply = serde_json::json!({
         "status": 200,
-        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
     })
     .to_string();
     engine
@@ -1577,7 +1617,7 @@ fn a_manifest_disconnect_waiting_for_a_detach_is_made_at_its_bound() {
     assert!(!feed_granted(&mut engine));
     let reply = serde_json::json!({
         "status": 200,
-        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
     })
     .to_string();
     engine
@@ -1798,10 +1838,11 @@ fn check_params_for(site: &str) -> String {
 }
 
 /// D13 and main's hang watchdog: a check's whole life, from its coming,
-/// fits its three D13 waits (180 s; main's watchdog for it is 195 s), so
+/// fits its five D13 waits (its place and base, then each of #1160's two
+/// files' charge and fetch: 300 s; main's watchdog for it is 315 s), so
 /// time it spends waiting for a detach comes out of them. A check behind a
 /// disconnect whose detach waits for SW-1's hold (a page's feed signature,
-/// up to its request's 300 s) answers `busy` at 180 s, having made nothing.
+/// up to its request's 300 s) answers `busy` at 300 s, having made nothing.
 #[test]
 fn a_check_blocked_behind_a_held_detach_answers_within_its_budget() {
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
@@ -1830,14 +1871,17 @@ fn a_check_blocked_behind_a_held_detach_answers_within_its_budget() {
         io.sent.is_empty(),
         "no fetch: the check waits for the detach"
     );
-    engine.tick(&mut io, 3 * 60_000 - 1).unwrap();
-    assert!(io.answers.is_empty());
+    // Past the three waits of a one-file check, it still waits.
     engine.tick(&mut io, 3 * 60_000).unwrap();
+    assert!(io.answers.is_empty());
+    engine.tick(&mut io, 5 * 60_000 - 1).unwrap();
+    assert!(io.answers.is_empty());
+    engine.tick(&mut io, 5 * 60_000).unwrap();
     assert_eq!(error_of(io.answer_of(1)).code, ErrorCode::Busy);
     engine.release_hold(&mut io, HoldId(7));
-    engine.room(&mut io, 3 * 60_000).unwrap();
+    engine.room(&mut io, 5 * 60_000).unwrap();
     assert!(engine.detaches.is_empty());
-    engine.written(&mut io, 3 * 60_000, 1).unwrap();
+    engine.written(&mut io, 5 * 60_000, 1).unwrap();
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
@@ -1874,7 +1918,7 @@ fn a_check_not_blocked_keeps_its_own_waits() {
         .unwrap();
     let reply = serde_json::json!({
         "status": 200,
-        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
     })
     .to_string();
     engine.response(&mut io, 30_000, first, Ok(&reply)).unwrap();
@@ -1932,7 +1976,7 @@ fn repeated_changes_keep_one_pending_detach_per_site_and_projection() {
     assert_eq!(engine.detaches.len(), 2);
     let reply = serde_json::json!({
         "status": 200,
-        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
     })
     .to_string();
     engine.response(&mut io, 100, fetch, Ok(&reply)).unwrap();
@@ -2575,6 +2619,7 @@ fn a_page_publish_while_a_disconnects_detach_is_held_is_not_auto_approved() {
                 ]),
                 approval: Some(fc_swarm_provider::machine::Approval::Auto),
                 deadline_ms: None,
+                describe: false,
             }),
             Some(PageContext {
                 origin: SITE_BZZ.to_owned(),
@@ -2716,7 +2761,7 @@ fn a_crash_before_the_detach_commits_leaves_the_record_beside_narrowed_grants() 
     let (fetch, _, _) = io.last();
     let reply = serde_json::json!({
         "status": 200,
-        "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
     })
     .to_string();
     restarted.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
@@ -2783,6 +2828,79 @@ fn a_later_connect_stands_without_what_an_older_decision_projected_into_it() {
         .unwrap();
     assert!(connected(&grants), "the page's connect stands");
     assert!(!publish(&grants), "the rule the decision projected is gone");
+    assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went");
+    assert_eq!(io.changed, [SITE_BZZ]);
+}
+
+/// A manifest that asks for #1416's storage tier: a decision to allow it
+/// projects the storage grant and its rule.
+const STORAGE_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Drive","description":"Files on Swarm","capabilities":{"swarm":{"storage":{"why":"To keep your files"}}}}"#;
+
+/// D17 for #1416's storage projections, Codex's sequence on the combined
+/// stack: the user's `decide allow` of a storage manifest waits on the
+/// swarm thread; the user disconnects the site, and the page connects it
+/// again at once, numbered after the change; the older decision then
+/// projects the storage grant and its rule into that fresh entry; then the
+/// disconnect's detach runs. In the reference the decision comes first,
+/// the disconnect next and the page's connect last, so the site ends
+/// connected with no storage grant and the storage rule off. The detach
+/// keeps the later connection and takes both back (`Projection::all()`
+/// names them), and main is told.
+#[test]
+fn a_later_connect_stands_without_the_storage_an_older_decision_projected_into_it() {
+    use crate::grants::Grants;
+    use fc_approval::stores::StoreKind;
+    use fc_swarm_provider::stores::manifests::Projection;
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(MemoryWriter));
+    shared.connects = file.connects.clone();
+    shared
+        .manifests
+        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .unwrap();
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let connected = |grants: &Grants| grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some();
+    let storage = |grants: &Grants| grants.view::<SwarmStore>(0).has_storage(SITE_BZZ);
+    let rule = |grants: &Grants| {
+        grants
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Storage)
+    };
+    grants.connect_swarm(SITE_BZZ, 1).unwrap();
+    let token = consent_token(&mut engine, &mut io, STORAGE_MANIFEST);
+    // The user's disconnect and the page's connect, on the loop, while the
+    // decision that came before them waits.
+    grants
+        .write::<SwarmStore, _>(|store| store.revoke(SITE_BZZ))
+        .unwrap();
+    let since = grants.swarm_connected();
+    grants.connect_swarm(SITE_BZZ, 2).unwrap();
+    assert!(
+        !storage(&grants) && !rule(&grants),
+        "a connect grants no storage"
+    );
+    decide_allow(&mut engine, &mut io, 2, &token);
+    assert!(
+        storage(&grants),
+        "the older decision projected the storage grant"
+    );
+    assert!(rule(&grants), "and the storage rule");
+    io.changed.clear();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since, true)
+        .unwrap();
+    assert!(connected(&grants), "the page's connect stands");
+    assert!(
+        !storage(&grants),
+        "the storage grant the decision projected is gone"
+    );
+    assert!(!rule(&grants), "the storage rule is off");
     assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went");
     assert_eq!(io.changed, [SITE_BZZ]);
 }

@@ -23,6 +23,10 @@ fc-swarm = { path = "../fc-swarm" }
 # keccak256, the EIP-191 digest and EIP-55 owners, as fc-swarm uses them.
 # A logic crate of this workspace.
 fc-evm = { path = "../fc-evm" }
+# ethers 6's `getAddress` (its hex forms and ICAP), which main's storage
+# owner check reads Ant's address through (#1416). A logic crate of this
+# workspace, over fc-json and fc-evm, which this crate already links.
+fc-wallet-state = { path = "../fc-wallet-state" }
 # A single-owner chunk's owner recovered as the reference recovers it
 # (core-sdk over noble: `v` 27 is recovery 0 and any other 1, a high `s`
 # recovers), which fc-evm's stricter `recover_address` doesn't; with
@@ -38,6 +42,10 @@ thiserror = "2"
 # committed URL's `bzz:` host, and `normalizeOrigin`'s origin for another
 # URL. fc-approval, fc-naming, fc-dweb and fc-chain link it.
 url = "2"
+# `deriveSharedSecrets`' secrets are wiped when dropped (AGENTS.md rule 3).
+# Already in the daemon and freedom-mobile-ffi (rule 7), and in this
+# crate's graph through k256.
+zeroize = "1.8"
 
 [dev-dependencies]
 # vectors/swarm.json's bodies (base64) and digests (SHA-256), as fc-swarm's

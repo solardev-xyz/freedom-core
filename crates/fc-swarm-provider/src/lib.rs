@@ -53,6 +53,10 @@
 //!   or streamed from its part, page-upload.js's tar, a chunk), the node's
 //!   answer as the reference reads it, the chunk's reference checked
 //!   (deviation `reference-check`), the tag's owner and the row's update.
+//! - **`publishSingleOwnerChunk`** ([`methods::soc_publish`], main's
+//!   #1181): a SOC the page signed itself, its owner asked of the vault
+//!   against Freedom's own addresses, its signature checked before the row
+//!   (deviation `signed-soc-low-s`), then uploaded as the others are.
 //! - **`getUploadStatus`** ([`methods::upload_status`]): the tag's owner,
 //!   and `normalizeTag`'s object through a typed reader ([`replies`]).
 //! - **The framework's upload asks** ([`machine`]): a streaming upload's
@@ -74,7 +78,9 @@
 //! - **`writeSingleOwnerChunk`** ([`methods::soc_write`]): SW-1's check in
 //!   today's place, its re-check in the step that hands the signature to
 //!   the vault, and the signature asked under SW-1's hold.
-//! - **`getSigningIdentity`** ([`methods::signing`]).
+//! - **`getSigningIdentity`** ([`methods::signing`]), and the site's
+//!   encryption key, `getEncryptionKey` and `deriveSharedSecrets`
+//!   ([`methods::encryption`]).
 //! - **SW-1's keeper** ([`machine::keeper`]): every feed-store change, the
 //!   listed ones deferred while a hold stands, each kept only once written
 //!   (deviation `store-refusal`); allocation past every stored index
@@ -129,6 +135,8 @@ pub mod methods;
 pub mod mining;
 pub mod ops;
 pub mod replies;
+pub mod sign_in;
+pub mod site_keys;
 pub mod stamps;
 pub mod stores;
 pub mod value;

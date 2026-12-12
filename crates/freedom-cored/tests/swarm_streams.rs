@@ -572,20 +572,37 @@ fn a_cancelled_stream_main_never_ends_ends_the_connection() {
     assert!(cancelled.elapsed() >= Duration::from_millis(500));
 }
 
-/// A `readFeedEntry` of the latest entry, by topic and owner.
-fn latest(n: u8) -> String {
-    let topic = format!("{n:02x}").repeat(32);
-    let owner = "11".repeat(20);
-    format!(
-        r#"{{"method":{{"string":"swarm_readFeedEntry"}},"params":{{"object":[["topic",{{"string":"{topic}"}}],["owner",{{"string":"{owner}"}}]]}}}}"#
-    )
+/// The bytes of the entry each read reads: past one chunk, so its join
+/// streams.
+const ENTRY: usize = 5000;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The latest entry's head, with the index headers the read requires.
-fn feed_head(len: usize) -> Value {
+/// A `readFeedEntry` at index 0 of topic `n` (one byte, repeated), and the
+/// node's answer to the update it asks: a SOC that wraps the root of an
+/// entry of [`ENTRY`] bytes.
+fn read(n: u8) -> (String, Value) {
+    let key = k256::ecdsa::SigningKey::from_slice(&[7; 32]).unwrap();
+    let id = fc_swarm::verify::feed_update_id(&[n; 32], 0);
+    let payload = [0x11; 64];
+    let signed = fc_swarm::sign_soc(&key, &id, Some(ENTRY as u64), &payload).unwrap();
+    let soc = fc_swarm::soc::body(&id, &signed, &payload).unwrap();
+    let params = format!(
+        r#"{{"method":{{"string":"swarm_readFeedEntry"}},"params":{{"object":[["topic",{{"string":"{}"}}],["owner",{{"string":"{}"}}],["index",{{"number":"0"}}]]}}}}"#,
+        hex(&[n; 32]),
+        hex(&signed.owner)
+    );
+    let update =
+        json!({ "status": 200, "status_text": "OK", "headers": [], "body_base64": b64(&soc) });
+    (params, update)
+}
+
+/// The head of the entry's join.
+fn join_head() -> Value {
     json!({ "status": 200, "status_text": "OK", "headers": [
-        ["content-type", "application/octet-stream"], ["content-length", len.to_string()],
-        ["swarm-feed-index", "0000000000000000"], ["swarm-feed-index-next", "0000000000000001"],
+        ["content-type", "application/octet-stream"], ["content-length", ENTRY.to_string()],
     ] })
 }
 
@@ -594,23 +611,29 @@ fn feed_head(len: usize) -> Value {
 #[test]
 fn a_streamed_read_waits_for_a_streams_slot() {
     let mut main = main_with(&[("FREEDOM_CORED_TEST_SWARM_STREAMS", "1")]);
-    let first = main.request(&page(SITE), &latest(1));
-    let second = main.request(&page(SITE), &latest(2));
+    let (params, update) = read(1);
+    let first = main.request(&page(SITE), &params);
+    let (params, other_update) = read(2);
+    let second = main.request(&page(SITE), &params);
     let mut calls = Vec::new();
-    let mut ready = 0;
-    // Both readiness checks, then the first's call alone.
-    while calls.is_empty() || ready < 2 {
+    let mut updates = 0;
+    // Both readiness checks and updates, then the first's join alone.
+    while calls.is_empty() || updates < 2 {
         let message = main.recv();
         assert_eq!(message["type"], "request", "{message}");
         let id = message["id"].as_u64().unwrap();
         match message["method"].as_str().unwrap() {
             "shell.swarm_ready" => {
-                ready += 1;
                 main.answer(id, json!({ "ok": true }));
+            }
+            "shell.swarm_api" if message["params"]["form"] == "chunk" => {
+                updates += 1;
+                let of_first = message["params"]["for"] == first;
+                main.answer(id, if of_first { &update } else { &other_update }.clone());
             }
             "shell.swarm_api" => {
                 assert_eq!(message["params"]["for"], first, "{message}");
-                assert_eq!(message["params"]["form"], "feed_latest");
+                assert_eq!(message["params"]["form"], "bytes");
                 calls.push(id);
             }
             other => panic!("{other}"),
@@ -624,9 +647,9 @@ fn a_streamed_read_waits_for_a_streams_slot() {
             .recv_wire_within(Duration::from_millis(300))
             .is_none()
     );
-    main.answer(calls[0], feed_head(5));
+    main.answer(calls[0], join_head());
     main.core
-        .send_raw(&stream_frame(KIND_DATA, calls[0], b"hello"));
+        .send_raw(&stream_frame(KIND_DATA, calls[0], &[7; ENTRY]));
     assert!(matches!(
         main.core.recv_wire(),
         Wire::Stream {
@@ -645,8 +668,9 @@ fn a_streamed_read_waits_for_a_streams_slot() {
                 assert_eq!(message["method"], "shell.swarm_api");
                 assert_eq!(message["params"]["for"], second);
                 let id = message["id"].as_u64().unwrap();
-                main.answer(id, feed_head(2));
-                main.core.send_raw(&stream_frame(KIND_DATA, id, b"hi"));
+                main.answer(id, join_head());
+                main.core
+                    .send_raw(&stream_frame(KIND_DATA, id, &[7; ENTRY]));
                 main.core.send_raw(&stream_frame(KIND_END, id, b""));
             }
             other => panic!("{other}: {message}"),

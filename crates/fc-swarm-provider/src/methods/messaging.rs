@@ -37,8 +37,10 @@
 //!   page gets `{ subscriptionId, kind, key }` with main's id; otherwise
 //!   main closes it (`shell.swarm_unsubscribe`) and the page gets
 //!   `NO_ADDRESS`. A subscription that doesn't open answers as
-//!   `subscribeError` does. A request that ends while main opens or holds
-//!   its subscription closes it.
+//!   `subscribeError` does. With `history: true`, a PSS subscription asks
+//!   for Ant's mailbox too, which only Freedom's own node is known to have:
+//!   main refuses the open on any other (`unsupported_option`). A request
+//!   that ends while main opens or holds its subscription closes it.
 //!
 //! The guard is page-swarm.js's `guardEffect` with `whileMessagingGranted`,
 //! on the live facts asked just before it (design 0015's D1): the name, for
@@ -1083,9 +1085,9 @@ impl SendGsoc {
 // --- subscribe --------------------------------------------------------------
 
 /// `subscribeError`: what a subscription that didn't open answers, from the
-/// registry's reason and message as main gives them; or question 4's
-/// refusal, which main's check just before the open gives.
-fn subscribe_error(failed: OpenFailed) -> Failure {
+/// registry's reason and message as main gives them; or main's own refusal
+/// just before the open, question 4's or `historyUnsupported`'s.
+fn subscribe_error(failed: OpenFailed, history: bool) -> Failure {
     let OpenFailed { reason, message } = failed;
     let unavailable = |message: JsString, reason: &JsString| Failure {
         code: crate::errors::NODE_UNAVAILABLE,
@@ -1121,6 +1123,13 @@ fn subscribe_error(failed: OpenFailed) -> Failure {
         // `subscribe-proxy`): a proxy or Tor came on while a GSOC key was
         // mined. The page gets the first check's 4900 shape.
         Some(r) if r.as_str() == "proxy-or-tor" => Failure::node_unavailable(&r),
+        // `historyUnsupported`: the node isn't Freedom's own antd, the one
+        // main knows to have the PSS mailbox.
+        Some(r) if history && r.as_str() == "unsupported_option" => Failure::invalid_params_with(
+            message,
+            "unsupported_option",
+            vec![("option", Value::str("history"))],
+        ),
         _ => Failure::internal(message),
     }
 }
@@ -1162,6 +1171,8 @@ enum Key {
 pub(crate) struct Subscribe {
     kind: SubscriptionKind,
     key: Key,
+    /// The PSS mailbox: `history: true`, which a GSOC subscription ignores.
+    history: bool,
     stage: SubscribeStage,
 }
 
@@ -1180,6 +1191,11 @@ impl Subscribe {
             }
             Value::String(k) if k.is_well_formed() && k.as_str() == "pss" => SubscriptionKind::Pss,
             _ => return Err(invalid("kind must be \"gsoc\" or \"pss\"", "invalid_kind").into()),
+        };
+        let history = match params.get("history") {
+            Value::Undefined => false,
+            Value::Bool(history) => *history && kind == SubscriptionKind::Pss,
+            _ => return Err(invalid("history must be a boolean", "invalid_params").into()),
         };
         let has_topic = !params.get("topic").is_nullish();
         let has_address = !params.get("address").is_nullish();
@@ -1231,6 +1247,7 @@ impl Subscribe {
         Ok(Subscribe {
             kind,
             key,
+            history,
             stage: SubscribeStage::Ready(cx.ready(ReadyCheck::Subscribe)),
         })
     }
@@ -1295,6 +1312,7 @@ impl Subscribe {
                 let subscription = Subscription {
                     kind: self.kind,
                     key,
+                    history: self.history,
                 };
                 self.stage = SubscribeStage::Open {
                     id: cx.subscribe(subscription),
@@ -1313,7 +1331,7 @@ impl Subscribe {
                     };
                     Step::Wait
                 }
-                Event::Opened(Err(failed)) => fail(subscribe_error(failed)),
+                Event::Opened(Err(failed)) => fail(subscribe_error(failed, self.history)),
                 _ => fail(Failure::internal_error()),
             },
             SubscribeStage::Opened {

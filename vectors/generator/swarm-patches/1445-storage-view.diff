@@ -1,0 +1,49 @@
+freedom-browser main's #1445 (68ea4a9af): the Storage screen shows which
+site funds each batch. stamp-service.js's getStamps gives each batch
+`fundedBy`, the origin that added it with swarm_addBatch
+(swarm-permissions.js's findStorageBatchOrigin: every site's claims, a
+revoked grant's and a disconnected site's parked ones included), or null
+for one no site added; a site's own storage status (storage-service.js's
+storageStatus) never passes it on. main's own diff of stamp-service.js,
+after #1444's; the context lines are the swarm reference's as #1416's and
+#1444's patches leave them, nothing written by hand (findStorageBatchOrigin
+is #1416's patch's, over the core's store). main's renderer (the Storage
+screen, stamp-manager.js and its styles), docs, changelog fragment and
+tests are left out.
+
+diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
+index 3448a04a2..40fdadc6d 100644
+--- a/src/main/swarm/stamp-service.js
++++ b/src/main/swarm/stamp-service.js
+@@ -6,12 +6,18 @@
+  * the renderer receives normalized Freedom batch model objects. Buying, extending and resizing batches, and the chequebook
+  * deposit, go through the node's xDAI storage routes instead
+  * (publish-setup-service.js), which price and pay for them in one step.
++ *
++ * Each batch also says which site funds it (`fundedBy`): the origin that
++ * added it with swarm_addBatch (swarm-permissions.js), or null for one the
++ * node bought itself. The Storage screen shows it (#1406); a site's own
++ * storage status (storage-service.js storageStatus) never passes it on.
+  */
+ 
+ const { ipcMain } = require('electron');
+ const { getBee, isPendingStamp, isPropagatingStamp, batchIdKey } = require('./swarm-service');
+ const antApi = require('./ant-storage-api');
+ const { usableBytesForDepth } = require('./batch-sizes');
++const { findStorageBatchOrigin } = require('./swarm-permissions');
+ const log = require('electron-log');
+ 
+ /** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
+@@ -128,7 +134,11 @@ async function getStamps() {
+   return batches.map((batch) => {
+     const id = batch.batchID;
+     const hex = id && typeof id.toHex === 'function' ? id.toHex() : String(id || '');
+-    return normalizeBatch(batch, raw.get(batchIdKey(hex)) || null);
++    const key = batchIdKey(hex);
++    return {
++      ...normalizeBatch(batch, raw.get(key) || null),
++      fundedBy: findStorageBatchOrigin(key),
++    };
+   });
+ }
+ 

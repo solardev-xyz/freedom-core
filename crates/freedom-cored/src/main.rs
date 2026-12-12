@@ -59,6 +59,10 @@ mod phone;
 mod pool;
 mod profile;
 mod requests;
+// The unit tests' allocator on Linux, which shows what freed blocks hold.
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod residue;
 mod rng;
 mod rpc_keys;
 mod safe;

@@ -11,34 +11,35 @@
 //! reserved before `bytes` streams the chunk it wraps, held to exactly that
 //! size.
 //!
-//! **The latest entry** (`readLatestFeedEntry`): `feed_latest`, streamed
-//! under the site's `maxBytes`. A declared length is checked and reserved
-//! on the head; without one, each data frame main sends is reserved as it
-//! comes (deviation `read-pieces`: #1057 reserves per network read). Past
-//! `maxBytes` or past what is left of the window, the stream is cancelled.
-//! Its memory charge is for `maxBytes`, all it may hold: the budget's
-//! window can roll during the read, and then its frames are reserved in
-//! the next window, so what is left of the first one doesn't bound it.
+//! **The latest entry** is read the same way, at the index the node's
+//! lookup names (`findLatestFeedIndex`; [`NextIndex::latest`]), so it is the
+//! bytes the entry holds: a legacy (`timestamp ‖ reference`) entry is its
+//! 40 bytes, never the content its reference points to
+//! (freedom-browser#989). The lookup is `feed_head`, whose body nothing
+//! reads. After its 404 or 500 the head probe reads the update chunks, each
+//! charged as it is read, and finds the index, or an empty feed.
 
 use fc_json::{JsString, number_to_string};
 use fc_swarm::verify::feed_update_address;
 
 use super::chunk_reads::{begin, ready};
-use super::feed_index::wrapping_index;
-use crate::chunks::{bytes_from_hex, data_size, safe_number, single_owner, span_value};
-use crate::errors::Site;
-use crate::js::{concat, is_js_whitespace};
+use super::feed_index::{Head, Next, NextIndex, wrapping_index};
+use crate::chunks::{
+    MAX_SAFE_INTEGER, bytes_from_hex, data_size, safe_number, single_owner, span_value,
+};
+use crate::errors::{NodeError, Site};
+use crate::js::concat;
 use crate::machine::node::{ERROR_TEXT, Failed, transport_text};
 use crate::machine::params::{feed_name, is_hex, require_params, strip_0x};
 use crate::machine::{
-    Abort, AskId, Cx, Event, Failure, Head, NodeCall, Outcome, Reply, Step, World, done, fail,
+    Abort, AskId, Cx, Event, Failure, NodeCall, Outcome, Reply, Step, World, done, fail,
 };
 use crate::value::{Value, encode_base64};
 
 /// `handleReadFeedEntry`.
 pub(crate) struct ReadFeed {
-    /// `params.index` as the page gave it, and the update's index.
-    index: Option<(f64, u64)>,
+    /// `params.index` as the page gave it.
+    index: Option<f64>,
     /// The owner as resolved (`owner.replace(/^0x/, '')`), read as an
     /// `EthAddress` once the node is reachable.
     owner: JsString,
@@ -48,29 +49,23 @@ pub(crate) struct ReadFeed {
 
 enum Stage {
     Ready(AskId),
+    /// The latest entry's index.
+    Lookup {
+        id: AskId,
+        next: NextIndex,
+    },
     Soc {
         id: AskId,
         address: [u8; 32],
+        at: Head,
     },
     Wrapped {
         id: AskId,
+        at: Head,
         expected: u64,
         data: Vec<u8>,
     },
-    Latest {
-        id: AskId,
-        max: u64,
-        head: Option<LatestHead>,
-        data: Vec<u8>,
-    },
     Gone,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct LatestHead {
-    index: u64,
-    next: u64,
-    declared: Option<u64>,
 }
 
 fn invalid(message: &str, reason: &str) -> Outcome {
@@ -101,9 +96,7 @@ impl ReadFeed {
         }
         let index = match index {
             Value::Undefined | Value::Null => None,
-            Value::Number(n) if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 => {
-                Some((*n, wrapping_index(*n)))
-            }
+            Value::Number(n) if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 => Some(*n),
             _ => {
                 return Err(invalid(
                     "index must be a non-negative integer",
@@ -211,48 +204,40 @@ impl ReadFeed {
                     Err(message) => return fail(Failure::internal(message)),
                 };
                 match self.index {
-                    Some((_, index)) => {
-                        let address = feed_update_address(&owner, &self.topic, index);
-                        let call = NodeCall::chunk(&address).with_feed(owner, index);
-                        self.stage = Stage::Soc {
-                            id: cx.whole(call),
-                            address,
-                        };
+                    Some(index) => {
+                        let index = wrapping_index(index);
+                        let next = index.wrapping_add(1);
+                        self.read(cx, owner, Head { index, next })
                     }
                     None => {
-                        // Charged for all it may hold: its `max_bytes`, the
-                        // site's `maxBytes`. The room left in this window
-                        // isn't a bound: the window can roll during the
-                        // read, and the frames after it are reserved in the
-                        // next one, as the reference reserves them.
-                        let max = cx.max_bytes();
-                        let call = NodeCall::feed_latest(
-                            &owner,
-                            &self.topic,
-                            usize::try_from(max).unwrap_or(usize::MAX),
-                        );
-                        self.stage = Stage::Latest {
-                            id: cx.stream(call, max),
-                            max,
-                            head: None,
-                            data: Vec::new(),
+                        let (next, call) = NextIndex::latest(owner, self.topic);
+                        self.stage = Stage::Lookup {
+                            id: cx.whole(call),
+                            next,
                         };
+                        Step::Wait
                     }
                 }
-                Step::Wait
             }
+            Stage::Lookup {
+                id: lookup_id,
+                next,
+            } if id == lookup_id => self.lookup(cx, next, event),
             Stage::Soc {
                 id: soc_id,
                 address,
-            } if id == soc_id => self.soc(cx, &address, event),
+                at,
+            } if id == soc_id => self.soc(cx, &address, at, event),
             Stage::Wrapped {
                 id: wrapped_id,
+                at,
                 expected,
                 mut data,
             } if id == wrapped_id => match event {
                 Event::Head(_) => {
                     self.stage = Stage::Wrapped {
                         id: wrapped_id,
+                        at,
                         expected,
                         data,
                     };
@@ -263,6 +248,7 @@ impl ReadFeed {
                     cx.credit(wrapped_id, bytes.len());
                     self.stage = Stage::Wrapped {
                         id: wrapped_id,
+                        at,
                         expected,
                         data,
                     };
@@ -275,7 +261,7 @@ impl ReadFeed {
                             data.len()
                         )));
                     }
-                    done(self.result(&data))
+                    done(entry(&data, at))
                 }
                 Event::Abort(Abort::TooLarge) | Event::Failed(Failed::TooLarge) => {
                     fail(Failure::internal(format!(
@@ -283,34 +269,79 @@ impl ReadFeed {
                     )))
                 }
                 Event::Abort(_) => fail(Failure::internal(ERROR_TEXT)),
-                Event::Reply(reply) => fail(self.node_error(&reply, Site::BeeJs)),
+                Event::Reply(reply) => fail(self.error_reply(&reply)),
                 Event::Failed(failed) => fail(failed_read(failed)),
                 _ => fail(Failure::internal_error()),
             },
-            Stage::Latest {
-                id: latest_id,
-                max,
-                head,
-                data,
-            } if id == latest_id => self.latest(cx, latest_id, max, head, data, event),
             _ => fail(Failure::internal_error()),
         }
     }
 
-    /// The update's SOC (`readExactFeedEntry`).
-    fn soc<W: World>(&mut self, cx: &mut Cx<'_, W>, address: &[u8; 32], event: Event) -> Step {
+    /// The latest entry's lookup (`findLatestFeedIndex`).
+    fn lookup<W: World>(&mut self, cx: &mut Cx<'_, W>, mut next: NextIndex, event: Event) -> Step {
+        let step = match event {
+            Event::Reply(reply) => {
+                // An update chunk the probe read came off the network:
+                // charged before the probe goes on. The lookup isn't.
+                if next.reads() > 0
+                    && reply.ok()
+                    && let Err(refused) = cx.consume(0, reply.body.len() as u64)
+                {
+                    return fail(refused);
+                }
+                next.reply(&reply)
+            }
+            Event::Failed(failed) => next.failed(failed),
+            _ => return fail(Failure::internal_error()),
+        };
+        match step {
+            Next::Call(call) => {
+                self.stage = Stage::Lookup {
+                    id: cx.whole(call),
+                    next,
+                };
+                Step::Wait
+            }
+            Next::Head(Some(head)) => {
+                let owner = *next.owner();
+                self.read(cx, owner, head)
+            }
+            Next::Head(None) => fail(feed_empty()),
+            Next::Error(message) => fail(Failure::internal(message)),
+            Next::Node(err) => fail(self.node_error(err)),
+            Next::Failed(failed) => fail(failed_whole(failed)),
+            // A read's lookup never answers a write's index.
+            Next::Index(_) => fail(Failure::internal_error()),
+        }
+    }
+
+    /// The entry at its index (`readExactFeedEntry`): its SOC first.
+    fn read<W: World>(&mut self, cx: &mut Cx<'_, W>, owner: [u8; 20], at: Head) -> Step {
+        let address = feed_update_address(&owner, &self.topic, at.index);
+        let call = NodeCall::chunk(&address).with_feed(owner, at.index);
+        self.stage = Stage::Soc {
+            id: cx.whole(call),
+            address,
+            at,
+        };
+        Step::Wait
+    }
+
+    /// The update's SOC.
+    fn soc<W: World>(
+        &mut self,
+        cx: &mut Cx<'_, W>,
+        address: &[u8; 32],
+        at: Head,
+        event: Event,
+    ) -> Step {
         let reply = match event {
             Event::Reply(reply) => reply,
-            // A SOC past its 4,201 bytes: the reference's own text names
-            // the payload's length, which main didn't read.
-            Event::Failed(Failed::TooLarge) => {
-                return fail(crate::errors::reply_too_large().into());
-            }
-            Event::Failed(failed) => return fail(failed_read(failed)),
+            Event::Failed(failed) => return fail(failed_whole(failed)),
             _ => return fail(Failure::internal_error()),
         };
         if !reply.ok() {
-            return fail(self.node_error(&reply, Site::BeeJs));
+            return fail(self.error_reply(&reply));
         }
         let raw = reply.body.len() as u64;
         // The SOC came off the network: charged before any refusal.
@@ -336,11 +367,11 @@ impl ReadFeed {
                     soc.payload.len()
                 )));
             }
-            return done(self.result(&soc.payload[..expected]));
+            return done(entry(&soc.payload[..expected], at));
         }
         let max = cx.max_bytes();
         if size > max {
-            return fail(too_large(max, Some(size)));
+            return fail(too_large(max, size));
         }
         if let Err(refused) = charged {
             return fail(refused);
@@ -357,146 +388,67 @@ impl ReadFeed {
         let id = cx.stream(NodeCall::bytes(&wrapped, None, n), size);
         self.stage = Stage::Wrapped {
             id,
+            at,
             expected: size,
             data: Vec::with_capacity(n),
         };
         Step::Wait
     }
 
-    /// The latest entry's stream (`readLatestFeedEntry`).
-    fn latest<W: World>(
-        &mut self,
-        cx: &mut Cx<'_, W>,
-        id: AskId,
-        max: u64,
-        head: Option<LatestHead>,
-        mut data: Vec<u8>,
-        event: Event,
-    ) -> Step {
-        match event {
-            Event::Head(h) => {
-                let head = match read_head(&h) {
-                    Ok(head) => head,
-                    Err(failure) => return fail(failure),
-                };
-                if let Some(declared) = head.declared {
-                    if declared > max {
-                        return fail(too_large(max, Some(declared)));
-                    }
-                    if let Err(refused) = cx.reserve(declared) {
-                        return fail(refused);
-                    }
-                }
-                self.stage = Stage::Latest {
-                    id,
-                    max,
-                    head: Some(head),
-                    data,
-                };
-                Step::Wait
-            }
-            Event::Data(bytes) => {
-                let Some(h) = head else {
-                    return fail(Failure::internal_error());
-                };
-                let total = (data.len() + bytes.len()) as u64;
-                match h.declared {
-                    Some(declared) if total > declared => {
-                        return fail(Failure::internal(format!(
-                            "Node sent more than the {declared} bytes it declared for the feed entry"
-                        )));
-                    }
-                    Some(_) => {}
-                    None => {
-                        if total > max {
-                            return fail(too_large(max, None));
-                        }
-                        if let Err(refused) = cx.reserve(bytes.len() as u64) {
-                            return fail(refused);
-                        }
-                    }
-                }
-                data.extend_from_slice(&bytes);
-                cx.credit(id, bytes.len());
-                self.stage = Stage::Latest {
-                    id,
-                    max,
-                    head,
-                    data,
-                };
-                Step::Wait
-            }
-            Event::End => {
-                let Some(h) = head else {
-                    return fail(Failure::internal_error());
-                };
-                if let Some(declared) = h.declared
-                    && data.len() as u64 != declared
-                {
-                    return fail(Failure::internal(format!(
-                        "Node sent {} of the {declared} bytes it declared for the feed entry",
-                        data.len()
-                    )));
-                }
-                done(entry(&data, h.index, h.next))
-            }
-            Event::Abort(Abort::TooLarge) | Event::Failed(Failed::TooLarge) => {
-                fail(too_large(max, None))
-            }
-            Event::Abort(_) => fail(Failure::internal(ERROR_TEXT)),
-            Event::Reply(reply) => fail(self.node_error(&reply, Site::FetchNode)),
-            Event::Failed(failed) => fail(failed_read(failed)),
-            _ => fail(Failure::internal_error()),
+    /// A node's error answer to the entry's own read.
+    fn error_reply(&self, reply: &Reply) -> Failure {
+        match reply.error(Site::BeeJs) {
+            Ok(err) => self.node_error(err),
+            Err(failed) => failed_read(failed),
         }
     }
 
-    /// `readFeedPayload`'s reading of a node's error answer: a 404 or a
-    /// 500 is `entry_not_found` at an index and `feed_empty` for the latest
-    /// entry; anything else -32603 with its text.
-    fn node_error(&self, reply: &Reply, site: Site) -> Failure {
-        let err = match reply.error(site) {
-            Ok(err) => err,
-            Err(failed) => return failed_read(failed),
-        };
+    /// `readFeedPayload`'s reading of a node's error: a 404 or a 500 is
+    /// `entry_not_found` at an index and `feed_empty` for the latest entry;
+    /// anything else -32603 with its text.
+    fn node_error(&self, err: NodeError) -> Failure {
         if !err.is_not_found() {
             return Failure::internal(err.message);
         }
         match self.index {
-            Some((index, _)) => Failure::invalid_params(
+            Some(index) => Failure::invalid_params(
                 format!("Feed entry not found at index {}", number_to_string(index)),
                 "entry_not_found",
             ),
-            None => Failure::invalid_params("Feed is empty — no entries to read", "feed_empty"),
+            None => feed_empty(),
         }
     }
+}
 
-    fn result(&self, payload: &[u8]) -> Value {
-        let index = self.index.map_or(0, |(_, index)| index);
-        entry(payload, index, index.wrapping_add(1))
-    }
+fn feed_empty() -> Failure {
+    Failure::invalid_params("Feed is empty — no entries to read", "feed_empty")
 }
 
 /// The read's answer: `{ data, encoding, index, nextIndex }`, the indexes
-/// as `Number`s.
-fn entry(payload: &[u8], index: u64, next: u64) -> Value {
+/// as `Number`s, `nextIndex` null past `Number.MAX_SAFE_INTEGER`.
+fn entry(payload: &[u8], at: Head) -> Value {
+    let next = if at.next > MAX_SAFE_INTEGER {
+        Value::Null
+    } else {
+        Value::int(at.next)
+    };
     Value::object([
         ("data", Value::String(encode_base64(payload).into())),
         ("encoding", Value::str("base64")),
-        ("index", Value::int(index)),
-        ("nextIndex", Value::int(next)),
+        ("index", Value::int(at.index)),
+        ("nextIndex", next),
     ])
 }
 
-/// `entryTooLarge(limit, actual?)` through `invalidParams`.
-fn too_large(limit: u64, actual: Option<u64>) -> Failure {
-    let mut extra = vec![("limit", Value::int(limit))];
-    if let Some(actual) = actual {
-        extra.push(("actual", safe_number(actual)));
-    }
+/// `entryTooLarge(limit, actual)` through `invalidParams`.
+fn too_large(limit: u64, actual: u64) -> Failure {
     Failure::invalid_params_with(
         format!("Feed entry exceeds the maximum read size of {limit} bytes"),
         "data_too_large",
-        extra,
+        vec![
+            ("limit", Value::int(limit)),
+            ("actual", safe_number(actual)),
+        ],
     )
 }
 
@@ -510,36 +462,13 @@ fn failed_read(failed: Failed) -> Failure {
     }
 }
 
-/// The latest entry's headers as bee-js reads them, and its declared
-/// length (`declaredLength`).
-fn read_head(head: &Head) -> Result<LatestHead, Failure> {
-    let text = |name: &str| {
-        head.header(name)
-            .map(|v| v.text())
-            .filter(|t| !t.is_empty())
-    };
-    let index = text("swarm-feed-index")
-        .ok_or_else(|| Failure::internal("Response did not contain expected swarm-feed-index!"))?;
-    let next = text("swarm-feed-index-next").ok_or_else(|| {
-        Failure::internal("Response did not contain expected swarm-feed-index-next!")
-    })?;
-    let index = bytes_from_hex::<8>(&index).map_err(Failure::internal)?;
-    let next = bytes_from_hex::<8>(&next).map_err(Failure::internal)?;
-    let declared = head.header("content-length").and_then(|v| {
-        let value = v.text();
-        let trimmed = value.trim_matches(is_js_whitespace);
-        if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let n: f64 = trimmed.parse().ok()?;
-        // Number.isSafeInteger.
-        (n <= 9_007_199_254_740_991.0)
-            .then(|| trimmed.parse::<u64>().ok())
-            .flatten()
-    });
-    Ok(LatestHead {
-        index: u64::from_be_bytes(index),
-        next: u64::from_be_bytes(next),
-        declared,
-    })
+/// A whole call's: as a stream's, but a reply past its cap (the lookup's,
+/// or a chunk's past its 4,201 bytes, where the reference's own text names
+/// the payload's length, which main didn't read) is `Swarm node reply too
+/// large` (deviation `reply-bounds`).
+fn failed_whole(failed: Failed) -> Failure {
+    match failed {
+        Failed::TooLarge => crate::errors::reply_too_large().into(),
+        class => failed_read(class),
+    }
 }

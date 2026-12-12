@@ -24,10 +24,11 @@
 //!   projection that widened or narrowed a site's grant sends
 //!   `approval.changed` after the op's answer ([`Io::changed`]).
 //! - **Asks:** a key's owner and the user's accounts from the vault
-//!   ([`VaultAsk::Owner`], [`VaultAsk::Accounts`]); a check's manifest from
-//!   main, D6's `shell.swarm_manifest { for, url }`, its reply's room
-//!   reserved first, bounded 60 s in all (D13): past it the core cancels
-//!   it and the check reads it as `{ failed }`.
+//!   ([`VaultAsk::Owner`], [`VaultAsk::Accounts`]); each of a check's
+//!   manifest files from main (at most two, one at a time: #1160), D6's
+//!   `shell.swarm_manifest { for, url }`, its reply's room reserved first,
+//!   bounded 60 s in all (D13): past it the core cancels it and the check
+//!   reads it as `{ failed }`.
 //! - **SW-1's hold:** a change the keeper defers is answered to the op
 //!   when the hold ends ([`Asker::Op`]); an op that waits for a hold's end
 //!   (a manifest transaction that would revoke a held site's feed grant)
@@ -1063,7 +1064,7 @@ impl OpSlot {
     /// began, or for an op that takes no place (an immediate method's,
     /// with main's 15 s), after it came, so its wait for a detach and its
     /// wait for the hold share the one bound. A gated op's longer budget
-    /// (main's 75 s and 195 s) covers its admission and fetches first.
+    /// (main's 75 s and 315 s) covers its admission and fetches first.
     fn held_due(&self) -> Option<Ms> {
         self.held
             .filter(|_| matches!(self.waiting, Some(Waiting::Change | Waiting::Hold)))
@@ -1225,6 +1226,10 @@ impl ops::Grants for GrantsWorld<'_> {
         self.store().has_messaging(key.as_str())
     }
 
+    fn storage(&self, key: &JsString) -> bool {
+        self.store().has_storage(key.as_str())
+    }
+
     fn auto_approve(
         &self,
         key: &JsString,
@@ -1235,7 +1240,8 @@ impl ops::Grants for GrantsWorld<'_> {
 
     /// `swarm-permissions.js`'s change with `source: 'manifest'`, written
     /// as main's own (design 0012): a connection for a site without one,
-    /// a disconnect, a rule, the messaging grant.
+    /// a disconnect, a rule, the messaging grant, the storage grant (its
+    /// batch claims kept either way).
     fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), JsString> {
         let Some(writer) = self.writer.as_deref_mut() else {
             // The door lets no manifest op in before the grants move.
@@ -1262,6 +1268,8 @@ impl ops::Grants for GrantsWorld<'_> {
                 } => store.set_flag(site, flag_of(capability), enabled).effect,
                 Projected::Messaging(true) => store.grant_messaging(site, now).effect,
                 Projected::Messaging(false) => store.revoke_messaging(site).effect,
+                Projected::Storage(true) => store.grant_storage(site, now).effect,
+                Projected::Storage(false) => store.revoke_storage(site).effect,
                 // The feed store's, which the op makes through the keeper.
                 Projected::FeedGrant(_) | Projected::CreateIdentity => GrantEffect::Unchanged,
             }
@@ -1334,6 +1342,7 @@ fn flag_of(capability: fc_swarm_provider::stores::manifests::Capability) -> Swar
         C::Feeds => SwarmFlag::Feeds,
         C::Signing => SwarmFlag::Signing,
         C::Messaging => SwarmFlag::Messaging,
+        C::Storage => SwarmFlag::Storage,
     }
 }
 

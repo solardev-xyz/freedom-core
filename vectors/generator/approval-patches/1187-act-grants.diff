@@ -1,0 +1,358 @@
+freedom-browser main's #1187 (60c8b96de): an ACT grant per publisher,
+`act: { [compressed publisher key]: { grantedAt } }` in a site's entry of
+swarm-permissions.json. main's own diff of swarm-permissions.js, applied
+to the approvals reference's swarm-permissions.js, which main's diff fits
+with only its line numbers off, and its two new modules whole:
+act-publisher.js (the one normaliser of a publisher key) and
+act-request.js (which swarm-permissions.js requires for its
+describeActRequest). Nothing in it is written by hand.
+
+diff --git a/src/main/swarm/act-publisher.js b/src/main/swarm/act-publisher.js
+new file mode 100644
+index 000000000..b8e12a29e
+--- /dev/null
++++ b/src/main/swarm/act-publisher.js
+@@ -0,0 +1,44 @@
++/**
++ * The one normaliser for an ACT publisher key (#648).
++ *
++ * A page names the publisher of an ACT share by its secp256k1 public key,
++ * in any of the spellings Bee and Ant accept: compressed (33 bytes, `02`/`03`)
++ * or uncompressed (65 bytes, `04`), any hex case, with or without `0x`. The
++ * consent prompt, the stored per-publisher grant and the header main sends to
++ * the node must all name the same key, so every one of them goes through this
++ * function and uses its compressed lower-case form, never the page's string.
++ *
++ * Hybrid keys (`06`/`07`), which the node would also take, are refused: no
++ * client produces them and they would be a second spelling of one grant.
++ */
++
++const { SigningKey, computeAddress } = require('ethers');
++
++const PUBLISHER_RE = /^(?:0x)?((?:0[23][0-9a-fA-F]{64})|(?:04[0-9a-fA-F]{128}))$/;
++
++/**
++ * @param {unknown} value
++ * @returns {{ publicKey: string, address: string } | null} `publicKey` is the
++ *   compressed key, 66 lower-case hex characters without `0x`; `address` is
++ *   the key's checksummed Ethereum address. Null for anything else,
++ *   including a point that is not on the curve.
++ */
++function normalizeActPublisher(value) {
++  if (typeof value !== 'string') return null;
++  const match = PUBLISHER_RE.exec(value);
++  if (!match) return null;
++  try {
++    // ethers checks the point is on the curve. The regex above has already
++    // pinned the length and prefix: given 32 bytes, ethers would read them
++    // as a private key and derive a public key from it.
++    const compressed = SigningKey.computePublicKey(`0x${match[1].toLowerCase()}`, true);
++    return {
++      publicKey: compressed.slice(2).toLowerCase(),
++      address: computeAddress(compressed),
++    };
++  } catch {
++    return null;
++  }
++}
++
++module.exports = { normalizeActPublisher };
+diff --git a/src/main/swarm/act-request.js b/src/main/swarm/act-request.js
+new file mode 100644
+index 000000000..5f43f4d5f
+--- /dev/null
++++ b/src/main/swarm/act-request.js
+@@ -0,0 +1,115 @@
++/**
++ * Validation of a `swarm_openAct` request (#648), in one place.
++ *
++ * Main checks a request twice: when the chrome asks what to show in the
++ * consent prompt (swarm-permissions.js describeActRequest), and again when it
++ * executes (swarm-provider-ipc.js handleOpenAct). Both use this function, so
++ * the prompt only ever shows a request main would run, in main's own
++ * canonical form (lower-case hex, the compressed publisher key), never the
++ * page's text.
++ */
++
++const { normalizeActPublisher } = require('./act-publisher');
++
++// Paths are capped like a URL's.
++const ACT_MAX_PATH_BYTES = 1024;
++
++function refuse(reason, message) {
++  return { ok: false, reason, message };
++}
++
++function validateActPath(path) {
++  if (path === undefined || path === null) return { ok: true, value: undefined };
++  if (typeof path !== 'string') return refuse('invalid_path', 'path must be a string');
++  if (path === '') return { ok: true, value: '' };
++  // A lone UTF-16 surrogate has no UTF-8 form: encodeURIComponent would throw
++  // when the request is built, after the user had already approved it.
++  if (!path.isWellFormed()) {
++    return refuse('invalid_path', 'path must be well-formed Unicode (no lone surrogates)');
++  }
++  if (Buffer.byteLength(path, 'utf-8') > ACT_MAX_PATH_BYTES) {
++    return refuse('invalid_path', `path exceeds ${ACT_MAX_PATH_BYTES} UTF-8 bytes`);
++  }
++  if (path.startsWith('/') || path.includes('\\')) {
++    return refuse('invalid_path', 'path must be relative and use / as its separator');
++  }
++  for (let i = 0; i < path.length; i++) {
++    const code = path.charCodeAt(i);
++    if (code < 32 || code === 127) {
++      return refuse('invalid_path', 'path must not contain control characters');
++    }
++  }
++  for (const segment of path.split('/')) {
++    if (segment === '' || segment === '.' || segment === '..') {
++      return refuse('invalid_path', 'path must not contain empty, "." or ".." segments');
++    }
++  }
++  return { ok: true, value: path };
++}
++
++/**
++ * @param {unknown} params - the page's params
++ * @returns {{ ok: false, reason: string, message: string, option?: string }
++ *   | { ok: true, value: { reference: string, publisher: string, address: string,
++ *       historyAddress: string, timestamp?: number, path?: string } }}
++ *   `reason` is the -32602 `data.reason`.
++ */
++function validateActRequest(params) {
++  if (!params || typeof params !== 'object') return refuse('invalid_params', 'params is required');
++
++  const { options } = params;
++  if (options !== undefined && options !== null) {
++    if (typeof options !== 'object' || Array.isArray(options)) {
++      return refuse('invalid_params', 'options must be an object');
++    }
++    const keys = Object.keys(options);
++    if (keys.length > 0) {
++      return { ...refuse('unsupported_option', `Unsupported option: ${keys[0]}`), option: keys[0] };
++    }
++  }
++
++  const reference = typeof params.reference === 'string' ? params.reference : '';
++  // A Swarm address: 32 bytes, or 64 for content uploaded encrypted.
++  if (!/^(?:[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$/.test(reference)) {
++    return refuse('invalid_reference', 'reference must be a 64- or 128-character hex string');
++  }
++
++  const publisher = normalizeActPublisher(params.publisher);
++  if (!publisher) {
++    return refuse(
++      'invalid_publisher',
++      'publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04'
++    );
++  }
++
++  const history = typeof params.historyAddress === 'string' ? params.historyAddress : '';
++  if (!/^[0-9a-fA-F]{64}$/.test(history)) {
++    return refuse('invalid_history_address', 'historyAddress must be a 64-character hex string');
++  }
++
++  const { timestamp } = params;
++  if (
++    timestamp !== undefined &&
++    timestamp !== null &&
++    (typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp) || timestamp < 0)
++  ) {
++    return refuse('invalid_timestamp', 'timestamp must be a non-negative integer (unix seconds)');
++  }
++
++  const path = validateActPath(params.path);
++  if (!path.ok) return path;
++
++  return {
++    ok: true,
++    value: {
++      reference: reference.toLowerCase(),
++      publisher: publisher.publicKey,
++      address: publisher.address,
++      historyAddress: history.toLowerCase(),
++      ...(timestamp !== undefined && timestamp !== null && { timestamp }),
++      ...(path.value !== undefined && { path: path.value }),
++    },
++  };
++}
++
++module.exports = { validateActRequest, ACT_MAX_PATH_BYTES };
+diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissions.js
+index a95db9884..888f8d344 100644
+--- a/src/main/swarm/swarm-permissions.js
++++ b/src/main/swarm/swarm-permissions.js
+@@ -13,6 +13,13 @@
+  * `messaging` is the messaging-tier grant (PSS/GSOC subscribe + send +
+  * identity disclosure); `autoApprove.messaging` additionally skips the
+  * per-send prompt for granted origins.
++ *
++ * `act` holds the publishers this origin may open ACT shares from without a
++ * prompt (#648): `{ [compressed publisher key]: { grantedAt } }`. It is per
++ * publisher on purpose: the node's ACT key is one identity for every site,
++ * so a per-site flag would hand everything ever shared with the user to any
++ * site allowed once. It lives in the origin's record, so disconnecting the
++ * origin drops it with everything else.
+  */
+ 
+ const { app, ipcMain } = require('electron');
+@@ -21,6 +28,13 @@ const fs = require('fs');
+ const IPC = require('../../shared/ipc-channels');
+ const { normalizeOrigin } = require('../../shared/origin-utils');
+ const { withOriginLock } = require('./origin-mutation-lock');
++const { normalizeActPublisher } = require('./act-publisher');
++const { validateActRequest } = require('./act-request');
++// Required on first use: private-windows.js pulls in the app logger and
++// BrowserWindow, which most of this module's callers (and tests) never need.
++function isPrivateSender(event) {
++  return require('../private/private-sender').isPrivateSender(event);
++}
+ 
+ const PERMISSIONS_FILE = 'swarm-permissions.json';
+ 
+@@ -275,6 +289,106 @@ function hasMessagingGrant(origin) {
+   return !!permission?.messaging;
+ }
+ 
++/**
++ * Let an origin open ACT shares from one publisher without asking ("always
++ * allow" on the ACT prompt). Needs the origin's connection grant.
++ * @param {string} origin
++ * @param {string} publisher - any spelling normalizeActPublisher accepts
++ * @returns {boolean} True if stored
++ */
++function grantActPublisher(origin, publisher) {
++  const normalized = normalizeActPublisher(publisher);
++  if (!normalized) return false;
++  const permissions = loadPermissions();
++  const key = normalizeOrigin(origin);
++  if (!permissions[key]) return false;
++
++  if (!permissions[key].act || typeof permissions[key].act !== 'object') {
++    permissions[key].act = {};
++  }
++  permissions[key].act[normalized.publicKey] = { grantedAt: Date.now() };
++  permissionsCache = permissions;
++  savePermissions();
++  console.log('[SwarmPermissions] ACT publisher allowed for:', key);
++  return true;
++}
++
++/**
++ * @returns {boolean} True if a stored grant was removed
++ */
++function revokeActPublisher(origin, publisher) {
++  const normalized = normalizeActPublisher(publisher);
++  if (!normalized) return false;
++  const permissions = loadPermissions();
++  const key = normalizeOrigin(origin);
++  const grants = permissions[key]?.act;
++  if (!grants || !Object.hasOwn(grants, normalized.publicKey)) return false;
++
++  delete grants[normalized.publicKey];
++  if (Object.keys(grants).length === 0) delete permissions[key].act;
++  permissionsCache = permissions;
++  savePermissions();
++  console.log('[SwarmPermissions] ACT publisher removed for:', key);
++  return true;
++}
++
++/**
++ * Whether `origin` may open ACT shares from `publisher` without a prompt.
++ * False for a malformed publisher and for an origin with no connection.
++ */
++function hasActGrant(origin, publisher) {
++  const normalized = normalizeActPublisher(publisher);
++  if (!normalized) return false;
++  const grants = getPermission(origin)?.act;
++  return !!grants && typeof grants === 'object' && Object.hasOwn(grants, normalized.publicKey);
++}
++
++/**
++ * The publishers an origin may open ACT shares from without a prompt.
++ * @returns {{ publicKey: string, address: string, grantedAt: number }[]}
++ */
++function getActGrants(origin) {
++  const grants = getPermission(origin)?.act;
++  if (!grants || typeof grants !== 'object') return [];
++  const out = [];
++  for (const [publicKey, entry] of Object.entries(grants)) {
++    const normalized = normalizeActPublisher(publicKey);
++    if (!normalized) continue;
++    out.push({ ...normalized, grantedAt: Number(entry?.grantedAt) || 0 });
++  }
++  return out.sort((a, b) => b.grantedAt - a.grantedAt);
++}
++
++/**
++ * What the ACT prompt shows for a swarm_openAct request: main's own
++ * validation of the whole request (act-request.js, the same check
++ * swarm-provider-ipc.js runs before executing), its canonical values, and
++ * whether a rule for this publisher already exists. The prompt shows only
++ * these, never the page's text, and is not shown at all for a request main
++ * would refuse.
++ * @returns {{ valid: false, reason: string, message: string }
++ *   | { valid: true, request: Object, publicKey: string, address: string, granted: boolean }}
++ */
++function describeActRequest(origin, params) {
++  const checked = validateActRequest(params);
++  if (!checked.ok) {
++    return {
++      valid: false,
++      reason: checked.reason,
++      message: checked.message,
++      ...(checked.option && { option: checked.option }),
++    };
++  }
++  const request = checked.value;
++  return {
++    valid: true,
++    request,
++    publicKey: request.publisher,
++    address: request.address,
++    granted: hasActGrant(origin, request.publisher),
++  };
++}
++
+ /**
+  * Register IPC handlers for Swarm permissions.
+  */
+@@ -319,6 +433,26 @@ function registerSwarmPermissionsIpc() {
+     return withOriginLock(origin, () => revokeMessaging(origin));
+   });
+ 
++  // A private window gets no lasting ACT grant (#648). It has no
++  // window.swarm to ask from, so this refusal is defence in depth; an
++  // unclassifiable sender counts as private (private-sender.js).
++  ipcMain.handle(IPC.SWARM_GRANT_ACT, (event, origin, publisher) => {
++    if (isPrivateSender(event)) return false;
++    return withOriginLock(origin, () => grantActPublisher(origin, publisher));
++  });
++
++  ipcMain.handle(IPC.SWARM_REVOKE_ACT, (_event, origin, publisher) => {
++    return withOriginLock(origin, () => revokeActPublisher(origin, publisher));
++  });
++
++  ipcMain.handle(IPC.SWARM_GET_ACT_GRANTS, (_event, origin) => {
++    return getActGrants(origin);
++  });
++
++  ipcMain.handle(IPC.SWARM_DESCRIBE_ACT_REQUEST, (_event, origin, params) => {
++    return describeActRequest(origin, params);
++  });
++
+   console.log('[SwarmPermissions] IPC handlers registered');
+ }
+ 
+@@ -338,6 +472,11 @@ module.exports = {
+   grantMessaging,
+   revokeMessaging,
+   hasMessagingGrant,
++  grantActPublisher,
++  revokeActPublisher,
++  hasActGrant,
++  getActGrants,
++  describeActRequest,
+   onRevoke,
+   onManifestMutation,
+   registerSwarmPermissionsIpc,

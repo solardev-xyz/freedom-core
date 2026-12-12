@@ -1,0 +1,375 @@
+freedom-browser main's #1164 (5aecbcfe5): a site's own publisher keys. A
+new app-scoped identity is derived from the site and its number,
+`app-scoped:site:<n>` with `siteKey: { site, index }`; older ones keep the
+counter's key. main's own diff of feed-store.js and swarm-provider-ipc.js,
+with these places written by hand, where integration's code is its own:
+- the owner of an app-scoped identity is its key's address, from
+  getSitePublisherAddress (identity-manager.js), which asks the world's
+  vault (swarm-world.js, keys.json's sitePublisherKeys), where main derives
+  the key (getSitePublisherKey, getAppScopedKey);
+- swarm-signer.js signs with a site key as main's resolveSignerKey does,
+  under the key reference `{ kind: 'site_publisher', site, index }`;
+- createAppScopedIdentityAt and page-swarm.js's grant take the site's next
+  number, which the feed prompt previewed, where integration's took the
+  counter's index;
+- the pin's createIdentity has no wallet index, so setOriginEntry passes
+  none.
+
+diff --git a/src/main/identity-manager.js b/src/main/identity-manager.js
+index a9e395d..f26684b 100644
+--- a/src/main/identity-manager.js
++++ b/src/main/identity-manager.js
+@@ -319,6 +319,22 @@ async function getPublisherAddress(originIndex) {
+   return addresses.publishers[0].address;
+ }
+
++/**
++ * A site's publisher key number `index`'s address (identity/derivation.js
++ * deriveSitePublisherKey, #1155). Vault must be unlocked; derived on demand.
++ * @param {string} site - The site's permission key
++ * @param {number} index - The site's identity number
++ * @returns {Promise<string>}
++ */
++async function getSitePublisherAddress(site, index) {
++  try {
++    return await vaultBackend.siteKeys.publisherAddress(site, index);
++  } catch (err) {
++    if (isVaultLockedError(err)) throw new Error('Vault must be unlocked to derive publisher keys');
++    throw err;
++  }
++}
++
+ /**
+  * Derive a site's encryption key (key agreement only, see
+  * identity/derivation.js deriveSiteEncryptionKey). Vault must be unlocked.
+@@ -2059,6 +2075,7 @@ module.exports = {
+   deriveAddresses,
+   getBeeWalletAddress,
+   getPublisherAddress,
++  getSitePublisherAddress,
+   getSiteEncryptionKey,
+
+   // Multi-wallet operations
+diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
+index 4d9d4dc..37c7ddd 100644
+--- a/src/main/page/page-swarm.js
++++ b/src/main/page/page-swarm.js
+@@ -437,8 +437,8 @@ function defaultDependencies() {
+     hasFeedGrant: (key) => feeds().hasFeedGrant(key),
+     identityState: (key) => feeds().getOriginIdentityStateWithOwners(key),
+     previewIdentity: (key) => feeds().previewAppScopedIdentity(key),
+-    createIdentityAt: (key, publisherKeyIndex) =>
+-      feeds().createAppScopedIdentityAt(key, publisherKeyIndex, { activate: true, source: 'user' }),
++    createIdentityAt: (key, index) =>
++      feeds().createAppScopedIdentityAt(key, index, { activate: true, source: 'user' }),
+     ensureAntWalletIdentity: (key) => feeds().ensureAntWalletIdentity(key, { activate: true, source: 'user' }),
+     activateIdentity: (key, id) => feeds().activateIdentity(key, id, { source: 'user' }),
+     assertFeedGrantable: (key) => feeds().assertFeedGrantable(key),
+@@ -921,7 +921,7 @@ function createSwarmDispatchers(deps = {}) {
+    */
+   function grantFeedIdentity(key, picked, view, preview) {
+     if (picked === 'bee-wallet') ensureAntWalletIdentity(key);
+-    else if (picked === view.newIdentity.id) createIdentityAt(key, preview.publisherKeyIndex);
++    else if (picked === view.newIdentity.id) createIdentityAt(key, preview.siteKey.index);
+     else activateIdentity(key, picked);
+     assertFeedGrantable(key);
+     if (hasFeedGrant(key) !== true) grantFeedAccess(key);
+diff --git a/src/main/swarm/feed-store.js b/src/main/swarm/feed-store.js
+index 75a44a8..0fffb82 100644
+--- a/src/main/swarm/feed-store.js
++++ b/src/main/swarm/feed-store.js
+@@ -16,7 +16,11 @@
+  *
+  * A default identity is chosen when an origin first receives feed access:
+  *   - 'bee-wallet': uses the Bee node wallet key for signing
+- *   - 'app-scoped': uses a dedicated publisher key derived at m/44'/73406'/{index}'/0/0
++ *   - 'app-scoped': uses a dedicated publisher key. New ones are derived per
++ *     site (#1155): m/44'/73406'/{a}'/{b}'/{c}'/{n}' from the site and the
++ *     site's identity number n, stored as `siteKey: { site, index: n }`, so
++ *     restoring the recovery phrase restores them. Identities created before
++ *     keep a counter-numbered key, m/44'/73406'/{publisherKeyIndex}'/0/0.
+  *
+  * The 'ethereum-wallet' mode (one of the user's wallet accounts) is gone
+  * (removed-identity-mode.js, #89). A stored identity in it still loads, so
+@@ -37,6 +41,7 @@ const { withOriginLock } = require('./origin-mutation-lock');
+ const {
+   getBeeWalletAddress,
+   getPublisherAddress,
++  getSitePublisherAddress,
+   getDerivedWallets,
+ } = require('../identity-manager');
+ const { ETHEREUM_WALLET_MODE, ETHEREUM_WALLET_UNAVAILABLE } = require('./removed-identity-mode');
+@@ -53,6 +58,7 @@ const MAX_IDENTITY_LABEL_BYTES = 80;
+
+ const VALID_IDENTITY_MODES = ['bee-wallet', 'app-scoped'];
+ const BEE_WALLET_IDENTITY_ID = 'bee-wallet';
++const SITE_KEY_IDENTITY_ID_PREFIX = 'app-scoped:site:';
+ // The removed mode loads, and fails on use (#89).
+ const STORED_IDENTITY_MODES = [...VALID_IDENTITY_MODES, ETHEREUM_WALLET_MODE];
+
+@@ -147,6 +153,71 @@ function normalizeIdentityLabel(label, fallback) {
+   return trimmed;
+ }
+
++function isSiteKey(siteKey) {
++  return isPlainObject(siteKey)
++    && typeof siteKey.site === 'string'
++    && siteKey.site.length > 0
++    && Number.isInteger(siteKey.index)
++    && siteKey.index >= 0;
++}
++
++/**
++ * An app-scoped identity whose key follows from the site and its number
++ * (#1155). `site` is stored with it, so the key never depends on how a later
++ * version normalizes the origin.
++ */
++function createSiteKeyIdentity(site, index, createdAt = Date.now(), label = null, entry = null) {
++  return {
++    id: `${SITE_KEY_IDENTITY_ID_PREFIX}${index}`,
++    mode: 'app-scoped',
++    publisherKeyIndex: null,
++    siteKey: { site, index },
++    walletIndex: null,
++    label: normalizeIdentityLabel(label, defaultSiteKeyLabel(entry, index)),
++    createdAt,
++    lastUsedAt: null,
++  };
++}
++
++// A site-key identity is numbered per site, but a legacy counter identity on
++// the same site is labelled by the global counter, so the two can collide
++// ("App-scoped identity 1" twice, told apart only by the address). Start at
++// the site number and skip any label another identity on the site already
++// carries.
++function defaultSiteKeyLabel(entry, index) {
++  const taken = new Set(
++    Object.values(entry?.identities || {}).map((identity) => identity?.label)
++  );
++  let number = index + 1;
++  while (taken.has(`App-scoped identity ${number}`)) number += 1;
++  return `App-scoped identity ${number}`;
++}
++
++// The next unused identity number for a site. On a device restored from the
++// recovery phrase, a site starts again at 0 and gets its first key back.
++function nextSiteKeyIndex(entry) {
++  let next = 0;
++  for (const identity of Object.values(entry?.identities || {})) {
++    if (isSiteKey(identity?.siteKey)) next = Math.max(next, identity.siteKey.index + 1);
++  }
++  return next;
++}
++
++/**
++ * The publisher key's address of an app-scoped identity, either kind. Vault
++ * must be unlocked.
++ * @returns {Promise<string>}
++ */
++async function getAppScopedAddress(identity) {
++  if (typeof identity?.publisherKeyIndex === 'number') {
++    return getPublisherAddress(identity.publisherKeyIndex);
++  }
++  if (isSiteKey(identity?.siteKey)) {
++    return getSitePublisherAddress(identity.siteKey.site, identity.siteKey.index);
++  }
++  throw new Error('App-scoped identity is missing a publisher key index');
++}
++
+ function createIdentity(identityMode, publisherKeyIndex = null, createdAt = Date.now(), label = null) {
+   assertAvailableMode(identityMode);
+
+@@ -200,6 +271,7 @@ function decorateOriginEntry(entry) {
+     feeds: copyFeeds(entry.feeds),
+     identityMode: activeIdentity?.mode || null,
+     publisherKeyIndex: activeIdentity?.publisherKeyIndex ?? null,
++    siteKey: activeIdentity?.siteKey ?? null,
+     walletIndex: activeIdentity?.walletIndex ?? null,
+   };
+ }
+@@ -432,19 +504,21 @@ function setOriginEntry(origin, data) {
+   const key = normalizeOrigin(origin);
+
+   const existing = store.origins[key] || {};
+-  let publisherKeyIndex = data.publisherKeyIndex ?? null;
+-  if (data.identityMode === 'app-scoped' && publisherKeyIndex === null) {
+-    publisherKeyIndex = allocatePublisherKeyIndexInStore(store);
+-  }
+-  if (data.identityMode === 'app-scoped') {
++  const publisherKeyIndex = data.publisherKeyIndex ?? null;
++  // A new app-scoped identity follows the site recipe (#1155); an explicit
++  // counter index names an identity created before it.
++  const newSiteKey = data.identityMode === 'app-scoped' && publisherKeyIndex === null;
++  if (data.identityMode === 'app-scoped' && !newSiteKey) {
+     updateNextPublisherKeyIndex(store, publisherKeyIndex);
+   }
+-  const identity = createIdentity(
+-    data.identityMode,
+-    publisherKeyIndex,
+-    existing.grantedAt || Date.now(),
+-    null
+-  );
++  const identity = newSiteKey
++    ? createSiteKeyIdentity(key, nextSiteKeyIndex(existing), existing.grantedAt || Date.now(), null, existing)
++    : createIdentity(
++      data.identityMode,
++      publisherKeyIndex,
++      existing.grantedAt || Date.now(),
++      null
++    );
+   const identities = {
+     ...(existing.identities || {}),
+     [identity.id]: identity,
+@@ -507,6 +581,7 @@ function getOriginIdentityState(origin) {
+     activeIdentityId: entry.activeIdentityId,
+     identityMode: entry.identityMode,
+     publisherKeyIndex: entry.publisherKeyIndex,
++    siteKey: entry.siteKey,
+     walletIndex: entry.walletIndex,
+     identities: Object.values(entry.identities || {})
+       .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0)),
+@@ -531,12 +606,9 @@ async function enrichIdentityOwner(identity, options = {}) {
+   }
+
+   if (identity.mode === 'app-scoped') {
+-    if (typeof identity.publisherKeyIndex !== 'number') {
+-      throw new Error('App-scoped identity is missing a publisher key index');
+-    }
+     return {
+       ...identity,
+-      owner: await getPublisherAddress(identity.publisherKeyIndex),
++      owner: await getAppScopedAddress(identity),
+       stored,
+     };
+   }
+@@ -576,8 +648,23 @@ async function enrichIdentityOwner(identity, options = {}) {
+ function isIdentitySharedWithOtherOrigins(origin, identity) {
+   const mode = identity?.mode || identity?.identityMode || null;
+   if (mode !== 'app-scoped') return true;
+-  if (typeof identity.publisherKeyIndex !== 'number') return true;
+   const key = normalizeOrigin(origin);
++  // A site-derived key (#1155) is shared only if another origin holds the
++  // same one: same site, same number. Checked in the order the signer picks
++  // the key (getAppScopedAddress), so a record with both fields is judged by
++  // the key it actually signs with.
++  if (typeof identity.publisherKeyIndex !== 'number' && isSiteKey(identity.siteKey)) {
++    const { site, index } = identity.siteKey;
++    return Object.entries(loadFeeds().origins).some(([otherOrigin, entry]) => (
++      otherOrigin !== key && isPlainObject(entry?.identities) && Object.values(entry.identities).some((other) => (
++        other?.mode === 'app-scoped'
++        && typeof other.publisherKeyIndex !== 'number'
++        && other.siteKey?.site === site
++        && other.siteKey?.index === index
++      ))
++    ));
++  }
++  if (typeof identity.publisherKeyIndex !== 'number') return true;
+   for (const [otherOrigin, entry] of Object.entries(loadFeeds().origins)) {
+     if (otherOrigin === key || !isPlainObject(entry?.identities)) continue;
+     for (const other of Object.values(entry.identities)) {
+@@ -595,6 +682,7 @@ async function getOriginIdentityStateWithOwners(origin) {
+     activeIdentityId: null,
+     identityMode: null,
+     publisherKeyIndex: null,
++    siteKey: null,
+     walletIndex: null,
+     identities: [],
+     feedGranted: false,
+@@ -630,13 +718,13 @@ async function getOriginIdentityStateWithOwners(origin) {
+
+ async function previewAppScopedIdentity(origin, options = {}) {
+   const store = loadFeeds();
+-  const publisherKeyIndex = store.nextPublisherKeyIndex;
+-  const identity = createIdentity('app-scoped', publisherKeyIndex, Date.now(), options.label);
++  const key = normalizeOrigin(origin);
++  const identity = createSiteKeyIdentity(key, nextSiteKeyIndex(store.origins[key]), Date.now(), options.label, store.origins[key]);
+   const enriched = await enrichIdentityOwner(identity, { stored: false });
+   return {
+     ...enriched,
+     preview: true,
+-    // The next unallocated publisher key index: no site holds it yet.
++    // The site's next unused key: no site holds it yet.
+     shared: false,
+     origin: normalizeOrigin(origin),
+   };
+@@ -658,8 +746,7 @@ function createAppScopedIdentity(origin, options = {}) {
+   const key = normalizeOrigin(origin);
+   const entry = store.origins[key] || createOriginShell();
+   const previousActiveId = entry.activeIdentityId;
+-  const publisherKeyIndex = allocatePublisherKeyIndexInStore(store);
+-  const identity = createIdentity('app-scoped', publisherKeyIndex, Date.now(), options.label);
++  const identity = createSiteKeyIdentity(key, nextSiteKeyIndex(entry), Date.now(), options.label, entry);
+
+   entry.identities = {
+     ...(entry.identities || {}),
+@@ -681,15 +768,15 @@ function createAppScopedIdentity(origin, options = {}) {
+ }
+
+ /**
+- * An app-scoped identity on exactly the publisher key `publisherKeyIndex`,
+- * which must still be the next one: the key a feed prompt previewed and the
++ * An app-scoped identity on exactly the site's key number `index`, which
++ * must still be the site's next one: the key a feed prompt previewed and the
+  * user approved (freedom-core design 0011, PRQ-7d). If another identity took
+  * that key meanwhile, nothing is written and this throws (`identity_taken`):
+  * the user never approved the next one. Synchronous, so nothing else can
+  * take the key between the check and the allocation.
+  */
+-function createAppScopedIdentityAt(origin, publisherKeyIndex, options = {}) {
+-  if (loadFeeds().nextPublisherKeyIndex !== publisherKeyIndex) {
++function createAppScopedIdentityAt(origin, index, options = {}) {
++  if (nextSiteKeyIndex(loadFeeds().origins[normalizeOrigin(origin)]) !== index) {
+     const err = new Error('The publisher identity this prompt showed was taken by another one');
+     err.code = 'identity_taken';
+     throw err;
+diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provider-ipc.js
+index 1a5b39c..823ef7c 100644
+--- a/src/main/swarm/swarm-provider-ipc.js
++++ b/src/main/swarm/swarm-provider-ipc.js
+@@ -1355,6 +1355,7 @@ function getActiveOriginIdentity(originEntry) {
+       id: originEntry.activeIdentityId || null,
+       mode: originEntry.identityMode,
+       publisherKeyIndex: originEntry.publisherKeyIndex ?? null,
++      siteKey: originEntry.siteKey ?? null,
+     };
+   }
+   return null;
+diff --git a/src/main/swarm/swarm-signer.js b/src/main/swarm/swarm-signer.js
+index 66497bb..40c3718 100644
+--- a/src/main/swarm/swarm-signer.js
++++ b/src/main/swarm/swarm-signer.js
+@@ -17,7 +17,7 @@ function isWireSignature(signature) {
+ }
+ const { Identifier } = require('@ethersphere/bee-js');
+ const { vaultBackend } = require('../core/vault-backend');
+-const { getPublisherAddress, getBeeWalletAddress } = require('../identity-manager');
++const { getPublisherAddress, getSitePublisherAddress, getBeeWalletAddress } = require('../identity-manager');
+ const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
+ const { ETHEREUM_WALLET_MODE, ETHEREUM_WALLET_UNAVAILABLE } = require('./removed-identity-mode');
+ const { getBee } = require('./swarm-service');
+@@ -93,13 +93,19 @@ async function resolveSwarmSigner(identity) {
+   }
+
+   if (identityMode === 'app-scoped') {
+-    if (typeof identity.publisherKeyIndex !== 'number') {
+-      throw new Error('App-scoped identity is missing a publisher key index');
++    // Either kind: counter-numbered, or derived from the site (#1155).
++    if (typeof identity.publisherKeyIndex === 'number') {
++      // Validates the index; "Vault must be unlocked to derive publisher
++      // keys" while locked.
++      const owner = await getPublisherAddress(identity.publisherKeyIndex);
++      return createSwarmSigner({ kind: 'publisher', origin_index: identity.publisherKeyIndex }, owner);
+     }
+-    // Validates the index; "Vault must be unlocked to derive publisher keys"
+-    // while locked.
+-    const owner = await getPublisherAddress(identity.publisherKeyIndex);
+-    return createSwarmSigner({ kind: 'publisher', origin_index: identity.publisherKeyIndex }, owner);
++    const siteKey = identity.siteKey;
++    if (typeof siteKey?.site === 'string' && Number.isInteger(siteKey.index)) {
++      const owner = await getSitePublisherAddress(siteKey.site, siteKey.index);
++      return createSwarmSigner({ kind: 'site_publisher', site: siteKey.site, index: siteKey.index }, owner);
++    }
++    throw new Error('App-scoped identity is missing a publisher key index');
+   }
+
+   // Removed (#89): an account's 32-byte personal_sign is a chunk

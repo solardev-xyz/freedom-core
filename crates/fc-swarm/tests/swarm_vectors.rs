@@ -19,7 +19,50 @@ use sha2::{Digest, Sha256};
 
 fn vectors() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/swarm.json");
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    let text = std::fs::read_to_string(path).unwrap();
+    serde_json::from_str(&without_lone_surrogates(&text)).unwrap()
+}
+
+/// The file with each lone-surrogate escape (`\ud800` alone, as JSON may
+/// write one and JavaScript reads one) as `\ufffd`, which serde_json reads.
+/// The sections these tests read hold none; `stamps.mapped` holds a relay
+/// that is one (#1416), which fc-swarm-provider's JavaScript-string reader
+/// plays as it is.
+fn without_lone_surrogates(text: &str) -> String {
+    let unit = |at: usize| -> Option<u16> {
+        let escape = text.get(at..at + 6)?;
+        let hex = escape.strip_prefix("\\u")?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let high = |u: u16| (0xd800..=0xdbff).contains(&u);
+    let low = |u: u16| (0xdc00..=0xdfff).contains(&u);
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut start = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        // An escaped backslash is two characters; neither begins a `\u`.
+        if bytes.get(i + 1) == Some(&b'\\') {
+            i += 2;
+            continue;
+        }
+        match unit(i) {
+            Some(u) if high(u) && unit(i + 6).is_some_and(low) => i += 12,
+            Some(u) if high(u) || low(u) => {
+                out.push_str(&text[start..i]);
+                out.push_str("\\ufffd");
+                i += 6;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&text[start..]);
+    out
 }
 
 /// content(seed, n): SHA-256(seed ‖ u64_be(i)), concatenated and cut.

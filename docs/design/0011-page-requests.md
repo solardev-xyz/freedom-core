@@ -199,7 +199,7 @@ Every method a provider serves, and every event, has exactly one class, in one c
 | swarm | `swarm_requestAccess`, `swarm_getCapabilities` | Name-revalidated | The grant (`getCapabilities` reports whether there is one) |
 | swarm | `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk` | Name-revalidated | The grant, its auto-approve rule, and the publish history |
 | swarm | `swarm_getUploadStatus` | Name-revalidated | The tag's owner (`tagOwnership`, `swarm-provider-ipc.js:824`) |
-| swarm | `swarm_createFeed`, `swarm_updateFeed`, `swarm_writeFeedEntry`, `swarm_writeSingleOwnerChunk`, `swarm_getSigningIdentity` | Name-revalidated | The feed grant and the site's own signing identity (`getOriginEntry`) |
+| swarm | `swarm_createFeed`, `swarm_updateFeed`, `swarm_writeFeedEntry`, `swarm_writeSingleOwnerChunk`, `swarm_getSigningIdentity`, `swarm_getEncryptionKey`, `swarm_deriveSharedSecrets` | Name-revalidated | The feed grant, and the site's own signing identity (`getOriginEntry`) or its own encryption key (0015, main's #1153) |
 | swarm | `swarm_readFeedEntry`, `swarm_listFeeds` | Name-revalidated | The site's feed records: a feed read by `name` takes its topic and owner from them (`swarm-provider-ipc.js:1559–1570`) |
 | swarm | `swarm_getMessagingIdentity`, `swarm_subscribe`, `swarm_sendPss`, `swarm_sendGsoc` | Name-revalidated | The grant and the messaging grant |
 | swarm | `swarm_unsubscribe` | Exempt, revocation only | It ends one of the document's own subscriptions |

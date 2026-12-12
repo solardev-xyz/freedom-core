@@ -37,6 +37,7 @@
     "safe-pending.json",
     "dapp-permissions.json",
     "swarm-permissions.json",
+    "swarm-storage-claims.json",
     "radicle-permissions.json",
     "x402-permissions.json",
     "phone-payments.json",
@@ -247,6 +248,7 @@
         "safe-pending.json",
         "dapp-permissions.json",
         "swarm-permissions.json",
+        "swarm-storage-claims.json",
         "radicle-permissions.json",
         "x402-permissions.json",
         "phone-payments.json",
@@ -277,7 +279,7 @@
         "run"
       ],
       "copied": [],
-      "text": "{\"version\":2,\"entries\":[\"identity\",\"wallet-intents.jsonl\",\"safe-pending.json\",\"dapp-permissions.json\",\"swarm-permissions.json\",\"radicle-permissions.json\",\"x402-permissions.json\",\"phone-payments.json\",\"swarm-feeds.json\",\"swarm-manifest-grants.json\",\"rpc-api-keys.json\",\"payment-history.sqlite\",\"payment-history.sqlite-wal\",\"payment-history.sqlite-shm\",\"publish-history.sqlite\",\"publish-history.sqlite-wal\",\"publish-history.sqlite-shm\",\"settings.json\",\"network-config.json\",\"custom-chains.json\",\"custom-tokens.json\",\"permissions.json\",\"adblock-allowlist.json\",\"external-node-decisions.json\",\"balance-cache.json\",\"chain-catalog.json\",\"swarm-browsing-credit.json\",\"ant-data\",\"ipfs-data\",\"tor-data\",\"myotis\",\"bee-data\",\"run\"],\"copied\":[]}"
+      "text": "{\"version\":2,\"entries\":[\"identity\",\"wallet-intents.jsonl\",\"safe-pending.json\",\"dapp-permissions.json\",\"swarm-permissions.json\",\"swarm-storage-claims.json\",\"radicle-permissions.json\",\"x402-permissions.json\",\"phone-payments.json\",\"swarm-feeds.json\",\"swarm-manifest-grants.json\",\"rpc-api-keys.json\",\"payment-history.sqlite\",\"payment-history.sqlite-wal\",\"payment-history.sqlite-shm\",\"publish-history.sqlite\",\"publish-history.sqlite-wal\",\"publish-history.sqlite-shm\",\"settings.json\",\"network-config.json\",\"custom-chains.json\",\"custom-tokens.json\",\"permissions.json\",\"adblock-allowlist.json\",\"external-node-decisions.json\",\"balance-cache.json\",\"chain-catalog.json\",\"swarm-browsing-credit.json\",\"ant-data\",\"ipfs-data\",\"tor-data\",\"myotis\",\"bee-data\",\"run\"],\"copied\":[]}"
     }
   ],
   "rollback": [

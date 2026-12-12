@@ -128,6 +128,29 @@ impl Secp256k1Key {
         &self.key
     }
 
+    /// Key agreement (ECDH) with `public`, a SEC1 public key: the shared
+    /// point's x coordinate, as ethers' `SigningKey.computeSharedSecret`'s.
+    /// An error for bytes that are no point on the curve.
+    ///
+    /// The secret is wiped wherever this function holds it: the scalar is
+    /// borrowed from the key, never copied, and the shared point, its
+    /// affine form and its x coordinate are each wiped when dropped (k256's
+    /// points zeroize, but not on drop). Stack temporaries inside k256's
+    /// multiplication are beyond reach, as `kdf`'s note says of SHA-2's.
+    pub fn shared_x(&self, public: &[u8]) -> Result<Zeroizing<[u8; 32]>, Error> {
+        use k256::elliptic_curve::point::AffineCoordinates;
+        let public = k256::PublicKey::from_sec1_bytes(public).map_err(|_| Error::InvalidPoint)?;
+        let scalar: &Scalar = self.key.as_nonzero_scalar().as_ref();
+        // Neither the point nor the key is the identity, so their product
+        // isn't.
+        let shared = Zeroizing::new(k256::ProjectivePoint::from(*public.as_affine()) * scalar);
+        let affine = Zeroizing::new(shared.to_affine());
+        let x = Zeroizing::new(affine.x());
+        let mut out = Zeroizing::new([0u8; 32]);
+        out.copy_from_slice(x.as_slice());
+        Ok(out)
+    }
+
     /// The raw 32-byte private key. Only for the user-requested export and
     /// keystore encoding.
     pub fn to_secret_bytes(&self) -> Zeroizing<[u8; 32]> {

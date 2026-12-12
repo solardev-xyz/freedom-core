@@ -10,8 +10,8 @@
 use std::path::PathBuf;
 
 use fc_approval::stores::{
-    CapStore, Charge, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, StoreKind, SwarmFlag,
-    SwarmStore, Unreadable, js_text,
+    CapStore, Charge, ClaimsWrite, DappStore, Effect, JsValue, Parked, RadicleFlag, RadicleStore,
+    StoreKind, SwarmFlag, SwarmStore, Unreadable, js_text,
 };
 use fc_approval::x402::asset_key;
 
@@ -118,6 +118,16 @@ trait Store: Sized {
     fn load(bytes: &[u8], at_ms: u64) -> Result<Self, Unreadable>;
     fn text(&self) -> String;
     fn apply(&mut self, op: &str, args: &JsValue, at_ms: u64) -> Answer;
+    /// The run's parked claims (#1416's second Swarm file), as the core
+    /// reads them: `Err(())` where the text gives no object (moved aside).
+    fn park(&mut self, _start: Option<&[u8]>, _unreadable: bool) -> Result<(), ()> {
+        Ok(())
+    }
+    /// The parked claims' text, and the order of the last change's claims
+    /// write; `None` while they can't be read.
+    fn claims(&mut self) -> Option<(String, Option<ClaimsWrite>)> {
+        None
+    }
 }
 
 impl Store for DappStore {
@@ -205,9 +215,33 @@ impl Store for SwarmStore {
     fn text(&self) -> String {
         SwarmStore::text(self).unwrap()
     }
+    fn park(&mut self, start: Option<&[u8]>, unreadable: bool) -> Result<(), ()> {
+        let parked = match (start, unreadable) {
+            (_, true) => Parked::Unreadable,
+            (None, false) => Parked::default(),
+            (Some(bytes), false) => match Parked::read(bytes) {
+                Ok(parked) => parked,
+                Err(_) => {
+                    self.set_parked(Parked::default());
+                    return Err(());
+                }
+            },
+        };
+        self.set_parked(parked);
+        Ok(())
+    }
+    fn claims(&mut self) -> Option<(String, Option<ClaimsWrite>)> {
+        let write = self.take_claims_write();
+        Some((self.claims_text()?.unwrap(), write))
+    }
     fn apply(&mut self, op: &str, args: &JsValue, now: u64) -> Answer {
         if op == "getAllPermissions" {
             return records(self.records());
+        }
+        // #1416's claim lookup, by batch.
+        if op == "findStorageBatchOrigin" {
+            let origin = self.storage_batch_origin(str_arg(args, 0));
+            return Answer::Value(origin.map_or(JsValue::Null, |key| JsValue::String(key.clone())));
         }
         let applied = |value: bool, effect| Answer::Applied(boolean(value), effect);
         let key = str_arg(args, 0);
@@ -217,6 +251,43 @@ impl Store for SwarmStore {
                 let out = self.connect(key, now);
                 Answer::Applied(out.value, out.effect)
             }
+            // #1416's storage grant and its batch claims.
+            "grantStorage" => {
+                let out = self.grant_storage(key, now);
+                applied(out.value, out.effect)
+            }
+            "revokeStorage" => {
+                let out = self.revoke_storage(key);
+                applied(out.value, out.effect)
+            }
+            "hasStorageGrant" => Answer::Value(boolean(self.has_storage(key))),
+            "recordStorageBatch" => {
+                let relay = match args.index(2) {
+                    JsValue::Null | JsValue::Undefined => None,
+                    relay => Some(relay.text()),
+                };
+                let out = self.record_storage_batch(key, str_arg(args, 1), relay, now);
+                applied(out.value, out.effect)
+            }
+            "removeStorageBatch" => {
+                let out = self.remove_storage_batch(key, str_arg(args, 1));
+                applied(out.value, out.effect)
+            }
+            "getStorageBatches" => match self.storage_batches(key) {
+                Ok(batches) => Answer::Value(JsValue::Array(
+                    batches
+                        .into_iter()
+                        .map(|batch| {
+                            let mut out = JsValue::Object(Vec::new());
+                            out.set("batchId", JsValue::String(batch.batch_id));
+                            out.set("relay", batch.relay);
+                            out.set("addedAt", JsValue::Number(batch.added_at));
+                            out
+                        })
+                        .collect(),
+                )),
+                Err(_) => Answer::Throws,
+            },
             "revokePermission" => {
                 let out = self.revoke(key);
                 applied(out.value, out.effect)
@@ -246,6 +317,27 @@ impl Store for SwarmStore {
                 applied(out.value, out.effect)
             }
             "hasMessagingGrant" => Answer::Value(boolean(self.has_messaging(key))),
+            // #1187's ACT grants: a publisher that isn't a string is no
+            // key (the core's op takes only a string).
+            "grantActPublisher" => match args.index(1).as_str() {
+                Some(publisher) => {
+                    let out = self.grant_act(key, publisher, now);
+                    applied(out.value, out.effect)
+                }
+                None => applied(false, Effect::Unchanged),
+            },
+            "revokeActPublisher" => match args.index(1).as_str() {
+                Some(publisher) => {
+                    let out = self.revoke_act(key, publisher);
+                    applied(out.value, out.effect)
+                }
+                None => applied(false, Effect::Unchanged),
+            },
+            "hasActGrant" => Answer::Value(boolean(
+                args.index(1)
+                    .as_str()
+                    .is_some_and(|publisher| self.has_act(key, publisher)),
+            )),
             other => panic!("swarm: no core operation for {other}"),
         }
     }
@@ -331,20 +423,54 @@ fn cap_list(store: &CapStore) -> JsValue {
 }
 
 /// A run of a site store: each step done by the core, or read from the
-/// reference's text where the core doesn't do it (`core: load`).
-fn replay<S: Store>(run: &JsValue) {
+/// reference's text where the core doesn't do it (`core: load`). Where the
+/// core differs (`deviation`, the Swarm store's `storage-batches-shape`),
+/// the step's `core` is its answer, its write and the text after it (and
+/// the claims file's, in a run with parked claims). The rows of the steps
+/// that differ.
+fn replay<S: Store>(run: &JsValue) -> Vec<String> {
     let id = format!("{}/{}", S::KIND.name(), run.at("id").text());
     let mut store = match run.at("start").as_str() {
         Some(text) => S::load(text.as_bytes(), 0).unwrap_or_else(|e| panic!("{id}: {e}")),
         None => S::new(),
     };
+    let mut deviations = Vec::new();
     // Whether the store's text is the file's yet: from the first write.
     let mut synced = false;
+    // The parked claims (#1416), for a run that names them: their file's
+    // text before the run, and whether the core read it as one to move
+    // aside.
+    let claims = run.get("claims");
+    let claims_start = claims
+        .and_then(|c| c.at("start").as_str())
+        .map(str::to_owned);
+    let mut claims_before = claims_start.clone();
+    let mut claims_synced = false;
+    let corrupt = match claims {
+        Some(c) => store
+            .park(
+                claims_start.as_deref().map(str::as_bytes),
+                c.at("unreadable") == &boolean(true),
+            )
+            .is_err(),
+        None => false,
+    };
+    let mut moved_aside = false;
     for (index, step) in run.at("steps").items().iter().enumerate() {
         let op = step.at("op").text();
         let label = format!("{id} step {index} ({op})");
-        let file = step.at("text").as_str();
-        let wrote = step.at("wrote") == &boolean(true);
+        let expected = match step.at("deviation").as_str() {
+            Some(row) => {
+                assert_eq!(S::KIND, StoreKind::Swarm, "{label}: {row}");
+                assert_eq!(row, "storage-batches-shape", "{label}");
+                assert!(matches!(step.at("core"), JsValue::Object(_)), "{label}");
+                deviations.push(row.to_owned());
+                step.at("core")
+            }
+            None => step,
+        };
+        let file = expected.at("text").as_str();
+        let wrote = expected.at("wrote") == &boolean(true);
         match step.at("core").as_str() {
             Some("load") => {
                 // An older build's write: read as it is, written back as it is.
@@ -359,26 +485,42 @@ fn replay<S: Store>(run: &JsValue) {
                 assert!(!wrote, "{label}");
                 continue;
             }
+            // A read main makes from the entry the core gives it.
+            Some("main") => {
+                assert!(!wrote, "{label}");
+                continue;
+            }
             Some(other) => panic!("{label}: core {other}"),
             None => {}
         }
         if op == "reload" {
-            // A new process: the file read again.
+            // A new process: the file read again, and the claims file with
+            // it.
             if let Some(text) = file {
                 store = S::load(text.as_bytes(), at(step)).unwrap();
             }
+            if let Some(c) = claims {
+                let text = step.at("claims").as_str();
+                let read = store.park(
+                    text.map(str::as_bytes),
+                    c.at("unreadable") == &boolean(true),
+                );
+                assert!(read.is_ok(), "{label}: the claims file reads");
+                claims_before = text.map(str::to_owned);
+                claims_synced = text.is_some();
+            }
             continue;
         }
-        let throws = !matches!(step.at("error"), JsValue::Undefined);
+        let throws = !matches!(expected.at("error"), JsValue::Undefined);
         match store.apply(op, step.at("args"), at(step)) {
             Answer::Value(value) => {
                 assert!(!throws, "{label}: the reference throws");
-                assert_eq!(js_text(&value), js_text(step.at("result")), "{label}");
+                assert_eq!(js_text(&value), js_text(expected.at("result")), "{label}");
                 assert!(!wrote, "{label}");
             }
             Answer::Applied(value, effect) => {
                 assert!(!throws, "{label}: the reference throws");
-                assert_eq!(js_text(&value), js_text(step.at("result")), "{label}");
+                assert_eq!(js_text(&value), js_text(expected.at("result")), "{label}");
                 assert_eq!(effect != Effect::Unchanged, wrote, "{label}: {effect:?}");
                 synced |= wrote;
             }
@@ -390,15 +532,39 @@ fn replay<S: Store>(run: &JsValue) {
         if synced {
             assert_eq!(Some(store.text().as_str()), file, "{label}");
         }
+        if claims.is_none() {
+            continue;
+        }
+        let after = expected.at("claims").as_str().map(str::to_owned);
+        moved_aside |= expected.at("aside").items().iter().any(|name| {
+            name.text()
+                .starts_with("swarm-storage-claims.json.corrupt-")
+        });
+        match store.claims() {
+            // Unreadable: never written over.
+            None => assert_eq!(after, claims_start, "{label}: the claims file"),
+            Some((text, write)) => {
+                let wrote = after != claims_before && after.is_some();
+                assert_eq!(write.is_some(), wrote, "{label}: a claims write");
+                claims_synced |= wrote;
+                if claims_synced {
+                    assert_eq!(Some(text), after.clone(), "{label}: the claims file");
+                }
+            }
+        }
+        claims_before = after;
     }
+    assert_eq!(corrupt, moved_aside, "{id}: a claims file moved aside");
+    deviations
 }
 
 #[test]
 fn site_store_runs() {
     let stores = stores();
     let mut count = 0;
+    let mut deviations = Vec::new();
     for (name, replayer) in [
-        ("dapp", replay::<DappStore> as fn(&JsValue)),
+        ("dapp", replay::<DappStore> as fn(&JsValue) -> Vec<String>),
         ("swarm", replay::<SwarmStore>),
         ("radicle", replay::<RadicleStore>),
     ] {
@@ -409,11 +575,93 @@ fn site_store_runs() {
                 .is(StoreKind::from_name(name).unwrap().file_name())
         );
         for run in store.at("runs").items() {
-            replayer(run);
+            deviations.extend(replayer(run));
             count += 1;
         }
     }
     assert!(count >= 13);
+    // `storage-foreign`'s records into a string and an array, and the
+    // array's claimant, list and removal before the reload.
+    assert_eq!(deviations, ["storage-batches-shape"; 5]);
+}
+
+/// `storage-batches-shape`: a granted site whose `storage.batches` is
+/// truthy and not an object records no claim, answers false and writes
+/// nothing, so no other site can be told the batch is free while its add
+/// is in flight: nothing was claimed, and the add doesn't go on. A falsy
+/// value becomes an object, as in main's, and an object takes the claim.
+#[test]
+fn a_batch_map_that_isnt_an_object_holds_no_claim() {
+    const SITE: &str = "https://a.example";
+    const OTHER: &str = "https://b.example";
+    let batch = "1a".repeat(32);
+    let file = |batches: &str| {
+        format!(
+            r#"{{"{SITE}": {{"origin": "{SITE}", "storage": {{"grantedAt": 1, "batches": {batches}}}}}, "{OTHER}": {{"origin": "{OTHER}", "storage": {{"grantedAt": 1, "batches": {{}}}}}}}}"#
+        )
+    };
+    for shape in [
+        "[]",
+        r#"[{"relay": null, "addedAt": 1}]"#,
+        r#""ab""#,
+        "7",
+        "true",
+    ] {
+        let mut store = SwarmStore::load(file(shape).as_bytes()).unwrap();
+        let before = store.clone();
+        assert!(store.has_storage(SITE), "{shape}");
+        let recorded = store.record_storage_batch(SITE, &batch, Some("wss://relay.example"), 2);
+        assert!(!recorded.value, "{shape}");
+        assert_eq!(recorded.effect, Effect::Unchanged, "{shape}");
+        assert_eq!(store, before, "{shape}");
+        // No claim to find, list or remove.
+        assert_eq!(store.storage_batch_origin(&batch), None, "{shape}");
+        assert!(
+            store
+                .storage_batches(SITE)
+                .unwrap()
+                .iter()
+                .all(|b| b.batch_id != batch.as_str()),
+            "{shape}"
+        );
+        let removed = store.remove_storage_batch(SITE, &batch);
+        assert!(!removed.value, "{shape}");
+        assert_eq!(removed.effect, Effect::Unchanged, "{shape}");
+        // Another site, with an object, still claims the batch as usual.
+        let other = store.record_storage_batch(OTHER, &batch, None, 3);
+        assert!(other.value, "{shape}");
+        assert_eq!(other.effect, Effect::Widening, "{shape}");
+        assert_eq!(
+            store.storage_batch_origin(&batch).map(|key| key.as_str()),
+            Some(OTHER),
+            "{shape}"
+        );
+    }
+    // A connect spreads the array into an object; granted again, the site
+    // claims as usual.
+    let mut store = SwarmStore::load(file("[]").as_bytes()).unwrap();
+    store.connect(SITE, 2);
+    store.grant_storage(SITE, 3);
+    let recorded = store.record_storage_batch(SITE, &batch, None, 4);
+    assert!(recorded.value);
+    assert_eq!(recorded.effect, Effect::Widening);
+    assert_eq!(
+        store.storage_batch_origin(&batch).map(|key| key.as_str()),
+        Some(SITE)
+    );
+    // A falsy value becomes an object (`storage.batches || {}`).
+    for shape in ["null", "0", r#""""#, "false"] {
+        let mut store = SwarmStore::load(file(shape).as_bytes()).unwrap();
+        let recorded = store.record_storage_batch(SITE, &batch, None, 2);
+        assert!(recorded.value, "{shape}");
+        assert_eq!(recorded.effect, Effect::Widening, "{shape}");
+        assert_eq!(
+            store.storage_batch_origin(&batch).map(|key| key.as_str()),
+            Some(SITE),
+            "{shape}"
+        );
+        assert!(store.text().unwrap().contains(&batch), "{shape}");
+    }
 }
 
 /// A cap's record as a result gives it: `{ origin, chainId, asset,

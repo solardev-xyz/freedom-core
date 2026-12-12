@@ -600,7 +600,7 @@ const MAX_TIME_MS: f64 = 8_640_000_000_000_000.0;
 
 /// `new Date(ms).toISOString()` (after `TimeClip`), or `None` where it
 /// throws (`RangeError: Invalid time value`).
-fn iso_string(ms: f64) -> Option<String> {
+pub(crate) fn iso_string(ms: f64) -> Option<String> {
     if !ms.is_finite() || ms.abs() > MAX_TIME_MS {
         return None;
     }

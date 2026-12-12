@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createRequire } = require('node:module');
+const { sitePublisherKeys, siteEncryptionKeys, checkSiteKeys } = require('./site-keys');
 const { buildSigning } = require('./signing');
 const { buildNaming } = require('./naming');
 const { buildNamingReplay } = require('./naming-replay');
@@ -86,7 +87,8 @@ const COLIBRI_REFERENCE_COMMIT = '7cf6a0c299b50b64944d5d246a911bdb25dc5c82';
 // The window.swarm vectors' reference (design 0015, SWM-1): freedom-browser's
 // integration/rust-core, with #1057 (the metered feed reads, feedEntryExists,
 // publishFiles through publishCollection) and #1062 (the PSS recipient as the
-// compressed key). Its generator (swarm.js) loads src/main/swarm/ whole over
+// compressed key). Its generator (swarm.js) loads src/main/swarm/ whole, with
+// what freedom-browser's main changed there since (swarm-patches.js), over
 // the checkout's installed @ethersphere/bee-js 13.2.0 and core-sdk 0.2.2,
 // refusing any other version, with every package file the run loads checked by
 // digest. Like the Radicle reference, it moves on its own.
@@ -289,9 +291,10 @@ function loadReference(checkout) {
   };
 }
 
-function buildKeys({ meta, derivation: d }) {
+function buildKeys({ meta, derivation: d, ethers }) {
   assert.equal(d.deriveUserWallet(MNEMONICS[0].mnemonic, 0).address,
     '0x9858EfFD232B4033E47d90003D41EC34EcaEda94', 'STOP: wallet sanity check failed');
+  checkSiteKeys(d, ethers);
   const vectors = MNEMONICS.map(({ id, mnemonic }) => {
     const all = d.deriveAllKeys(mnemonic);
     const edKey = (key) => ({ path: key.path, privateKey: hex(key.privateKey), publicKey: hex(key.publicKey) });
@@ -300,6 +303,8 @@ function buildKeys({ meta, derivation: d }) {
       userWallets: INDICES.map((index) => d.deriveUserWallet(mnemonic, index)),
       beeWallet: all.beeWallet,
       publisherKeys: INDICES.map((index) => d.derivePublisherKey(mnemonic, index)),
+      sitePublisherKeys: sitePublisherKeys(d, mnemonic),
+      siteEncryptionKeys: siteEncryptionKeys(d, ethers, mnemonic),
       radicleKey: edKey(all.radicleKey), ipfsKey: edKey(all.ipfsKey),
     };
   });

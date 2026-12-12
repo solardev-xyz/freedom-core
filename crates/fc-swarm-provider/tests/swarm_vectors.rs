@@ -288,7 +288,8 @@ fn stamps_mapped() {
     let cases: Vec<_> = get(get(index.root(), "stamps"), "mapped")
         .children()
         .collect();
-    assert_eq!(cases.len(), 23);
+    assert_eq!(cases.len(), 33);
+    let mut kept_seen = 0;
     for case in cases {
         let id = string(get(case, "id"));
         // batch-depth: a fractional depth the reference maps, which the
@@ -324,6 +325,28 @@ fn stamps_mapped() {
             "{id}"
         );
         assert_eq!(keys(classified).len(), 5, "{id}");
+
+        // What main's batch model keeps of the raw `relay` and
+        // `stampedChunks` (#1416, #1444), for every batch it maps.
+        if let Some(kept) = case.get("kept") {
+            let relay = get(kept, "relay");
+            match raw.relay() {
+                Some(got) => assert_eq!(js_units(&got), units(relay), "{id}"),
+                None => assert_eq!(relay.kind(), Kind::Null, "{id}"),
+            }
+            let chunks = get(kept, "stampedChunks");
+            match raw.stamped_chunks() {
+                Some(got) => assert_eq!(got, chunks.number(), "{id}"),
+                None => assert_eq!(chunks.kind(), Kind::Null, "{id}"),
+            }
+            assert_eq!(keys(kept).len(), 2, "{id}");
+            kept_seen += 1;
+        } else {
+            assert!(
+                case.get("mapped").is_none(),
+                "{id}: a mapped batch has kept"
+            );
+        }
 
         if refused.is_some() {
             let err = stamps.get_all().unwrap_err();
@@ -365,6 +388,7 @@ fn stamps_mapped() {
             _ => panic!("{id}: mapped or error"),
         }
     }
+    assert_eq!(kept_seen, 31);
 }
 
 #[test]

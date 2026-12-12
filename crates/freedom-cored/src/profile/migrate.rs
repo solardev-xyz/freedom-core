@@ -847,6 +847,114 @@ fn settled(root: &Dir, freedom: &Dir, held: &dyn Fn() -> bool) -> std::io::Resul
     Ok(Outcome::Nothing)
 }
 
+/// Design 0013, "Late entries": each of `fc_profile::layout::LATE_ENTRIES`
+/// that a completed move left at a moved profile's root (`user_data_dir`),
+/// renamed into its Freedom root (`grant_root`) as the move renames an
+/// entry ([`rename_retried`]), and both directories flushed after.
+/// `fc_profile::layout::pick_up` decides each from what is found, never
+/// following a symlink: only once the move is done (`freedom/layout.json` a
+/// regular file, no journal), only a regular file at the root, and only
+/// while nothing is at its name in `freedom/` (nor its `.moving` copy). With
+/// both there, the Freedom root's is the one read and neither is touched.
+/// Only where `grant_root` is the profile's `freedom/` itself.
+///
+/// `serve` runs it once per start, under its gate, before `confine` (which
+/// puts the profile's root out of its reach) and before the hello loads any
+/// store. The move, a delete and another `serve` of the profile all take
+/// that gate, and nothing else writes these names, so nothing appears at
+/// the name in `freedom/` between the look and the rename. An entry whose
+/// rename fails (on another device than `freedom/`, held) stays where it
+/// is, and the next start tries again; a flush that fails is logged, the
+/// rename in place, and a power loss that undoes it leaves the entry for
+/// the next start.
+pub(crate) fn pick_up_late_entries(
+    user_data_dir: &Path,
+    grant_root: &Path,
+) -> std::io::Result<Vec<(&'static str, layout::PickUp)>> {
+    use layout::{LATE_ENTRIES, Layout, PickUp};
+    let canonical = match std::fs::canonicalize(user_data_dir) {
+        Ok(path) => path,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let root = open_root(&canonical, None)?;
+    let freedom = match root.kind(OsStr::new(layout::FREEDOM_DIR))? {
+        Kind::Dir => root.child(OsStr::new(layout::FREEDOM_DIR), false)?,
+        Kind::Missing | Kind::File | Kind::Other => None,
+    };
+    let moved = match &freedom {
+        Some(freedom) => Layout::read(
+            found(freedom, layout::MOVE_JOURNAL)? != Found::Missing,
+            found(freedom, layout::LAYOUT_MARKER)? == Found::File,
+        ),
+        None => Layout::Root,
+    };
+    let Some(freedom) = freedom.filter(|_| moved == Layout::Freedom) else {
+        return Ok(LATE_ENTRIES
+            .iter()
+            .map(|name| (*name, PickUp::NotMoved))
+            .collect());
+    };
+    // The Freedom root the hello will name must be this very directory.
+    let named = Dir::open_root(grant_root, Resolve::Follow)?
+        .map(|dir| dir.identity())
+        .transpose()?;
+    if named != Some(freedom.identity()?) {
+        log::warn(
+            "the Freedom root isn't the moved profile's freedom/: no late entry is picked up",
+            serde_json::json!({}),
+        );
+        return Ok(Vec::new());
+    }
+    let mut outcomes = Vec::new();
+    let mut renamed = false;
+    let mut failed = None;
+    for name in LATE_ENTRIES {
+        let decision = layout::pick_up(name, moved, entry_state(&root, &freedom, name)?);
+        match decision {
+            PickUp::Rename => {
+                match rename_retried(&root, OsStr::new(name), &freedom, OsStr::new(name), &|| {
+                    true
+                }) {
+                    Ok(()) => renamed = true,
+                    Err(Halt::Io(e)) => {
+                        failed = Some(e);
+                        break;
+                    }
+                    Err(Halt::Lost) => {
+                        failed = Some(std::io::Error::other("the rename was given up"));
+                        break;
+                    }
+                }
+                log::info(
+                    "a late entry a completed move left at the profile's root is renamed into the Freedom root",
+                    serde_json::json!({ "entry": name }),
+                );
+            }
+            PickUp::InFreedom => log::warn(
+                "a late entry is at the profile's root and in the Freedom root: the Freedom root's is read, and both stay",
+                serde_json::json!({ "entry": name }),
+            ),
+            PickUp::NotAFile => log::warn(
+                "a late entry at the profile's root isn't a regular file: it stays there, unread",
+                serde_json::json!({ "entry": name }),
+            ),
+            PickUp::NotLate | PickUp::NotMoved | PickUp::Missing => {}
+        }
+        outcomes.push((*name, decision));
+    }
+    if renamed && let Err(e) = root.sync().and_then(|()| freedom.sync()) {
+        log::warn(
+            "a late entry is renamed into the Freedom root, but its directories' flush failed",
+            serde_json::json!({ "error": e.kind().to_string() }),
+        );
+    }
+    match failed {
+        Some(e) => Err(e),
+        None => Ok(outcomes),
+    }
+}
+
 /// How many times a starting move tries an entry's rename on Windows while
 /// another handle holds it, 100 ms apart (MD3).
 const START_RENAME_TRIES: u32 = 30;
@@ -1216,4 +1324,167 @@ fn held_by_another(error: &std::io::Error) -> bool {
         error.kind(),
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ResourceBusy
     ) || matches!(error.raw_os_error(), Some(32 | 33))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use fc_profile::layout::PickUp;
+
+    const CLAIMS: &str = "swarm-storage-claims.json";
+
+    /// A profile moved by a build whose list lacked the claims file: its
+    /// `freedom/` with the marker, the claims at the root.
+    fn moved() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = std::fs::canonicalize(dir.path()).unwrap();
+        let freedom = profile.join(layout::FREEDOM_DIR);
+        std::fs::create_dir(&freedom).unwrap();
+        std::fs::write(freedom.join(layout::LAYOUT_MARKER), b"{}").unwrap();
+        std::fs::write(profile.join(CLAIMS), b"{\"root\":{}}").unwrap();
+        (dir, profile, freedom)
+    }
+
+    /// The root's file and the Freedom root's, as bytes.
+    fn both(profile: &Path, freedom: &Path) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        (
+            std::fs::read(profile.join(CLAIMS)).ok(),
+            std::fs::read(freedom.join(CLAIMS)).ok(),
+        )
+    }
+
+    #[test]
+    fn the_straggler_is_renamed_into_the_freedom_root() {
+        let (_dir, profile, freedom) = moved();
+        assert_eq!(
+            pick_up_late_entries(&profile, &freedom).unwrap(),
+            [(CLAIMS, PickUp::Rename)]
+        );
+        assert_eq!(
+            both(&profile, &freedom),
+            (None, Some(b"{\"root\":{}}".to_vec()))
+        );
+        // Picked up once: the next start finds nothing at the root.
+        assert_eq!(
+            pick_up_late_entries(&profile, &freedom).unwrap(),
+            [(CLAIMS, PickUp::Missing)]
+        );
+        assert_eq!(
+            both(&profile, &freedom),
+            (None, Some(b"{\"root\":{}}".to_vec()))
+        );
+    }
+
+    #[test]
+    fn with_both_there_neither_is_touched() {
+        let (_dir, profile, freedom) = moved();
+        std::fs::write(freedom.join(CLAIMS), b"{\"freedom\":{}}").unwrap();
+        let expected = (
+            Some(b"{\"root\":{}}".to_vec()),
+            Some(b"{\"freedom\":{}}".to_vec()),
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                pick_up_late_entries(&profile, &freedom).unwrap(),
+                [(CLAIMS, PickUp::InFreedom)]
+            );
+            assert_eq!(both(&profile, &freedom), expected);
+        }
+        // Its `.moving` name in `freedom/` counts as there too.
+        std::fs::remove_file(freedom.join(CLAIMS)).unwrap();
+        let moving = freedom.join(format!("{CLAIMS}{}", layout::MOVING_SUFFIX));
+        std::fs::write(&moving, b"").unwrap();
+        assert_eq!(
+            pick_up_late_entries(&profile, &freedom).unwrap(),
+            [(CLAIMS, PickUp::InFreedom)]
+        );
+        assert!(profile.join(CLAIMS).exists() && !freedom.join(CLAIMS).exists());
+    }
+
+    #[test]
+    fn anything_but_a_regular_file_at_the_root_stays() {
+        let (dir, profile, freedom) = moved();
+        // A directory at its name.
+        std::fs::remove_file(profile.join(CLAIMS)).unwrap();
+        std::fs::create_dir(profile.join(CLAIMS)).unwrap();
+        assert_eq!(
+            pick_up_late_entries(&profile, &freedom).unwrap(),
+            [(CLAIMS, PickUp::NotAFile)]
+        );
+        assert!(profile.join(CLAIMS).is_dir() && !freedom.join(CLAIMS).exists());
+        // A symlink, to a file elsewhere: never followed, never moved.
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(profile.join(CLAIMS)).unwrap();
+            let target = dir.path().join("elsewhere.json");
+            std::fs::write(&target, b"{\"elsewhere\":{}}").unwrap();
+            std::os::unix::fs::symlink(&target, profile.join(CLAIMS)).unwrap();
+            assert_eq!(
+                pick_up_late_entries(&profile, &freedom).unwrap(),
+                [(CLAIMS, PickUp::NotAFile)]
+            );
+            let link = std::fs::symlink_metadata(profile.join(CLAIMS)).unwrap();
+            assert!(link.file_type().is_symlink());
+            assert!(std::fs::symlink_metadata(freedom.join(CLAIMS)).is_err());
+            assert_eq!(std::fs::read(&target).unwrap(), b"{\"elsewhere\":{}}");
+        }
+        let _ = dir;
+    }
+
+    #[test]
+    fn a_profile_not_moved_keeps_its_file() {
+        let (_dir, profile, freedom) = moved();
+        let root_only = (Some(b"{\"root\":{}}".to_vec()), None);
+        // No marker: not moved.
+        std::fs::remove_file(freedom.join(layout::LAYOUT_MARKER)).unwrap();
+        assert_eq!(
+            pick_up_late_entries(&profile, &freedom).unwrap(),
+            [(CLAIMS, PickUp::NotMoved)]
+        );
+        assert_eq!(both(&profile, &freedom), root_only);
+        // A marker that isn't a regular file.
+        std::fs::create_dir(freedom.join(layout::LAYOUT_MARKER)).unwrap();
+        assert_eq!(
+            pick_up_late_entries(&profile, &freedom).unwrap(),
+            [(CLAIMS, PickUp::NotMoved)]
+        );
+        std::fs::remove_dir(freedom.join(layout::LAYOUT_MARKER)).unwrap();
+        // A journal pending, beside the marker: a recovery's to settle.
+        std::fs::write(freedom.join(layout::LAYOUT_MARKER), b"{}").unwrap();
+        std::fs::write(freedom.join(layout::MOVE_JOURNAL), b"{}").unwrap();
+        assert_eq!(
+            pick_up_late_entries(&profile, &freedom).unwrap(),
+            [(CLAIMS, PickUp::NotMoved)]
+        );
+        assert_eq!(both(&profile, &freedom), root_only);
+        // No `freedom/` at all: the old layout, the root the Freedom root.
+        std::fs::remove_dir_all(&freedom).unwrap();
+        assert_eq!(
+            pick_up_late_entries(&profile, &profile).unwrap(),
+            [(CLAIMS, PickUp::NotMoved)]
+        );
+        assert!(profile.join(CLAIMS).exists());
+        // A missing profile: nothing.
+        assert_eq!(
+            pick_up_late_entries(&profile.join("gone"), &profile).unwrap(),
+            []
+        );
+    }
+
+    #[test]
+    fn only_into_the_profile_s_own_freedom_root() {
+        let (_dir, profile, freedom) = moved();
+        let elsewhere = profile.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        for grant_root in [&profile, &elsewhere] {
+            assert_eq!(pick_up_late_entries(&profile, grant_root).unwrap(), []);
+        }
+        assert_eq!(
+            both(&profile, &freedom),
+            (Some(b"{\"root\":{}}".to_vec()), None)
+        );
+        assert!(!elsewhere.join(CLAIMS).exists());
+    }
 }

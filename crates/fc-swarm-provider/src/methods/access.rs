@@ -28,8 +28,10 @@ pub(crate) fn request_access<W: World>(cx: &mut Cx<'_, W>) -> Outcome {
     ]))
 }
 
-/// `handleGetCapabilities(origin)`: the grant, read first, then the
-/// publish pre-flight (`shell.swarm_ready { check: "publish" }`).
+/// `handleGetCapabilities(origin)`: the grant, read first, then main's
+/// answer on its node (`shell.swarm_ready { check: "capabilities" }`): the
+/// publish pre-flight, and whether a PSS subscription may ask for
+/// `history`.
 pub(crate) struct Capabilities {
     connected: bool,
     ready: AskId,
@@ -38,7 +40,7 @@ pub(crate) struct Capabilities {
 impl Capabilities {
     pub(crate) fn start<W: World>(cx: &mut Cx<'_, W>) -> Result<Self, Outcome> {
         let connected = cx.connected();
-        let ready = cx.ready(ReadyCheck::Publish);
+        let ready = cx.ready(ReadyCheck::Capabilities);
         Ok(Capabilities { connected, ready })
     }
 
@@ -46,24 +48,23 @@ impl Capabilities {
         if id != self.ready {
             return fail(Failure::internal_error());
         }
-        let answer = match event {
-            Event::Ready(answer) => answer,
-            _ => return fail(Failure::internal_error()),
+        let Event::Capabilities { ready, pss_history } = event else {
+            return fail(Failure::internal_error());
         };
-        let ok = answer.is_ok();
+        let ok = ready.is_ok();
         let reason = if !self.connected {
             Value::str("not-connected")
         } else {
-            match answer {
+            match ready {
                 Ok(()) => Value::Null,
                 Err(reason) => Value::String(reason),
             }
         };
-        done(capabilities(self.connected && ok, reason))
+        done(capabilities(self.connected && ok, reason, pss_history))
     }
 }
 
-fn capabilities(can_publish: bool, reason: Value) -> Value {
+fn capabilities(can_publish: bool, reason: Value, pss_history: bool) -> Value {
     Value::object([
         ("specVersion", Value::str(SPEC_VERSION)),
         ("canPublish", Value::Bool(can_publish)),
@@ -72,10 +73,31 @@ fn capabilities(can_publish: bool, reason: Value) -> Value {
             "publisherIdentityModes",
             Value::array([Value::str("app-scoped"), Value::str("bee-wallet")]),
         ),
-        ("features", Value::array([Value::str("messaging")])),
+        // The storage extension (#1416): the node stamps with one key, its
+        // wallet, so a site's batches are owned by it.
+        (
+            "storageOwnerModes",
+            Value::array([Value::str("bee-wallet")]),
+        ),
+        (
+            "features",
+            Value::array([
+                Value::str("messaging"),
+                Value::str("encryption-key"),
+                Value::str("storage"),
+            ]),
+        ),
         (
             "extensions",
-            Value::object([("publisherSigning", Value::Bool(true))]),
+            Value::object([
+                ("publisherSigning", Value::Bool(true)),
+                ("encryptionKey", Value::Bool(true)),
+                // swarm_publishSingleOwnerChunk: a SOC the page signed.
+                ("pageSignedSingleOwnerChunks", Value::Bool(true)),
+                // swarm_openAct: content shared with this node through ACT.
+                ("actShares", Value::Bool(true)),
+                ("pssHistory", Value::Bool(pss_history)),
+            ]),
         ),
         (
             "limits",
@@ -91,6 +113,14 @@ fn capabilities(can_publish: bool, reason: Value) -> Value {
                 ("maxMessageBytes", Value::int(limits::MAX_MESSAGE_BYTES)),
                 ("maxTargetDepth", Value::int(limits::MAX_TARGET_DEPTH)),
                 ("maxSubscriptions", Value::int(limits::MAX_SUBSCRIPTIONS)),
+                (
+                    "maxSharedSecretKeys",
+                    Value::int(limits::MAX_SHARED_SECRET_KEYS),
+                ),
+                (
+                    "maxStorageBatchesPerOrigin",
+                    Value::int(limits::MAX_STORAGE_BATCHES_PER_ORIGIN),
+                ),
             ]),
         ),
     ])

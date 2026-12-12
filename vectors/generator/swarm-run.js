@@ -12,6 +12,7 @@ const { FakeNode, fixedDate, splitTree, sha256 } = require('./swarm-node');
 const { loadReference, scratchDir } = require('./swarm-world');
 const { encode, answer } = require('./swarm-typed');
 const { checkStep } = require('./swarm-grammar');
+const { chainWorld } = require('./swarm-chain');
 
 // A request body is written whole up to this length, else as its length and
 // SHA-256.
@@ -54,7 +55,7 @@ function bodyRecord(body) {
 
 /**
  * The node's world from a case's declarative `node`:
- * - `stamps`, `addresses`, `tags`, `node`: JSON answers;
+ * - `stamps`, `addresses`, `health`, `tags`, `node`: JSON answers;
  * - `data`: `[{ seed, length } | { utf8 }]`: each stored as its whole chunk
  *   tree (ChunkSplitter's) and served joined from `/bytes/<root>`;
  * - `chunks`: `[{ address, ...spec }]`: raw bytes served at an address;
@@ -62,7 +63,8 @@ function bodyRecord(body) {
  *   signed by core-sdk with the test key, `wrap` storing the data's tree and
  *   wrapping its root chunk;
  * - `latest`: `[{ key, topic, reply }]`: GET /feeds' answers;
- * - `rules`: answers tried first.
+ * - `rules`: answers tried first;
+ * - `act`: the ACT shares the node opens (#1187; swarm-node.js).
  */
 async function nodeWorld(env, spec = {}, keyOf) {
   const { core } = env;
@@ -70,6 +72,9 @@ async function nodeWorld(env, spec = {}, keyOf) {
     // `stamps_label_bytes`: the usable batch, its label that many bytes of `l`.
     stamps: spec.stamps_label_bytes ? { stamps: [require('./swarm-cases').batch({ label: 'l'.repeat(spec.stamps_label_bytes) })] } : spec.stamps,
     addresses: spec.addresses,
+    health: spec.health,
+    // `/stamps` once the node adopted a batch (swarm_addBatch's connect).
+    stampsAdopted: spec.stamps_adopted,
     tags: spec.tags,
     node: spec.node,
     chunks: {},
@@ -77,6 +82,10 @@ async function nodeWorld(env, spec = {}, keyOf) {
     feeds: [],
     feedIndex: {},
     rules: (spec.rules || []).map((rule) => ({ ...rule, reply: replyOf(rule.reply) })),
+    // What the node sends on a subscription's socket as it opens (Ant's PSS
+    // mailbox backlog): `{ url_includes, utf8, repeat }`.
+    socketMessages: spec.socket_messages || [],
+    act: spec.act || [],
   };
   const treeOf = async (bytes) => {
     const key = sha256(bytes);
@@ -153,20 +162,22 @@ function feedIdentifier(env, topic, index) {
 }
 
 /**
- * The indexes a feed's probes may ask for: 0 to 300, every power of two to
- * 2^41, and each binary search's points toward the targets: for every j,
- * the target rounded down to a multiple of 2^j, and that plus 2^(j-1). The
+ * The indexes a feed's probes may ask for: 0 to 300, every 2^j − 1 to
+ * 2^41 − 1 (the probe's growing reads), and each binary search's points
+ * toward the targets. A search's bounds and middles are all one below a
+ * multiple of a power of two: for every j, the target's bound m − 1, m the
+ * multiple of 2^j at most one past it, and the middle m + 2^(j-1) − 1. The
  * fake node knows these addresses only to name the index a probe asked for.
  */
 function candidateIndexes(targets) {
   const set = new Set();
   for (let i = 0; i <= 300; i++) set.add(i);
-  for (let j = 0; j <= 41; j++) set.add(2 ** j);
+  for (let j = 0; j <= 41; j++) set.add(2 ** j - 1);
   for (const t of targets) {
     for (let j = 0; j <= 41; j++) {
-      const base = Math.floor(t / 2 ** j) * 2 ** j;
-      set.add(base);
-      if (j > 0) set.add(base + 2 ** (j - 1));
+      const bound = Math.floor((t + 1) / 2 ** j) * 2 ** j - 1;
+      set.add(bound);
+      if (j > 0) set.add(bound + 2 ** (j - 1));
       set.add(t + 1);
     }
   }
@@ -295,7 +306,10 @@ function pageContext(world, events, { method, params, key, id }) {
       if (typeof fn === 'function') state.after = fn;
     },
     liveDocuments: () => [requester],
+    // A message to the document; the world's `document_gone_after`
+    // deliveries in, the document is gone and it fails.
     sendEvent: async (target, event, data) => {
+      if (event === 'message' && world.deliveries !== undefined && world.deliveries-- <= 0) return { ok: false };
       events.push(event === 'message' ? { delivered: data } : { page_event: { event, data } });
       return { ok: true };
     },
@@ -328,11 +342,27 @@ function dispatchersFor(ref, world, events) {
       return world.custody;
     },
     routeToSetup: (requester, reason) => events.push({ route_to_setup: reason }),
+    // `swarm.describe` (#1416's describeAddBatch), observed: the key it was
+    // handed, the step's requests it made ([from, to)), and its answer as
+    // main's renderer reads it.
+    describeAddBatch: async (key, params) => {
+      const mark = { key, requests: [world.requestCount() - world.stepStart] };
+      events.push({ describe: mark });
+      const out = await ref.permissions.describeStorageBatch(key, params);
+      mark.requests.push(world.requestCount() - world.stepStart);
+      mark.outcome = out?.ok ? answer('result', out.value)
+        : answer('error', { code: out?.code ?? -32602, message: out?.message || 'Invalid parameters',
+          data: { reason: out?.reason || 'invalid_params', ...(out?.option && { option: out.option }) } });
+      return out;
+    },
     execute: (method, params, key, meta) => {
       const handed = { key };
       if (meta?.page) {
         handed.page = true;
         if (meta.page.soc) handed.approval = meta.page.soc.approval;
+        if (meta.page.act) handed.approval = meta.page.act.approval;
+        // How main approved a page's swarm_addBatch (#1416).
+        if (meta.page.storage) handed.approval = meta.page.storage.approval;
       }
       events.push({ service: handed });
       if (world.atExecute) world.change(world.atExecute);
@@ -386,6 +416,12 @@ async function withReference(env, spec, fn) {
   if (feedsBefore !== null) fs.writeFileSync(path.join(dir, 'swarm-feeds.json'), feedsBefore);
   if (spec.manifests !== undefined && spec.manifests !== null) fs.writeFileSync(path.join(dir, 'swarm-manifest-grants.json'), spec.manifests);
   for (const [name, text] of Object.entries(spec.files || {})) fs.writeFileSync(path.join(dir, name), text);
+  // The vault's metadata, identity-manager.js's getVaultMeta: the case's
+  // vault-meta.json, or none.
+  if (spec.vault_meta) {
+    fs.mkdirSync(path.join(dir, 'identity'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'identity', 'vault-meta.json'), JSON.stringify(spec.vault_meta, null, 2));
+  }
   // Settings: the Identity & Wallet switch, which every window.swarm method
   // reads first (settings-store.js, main's own).
   if (!Object.hasOwn(spec.files || {}, 'settings.json')) {
@@ -403,7 +439,12 @@ async function withReference(env, spec, fn) {
     nameHolds: true,
     guard: null,
     manifest: spec.manifest,
+    swarmManifest: spec.swarm_manifest,
+    // Disconnected sites' batch claims (swarm-storage-claims.json, #1416).
+    parked: structuredClone(spec.parked ?? {}),
     readiness: spec.readiness ?? { ok: true },
+    ant: spec.ant ?? 'own',
+    ...(spec.document_gone_after !== undefined ? { deliveries: spec.document_gone_after } : {}),
     unlocked: spec.vault !== 'locked',
     grants: structuredClone(spec.grants ?? env.connected(spec.origin ?? env.ORIGIN)),
     keys: env.keys,
@@ -421,11 +462,14 @@ async function withReference(env, spec, fn) {
     ...(spec.tokens ? { tokenCrypto: counterCrypto('swarm vectors token') } : {}),
   };
   world.requestCount = () => node.requests.length;
+  // The Gnosis PostageStamp contract main's chain-data router reads (#1416).
+  world.chainRequest = chainWorld(env.ethers, spec.chain, events);
   // A reply marked abortPage aborts the page's request (pageContext). The
   // world changes (Agent custody taken; the site's rule, its messaging grant,
-  // its connection or its feed access gone; the name moved; the vault
-  // locked) as a node rule's request arrives (its `world`), or as the
-  // dispatcher hands the request to the service (`at_execute`).
+  // its connection, its feed access, its ACT grants or its storage grant
+  // gone; the name moved; the vault locked) as a node rule's request arrives
+  // (its `world`), or as the dispatcher hands the request to the service
+  // (`at_execute`).
   node.abortPage = () => world.abortPage?.();
   world.change = (change) => {
     const key = spec.origin ?? env.ORIGIN;
@@ -436,6 +480,14 @@ async function withReference(env, spec, fn) {
       else if (what === 'rule_off') {
         world.grants[key] = { ...world.grants[key], autoApprove: { ...world.grants[key].autoApprove, [value]: false } };
       } else if (what === 'messaging' && value === 'revoked') world.grants[key] = { ...world.grants[key], messaging: false };
+      // The storage grant, as main's revoke leaves it (#1416): the claims
+      // kept, the grant and its rule gone.
+      else if (what === 'storage' && value === 'revoked') {
+        const { storage, ...rest } = world.grants[key];
+        world.grants[key] = { ...rest, storage: { batches: storage?.batches || {} }, autoApprove: { ...rest.autoApprove, storage: false } };
+      }
+      // The site's ACT grants, as its permission panel removes them.
+      else if (what === 'act' && value === 'revoked') world.grants[key] = (({ act, ...rest }) => rest)(world.grants[key]);
       else if (what === 'connection' && value === 'revoked') delete world.grants[key];
       // Main's own feed store, as Settings revokes a site's feed access.
       else if (what === 'feed_access' && value === 'revoked') world.ref.feedStore.revokeFeedAccess(key, { source: 'user' });
@@ -497,6 +549,7 @@ async function runMethodCase(env, spec) {
       const parts = [];
       const typed = encode(params, { dataAt: dataPositions(step.method), parts, seeds: env.seeds });
       const before = node.requests.length;
+      world.stepStart = before;
       const eventsBefore = events.length;
       if (step.clock !== undefined) clock.now = step.clock;
       // A page's request goes through main's dispatcher; a method it has no
@@ -513,6 +566,9 @@ async function runMethodCase(env, spec) {
       } else {
         value = await ref.provider.executeSwarmMethod(step.method, params, origin);
       }
+      // The step's requests: every one the reference sent, once each has
+      // arrived (FakeNode.settle).
+      await node.settle();
       if (world.fatal) throw world.fatal;
       const entry = typeof step.method === 'string' ? { method: step.method } : { method_typed: encode(step.method) };
       if (step.origin && step.origin !== (spec.origin ?? env.ORIGIN)) entry.origin = step.origin;
@@ -539,6 +595,7 @@ async function runMethodCase(env, spec) {
     }
     record.steps = out;
     record.websockets = node.websockets.length ? node.websockets : undefined;
+    if (node.websocketsClosed.length) record.websockets_closed = node.websocketsClosed;
     const feedsPath = path.join(dir, 'swarm-feeds.json');
     record.after = {
       feeds: fs.existsSync(feedsPath) ? fs.readFileSync(feedsPath, 'utf8') : null,
@@ -575,8 +632,8 @@ function sessionOf(ref, node, world, session) {
 
 /** Which params positions a method reads as data (design 0015, Main's encoding). */
 function dataPositions(method) {
-  const data = new Set(['swarm_publishData', 'swarm_publishChunk', 'swarm_writeSingleOwnerChunk', 'swarm_writeFeedEntry',
-    'swarm_sendPss', 'swarm_sendGsoc']);
+  const data = new Set(['swarm_publishData', 'swarm_publishChunk', 'swarm_writeSingleOwnerChunk', 'swarm_publishSingleOwnerChunk',
+    'swarm_writeFeedEntry', 'swarm_sendPss', 'swarm_sendGsoc']);
   return (p) => {
     if (data.has(method) && p.length === 1 && p[0] === 'data') return 'data';
     if (method === 'swarm_publishFiles' && p.length === 3 && p[0] === 'files' && p[2] === 'bytes') return 'bytes';

@@ -20,10 +20,11 @@ use fc_json::{JsString, JsValue, number_to_string};
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_swarm_provider::machine::{
     Approval, Body, Event, Failed, Failure, Head, NodeCall, OpenFailed, ReadyCheck, Reply, Rule,
-    Subscription,
+    SharedSecrets, Subscription,
 };
 use fc_swarm_provider::value::{BytesKind, Source, Value, decode_base64, encode_base64};
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 /// The largest integer JavaScript keeps exactly.
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
@@ -45,11 +46,34 @@ pub struct Params {
     /// The page's own timer (60 s or 300 s by today's list), which the
     /// `swarm` deadline kind takes when shorter.
     pub deadline_ms: Option<u64>,
+    /// `swarm.describe`: main's description of the method's request
+    /// before its prompt (#1416's `swarm_addBatch`), not the request.
+    pub describe: bool,
 }
 
+/// The methods whose request is only ever main's after its prompt or a
+/// standing rule, so `approval` must be there (#1416's `swarm_addBatch` and
+/// `swarm_signIn`): an absent one is main's malformed hand-off, refused
+/// before any effect, never read as either.
+const APPROVAL_REQUIRED: [&str; 2] = ["swarm_addBatch", "swarm_signIn"];
+
 /// Reads `swarm.request`'s params: their message names what is wrong, a
-/// fixed text, never input.
+/// fixed text, never input. A method that needs an approval
+/// ([`APPROVAL_REQUIRED`]) without one is refused.
 pub fn request_params(text: Option<&str>) -> Result<Params, &'static str> {
+    let params = read_params(text)?;
+    let needs = matches!(
+        &params.method,
+        Value::String(name) if APPROVAL_REQUIRED.iter().any(|m| *name == *m)
+    );
+    if needs && params.approval.is_none() {
+        return Err("swarm.request needs an approval for this method");
+    }
+    Ok(params)
+}
+
+/// `swarm.request`'s params, read strictly, whatever the method.
+fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
     let value = fc_json::parse(text.ok_or("swarm.request needs params")?)
         .map_err(|_| "swarm.request's params aren't JSON")?;
     let JsValue::Object(members) = &value else {
@@ -91,6 +115,21 @@ pub fn request_params(text: Option<&str>) -> Result<Params, &'static str> {
         params: params.ok_or("swarm.request needs params")?,
         approval,
         deadline_ms,
+        describe: false,
+    })
+}
+
+/// `swarm.describe { method, params, deadline_ms }`, read as
+/// `swarm.request`'s are; it has no approval of its own: main describes a
+/// request before its prompt.
+pub fn describe_params(text: Option<&str>) -> Result<Params, &'static str> {
+    let params = read_params(text)?;
+    if params.approval.is_some() {
+        return Err("swarm.describe takes no approval");
+    }
+    Ok(Params {
+        describe: true,
+        ..params
     })
 }
 
@@ -158,19 +197,22 @@ pub fn api_params(parent: u64, call: &NodeCall) -> Vec<u8> {
     serde_json::to_vec(&serde_json::Value::Object(params)).unwrap_or_default()
 }
 
-/// `shell.swarm_subscribe { for, kind, key }` (D16): `key` the 32 bytes the
-/// subscription listens on, in lowercase hex.
+/// `shell.swarm_subscribe { for, kind, key, history }` (D16): `key` the 32
+/// bytes the subscription listens on, in lowercase hex.
 pub fn subscribe_params(parent: u64, subscription: &Subscription) -> Vec<u8> {
     format!(
-        r#"{{"for":{parent},"kind":"{}","key":"{}"}}"#,
+        r#"{{"for":{parent},"kind":"{}","key":"{}","history":{}}}"#,
         subscription.kind.as_str(),
-        hex(&subscription.key)
+        hex(&subscription.key),
+        subscription.history
     )
     .into_bytes()
 }
 
-/// D6's `shell.swarm_manifest { for, url }`: main's fetch of a check's
-/// manifest, `bzz://<host>/freedom-manifest.json`.
+/// D6's `shell.swarm_manifest { for, url }`: main's fetch of one of a
+/// check's manifest files, `bzz://<host>/swarm-manifest.json`, then
+/// `bzz://<host>/freedom-manifest.json` where the check asks for it too
+/// (#1160).
 pub fn manifest_params(parent: u64, url: &str) -> Vec<u8> {
     serde_json::json!({ "for": parent, "url": url })
         .to_string()
@@ -222,11 +264,32 @@ pub fn ready_reply(text: &str) -> Option<Result<(), JsString>> {
         reason: Option<String>,
     }
     let ready: Ready = object(text)?;
-    match (ready.ok, ready.reason) {
+    readiness(ready.ok, ready.reason)
+}
+
+fn readiness(ok: bool, reason: Option<String>) -> Option<Result<(), JsString>> {
+    match (ok, reason) {
         (true, None) => Some(Ok(())),
         (false, Some(reason)) if !reason.is_empty() => Some(Err(JsString::from(reason))),
         _ => None,
     }
+}
+
+/// `shell.swarm_ready`'s answer to `capabilities`: the same, and
+/// `pss_history`, always.
+pub fn capabilities_reply(text: &str) -> Option<Event> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Capabilities {
+        ok: bool,
+        reason: Option<String>,
+        pss_history: bool,
+    }
+    let answer: Capabilities = object(text)?;
+    Some(Event::Capabilities {
+        ready: readiness(answer.ok, answer.reason)?,
+        pss_history: answer.pss_history,
+    })
 }
 
 /// A status, a reason phrase and the reply headers main forwards.
@@ -428,6 +491,42 @@ pub fn result_typed(value: &Value) -> String {
     out
 }
 
+/// `swarm.request` `id`'s whole response with `deriveSharedSecrets`'
+/// result, `{"type":"response","id":…,"result":{"result_typed":{"object":
+/// [["sharedSecrets",{"array":[{"string":"<hex>"},…]}]]}}}`, the bytes
+/// [`result_typed`] gives the same result as a value. The page's secrets
+/// never pass through a value or a string: the response is sized first,
+/// in one buffer wiped when dropped, and each secret's hex is written
+/// straight into it (design 0001, "Secrets in memory", as
+/// `fc_protocol::secret::SecretResponse` writes the vault's exports).
+pub fn secrets_response(id: u64, secrets: &SharedSecrets) -> Zeroizing<Vec<u8>> {
+    const HEAD: &[u8] = br#"{"type":"response","id":"#;
+    const RESULT: &[u8] = br#","result":{"result_typed":{"object":[["sharedSecrets",{"array":["#;
+    const OPEN: &[u8] = br#"{"string":""#;
+    const CLOSE: &[u8] = br#""}"#;
+    const TAIL: &[u8] = br#"]}]]}}}"#;
+    let id = id.to_string();
+    let count = secrets.len();
+    let each = OPEN.len() + 2 * 32 + CLOSE.len();
+    let len =
+        HEAD.len() + id.len() + RESULT.len() + count * each + count.saturating_sub(1) + TAIL.len();
+    let mut out = Zeroizing::new(Vec::with_capacity(len));
+    out.extend_from_slice(HEAD);
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(RESULT);
+    for (i, secret) in secrets.as_slice().iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(OPEN);
+        fc_protocol::secret::hex_into(secret, &mut out);
+        out.extend_from_slice(CLOSE);
+    }
+    out.extend_from_slice(TAIL);
+    debug_assert_eq!(out.capacity(), len, "no reallocation");
+    out
+}
+
 /// `{ error_typed: { code, message, data? } }`: a page's error (D5), the
 /// admission's `busy` among them.
 pub fn error_typed(failure: &Failure) -> String {
@@ -566,6 +665,42 @@ mod tests {
         out
     }
 
+    /// `deriveSharedSecrets`' response is byte for byte the one a value
+    /// of its result gives, in the thread's envelope (`answer`), and fills
+    /// its buffer exactly: never reallocated, so no copy is left behind.
+    /// Each nibble's digit, both cases of the letters' threshold, one
+    /// secret and the most a page may name.
+    #[test]
+    fn the_secrets_response_is_the_value_s_and_sized_exactly() {
+        let mut every = [0u8; 32];
+        for (i, byte) in every.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(0x37) ^ 0x9a;
+        }
+        let one = [[0x09; 32]];
+        let many: Vec<[u8; 32]> = (0..=255u8).map(|n| [n; 32]).collect();
+        let lists: [&[[u8; 32]]; 4] = [&[every, [0xff; 32], [0; 32]], &one, &many, &[]];
+        for (list, id) in lists.into_iter().zip([7, 0, 9_007_199_254_740_991, 12]) {
+            let mut secrets = SharedSecrets::with_capacity(list.len());
+            for secret in list {
+                assert!(secrets.push(secret));
+            }
+            let value = Value::object([(
+                "sharedSecrets",
+                Value::array(
+                    list.iter()
+                        .map(|s| Value::str(&fc_swarm_provider::chunks::hex(s))),
+                ),
+            )]);
+            let want = format!(
+                r#"{{"type":"response","id":{id},"result":{}}}"#,
+                result_typed(&value)
+            );
+            let got = secrets_response(id, &secrets);
+            assert_eq!(std::str::from_utf8(&got).unwrap(), want);
+            assert_eq!(got.capacity(), got.len(), "{} secrets", list.len());
+        }
+    }
+
     /// Every typed form reads back as it was written, as main reads it.
     #[test]
     fn a_typed_answer_reads_back_whole() {
@@ -658,6 +793,36 @@ mod tests {
         ] {
             assert!(request_params(bad).is_err(), "{bad:?}");
         }
+        // swarm_addBatch is main's only after its prompt or the site's rule:
+        // with no approval it is a malformed hand-off, whatever it adds.
+        let add = |approval: &str| {
+            request_params(Some(&format!(
+                r#"{{"method":{{"string":"swarm_addBatch"}},"params":{{"object":[]}}{approval}}}"#
+            )))
+        };
+        assert!(add("").is_err());
+        assert_eq!(
+            add(r#","approval":"user""#).unwrap().approval,
+            Some(Approval::User)
+        );
+        assert_eq!(
+            add(r#","approval":"auto""#).unwrap().approval,
+            Some(Approval::Auto)
+        );
+        // As is a sign-in.
+        assert!(
+            request_params(Some(
+                r#"{"method":{"string":"swarm_signIn"},"params":{"object":[]}}"#
+            ))
+            .is_err()
+        );
+        // Its description has none.
+        assert!(
+            describe_params(Some(
+                r#"{"method":{"string":"swarm_addBatch"},"params":{"object":[]}}"#
+            ))
+            .is_ok()
+        );
     }
 
     #[test]
@@ -696,10 +861,14 @@ mod tests {
         let subscription = Subscription {
             kind: SubscriptionKind::Pss,
             key: [0xcd; 32],
+            history: true,
         };
         assert_eq!(
             String::from_utf8(subscribe_params(4, &subscription)).unwrap(),
-            format!(r#"{{"for":4,"kind":"pss","key":"{}"}}"#, "cd".repeat(32))
+            format!(
+                r#"{{"for":4,"kind":"pss","key":"{}","history":true}}"#,
+                "cd".repeat(32)
+            )
         );
         assert_eq!(
             String::from_utf8(unsubscribe_params(&JsString::from("s\"1"))).unwrap(),
@@ -725,6 +894,33 @@ mod tests {
         ] {
             assert_eq!(ready_reply(bad), None, "{bad}");
         }
+        assert_eq!(
+            capabilities_reply(r#"{"ok":true,"pss_history":true}"#),
+            Some(Event::Capabilities {
+                ready: Ok(()),
+                pss_history: true
+            })
+        );
+        assert_eq!(
+            capabilities_reply(r#"{"ok":false,"reason":"node-stopped","pss_history":false}"#),
+            Some(Event::Capabilities {
+                ready: Err(JsString::from("node-stopped")),
+                pss_history: false
+            })
+        );
+        for bad in [
+            r#"{"ok":true}"#,
+            r#"{"ok":true,"pss_history":null}"#,
+            r#"{"ok":true,"pss_history":"true"}"#,
+            r#"{"ok":false,"pss_history":true}"#,
+            r#"{"ok":true,"reason":"x","pss_history":true}"#,
+            r#"{"ok":true,"pss_history":true,"more":1}"#,
+            r#"[true,null,true]"#,
+        ] {
+            assert_eq!(capabilities_reply(bad), None, "{bad}");
+        }
+        // No other check's answer has it.
+        assert_eq!(ready_reply(r#"{"ok":true,"pss_history":true}"#), None);
         let whole = r#"{"status":200,"status_text":"OK","headers":[["content-type","x"]],"body_base64":"AQI="}"#;
         assert_eq!(
             api_reply(whole, false),

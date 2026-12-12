@@ -1,6 +1,7 @@
 //! The Publish machines against vectors/swarm.json (design 0015, SWM-3
 //! part 3b): every `methods` case of `publishData`, `publishFiles`,
-//! `publishChunk` and `getUploadStatus` but those [`LEFT_OUT`] names; and
+//! `publishChunk`, `publishSingleOwnerChunk` and `getUploadStatus` but
+//! those [`LEFT_OUT`] names; and
 //! the `stamps` and `errors` cases these machines reach (`stamps.select`
 //! for a content upload and for a chunk; `errors.http_error` at the page
 //! upload's site and at bee-js's, through an upload's answer and a tag
@@ -44,26 +45,28 @@ use fc_json::JsString;
 use fc_json::index::{Index, KeyOrder, Kind, Value as V};
 use fc_swarm_provider::machine::node::{BodyOut, MAX_FRAME, WINDOW};
 use fc_swarm_provider::machine::{
-    Approval, AskId, Body, Call, Effect, Event, Failed, Failure, Form, Need, Outcome, ReadyCheck,
-    Request, StoreWrite, UPLOAD_CHARGE, whole_charge,
+    Approval, AskId, Body, Call, Effect, Event, Failed, Failure, Form, Need, Outcome, Ownership,
+    ReadyCheck, Request, StoreWrite, UPLOAD_CHARGE, whole_charge,
 };
 use fc_swarm_provider::stamps::STAMPS_REPLY_CAP;
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Statement};
 use fc_swarm_provider::value::Value;
 
 /// The methods this piece's machines answer.
-const FOUR: [&str; 4] = [
+const PUBLISH: [&str; 5] = [
     "swarm_publishData",
     "swarm_publishFiles",
     "swarm_publishChunk",
+    "swarm_publishSingleOwnerChunk",
     "swarm_getUploadStatus",
 ];
 
-/// Cases of the four methods this test doesn't play, each with why. The
-/// test fails on any case of the four it neither plays nor names here.
+/// Cases of these methods this test doesn't play, each with why. The test
+/// fails on any case of theirs it neither plays nor names here.
 const LEFT_OUT: &[(&str, &str)] = &[];
 
-/// The deviations a case of the four marks, and what the core answers.
+/// The deviations a case of these methods marks, and what the core
+/// answers.
 fn core_answer(deviation: &str, core: V<'_, '_>) -> Want {
     if let Some(want) = shared_answer(deviation, core) {
         return want;
@@ -214,6 +217,8 @@ struct MainSide<'a> {
     case_key: &'a JsString,
     /// How many of the next history updates fail, each `write failed <n>`.
     fail_updates: std::cell::Cell<usize>,
+    /// The vault's answer about a page-signed SOC's owner.
+    ownership: Ownership,
 }
 
 fn play(world: &mut TestWorld, main: &MainSide<'_>, call: &Call, sid: &str) -> Played {
@@ -387,6 +392,14 @@ fn play(world: &mut TestWorld, main: &MainSide<'_>, call: &Call, sid: &str) -> P
                         played.live += 1;
                         let live = world.live();
                         give!(ask.id, Event::Live(live));
+                    }
+                    Need::Ownership(_) => {
+                        assert_eq!(ask.charge, 0, "{sid}");
+                        assert!(
+                            played.ran.ready.is_empty(),
+                            "{sid}: the owner, then readiness"
+                        );
+                        give!(ask.id, Event::Ownership(main.ownership));
                     }
                     Need::Write(StoreWrite::History(statements)) => {
                         assert_eq!(ask.charge, 0, "{sid}");
@@ -564,6 +577,7 @@ fn row_of(method: &str) -> &'static str {
         "swarm_publishData" => "publishData",
         "swarm_publishFiles" => "publishFiles",
         "swarm_publishChunk" => "publishChunk",
+        "swarm_publishSingleOwnerChunk" => "publishSingleOwnerChunk",
         "swarm_getUploadStatus" => "getUploadStatus",
         other => panic!("{other}"),
     }
@@ -698,6 +712,44 @@ fn check_values(
                 let mut want = span.to_le_bytes().to_vec();
                 want.extend_from_slice(&data);
                 assert_eq!(call.path, "/chunks", "{sid}");
+                assert_eq!(
+                    call.body,
+                    Some(Body::Base64(want)),
+                    "{sid}: span ‖ the data"
+                );
+            }
+            Form::SocUp => {
+                let data = data_bytes(params.get("data"), parts);
+                let span = match params.get("span") {
+                    Value::Number(n) => *n as u64,
+                    Value::BigInt(t) => t.parse().unwrap(),
+                    _ => 0,
+                };
+                let span = if span == 0 { data.len() as u64 } else { span };
+                let mut want = span.to_le_bytes().to_vec();
+                want.extend_from_slice(&data);
+                // The owner, identifier and signature as the page gave
+                // them, lowercased and without 0x.
+                let bare = |name: &str| {
+                    let text = params.get(name).as_js_string().unwrap().as_str();
+                    text.strip_prefix("0x").unwrap_or(text).to_ascii_lowercase()
+                };
+                assert_eq!(
+                    call.path,
+                    format!("/soc/{}/{}", bare("owner"), bare("identifier")),
+                    "{sid}"
+                );
+                assert_eq!(
+                    call.query,
+                    vec![("sig".to_owned(), bare("signature"))],
+                    "{sid}"
+                );
+                assert_eq!(header(&call.headers, "swarm-pin"), Some("true"), "{sid}");
+                assert_eq!(
+                    header(&call.headers, "swarm-deferred-upload"),
+                    Some("false"),
+                    "{sid}"
+                );
                 assert_eq!(
                     call.body,
                     Some(Body::Base64(want)),
@@ -851,6 +903,13 @@ fn approval_of(method: &str, step: V<'_, '_>) -> Option<Approval> {
 /// turns the result into the core's error, the row ends `failed` with the
 /// core's text and nothing the upload gave.
 fn core_history(case: V<'_, '_>, want: Want) -> String {
+    // The core refuses a high `s` before the row.
+    if case
+        .get("deviation")
+        .is_some_and(|d| d.is_str("signed-soc-low-s"))
+    {
+        return String::from("[]");
+    }
     let rows: Vec<_> = get(get(case, "after"), "history").children().collect();
     if want != Want::Exact || get(case, "core").get("error").is_none() {
         return get(get(case, "after"), "history").stringify(KeyOrder::Property);
@@ -902,7 +961,7 @@ fn publish_methods() {
             .iter()
             .filter_map(|s| s.get("method").map(string))
             .collect();
-        if !methods.iter().any(|m| FOUR.contains(&m.as_str())) {
+        if !methods.iter().any(|m| PUBLISH.contains(&m.as_str())) {
             continue;
         }
         if let Some((_, why)) = LEFT_OUT.iter().find(|(l, _)| *l == id) {
@@ -911,7 +970,7 @@ fn publish_methods() {
             continue;
         }
         assert!(
-            methods.iter().all(|m| FOUR.contains(&m.as_str())),
+            methods.iter().all(|m| PUBLISH.contains(&m.as_str())),
             "{id}: a case that mixes in another piece's method"
         );
         cases += 1;
@@ -958,6 +1017,21 @@ fn publish_methods() {
                 key: handoff.key.clone(),
                 approval: approval_of(&name, *step),
             };
+            // The vault's answer about the owner, where the params name one.
+            let owner = match handoff.params.get("owner") {
+                Value::String(text) => {
+                    let text = text.as_str();
+                    let bare = text.strip_prefix("0x").unwrap_or(text);
+                    if bare.len() == 40 && bare.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        unhex(bare)
+                    } else {
+                        Vec::new()
+                    }
+                }
+                _ => Vec::new(),
+            };
+            let ownership = <[u8; 20]>::try_from(owner.as_slice())
+                .map_or(Ownership::Other, |owner| ownership(case, &keys, &owner));
             let main = MainSide {
                 node: &node,
                 db: &db,
@@ -965,6 +1039,7 @@ fn publish_methods() {
                 parts: &parts,
                 case_key: &origin,
                 fail_updates: std::cell::Cell::new(0),
+                ownership,
             };
             let played = play(&mut world, &main, &call, &sid);
             played_steps += 1;
@@ -1084,6 +1159,7 @@ fn publish_methods() {
             "publishData",
             "publishFiles",
             "publishChunk",
+            "publishSingleOwnerChunk",
             "getUploadStatus",
         ]
         .contains(&row.as_str())
@@ -1094,10 +1170,10 @@ fn publish_methods() {
             );
         }
     }
-    // Every case of the four; every step of theirs
+    // Every case of these methods; every step of theirs
     // but main's own answers; every honest scenario of their rows.
-    assert_eq!((cases, played_steps, main_answered), (178, 177, 10));
-    assert_eq!(scenarios_used.len(), 86);
+    assert_eq!((cases, played_steps, main_answered), (244, 241, 12));
+    assert_eq!(scenarios_used.len(), 101);
     assert!(uploads > 60 && streamed > 20, "{uploads} {streamed}");
 }
 
@@ -1173,6 +1249,7 @@ fn run_site(
         parts,
         case_key: &key,
         fail_updates: std::cell::Cell::new(0),
+        ownership: Ownership::Other,
     };
     let call = Call {
         method: Value::str(method),
@@ -1737,6 +1814,7 @@ fn an_upload_keeps_the_history_bound() {
             parts: &BTreeMap::new(),
             case_key: &key,
             fail_updates: std::cell::Cell::new(0),
+            ownership: Ownership::Other,
         };
         let call = Call {
             method: Value::str("swarm_publishChunk"),
@@ -1856,6 +1934,7 @@ fn the_guard_keeps_the_references_order() {
             parts: &BTreeMap::new(),
             case_key: &key,
             fail_updates: std::cell::Cell::new(0),
+            ownership: Ownership::Other,
         };
         let call = Call {
             method: Value::str("swarm_publishData"),
@@ -2062,6 +2141,7 @@ fn a_failed_last_update_is_retried_once() {
             parts: &BTreeMap::new(),
             case_key: &key,
             fail_updates: std::cell::Cell::new(failures),
+            ownership: Ownership::Other,
         };
         let call = Call {
             method: Value::str("swarm_publishChunk"),
@@ -2445,6 +2525,7 @@ fn an_auto_upload_is_admitted_at_its_guard() {
             parts: &BTreeMap::new(),
             case_key: &key,
             fail_updates: std::cell::Cell::new(0),
+            ownership: Ownership::Other,
         };
         let call = Call {
             method: Value::str("swarm_publishData"),

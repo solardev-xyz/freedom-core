@@ -32,7 +32,8 @@
 //! - the form (from the grammar file): method, path and its values'
 //!   syntax, query names in order and their values, the headers (only the
 //!   form's, each once, at their values, a `publish` header never, a
-//!   `soc-raw` one exactly under `writeSingleOwnerChunk`), the body's kind
+//!   `soc-raw` one exactly under `writeSingleOwnerChunk` and
+//!   `publishSingleOwnerChunk`), the body's kind
 //!   and bounds, `max_bytes`, and `feed` and `tree` only where they may be;
 //! - the row: its ready check once and first, its forms in order within
 //!   their counts (common's `check_row_shape`), one call open at a time
@@ -69,8 +70,9 @@ use fc_swarm::verify;
 use fc_swarm_provider::machine::node::{BodyOut, WINDOW};
 use fc_swarm_provider::machine::shell::{Shell, ShellCall, ShellMethod, ShellOutcome};
 use fc_swarm_provider::machine::{
-    Abort, Approval, Ask, AskId, Body, Call, Effect, ErrorCode, Event, Failed, Form, Head, MineJob,
-    Mined, Need, NodeCall, Outcome, ReadyCheck, Reply, Request, Rule, SignKey, Signed, StoreWrite,
+    Abort, Approval, Ask, AskId, Body, Call, Effect, Encryption, ErrorCode, Event, Failed, Form,
+    Head, MineJob, Mined, Need, NodeCall, Outcome, Ownership, ReadyCheck, Reply, Request, Rule,
+    SignKey, Signed, StoreWrite,
 };
 use fc_swarm_provider::methods::feed_index::{round_trip, wrapping_index};
 use fc_swarm_provider::stores::feeds::{FeedChange, Source};
@@ -78,6 +80,8 @@ use fc_swarm_provider::value::{Bytes, Source as DataSource, Value};
 
 /// `B`: the larger read budget's `maxBytes`.
 const B: u64 = 5 * 1024 * 1024;
+/// The rows whose SOC upload is pinned and not deferred (`soc-raw`).
+const RAW_SOC_ROWS: [&str; 2] = ["writeSingleOwnerChunk", "publishSingleOwnerChunk"];
 
 // ---------------------------------------------------------------------------
 // A seeded generator (SplitMix64), the test's own.
@@ -250,11 +254,11 @@ fn check_form(call: &NodeCall, form: &FormSpec, row: &str) -> Result<(), String>
     for spec in &form.headers {
         let required = match spec.when.as_deref() {
             None => true,
-            Some("soc-raw") => row == "writeSingleOwnerChunk",
+            Some("soc-raw") => RAW_SOC_ROWS.contains(&row),
             _ => false,
         };
         let allowed = match spec.when.as_deref() {
-            Some("soc-raw") => row == "writeSingleOwnerChunk",
+            Some("soc-raw") => RAW_SOC_ROWS.contains(&row),
             Some("publish") => row.starts_with("swarm.publish"),
             _ => true,
         };
@@ -298,6 +302,7 @@ fn check_form(call: &NodeCall, form: &FormSpec, row: &str) -> Result<(), String>
             || !matches!(
                 row,
                 "readFeedEntry_index"
+                    | "readFeedEntry_latest"
                     | "updateFeed"
                     | "writeFeedEntry"
                     | "swarm.feed:update"
@@ -332,8 +337,10 @@ enum Lookup {
     Head,
     /// The probe asked `asked`.
     Zero,
+    /// `hi`, `step` past `lo`.
     Grow {
         lo: u64,
+        step: u64,
         hi: u64,
     },
     Bisect {
@@ -341,8 +348,11 @@ enum Lookup {
         hi: u64,
         mid: u64,
     },
-    /// The index to write at.
+    /// The index after the feed's last: where a write goes. A latest
+    /// read's entry is the one before it.
     Done(u64),
+    /// The latest entry asked, at its index.
+    Read,
     /// No more calls of the lookup.
     Ended,
 }
@@ -354,6 +364,15 @@ impl Lookup {
             Lookup::Grow { hi, .. } => Some(hi),
             Lookup::Bisect { mid, .. } => Some(mid),
             _ => None,
+        }
+    }
+
+    fn grow(lo: u64, step: u64) -> Lookup {
+        let hi = lo + step;
+        if hi > 1 << 40 {
+            Lookup::Ended
+        } else {
+            Lookup::Grow { lo, step, hi }
         }
     }
 
@@ -372,10 +391,9 @@ impl Lookup {
     fn found(self, found: bool) -> Lookup {
         match (self, found) {
             (Lookup::Zero, false) => Lookup::Done(0),
-            (Lookup::Zero, true) => Lookup::Grow { lo: 0, hi: 1 },
-            (Lookup::Grow { hi, .. }, true) if hi * 2 > 1 << 40 => Lookup::Ended,
-            (Lookup::Grow { hi, .. }, true) => Lookup::Grow { lo: hi, hi: hi * 2 },
-            (Lookup::Grow { lo, hi }, false) => Lookup::bisect(lo, hi),
+            (Lookup::Zero, true) => Lookup::grow(0, 1),
+            (Lookup::Grow { hi, step, .. }, true) => Lookup::grow(hi, step * 2),
+            (Lookup::Grow { lo, hi, .. }, false) => Lookup::bisect(lo, hi),
             (Lookup::Bisect { mid, hi, .. }, true) => Lookup::bisect(mid, hi),
             (Lookup::Bisect { lo, mid, .. }, false) => Lookup::bisect(lo, mid),
             _ => Lookup::Ended,
@@ -469,6 +487,14 @@ impl<'a> Checker<'a> {
             "{}/{name}",
             self.key.as_str()
         )))
+    }
+
+    /// A read's topic: `params.topic`, else the site's own by `params.name`.
+    fn read_topic(&self) -> Result<[u8; 32], String> {
+        match param_str(self.params, "topic") {
+            Some(t) => unhex(&lower(&t)).try_into().map_err(|_| "topic".to_owned()),
+            None => self.feed_topic("name").ok_or("no topic".to_owned()),
+        }
     }
 
     /// One `<o>` throughout a feed row, fixed by the first call naming it.
@@ -597,16 +623,16 @@ impl<'a> Checker<'a> {
                 if feed.index != index {
                     return Err(format!("feed index {} for {index}", feed.index));
                 }
-                let topic = match param_str(self.params, "topic") {
-                    Some(t) => unhex(&lower(&t)).try_into().map_err(|_| "topic")?,
-                    None => self.feed_topic("name").ok_or("no topic")?,
-                };
+                let topic = self.read_topic()?;
                 let address = verify::feed_update_address(&feed.owner, &topic, index);
                 if segments[2] != hex(&address) {
                     return Err("the SOC's address".to_owned());
                 }
             }
-            ("readFeedEntry_index", Form::Bytes) => {
+            ("readFeedEntry_index" | "readFeedEntry_latest", Form::Bytes) => {
+                if self.row == "readFeedEntry_latest" && self.lookup != Some(Lookup::Read) {
+                    return Err("bytes before the entry".to_owned());
+                }
                 let Some(Answered::Reply(soc)) = self.previous(Form::Chunk) else {
                     return Err("bytes without the SOC".to_owned());
                 };
@@ -630,18 +656,33 @@ impl<'a> Checker<'a> {
                     ));
                 }
             }
-            ("readFeedEntry_latest", Form::FeedLatest) => {
+            // findLatestFeedIndex: feed_head once, the head probe after its
+            // 404 or 500, then the entry at the index found.
+            ("readFeedEntry_latest", form @ (Form::FeedHead | Form::Chunk)) => {
+                let owner = match call.feed {
+                    Some(feed) => hex(&feed.owner),
+                    None => segments[2].clone(),
+                };
                 if let Some(o) = param_str(self.params, "owner").filter(|o| !o.is_empty())
-                    && lower(strip_0x(&o)) != segments[2]
+                    && lower(strip_0x(&o)) != owner
                 {
                     return Err("<o> isn't params.owner".to_owned());
                 }
-                let topic = match param_str(self.params, "topic") {
-                    Some(t) => lower(&t),
-                    None => hex(&self.feed_topic("name").ok_or("no topic")?),
-                };
-                if segments[3] != topic {
-                    return Err("<t>".to_owned());
+                let topic = self.read_topic()?;
+                if form == Form::FeedHead {
+                    return self.feed_write(call, form, &segments, topic, None);
+                }
+                match self.lookup {
+                    Some(Lookup::Done(next)) if next > 0 => {
+                        self.fix_owner(&owner)?;
+                        let feed = call.feed.ok_or("a feed chunk without its feed")?;
+                        let address = verify::feed_update_address(&feed.owner, &topic, next - 1);
+                        if feed.index != next - 1 || segments[2] != hex(&address) {
+                            return Err(format!("the entry at {}, not {}", feed.index, next - 1));
+                        }
+                        self.lookup = Some(Lookup::Read);
+                    }
+                    _ => self.feed_write(call, form, &segments, topic, None)?,
                 }
             }
             ("getUploadStatus", Form::Tag) => {
@@ -714,12 +755,22 @@ impl<'a> Checker<'a> {
                     return Err("the body isn't span ‖ the data".to_owned());
                 }
             }
-            ("writeSingleOwnerChunk", Form::SocUp) => {
+            ("writeSingleOwnerChunk" | "publishSingleOwnerChunk", Form::SocUp) => {
                 let id = lower(&param_str(self.params, "identifier").unwrap_or_default());
                 let data = data_bytes(self.params.get("data"), self.parts).unwrap_or_default();
                 let body = body.unwrap_or_default();
                 if segments[3] != id {
                     return Err("<id> isn't params.identifier".to_owned());
+                }
+                if self.row == "publishSingleOwnerChunk" {
+                    let bare =
+                        |name| lower(strip_0x(&param_str(self.params, name).unwrap_or_default()));
+                    if segments[2] != bare("owner") {
+                        return Err("<o> isn't params.owner".to_owned());
+                    }
+                    if call.query != [("sig".to_owned(), bare("signature"))] {
+                        return Err("sig isn't params.signature".to_owned());
+                    }
                 }
                 if body.len() != 8 + data.len() || body[8..] != data[..] {
                     return Err("the body isn't span ‖ the data".to_owned());
@@ -1079,6 +1130,13 @@ impl<'a> Checker<'a> {
                     let next = header("swarm-feed-index-next")
                         .and_then(|i| fc_swarm_provider::chunks::bytes_from_hex::<8>(&i).ok());
                     match (index, next) {
+                        // The entry's own index, at most 2^53 − 1.
+                        (Some(index), Some(_)) if self.row == "readFeedEntry_latest" => {
+                            match u64::from_be_bytes(index) {
+                                index if index < 1 << 53 => Lookup::Done(index + 1),
+                                _ => Lookup::Ended,
+                            }
+                        }
                         (Some(_), Some(next)) => Lookup::Done(round_trip(u64::from_be_bytes(next))),
                         _ => Lookup::Ended,
                     }
@@ -1247,6 +1305,14 @@ impl PropNode {
                     }
                 }
                 "addresses" => node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes()),
+                // Ant's /health and a listing after an adoption, which only
+                // the storage methods read, and none is played here.
+                "health" | "stamps_adopted" => {}
+                // Main's subscription sockets', which the core never sees.
+                "socket_messages" => {}
+                // The ACT shares the node opens: this node answers every
+                // share's GET with its bytes.
+                "act" => {}
                 other => panic!("node spec {other:?}"),
             }
         }
@@ -1300,7 +1366,7 @@ impl PropNode {
                 .map_or_else(ReplySpec::not_found, |b| {
                     ReplySpec::ok(b.clone(), "application/octet-stream")
                 }),
-            Form::FeedHead | Form::FeedLatest => {
+            Form::FeedHead => {
                 let mut it = path["/feeds/".len()..].split('/');
                 let key = (it.next().unwrap().to_owned(), it.next().unwrap().to_owned());
                 self.feeds
@@ -1321,6 +1387,8 @@ impl PropNode {
                 .addresses
                 .clone()
                 .map_or_else(ReplySpec::not_found, json),
+            // No storage method is played here.
+            Form::Health | Form::StorageConnect => ReplySpec::not_found(),
             Form::BzzFile | Form::BzzTar => created(sha(body), Some(101)),
             Form::ChunkUp => {
                 let span: [u8; 8] = body
@@ -1343,6 +1411,10 @@ impl PropNode {
                 created(hex(&root.address()), Some(102))
             }
             Form::FeedManifest => created(sha(format!("feed manifest {path}").as_bytes()), None),
+            // An ACT share the node opens (#1187): its bytes, for any share.
+            Form::ActBytes | Form::ActBzz => {
+                ReplySpec::ok(b"shared with you".to_vec(), "application/octet-stream")
+            }
             Form::PssSend => ReplySpec {
                 status: 201,
                 status_text: "Created".to_owned(),
@@ -1831,6 +1903,7 @@ impl Main<'_> {
         match key {
             SignKey::BeeWallet => Some(&self.keys.bee),
             SignKey::Publisher(index) => self.keys.publishers.get(&u64::from(index)),
+            SignKey::SitePublisher(key) => Some(self.keys.site(key)),
         }
     }
 
@@ -1844,7 +1917,14 @@ impl Main<'_> {
                 } else {
                     Err(JsString::from(self.rng.pick(&REASONS)))
                 };
-                self.give(request, checker, id, Event::Ready(answer));
+                let answer = match check {
+                    ReadyCheck::Capabilities => Event::Capabilities {
+                        ready: answer,
+                        pss_history: self.rng.chance(50),
+                    },
+                    _ => Event::Ready(answer),
+                };
+                self.give(request, checker, id, answer);
             }
             Need::Node(call) => {
                 if let Err(why) = checker.admit(&call) {
@@ -1899,8 +1979,10 @@ impl Main<'_> {
                 }
             }
             Need::Upload => self.give(request, checker, id, Event::Turn),
-            Need::Reserve => self.give(request, checker, id, Event::Reserved),
-            Need::Lock(_) => self.give(request, checker, id, Event::Locked),
+            Need::Reserve | Need::SignInRoom => {
+                self.give(request, checker, id, Event::Reserved);
+            }
+            Need::Lock(_) | Need::StorageTurn(_) => self.give(request, checker, id, Event::Locked),
             // From the case's world, as the synchronous reads it replaces
             // read it, with no roll (no random cancel or `busy` first): every
             // run's answers and outcomes are those the reads gave.
@@ -1938,6 +2020,48 @@ impl Main<'_> {
                     (_, Some(k)) => Ok(Some(fc_evm::address_of(k))),
                 };
                 self.give(request, checker, id, Event::Owner(answer));
+            }
+            // A sign-in: the vault's, which makes no node call.
+            Need::SignIn(_) => {
+                let answer = if self.rng.chance(80) {
+                    Ok([0x1b; 65])
+                } else {
+                    Err(fc_swarm_provider::machine::SignInRefusal::Locked)
+                };
+                self.give(request, checker, id, Event::SignedIn(answer));
+            }
+            // A chain read: the chain thread's, which makes no node call.
+            Need::Chain(_) => {
+                let answer = if self.rng.chance(80) {
+                    Ok(fc_swarm_provider::machine::ChainAnswer {
+                        result: vec![0; 32],
+                        verified: self.rng.chance(50),
+                    })
+                } else {
+                    Err(JsString::from("The chain read failed"))
+                };
+                self.give(request, checker, id, Event::Chain(answer));
+            }
+            Need::Ownership(_) => {
+                let answer = match self.rng.below(10) {
+                    0 => Ownership::Freedom,
+                    1 => Ownership::Unknown,
+                    2 => Ownership::Unread,
+                    _ => Ownership::Other,
+                };
+                self.give(request, checker, id, Event::Ownership(answer));
+            }
+            // A key or its secrets: the vault's work, which makes no call.
+            Need::Encryption { keys } => {
+                let answer = match (self.rng.below(10), keys) {
+                    (0, _) => Ok(None),
+                    (1, _) => Err(JsString::from("The identity core failed")),
+                    (_, None) => Ok(Some(Encryption::Public([0x02; 33]))),
+                    (_, Some(keys)) => Ok(Some(Encryption::Secrets(shared_secrets(
+                        std::iter::repeat_n([0x11; 32], keys.len()),
+                    )))),
+                };
+                self.give(request, checker, id, Event::Encryption(answer));
             }
             Need::Sign(soc) => {
                 let answer = match (self.rng.below(10), self.signing_key(soc.key)) {
@@ -2084,7 +2208,7 @@ fn row_of(method: &str, calls: &[(NodeCall, Option<Answered>)]) -> Option<&'stat
         "swarm_readSingleOwnerChunk" => "readSingleOwnerChunk",
         "swarm_readData" => "readData",
         "swarm_readFeedEntry" => {
-            if calls.iter().any(|(c, _)| c.form == Form::FeedLatest) {
+            if calls.iter().any(|(c, _)| c.form == Form::FeedHead) {
                 "readFeedEntry_latest"
             } else {
                 "readFeedEntry_index"
@@ -2093,12 +2217,15 @@ fn row_of(method: &str, calls: &[(NodeCall, Option<Answered>)]) -> Option<&'stat
         "swarm_publishData" => "publishData",
         "swarm_publishFiles" => "publishFiles",
         "swarm_publishChunk" => "publishChunk",
+        "swarm_publishSingleOwnerChunk" => "publishSingleOwnerChunk",
         "swarm_getUploadStatus" => "getUploadStatus",
         "swarm_createFeed" => "createFeed",
         "swarm_updateFeed" => "updateFeed",
         "swarm_writeFeedEntry" => "writeFeedEntry",
         "swarm_writeSingleOwnerChunk" => "writeSingleOwnerChunk",
         "swarm_getSigningIdentity" => "getSigningIdentity",
+        "swarm_getEncryptionKey" => "getEncryptionKey",
+        "swarm_deriveSharedSecrets" => "deriveSharedSecrets",
         "swarm_getMessagingIdentity" => "getMessagingIdentity",
         "swarm_sendPss" => "sendPss",
         "swarm_sendGsoc" => "sendGsoc",
@@ -2375,7 +2502,7 @@ fn every_call_matches_its_row() {
                 let row = checker.row;
                 *rows_called.entry(row).or_default() += checker.calls.len();
                 let kind = match request.outcome() {
-                    Some(Outcome::Result(_)) => "result",
+                    Some(Outcome::Result(_) | Outcome::Secrets(_)) => "result",
                     Some(Outcome::Error(_)) => "error",
                     Some(Outcome::Cancelled) => "cancelled",
                     Some(Outcome::Protocol(_)) => "protocol",
@@ -2440,6 +2567,7 @@ fn every_call_matches_its_row() {
             "publishData",
             "publishFiles",
             "publishChunk",
+            "publishSingleOwnerChunk",
             "writeSingleOwnerChunk",
             "createFeed",
             "updateFeed",

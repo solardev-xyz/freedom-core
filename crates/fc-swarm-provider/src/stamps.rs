@@ -48,9 +48,10 @@ struct Span {
     len: u32,
 }
 
-/// One batch of the reply: the fields `mapPostageBatch` reads, and the two
-/// flags the classification reads (`exists`, `propagating`), which bee-js
-/// drops.
+/// One batch of the reply: the fields `mapPostageBatch` reads, the two
+/// flags the classification reads (`exists`, `propagating`), and the two
+/// fields main's batch model reads (`relay`, `stampedChunks`, #1416 and
+/// #1444), which bee-js drops.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RawBatch {
     batch_id: Field<Span>,
@@ -66,6 +67,8 @@ struct RawBatch {
     batch_ttl: Field<f64>,
     exists: Field<bool>,
     propagating: Field<bool>,
+    relay: Field<Span>,
+    stamped_chunks: Field<f64>,
 }
 
 // What the reader keeps per batch fits its element budget.
@@ -86,6 +89,8 @@ impl RawBatch {
         batch_ttl: Field::Missing,
         exists: Field::Missing,
         propagating: Field::Missing,
+        relay: Field::Missing,
+        stamped_chunks: Field::Missing,
     };
 }
 
@@ -300,6 +305,10 @@ impl Stamps {
                 b.exists = boolean(r, token)?;
             } else if key.is("propagating") {
                 b.propagating = boolean(r, token)?;
+            } else if key.is("relay") {
+                b.relay = self.string(r, token, b.relay)?;
+            } else if key.is("stampedChunks") {
+                b.stamped_chunks = number(r, token)?;
             } else {
                 r.skip(token)?;
             }
@@ -566,6 +575,27 @@ impl RawBatchView<'_> {
         }
     }
 
+    /// `relay` as the node sent it, when a string: the relay the node
+    /// uploads the batch's chunks through (Ant's relay upload mode), as
+    /// main's batch model keeps it (`typeof raw.relay === 'string'`, #1416).
+    pub fn relay(&self) -> Option<JsString> {
+        match self.raw.relay {
+            Field::Ok(span) => Some(self.stamps.decode(span)),
+            _ => None,
+        }
+    }
+
+    /// `stampedChunks` as the node sent it, when a non-negative safe
+    /// integer: how many chunks the node stamped with the batch, as main's
+    /// batch model keeps it (`Number.isSafeInteger(n) && n >= 0`, #1444).
+    /// `-0` is kept as `-0`, as main keeps it.
+    pub fn stamped_chunks(&self) -> Option<f64> {
+        match self.raw.stamped_chunks {
+            Field::Ok(n) if is_safe_integer(n) && n >= 0.0 => Some(n),
+            _ => None,
+        }
+    }
+
     /// `isPropagatingStamp`: `usable !== true && propagating === true`.
     pub fn is_propagating(&self) -> bool {
         !self.is_usable() && self.raw.propagating == Field::Ok(true)
@@ -600,6 +630,11 @@ impl RawBatchView<'_> {
         };
         Some(batch_id_key(&self.stamps.decode(span)))
     }
+}
+
+/// `Number.isSafeInteger(n)`: an integer of magnitude at most 2^53 - 1.
+fn is_safe_integer(n: f64) -> bool {
+    is_integer(n) && n.abs() <= 9_007_199_254_740_991.0
 }
 
 /// `toHex(value).trim().replace(/^0x/i, '').toLowerCase()` for a string.
@@ -1030,6 +1065,66 @@ mod tests {
         assert_eq!(key(&u("0x0xAB")), "0xab");
         let lone = key(&[0x41, 0xd800, 0x42]);
         assert_eq!(lone.units().collect::<Vec<_>>(), vec![0x61, 0xd800, 0x62]);
+    }
+
+    #[test]
+    fn relay_and_stamped_chunks_are_kept_in_main_s_types() {
+        // main's batch model: `typeof relay === 'string'`, and
+        // `Number.isSafeInteger(n) && n >= 0` (#1416, #1444).
+        let one = |fields: &str| {
+            let reply = format!(
+                r#"{{"stamps":[{{"batchID":"{id}","utilization":0,"usable":true,"label":"","depth":22,"amount":"1","bucketDepth":16,"blockNumber":1,"immutableFlag":true,"batchTTL":1{fields}}}]}}"#,
+                id = "ab".repeat(32)
+            );
+            let stamps = read_stamps(reply.as_bytes()).unwrap();
+            assert!(stamps.issues().is_empty(), "{fields}");
+            let raw = stamps.batches().next().unwrap();
+            (
+                raw.relay().map(|r| r.units().collect::<Vec<_>>()),
+                raw.stamped_chunks(),
+            )
+        };
+        let u = |s: &str| Some(s.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(one(""), (None, None));
+        assert_eq!(
+            one(r#","relay":"wss:\/\/r.example","stampedChunks":28"#),
+            (u("wss://r.example"), Some(28.0))
+        );
+        assert_eq!(one(r#","relay":"","stampedChunks":0"#), (u(""), Some(0.0)));
+        let (_, zero) = one(r#","stampedChunks":-0"#);
+        assert!(zero.is_some_and(|n| n == 0.0 && n.is_sign_negative()));
+        assert_eq!(one(r#","stampedChunks":1e3"#), (None, Some(1000.0)));
+        assert_eq!(
+            one(r#","stampedChunks":9007199254740991"#),
+            (None, Some(9_007_199_254_740_991.0))
+        );
+        for refused in [
+            "1.5",
+            "-1",
+            "9007199254740992",
+            "1e400",
+            "\"28\"",
+            "null",
+            "true",
+            "[]",
+            "{}",
+        ] {
+            let (_, chunks) = one(&format!(r#","stampedChunks":{refused}"#));
+            assert_eq!(chunks, None, "{refused}");
+        }
+        for refused in ["7", "null", "true", "[\"x\"]", "{}"] {
+            let (relay, _) = one(&format!(r#","relay":{refused}"#));
+            assert_eq!(relay, None, "{refused}");
+        }
+        // A repeated key: the last value counts, as `JSON.parse` keeps it.
+        assert_eq!(
+            one(r#","relay":"a","relay":7,"stampedChunks":2,"stampedChunks":"2""#),
+            (None, None)
+        );
+        assert_eq!(
+            one(r#","relay":7,"relay":"\ud800","stampedChunks":"2","stampedChunks":2"#),
+            (Some(vec![0xd800]), Some(2.0))
+        );
     }
 
     #[test]

@@ -160,6 +160,7 @@ impl<'a> Main<'a> {
         match key {
             SignKey::BeeWallet => &self.keys.bee,
             SignKey::Publisher(i) => &self.keys.publishers[&u64::from(i)],
+            SignKey::SitePublisher(key) => self.keys.site(key),
         }
     }
 
@@ -906,6 +907,8 @@ fn check_scenario_result(id: &str, result: &Value, played: &Played) {
             ("duration", Value::int(864_000)),
             ("exists", Value::Bool(true)),
             ("batchTTL", Value::int(864_000)),
+            // No site added it (#1445).
+            ("fundedBy", Value::Null),
         ])]),
         // normalizeTag: 5 of 10 sent, every chunk synced.
         "swarm.upload_status" => Value::object([
@@ -1005,9 +1008,12 @@ fn no_forbidden_alternative_is_made() {
             }
             // swarm.feed's read: one feed_head, the probe only after its
             // 404, and nothing else.
-            "swarm.feed-read-whole-latest" => {
-                assert!(played.calls.iter().all(|c| c.call.form != Form::FeedLatest));
-            }
+            "swarm.feed-read-whole-lookup" => assert!(
+                played.calls[0]
+                    .call
+                    .headers
+                    .contains(&("swarm-only-root-chunk".to_owned(), "true".to_owned()))
+            ),
             "swarm.feed-read-probe-after-found" | "swarm.feed-read-probe-after-500" => {
                 assert!(played.calls.iter().all(|c| c.call.form == Form::FeedHead));
             }
@@ -1017,7 +1023,7 @@ fn no_forbidden_alternative_is_made() {
                     .iter()
                     .filter_map(|c| c.call.feed.as_ref().map(|f| f.index))
                     .collect();
-                assert_eq!(indices, [0, 1, 2, 4, 8, 6, 5], "{id}");
+                assert_eq!(indices, [0, 1, 3, 7, 5, 4], "{id}");
             }
             "swarm.feed-read-second-head" => assert_eq!(
                 played
@@ -1309,7 +1315,9 @@ fn stamps_reply(body: Vec<u8>) -> NodeFn<'static> {
 }
 
 /// A mapped batch as the vector writes it, then the raw fields
-/// `swarm.stamps` keeps beside it.
+/// `swarm.stamps` keeps beside it: `exists`, `propagating` and `batchTTL`
+/// in their type, and `relay` and `stampedChunks` where main's batch model
+/// keeps them (`kept`, #1416 and #1444).
 fn mapped_with_raw(case: V<'_, '_>) -> Value {
     let Value::Object(mut members) =
         Value::from_js(&fc_json::parse(get(case, "mapped").raw()).unwrap())
@@ -1328,6 +1336,25 @@ fn mapped_with_raw(case: V<'_, '_>) -> Value {
     if let Some(ttl) = raw.get("batchTTL").filter(|t| t.kind() == Kind::Number) {
         members.push((JsString::from("batchTTL"), Value::Number(number(ttl))));
     }
+    let kept = get(case, "kept");
+    if let Some(relay) = kept.get("relay").filter(|r| r.kind() == Kind::String) {
+        let units: Vec<u16> = relay.units().collect();
+        members.push((
+            JsString::from("relay"),
+            Value::String(JsString::from_units(&units)),
+        ));
+    }
+    if let Some(chunks) = kept
+        .get("stampedChunks")
+        .filter(|n| n.kind() == Kind::Number)
+    {
+        members.push((
+            JsString::from("stampedChunks"),
+            Value::Number(number(chunks)),
+        ));
+    }
+    // No site added it (#1445).
+    members.push((JsString::from("fundedBy"), Value::Null));
     Value::Object(members)
 }
 
@@ -1397,7 +1424,7 @@ fn every_mapped_batch_through_swarm_stamps() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 23);
+    assert_eq!(seen, 33);
 }
 
 /// `stamps.select` through the methods that choose a batch: a content
@@ -2265,16 +2292,19 @@ fn a_feed_update_writes_at_the_next_index() {
         drop(main);
         let mut expected = Vec::new();
         if exist > 0 || head != 0 {
-            // 0, then 1, 2, 4, … while they exist, then the halving.
+            // 0, then 1, 2, 4, … past the last found while they exist, then
+            // the halving.
             let mut lo = None;
             let mut hi = 0u64;
+            let mut step = 1;
             loop {
                 expected.push(hi);
                 if hi >= exist {
                     break;
                 }
                 lo = Some(hi);
-                hi = if hi == 0 { 1 } else { hi * 2 };
+                hi += step;
+                step *= 2;
             }
             if let Some(mut lo) = lo {
                 while hi - lo > 1 {
@@ -2317,7 +2347,7 @@ fn a_feed_read_answers_the_latest_index() {
         (200, 0u64, state(Some(6)), 0usize),
         (404, 0, state(None), 1),
         (404, 1, state(Some(0)), 2),
-        (404, 5, state(Some(4)), 7),
+        (404, 5, state(Some(4)), 6),
         (
             500,
             3,
@@ -3352,6 +3382,10 @@ fn every_shell_case_through_the_machines() {
         };
         let mut main = Main::new(&keys, replay_node(&wants));
         main.world.now = number(get(get(case, "world"), "clock")) as u64;
+        // The batch claims `swarm.stamps`' `fundedBy` reads (#1445).
+        let world_spec = get(case, "world");
+        main.world.claimants =
+            common::claimants_of(world_spec.get("grants"), world_spec.get("parked"));
         if let Some(parts) = step.get("parts") {
             for (k, part) in parts.children().enumerate() {
                 main.parts
@@ -3446,7 +3480,7 @@ fn every_shell_case_through_the_machines() {
         .collect();
     named.sort();
     assert_eq!(left_out, named, "every left-out case is in the vectors");
-    assert_eq!(played, 49, "cases played");
+    assert_eq!(played, 53, "cases played");
 }
 
 // ---------------------------------------------------------------------------

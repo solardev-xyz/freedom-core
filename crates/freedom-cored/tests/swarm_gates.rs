@@ -1151,12 +1151,60 @@ fn reads_node(paths: BTreeMap<String, Served>) -> Handler {
     })
 }
 
+/// The feed of `key` at `topic`, whose update at `index` wraps `entry`
+/// (past one chunk): its SOC and its join.
+fn feed_entry(
+    key: &k256::ecdsa::SigningKey,
+    topic: &[u8; 32],
+    index: u64,
+    entry: &std::rc::Rc<Vec<u8>>,
+) -> [(String, Served); 2] {
+    let id = fc_swarm::verify::feed_update_id(topic, index);
+    let root = logic::tree_of(entry, &mut BTreeMap::new());
+    let payload = root.payload().to_vec();
+    let signed = fc_swarm::sign_soc(key, &id, Some(root.span()), &payload).unwrap();
+    let wire = fc_swarm::soc::body(&id, &signed, &payload).unwrap();
+    let head = head(
+        200,
+        &[
+            ("content-type", "application/octet-stream".to_owned()),
+            ("content-length", entry.len().to_string()),
+        ],
+    );
+    [
+        (
+            format!("/chunks/{}", hex(&signed.soc_address)),
+            Served::Whole(whole(
+                200,
+                &[("content-type", "binary/octet-stream")],
+                &wire,
+            )),
+        ),
+        (
+            format!("/bytes/{}", hex(&root.address())),
+            Served::Stream(head, entry.clone()),
+        ),
+    ]
+}
+
+/// The node's lookup of a feed's latest entry, at `index`.
+fn feed_lookup(owner: &[u8; 20], topic: &[u8; 32], index: u64) -> (String, Served) {
+    let headers = [
+        ("swarm-feed-index", &*format!("{index:016x}")),
+        ("swarm-feed-index-next", &*format!("{:016x}", index + 1)),
+    ];
+    (
+        format!("/feeds/{}/{}", hex(owner), hex(topic)),
+        Served::Whole(whole(200, &headers, b"the root chunk")),
+    )
+}
+
 /// Eight connected sites each read a 5 MiB feed entry at once, four the
-/// latest entry and four at an explicit index (its SOC, then the 5 MiB it
-/// wraps). Each read charges about 18.4 MiB, so three run at once: the
-/// charges never pass the 64 MiB, the reads that don't fit wait and then
-/// complete in the order they came, every entry arrives whole, and
-/// resident memory stays within the charges.
+/// latest entry (its lookup first) and four at an explicit index: its SOC,
+/// then the 5 MiB it wraps. Each read charges about 18.4 MiB, so three run
+/// at once: the charges never pass the 64 MiB, the reads that don't fit
+/// wait and then complete in the order they came, every entry arrives
+/// whole, and resident memory stays within the charges.
 #[test]
 fn eight_concurrent_5_mib_feed_reads_stay_within_64_mib() {
     const N: usize = 5 * MIB;
@@ -1171,48 +1219,11 @@ fn eight_concurrent_5_mib_feed_reads_stay_within_64_mib() {
     for k in 0..8u8 {
         let topic = [0x10 + k; 32];
         let data = std::rc::Rc::new(logic::content(&format!("feed-entry/{k}"), N));
+        paths.extend(feed_entry(key, &topic, 3, &data));
         if k < 4 {
-            let head = head(
-                200,
-                &[
-                    ("content-type", "application/octet-stream".to_owned()),
-                    ("content-length", N.to_string()),
-                    ("swarm-feed-index", format!("{:016x}", 7)),
-                    ("swarm-feed-index-next", format!("{:016x}", 8)),
-                ],
-            );
-            paths.insert(
-                format!("/feeds/{}/{}", hex(&owner), hex(&topic)),
-                Served::Stream(head, data.clone()),
-            );
+            paths.extend([feed_lookup(&owner, &topic, 3)]);
             requests.push(read_feed(&topic, &owner, None));
         } else {
-            // The update at index 3 wraps the entry's root chunk.
-            let id = fc_swarm::verify::feed_update_id(&topic, 3);
-            let mut chunks = BTreeMap::new();
-            let root = logic::tree_of(&data, &mut chunks);
-            let payload = root.payload().to_vec();
-            let signed = fc_swarm::sign_soc(key, &id, Some(root.span()), &payload).unwrap();
-            let wire = fc_swarm::soc::body(&id, &signed, &payload).unwrap();
-            paths.insert(
-                format!("/chunks/{}", hex(&signed.soc_address)),
-                Served::Whole(whole(
-                    200,
-                    &[("content-type", "binary/octet-stream")],
-                    &wire,
-                )),
-            );
-            let head = head(
-                200,
-                &[
-                    ("content-type", "application/octet-stream".to_owned()),
-                    ("content-length", N.to_string()),
-                ],
-            );
-            paths.insert(
-                format!("/bytes/{}", hex(&root.address())),
-                Served::Stream(head, data.clone()),
-            );
             requests.push(read_feed(&topic, &owner, Some(3)));
         }
         entries.push(data);
@@ -1243,21 +1254,27 @@ fn eight_concurrent_5_mib_feed_reads_stay_within_64_mib() {
             &answer[..answer.len().min(300)]
         );
     }
-    // When each read's first node call went, and when it was answered.
-    let first_call = |id: u64| {
+    // When each read's update and join were asked, and when it was
+    // answered.
+    let asked = |id: u64, form: &str| {
         rig.asked
             .iter()
-            .find(|(a, _)| a.method == "shell.swarm_api" && a.parent() == Some(id))
+            .find(|(a, _)| {
+                a.method == "shell.swarm_api" && a.parent() == Some(id) && a.form() == form
+            })
             .map(|(_, at)| *at)
             .unwrap()
     };
     let answered = |id: u64| rig.answers[&id].1;
     let first_answer = ids.iter().map(|id| answered(*id)).min().unwrap();
-    let waited: Vec<u64> = ids
+    // The order they came to their joins: a latest read's lookup comes
+    // before its update.
+    let mut waited: Vec<u64> = ids
         .iter()
         .copied()
-        .filter(|id| first_call(*id) > first_answer)
+        .filter(|id| asked(*id, "bytes") > first_answer)
         .collect();
+    waited.sort_by_key(|id| asked(*id, "chunk"));
     let order: Vec<u64> = {
         let mut by_answer = waited.clone();
         by_answer.sort_by_key(|id| answered(*id));
@@ -1725,40 +1742,8 @@ fn a_cancel_at_each_stage_leaves_nothing_open_signed_uploaded_or_held() {
     let owner = fc_evm::address_of(key);
     let topic = [0x31; 32];
     let entry = std::rc::Rc::new(logic::content("cancel/entry", 300_000));
-    let mut chunks = BTreeMap::new();
-    let root = logic::tree_of(&entry, &mut chunks);
-    let id = fc_swarm::verify::feed_update_id(&topic, 2);
-    let payload = root.payload().to_vec();
-    let signed = fc_swarm::sign_soc(key, &id, Some(root.span()), &payload).unwrap();
-    let wire = fc_swarm::soc::body(&id, &signed, &payload).unwrap();
-    let mut paths = BTreeMap::new();
-    let headers = |index: bool| {
-        let mut h = vec![
-            ("content-type", "application/octet-stream".to_owned()),
-            ("content-length", entry.len().to_string()),
-        ];
-        if index {
-            h.push(("swarm-feed-index", format!("{:016x}", 2)));
-            h.push(("swarm-feed-index-next", format!("{:016x}", 3)));
-        }
-        h
-    };
-    paths.insert(
-        format!("/feeds/{}/{}", hex(&owner), hex(&topic)),
-        Served::Stream(head(200, &headers(true)), entry.clone()),
-    );
-    paths.insert(
-        format!("/chunks/{}", hex(&signed.soc_address)),
-        Served::Whole(whole(
-            200,
-            &[("content-type", "binary/octet-stream")],
-            &wire,
-        )),
-    );
-    paths.insert(
-        format!("/bytes/{}", hex(&root.address())),
-        Served::Stream(head(200, &headers(false)), entry.clone()),
-    );
+    let mut paths = BTreeMap::from(feed_entry(key, &topic, 2, &entry));
+    paths.extend([feed_lookup(&owner, &topic, 2)]);
     thread_local! {
         static PART: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
         static PATHS: std::cell::RefCell<BTreeMap<String, Served>> = const { std::cell::RefCell::new(BTreeMap::new()) };
@@ -2518,8 +2503,9 @@ fn vault_lock_is_answered_within_0009s_gate_during_two_uploads_and_a_mining_job(
 enum Drive {
     /// `readChunk`: its readiness, then its chunk.
     ReadChunk,
-    /// The latest feed entry: its readiness, then its streamed reply.
-    Latest,
+    /// A feed entry at an index: its readiness, its update, then its
+    /// streamed join.
+    ReadFeed,
     /// `publishData` of a 300,000-byte part: readiness, the batch, the
     /// live facts, the upload, its part.
     Publish,
@@ -2547,25 +2533,13 @@ fn read_chunk_request() -> String {
 
 /// An honest main for `drive`, which holds the first ask named `target`.
 fn driving(drive: Drive, target: &'static str) -> Handler {
-    let topic = [0x42; 32];
     let mut inner: Handler = match drive {
-        Drive::ReadChunk | Drive::Latest => {
-            let mut paths = BTreeMap::new();
-            paths.insert(
-                format!("/feeds/{}/{}", "11".repeat(20), hex(&topic)),
-                Served::Stream(
-                    head(
-                        200,
-                        &[
-                            ("content-length", "5".to_owned()),
-                            ("swarm-feed-index", format!("{:016x}", 0)),
-                            ("swarm-feed-index-next", format!("{:016x}", 1)),
-                        ],
-                    ),
-                    std::rc::Rc::new(b"hello".to_vec()),
-                ),
-            );
-            reads_node(paths)
+        Drive::ReadChunk => reads_node(BTreeMap::new()),
+        Drive::ReadFeed => {
+            let entry = std::rc::Rc::new(vec![7; 5000]);
+            let keys = test_keys();
+            let key = keys.of("publisher:0");
+            reads_node(BTreeMap::from(feed_entry(key, &[0x42; 32], 0, &entry)))
         }
         Drive::Publish => uploads(Some(vec![vec![7; 300_000]])),
         Drive::Subscribe => {
@@ -2597,8 +2571,9 @@ fn send_drive(rig: &mut Rig, drive: Drive) {
         Drive::ReadChunk => {
             rig.request(SITE, &read_chunk_request());
         }
-        Drive::Latest => {
-            rig.request(SITE, &read_feed(&[0x42; 32], &[0x11; 20], None));
+        Drive::ReadFeed => {
+            let owner = fc_evm::address_of(test_keys().of("publisher:0"));
+            rig.request(SITE, &read_feed(&[0x42; 32], &owner, Some(0)));
         }
         Drive::Publish => {
             rig.request(
@@ -2763,22 +2738,22 @@ fn every_malformed_reply_from_main_ends_the_connection() {
         ),
         (
             "a streamed call answered whole with success",
-            Drive::Latest,
-            "shell.swarm_api feed_latest",
+            Drive::ReadFeed,
+            "shell.swarm_api bytes",
             Bad::Members(json!({ "result": whole_ok(json!({ "body_base64": b64(b"hello") })) })),
             "swarm_reply_bounds",
         ),
         (
             "a streamed head with an unknown member",
-            Drive::Latest,
-            "shell.swarm_api feed_latest",
+            Drive::ReadFeed,
+            "shell.swarm_api bytes",
             Bad::Members(json!({ "result": whole_ok(json!({ "extra": true })) })),
             "swarm_reply",
         ),
         (
             "a node body's data after its end",
-            Drive::Latest,
-            "shell.swarm_api feed_latest",
+            Drive::ReadFeed,
+            "shell.swarm_api bytes",
             Bad::Frames(|id| {
                 vec![
                     common::frame(&json!({ "type": "response", "id": id,
@@ -2791,8 +2766,8 @@ fn every_malformed_reply_from_main_ends_the_connection() {
         ),
         (
             "a node body's abort that isn't JSON",
-            Drive::Latest,
-            "shell.swarm_api feed_latest",
+            Drive::ReadFeed,
+            "shell.swarm_api bytes",
             Bad::Frames(|id| {
                 vec![
                     common::frame(&json!({ "type": "response", "id": id,

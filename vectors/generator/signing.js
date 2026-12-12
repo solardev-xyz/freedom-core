@@ -57,6 +57,39 @@ const MESSAGES = [
   { id: 'long-1000', message: '61'.repeat(1000) },
 ];
 
+// The storage sign-in (freedom-browser main's #1416, swarm_signIn): the
+// ERC-4361 message main's storage service builds for a page's origin, which
+// the core's vault signs with the Bee wallet alone (design 0002's amendment
+// "The Bee wallet's storage sign-in"), as ethers' Wallet.signMessage over
+// its UTF-8. Each message is laid out as main's storage-service.test.js
+// lays out the SWIP's. `swip` is the SWIP storage extension's own test
+// vector, which that test checks: Foundry's anvil key #0, a key Freedom
+// never derives, so it is checked at fc-evm's level, and ethers' signature
+// must be the SWIP's. The others are the `abandon` Bee wallet's.
+const SWIP_KEY = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80';
+const SWIP_SIGNATURE = '0xc89c8332bf0d94987fc1dc3490b18edac0ec4cf4ef96af01e29802fb3218d0ac' +
+  '6b86ccc92ae384d493018698ce7f2d54bf158ab8c1adc6f2ff3d62c5704c065c1c';
+const SIGN_IN_TAIL = ['Resources:', '- urn:swarm-provider:storage-owner'];
+const signInHead = (first, address, uri, nonce, issuedAt) => [
+  `${first} wants you to sign in with your Ethereum account:`, address, '',
+  'Sign in with the key that owns your Swarm storage.', '',
+  `URI: ${uri}`, 'Version: 1', 'Chain ID: 100', `Nonce: ${nonce}`, `Issued At: ${issuedAt}`,
+];
+const STORAGE_SIGN_INS = [
+  { id: 'swip', privateKey: SWIP_KEY,
+    lines: (a) => [...signInHead('storage.example', a, 'https://storage.example', '8f3a2c1d9e7b4a60', '2026-11-29T12:00:00Z'), ...SIGN_IN_TAIL] },
+  { id: 'https/bee-wallet', keyId: 'bee-wallet',
+    lines: (a) => [...signInHead('storage.example', a, 'https://storage.example', '8f3a2c1d9e7b4a60', '2026-11-29T12:00:00Z'), ...SIGN_IN_TAIL] },
+  { id: 'https-port-expiry/bee-wallet', keyId: 'bee-wallet',
+    lines: (a) => [...signInHead('app.storage.example:8443', a, 'https://app.storage.example:8443', 'ABCDefgh12345678', '2026-11-29T12:00:00Z'),
+      'Expiration Time: 2026-11-29T13:05:00.5+01:00', ...SIGN_IN_TAIL] },
+  { id: 'http-localhost-expiry/bee-wallet', keyId: 'bee-wallet',
+    lines: (a) => [...signInHead('http://localhost:8787', a, 'http://localhost:8787', 'abcdefgh', '2026-11-29T12:00:00Z'),
+      'Expiration Time: 2026-11-30T00:00:00Z', ...SIGN_IN_TAIL] },
+  { id: 'http-ipv6-loopback/bee-wallet', keyId: 'bee-wallet',
+    lines: (a) => [...signInHead('http://[::1]:3000', a, 'http://[::1]:3000', '0123456789abcdefABCDEF', '2026-12-31T23:59:59Z'), ...SIGN_IN_TAIL] },
+];
+
 const MAIL_TYPES = {
   Person: [{ name: 'name', type: 'string' }, { name: 'wallet', type: 'address' }],
   Mail: [{ name: 'from', type: 'Person' }, { name: 'to', type: 'Person' }, { name: 'contents', type: 'string' }],
@@ -415,6 +448,26 @@ async function buildSigning(reference, mnemonicFor, meta) {
   const transactionDecoding = await buildTransactionDecoding(ethers, accounts[0].wallet,
     transactions.filter(({ result }) => result.status === 'success').map(({ id, result }) => ({ id, raw: result.raw })));
 
+  const storageSignIns = [];
+  for (const { id, privateKey, keyId, lines } of STORAGE_SIGN_INS) {
+    const wallet = privateKey ? new ethers.Wallet(privateKey) : byId[keyId].wallet;
+    const message = lines(wallet.address).join('\n');
+    // Main signs no expiry at or before its clock, `Issued At`'s here
+    // (storage-service.js: `Date.parse(expirationTime) <= Date.now()` is
+    // invalid_params).
+    const expiry = /^Expiration Time: (.*)$/m.exec(message);
+    if (expiry) {
+      assert.ok(Date.parse(expiry[1]) > Date.parse(/^Issued At: (.*)$/m.exec(message)[1]),
+        `STOP: main refuses ${id}'s expiry`);
+    }
+    const signature = await wallet.signMessage(message);
+    if (id === 'swip') assert.equal(signature, SWIP_SIGNATURE, "STOP: ethers doesn't give the SWIP's signature");
+    storageSignIns.push({
+      id, ...(privateKey ? { privateKey, address: wallet.address } : { keyId }), message,
+      result: { status: 'success', signature },
+    });
+  }
+
   const messages = [];
   for (const { id, message } of MESSAGES) {
     for (const signer of accounts) {
@@ -551,10 +604,11 @@ async function buildSigning(reference, mnemonicFor, meta) {
       reference: 'for a type or field named __proto__, which the core refuses (proto-name): ethers\' TypedDataEncoder.hash and getPayload of the input alone, beside the signing result',
       report: 'the view\'s named_type and chain for the primary_type and chain_id given, from the design text: ethers ignores both. A report case without one is refused by the core',
       core: "for a report case marked deviation named-primary (design 0002, The named primary type): what the core answers instead of result, ethers' own: a refusal, or ethers' signature, hash and getPayload over the named type and the types it reaches alone, of which it is the single root",
+      storageSignIns: "the storage sign-in (design 0002's amendment): message is the text, signed as ethers' Wallet.signMessage of its UTF-8; swip names its key (privateKey, address: Foundry's anvil key #0, the SWIP's test vector), the others a key of keys (keyId)",
       transactionDecoding: "signed bytes as the intent store checks them (verifySigned and signerOf, wallet/intent-store.js): ethers' Transaction.from, a signature, type 0 or 2, tx.serialized equal to raw. verdict is the first check that fails: undecodable (Transaction.from throws; message is ethers'), unsigned, unsupported_type (type), unserializable (tx.serialized throws; message is ethers'), not_canonical; or accepted, with the fields ethers decoded (decimal strings, lowercase addresses; v as a legacy transaction carries it; s as written), digest (tx.unsignedHash), hash (keccak256 of raw) and signer (tx.from, null where it throws). Entries marked deviation tx-other-types are types 1, 3 and 4 that ethers refuses before its type check; core is the core's answer",
     },
     keys: keys.map(({ id, mnemonicId, key, address }) => ({ id, mnemonicId, key, address })),
-    transactions, transactionDecoding, messages, typedData, typedDataText, typedDataReports, socs,
+    transactions, transactionDecoding, messages, typedData, typedDataText, typedDataReports, socs, storageSignIns,
   };
 }
 

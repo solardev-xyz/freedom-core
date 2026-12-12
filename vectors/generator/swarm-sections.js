@@ -259,6 +259,7 @@ async function buildFeeds(env, methods) {
     const result = await withReference(env, { node: nodeSpec, clock: u.clock ?? C.T0 }, async (ref, node, world) => {
       const swarmSigner = await signerFor(ref, env, signer.key);
       let value;
+      let error;
       try {
         if (u.form === 'reference') value = await ref.feedService.updateFeed(swarmSigner, u.topic, u.reference);
         else {
@@ -266,8 +267,10 @@ async function buildFeeds(env, methods) {
           value = await ref.feedService.writeFeedPayload(swarmSigner, u.topic, payload, u.index !== undefined ? { index: u.index } : {});
         }
       } catch (err) {
-        return { error: errorRecord(err, node), requests: node.requests, events: world.events };
+        error = err;
       }
+      await node.settle();
+      if (error) return { error: errorRecord(error, node), requests: node.requests, events: world.events };
       return { value, requests: node.requests, events: world.events };
     });
     if (u.form === 'reference') {
@@ -341,7 +344,8 @@ async function meteredReads(env) {
     { key: 'bee', topic: topicStr, index: 3, wrap: true, data: { seed: 'read-feed/524289', length: 524289 } },
   ];
   const latest = (reply) => [{ key: 'bee', topic: topicStr, reply }];
-  const headers = { 'swarm-feed-index': '0000000000000007', 'swarm-feed-index-next': '0000000000000008' };
+  const missing = { status: 404, json: { code: 404, message: 'Not Found' } };
+  const at = (index) => ({ status: 200, headers: { 'swarm-feed-index': `000000000000000${index}`, 'swarm-feed-index-next': `000000000000000${index + 1}` }, body_utf8: 'x' });
   const READS = [
     { id: 'metered-index-inline', index: 0, maxBytes: 524288, left: 524288 },
     { id: 'metered-index-inline-charge-refused', index: 0, maxBytes: 524288, left: 100 },
@@ -355,25 +359,22 @@ async function meteredReads(env) {
       rules: [{ match: { prefix: '/bytes/' }, reply: { status: 200, body_data: { seed: 'read-feed/4097', length: 100 } } }] },
     { id: 'metered-index-one-chunk-held-to-span', index: 6, maxBytes: 524288, left: 524288,
       chunks: [env.feedSoc('bee', topicStr, 6, Buffer.from('thirty bytes of payload, held!'), 10n)] },
-    { id: 'metered-latest-declared', maxBytes: 524288, left: 524288, latest: latest({ status: 200, headers, body_utf8: 'the latest' }) },
-    { id: 'metered-latest-declared-past-max', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, body_data: { seed: 'metered/latest', length: 524289 } }) },
-    { id: 'metered-latest-declared-past-left', maxBytes: 524288, left: 1000,
-      latest: latest({ status: 200, headers, body_data: { seed: 'metered/latest', length: 2000 } }) },
-    { id: 'metered-latest-pieces', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 40000 }, { seed: 'metered/p2', length: 3 }] }) },
-    { id: 'metered-latest-pieces-past-max', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 300000 }, { seed: 'metered/p2', length: 300000 }] }) },
-    { id: 'metered-latest-pieces-past-left', maxBytes: 524288, left: 50000,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 40000 }, { seed: 'metered/p2', length: 40000 }] }) },
-    { id: 'metered-latest-cut-mid-way', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, chunked: true, pieces_data: [{ seed: 'metered/p1', length: 1000 }], cutAfterPieces: true }) },
-    { id: 'metered-latest-declared-longer-than-sent', maxBytes: 524288, left: 524288,
-      latest: latest({ status: 200, headers, body_utf8: 'short', declare: 40 }) },
+    // The latest entry, at the index its lookup names: the lookup is never
+    // charged, its entry's reads are as at an explicit index.
+    { id: 'metered-latest-inline', maxBytes: 524288, left: 524288, latest: latest(at(0)) },
+    { id: 'metered-latest-charge-refused', maxBytes: 524288, left: 100, latest: latest(at(0)) },
+    { id: 'metered-latest-wrapped', maxBytes: 524288, left: 524288, latest: latest(at(2)) },
+    { id: 'metered-latest-wrapped-reserve-refused', maxBytes: 524288, left: 3000, latest: latest(at(2)) },
+    { id: 'metered-latest-span-past-max', maxBytes: 524288, left: 524288, latest: latest(at(3)) },
+    // After its 404, each update chunk the head probe reads is charged, the
+    // head's again by its own read.
+    { id: 'metered-latest-probe', maxBytes: 524288, left: 524288, latest: latest(missing), entries: entries.slice(0, 1) },
+    { id: 'metered-latest-probe-charge-refused', maxBytes: 524288, left: 100, latest: latest(missing), entries: entries.slice(0, 1) },
+    { id: 'metered-latest-empty', maxBytes: 524288, left: 524288, latest: latest(missing), entries: [] },
   ];
   const out = [];
   for (const r of READS) {
-    const nodeSpec = { entries, latest: r.latest, rules: r.rules, chunks: r.chunks };
+    const nodeSpec = { entries: r.entries ?? entries, latest: r.latest, rules: r.rules, chunks: r.chunks };
     const record = await withReference(env, { node: nodeSpec }, async (ref, node) => {
       const calls = [];
       let left = r.left;
@@ -481,6 +482,18 @@ const RAW_BATCHES = [
   // core refuses the batch instead (batch-depth).
   ['depth-fraction', C.batch({ depth: 22.5 })],
   ['bucket-depth-fraction', C.batch({ bucketDepth: 16.5 })],
+  // A relay batch and the chunks the node stamped (#1416, #1444): kept
+  // only in the type main's batch model keeps.
+  ['relay-and-chunks', C.batch({ relay: 'wss://relay.example/chunks/stream', stampedChunks: 28 })],
+  ['relay-empty-chunks-zero', C.batch({ relay: '', stampedChunks: 0 })],
+  ['relay-number-chunks-text', C.batch({ relay: 7, stampedChunks: '28' })],
+  ['relay-null-chunks-null', C.batch({ relay: null, stampedChunks: null })],
+  ['relay-unicode-chunks-fraction', C.batch({ relay: 'wss://relä.example/ü', stampedChunks: 1.5 })],
+  ['chunks-negative', C.batch({ stampedChunks: -1 })],
+  ['chunks-max-safe', C.batch({ stampedChunks: 2 ** 53 - 1 })],
+  ['chunks-past-safe', C.batch({ stampedChunks: 2 ** 53 })],
+  ['relay-object-chunks-boolean', C.batch({ relay: { href: 'wss://relay.example' }, stampedChunks: true })],
+  ['relay-lone-surrogate', C.batch({ relay: 'wss://\ud800.example', stampedChunks: 7 })],
 ];
 const BATCH_DEPTH = { error: { name: 'Error', message: 'Swarm node reply has a non-integer batch depth' } };
 const MAPPED_DEVIATIONS = { 'depth-fraction': BATCH_DEPTH, 'bucket-depth-fraction': BATCH_DEPTH };
@@ -511,7 +524,10 @@ async function buildStamps(env) {
       };
       try {
         const [batch] = await service.getBee().stamp.getAll();
-        return { classified, mapped: mappedBatch(batch) };
+        // What main's batch model keeps of the node's raw fields bee-js
+        // drops (stamp-service.js's normalizeBatch, #1416 and #1444).
+        const model = ref.load('./stamp-service.js').normalizeBatch(batch, raw);
+        return { classified, mapped: mappedBatch(batch), kept: { relay: model.relay, stampedChunks: model.stampedChunks } };
       } catch (err) {
         return { classified, error: errorRecord(err) };
       }
@@ -522,12 +538,14 @@ async function buildStamps(env) {
   for (const [setId, stamps] of SELECT_SETS) {
     for (const [callId, size, options] of SELECT_CALLS) {
       const record = await withReference(env, { node: { stamps } }, async (ref, node) => {
+        let outcome;
         try {
-          const batch = await ref.swarmService.selectBestBatch(size, options);
-          return { result: batch, stamps_reads: node.requests.length };
+          outcome = { result: await ref.swarmService.selectBestBatch(size, options) };
         } catch (err) {
-          return { error: errorRecord(err), stamps_reads: node.requests.length };
+          outcome = { error: errorRecord(err) };
         }
+        await node.settle();
+        return { ...outcome, stamps_reads: node.requests.length };
       });
       // The core reads /stamps once per write (stamps-one-read): where the
       // reference reads it twice, the core gives the same answer from one.
@@ -580,7 +598,7 @@ async function buildErrors(env, methods) {
     ['bee-js-json', 'GET', '/stamps', (ref) => ref.swarmService.getBee().stamp.getAll()],
     ['bee-js-arraybuffer', 'GET', `/chunks/${'ab'.repeat(32)}`, (ref) => ref.swarmService.getBee().chunk.download('ab'.repeat(32))],
     ['bee-js-bytes', 'GET', `/bytes/${'ab'.repeat(32)}`, (ref) => ref.swarmService.getBee().data.download('ab'.repeat(32))],
-    // #1057's latest-feed reader (fetchNode), reached through readFeedPayload.
+    // feed-service.js's latest-feed lookup (fetchNode), reached through readFeedPayload.
     ['fetch-node', 'GET', null, (ref) => ref.feedService.readFeedPayload(env.keyOf('bee').address,
       env.beeJs.Topic.fromString(`${C.ORIGIN}/blog`), undefined, { maxBytes: 524288, charge: () => null, reserve: () => null })],
     // chunk-service.js's SOC upload.
@@ -591,8 +609,8 @@ async function buildErrors(env, methods) {
   ];
   for (const [site, method, fixedPath, call] of sites) {
     for (const [bodyId, body] of ERROR_BODIES) {
-      // fetchNode's own text needs a status readFeedPayload doesn't read as
-      // an empty feed (it reads a 404 or a 500 so): a 503 too.
+      // fetchNode's own text needs a status readFeedPayload doesn't probe
+      // after (it finds the feed empty after a 404 or a 500): a 503 too.
       const statuses = site === 'bee-js-json' ? ERROR_STATUSES : site === 'fetch-node' ? [ERROR_STATUSES[0], ERROR_STATUSES[3]] : [ERROR_STATUSES[0]];
       for (const [status, statusText] of statuses) {
         const match = fixedPath ? { method, path: fixedPath } : { method, prefix: method === 'GET' ? '/feeds/' : '/soc/' };
@@ -669,8 +687,12 @@ async function buildStores(env) {
     { id: 'feeds-create-app-scoped-inactive', before: json(feedStore({ [ORIGIN]: originEntry(bee) })),
       ops: [['createAppScopedIdentity', ORIGIN, { activate: false, label: '  My  label ' }]] },
     { id: 'feeds-create-app-scoped-label-81-bytes', before: null, ops: [['createAppScopedIdentity', ORIGIN, { label: 'é'.repeat(40) + 'x' }]] },
+    // A new app-scoped identity is the site's own key (#1155) and takes no
+    // index: what still allocates one is allocatePublisherKeyIndex.
     { id: 'feeds-create-app-scoped-counter-behind', before: json(feedStore({ [OTHER]: originEntry(app0) }, 0)),
-      ops: [['createAppScopedIdentity', ORIGIN, {}]], deviation: 'index-allocation',
+      ops: [['createAppScopedIdentity', ORIGIN, {}]] },
+    { id: 'feeds-allocate-counter-behind', before: json(feedStore({ [OTHER]: originEntry(app0) }, 0)),
+      ops: [['allocatePublisherKeyIndex']], deviation: 'index-allocation',
       core: 'allocates index 1: the larger of nextPublisherKeyIndex (0) and one past every stored index (0)' },
     { id: 'feeds-create-at', before: json(feedStore({}, 3)), ops: [['createAppScopedIdentityAt', ORIGIN, 3, {}], ['createAppScopedIdentityAt', OTHER, 3, {}]] },
     { id: 'feeds-ensure-bee-wallet', before: null, ops: [['ensureAntWalletIdentity', ORIGIN, {}], ['ensureAntWalletIdentity', ORIGIN, { activate: true }]] },
@@ -810,7 +832,13 @@ async function manifestRuns(env) {
   const url = `${site}/index.html`;
   const manifest = (capabilities, extra = {}) => JSON.stringify({ schema: 'freedom-manifest/1', name: 'Freedom Notes', description: 'Notes on Swarm',
     capabilities: { swarm: Object.fromEntries(capabilities.map((c) => [c, { why: `To ${c} your notes` }])) }, ...extra });
-  const fetchWith = (text, status = 200) => async () => new Response(text, { status });
+  // The site answers `text` at every path, so each fetch a check makes
+  // (swarm-manifest.json, then freedom-manifest.json while the lookup goes
+  // on: #1160) gets it, and the step lists them.
+  const fetchWith = (text, status, fetched) => async (request) => {
+    fetched.push(request.url);
+    return new Response(text, { status: status ?? 200 });
+  };
   const RUNS = [
     { id: 'manifest-legacy-not-eager', steps: [['check', { eager: false }, manifest(['publish'])]] },
     { id: 'manifest-allow-publish', steps: [['check', { eager: true }, manifest(['publish'])], ['decide', 'allow']] },
@@ -829,6 +857,23 @@ async function manifestRuns(env) {
     { id: 'manifest-use-individual', steps: [['check', { eager: true }, manifest(['publish', 'feeds'])], ['decide', 'allow'], ['useIndividual', 'feeds'],
       ['useIndividual', 'messaging']] },
     { id: 'manifest-disconnect', steps: [['check', { eager: true }, manifest(['publish'])], ['decide', 'allow'], ['disconnect']] },
+    // #1416's `storage` capability: the connection, the storage grant and
+    // its rule.
+    { id: 'manifest-allow-storage', steps: [['check', { eager: true }, manifest(['publish', 'storage'])], ['decide', 'allow'], ['get']] },
+    // A site holding batch claims without the grant: the grant keeps them,
+    // and the capability taken out again revokes the grant and its rule
+    // (revokeStorage), the claims kept.
+    { id: 'manifest-removed-storage', grants: C.connected(site, { storage: { batches: { ['1a'.repeat(32)]: { relay: 'wss://relay.example/chunks/stream', addedAt: 1 } } } }),
+      steps: [['check', { eager: true }, manifest(['publish', 'storage'])], ['decide', 'allow'], ['check', { eager: false }, manifest(['publish'])], ['get']] },
+    // The grant and the rule already there: nothing to ask.
+    { id: 'manifest-storage-satisfied-by-grant', grants: C.connected(site, { storage: { grantedAt: 1, batches: {} },
+      autoApprove: { publish: false, feeds: false, signing: false, messaging: false, storage: true } }),
+    steps: [['check', { eager: true }, manifest(['storage'])]] },
+    // The grant without the rule: asked for.
+    { id: 'manifest-storage-grant-without-rule', grants: C.connected(site, { storage: { grantedAt: 1, batches: {} } }),
+      steps: [['check', { eager: true }, manifest(['storage'])], ['decide', 'allow'], ['get']] },
+    { id: 'manifest-use-individual-storage', steps: [['check', { eager: true }, manifest(['storage'])], ['decide', 'allow'], ['useIndividual', 'storage'], ['get'],
+      ['disconnect']] },
     { id: 'manifest-ethereum-wallet-refused', feeds: feedStore({ [site]: originEntry(identity('ethereum-wallet', 0)) }),
       steps: [['check', { eager: true }, manifest(['feeds'])], ['decide', 'allow']] },
     { id: 'manifest-load-from-backup', manifests: '{', files: { 'swarm-manifest-grants.json.bak': JSON.stringify({ version: 1, records: { [site]: {
@@ -863,7 +908,9 @@ async function manifestRuns(env) {
             const [options, text, status] = args;
             step.manifest = text;
             if (status) step.status = status;
-            value = await ref.manifests.checkManifest({ origin: site, committedUrl: url, ...options }, { fetchManifest: fetchWith(text, status) });
+            const fetched = [];
+            step.fetched = fetched;
+            value = await ref.manifests.checkManifest({ origin: site, committedUrl: url, ...options }, { fetchManifest: fetchWith(text, status, fetched) });
             if (value.token) {
               token = value.token;
               value = { ...value, token: '(the consent token)' };

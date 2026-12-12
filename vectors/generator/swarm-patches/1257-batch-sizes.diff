@@ -1,0 +1,110 @@
+freedom-browser main's #1257 (4fe9cf6f5): a batch's size is the storage
+plans' figure. main's own diff of its new batch-sizes.js (Swarm's
+effective-volume table, depths 17 to 34) and of stamp-service.js, whose
+batch model reads a batch's size and what is left of it from that table,
+bee-js's figures staying the fallback outside it. The context lines are the
+swarm reference's, which is #1257's parent's stamp-service.js; nothing is
+written by hand. #1416's storage status (storage-service.js) reads these
+figures; main's publish setup, docs, changelog fragment and tests are left
+out.
+
+diff --git a/src/main/swarm/batch-sizes.js b/src/main/swarm/batch-sizes.js
+new file mode 100644
+index 000000000..c105145fa
+--- /dev/null
++++ b/src/main/swarm/batch-sizes.js
+@@ -0,0 +1,44 @@
++/**
++ * How much a postage batch holds, by depth (#1257).
++ *
++ * Swarm's effective volume for unencrypted uploads with no erasure coding:
++ * what a batch of that depth can be expected to store with at most a 0.1%
++ * (1 in 1,000) chance of filling early. Source: the "Effective Utilisation
++ * Table" at https://docs.ethswarm.org/docs/concepts/incentives/postage-stamps,
++ * which bee-js ships as `Utils.getStampEffectiveBytes(depth, false, 0)`;
++ * batch-sizes.test.js holds this copy to it. Sizes are decimal, like the
++ * docs (1 GB = 1e9 bytes).
++ *
++ * Freedom publishes unencrypted, so this is the column every size in the
++ * storage plans, the custom picker and the storage list reads. It is a plain
++ * table rather than a bee-js call so modules that mock bee-js in their tests
++ * still load.
++ */
++
++const USABLE_BYTES_BY_DEPTH = Object.freeze({
++  17: 44_700,
++  18: 6_660_000,
++  19: 112_060_000,
++  20: 687_620_000,
++  21: 2_600_000_000,
++  22: 7_730_000_000,
++  23: 19_940_000_000,
++  24: 47_060_000_000,
++  25: 105_510_000_000,
++  26: 227_980_000_000,
++  27: 476_680_000_000,
++  28: 993_650_000_000,
++  29: 2_040_000_000_000,
++  30: 4_170_000_000_000,
++  31: 8_450_000_000_000,
++  32: 17_070_000_000_000,
++  33: 34_360_000_000_000,
++  34: 69_040_000_000_000,
++});
++
++/** Usable bytes for a batch of this depth, or null outside the table. */
++function usableBytesForDepth(depth) {
++  return Number.isInteger(depth) ? (USABLE_BYTES_BY_DEPTH[depth] ?? null) : null;
++}
++
++module.exports = { USABLE_BYTES_BY_DEPTH, usableBytesForDepth };
+diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
+index 7e15ad285..f18bbcdb9 100644
+--- a/src/main/swarm/stamp-service.js
++++ b/src/main/swarm/stamp-service.js
+@@ -11,6 +11,7 @@
+ const { ipcMain } = require('electron');
+ const { getBee, isPendingStamp, batchIdKey } = require('./swarm-service');
+ const antApi = require('./ant-storage-api');
++const { usableBytesForDepth } = require('./batch-sizes');
+ const log = require('electron-log');
+ 
+ /**
+@@ -22,15 +23,26 @@ const log = require('electron-log');
+  * is read from there.
+  */
+ function normalizeBatch(batch, raw = null) {
++  const usageRaw = typeof batch.usage === 'number' ? batch.usage : 0;
++
++  // The size the storage plans quote for this depth (batch-sizes.js, #1257).
++  // bee-js's own `size` comes from an older, smaller table, so a batch bought
++  // as "up to 688 MB" would list as less. Its figures stay the fallback for
++  // a depth outside the table.
++  const usableBytes = usableBytesForDepth(batch.depth);
+   let sizeBytes = 0;
+-  if (batch.size && typeof batch.size.toBytes === 'function') {
++  if (usableBytes) {
++    sizeBytes = usableBytes;
++  } else if (batch.size && typeof batch.size.toBytes === 'function') {
+     sizeBytes = batch.size.toBytes();
+   } else if (typeof batch.size === 'number') {
+     sizeBytes = batch.size;
+   }
+ 
+   let remainingBytes = 0;
+-  if (batch.remainingSize && typeof batch.remainingSize.toBytes === 'function') {
++  if (usableBytes) {
++    remainingBytes = Math.ceil(usableBytes * (1 - usageRaw));
++  } else if (batch.remainingSize && typeof batch.remainingSize.toBytes === 'function') {
+     remainingBytes = batch.remainingSize.toBytes();
+   } else if (typeof batch.remainingSize === 'number') {
+     remainingBytes = batch.remainingSize;
+@@ -43,8 +55,6 @@ function normalizeBatch(batch, raw = null) {
+     ttlSeconds = batch.duration;
+   }
+ 
+-  const usageRaw = typeof batch.usage === 'number' ? batch.usage : 0;
+-
+   const rawId = batch.batchID;
+   const batchId = rawId && typeof rawId.toHex === 'function' ? rawId.toHex() : String(rawId || '');
+ 

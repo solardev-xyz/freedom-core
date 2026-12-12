@@ -28,9 +28,11 @@ use fc_swarm::verify;
 use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::node::WINDOW;
 use fc_swarm_provider::machine::{
-    Abort, Ask, AskId, Call, Effect, Event, Failed, Failure, Form, Head, Live, Need, NodeCall,
-    Outcome, Reads, ReadyCheck, Reply, Request, TagOwners, World, whole_charge,
+    Abort, Ask, AskId, Body, Call, ClaimedBatch, Effect, Encryption, Event, Failed, Failure, Form,
+    Head, Live, Need, NodeCall, OpenFailed, Outcome, Ownership, Reads, ReadyCheck, Reply, Request,
+    SharedSecrets, SignKey, TagOwners, World, whole_charge,
 };
+use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::stores::manifests::Capability;
 use fc_swarm_provider::value::{Bytes, BytesKind, Source, Value};
@@ -211,10 +213,31 @@ pub fn typed(v: V<'_, '_>) -> Value {
 // ---------------------------------------------------------------------------
 // Answers against the vectors.
 
+/// The vault's secrets, as the machine takes them.
+pub fn shared_secrets(
+    secrets: impl ExactSizeIterator<Item = [u8; 32]>,
+) -> std::sync::Arc<SharedSecrets> {
+    let mut shared = SharedSecrets::with_capacity(secrets.len());
+    for secret in secrets {
+        assert!(shared.push(&secret));
+    }
+    std::sync::Arc::new(shared)
+}
+
+/// `deriveSharedSecrets`' result as the page reads it: `{ sharedSecrets }`,
+/// each one's hex.
+pub fn secrets_value(secrets: &SharedSecrets) -> Value {
+    Value::object([(
+        "sharedSecrets",
+        Value::array(secrets.as_slice().iter().map(|s| Value::str(&hex(s)))),
+    )])
+}
+
 /// An outcome as the page reads it.
 pub fn outcome_value(outcome: &Outcome) -> (bool, Value) {
     match outcome {
         Outcome::Result(v) => (true, v.clone()),
+        Outcome::Secrets(secrets) => (true, secrets_value(secrets)),
         Outcome::Error(f) => (false, failure_value(f)),
         other => panic!("not a page's answer: {other:?}"),
     }
@@ -352,6 +375,20 @@ pub struct TestWorld {
     pub tags: TagOwners,
     /// The sites with the messaging grant (a grant's `messaging`).
     pub messaging: BTreeSet<JsString>,
+    /// The sites with the storage grant (a grant's `storage.grantedAt`).
+    pub storage: BTreeSet<JsString>,
+    /// Each site's ACT grants (a grant's `act`): (key, compressed key).
+    pub act: BTreeSet<(JsString, String)>,
+    /// Each site's batch claims (a grant's `storage.batches`), as
+    /// `getStorageBatches` gives them: oldest first.
+    pub claims: BTreeMap<JsString, Vec<ClaimedBatch>>,
+    /// The vault's Bee wallet, `None` while it is locked: what the vault
+    /// answers its owner ask.
+    pub bee_wallet: Option<[u8; 20]>,
+    /// Every site's batch claims as `findStorageBatchOrigin` reads them:
+    /// the grants' entries in the file's order (`storage?.batches ||
+    /// batches`), then the parked claims (the case's `parked`).
+    pub claimants: Vec<(JsString, BTreeSet<String>)>,
 }
 
 impl TestWorld {
@@ -370,6 +407,11 @@ impl TestWorld {
             name_holds: true,
             tags: TagOwners::new(),
             messaging: BTreeSet::new(),
+            storage: BTreeSet::new(),
+            act: BTreeSet::new(),
+            claims: BTreeMap::new(),
+            bee_wallet: None,
+            claimants: Vec::new(),
         }
     }
 
@@ -399,9 +441,39 @@ impl TestWorld {
             .filter(|(_, g)| g.get("messaging").is_some_and(|m| m.kind() == Kind::True))
             .map(|(k, _)| js(k))
             .collect();
+        let storage = get(case, "grants")
+            .members()
+            .filter(|(_, g)| {
+                g.get("storage")
+                    .and_then(|s| s.get("grantedAt"))
+                    .is_some_and(|t| t.kind() == Kind::Number)
+            })
+            .map(|(k, _)| js(k))
+            .collect();
+        let act = get(case, "grants")
+            .members()
+            .flat_map(|(k, g)| {
+                g.get("act")
+                    .map(|a| {
+                        a.members()
+                            .map(|(p, _)| (js(k), string(p)))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        let claims = get(case, "grants")
+            .members()
+            .map(|(k, g)| (js(k), claims_of(g)))
+            .collect();
+        let claimants = claimants_of(Some(get(case, "grants")), case.get("parked"));
         TestWorld {
             rules,
             messaging,
+            storage,
+            act,
+            claims,
+            claimants,
             custody: case.get("custody").is_some_and(|c| c.kind() == Kind::True),
             grants: get(case, "grants").members().map(|(k, _)| js(k)).collect(),
             feeds: match &feeds {
@@ -413,6 +485,71 @@ impl TestWorld {
     }
 }
 
+/// Every site's batch claims as `findStorageBatchOrigin` reads them: the
+/// grants' entries in the file's order (`storage?.batches || batches`),
+/// then the parked claims.
+pub fn claimants_of(
+    grants: Option<V<'_, '_>>,
+    parked: Option<V<'_, '_>>,
+) -> Vec<(JsString, BTreeSet<String>)> {
+    fn claimed(record: V<'_, '_>) -> BTreeSet<String> {
+        record
+            .get("storage")
+            .and_then(|s| s.get("batches"))
+            .filter(|b| b.kind() == Kind::Object)
+            .or_else(|| record.get("batches").filter(|b| b.kind() == Kind::Object))
+            .map(|b| b.members().map(|(k, _)| string(k)).collect())
+            .unwrap_or_default()
+    }
+    grants
+        .into_iter()
+        .chain(parked)
+        .flat_map(|records| records.members())
+        .map(|(k, record)| (js(k), claimed(record)))
+        .collect()
+}
+
+/// A grant's batch claims as #1416's `getStorageBatches` reads them:
+/// `storage?.batches || {}`, each `{ batchId, relay: entry?.relay || null,
+/// addedAt: Number(entry?.addedAt) || 0 }`, sorted by `addedAt` (stably,
+/// as V8's sort is). `Number` of a string is read for the decimal texts the
+/// vectors use.
+fn claims_of(grant: V<'_, '_>) -> Vec<ClaimedBatch> {
+    let Some(batches) = grant
+        .get("storage")
+        .and_then(|s| s.get("batches"))
+        .filter(|b| b.kind() == Kind::Object)
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<(f64, ClaimedBatch)> = batches
+        .members()
+        .map(|(id, entry)| {
+            let relay = entry.get("relay").map_or(Value::Null, |r| match r.kind() {
+                Kind::String if !string(r).is_empty() => Value::String(js(r)),
+                Kind::Number if number(r) != 0.0 => Value::Number(number(r)),
+                Kind::True => Value::Bool(true),
+                _ => Value::Null,
+            });
+            let added_at = entry.get("addedAt").map_or(0.0, |a| match a.kind() {
+                Kind::Number => number(a),
+                Kind::String => string(a).trim().parse::<f64>().unwrap_or(0.0),
+                _ => 0.0,
+            });
+            let added_at = if added_at.is_nan() { 0.0 } else { added_at };
+            (
+                added_at,
+                ClaimedBatch {
+                    batch_id: js(id),
+                    relay,
+                },
+            )
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out.into_iter().map(|(_, c)| c).collect()
+}
+
 impl Reads for TestWorld {
     fn connected(&self, key: &JsString) -> bool {
         self.grants.contains(key)
@@ -421,6 +558,10 @@ impl Reads for TestWorld {
         // `getPermission(origin)?.messaging`: the grant needs the
         // connection.
         self.grants.contains(key) && self.messaging.contains(key)
+    }
+    fn storage(&self, key: &JsString) -> bool {
+        // `!!getPermission(origin)?.storage?.grantedAt`.
+        self.grants.contains(key) && self.storage.contains(key)
     }
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
         self.rules.contains(&(key.clone(), capability.key()))
@@ -434,11 +575,23 @@ impl World for TestWorld {
     fn now(&self) -> u64 {
         self.now
     }
+    fn act_grant(&self, key: &JsString, publisher: &[u8; 33]) -> bool {
+        self.grants.contains(key) && self.act.contains(&(key.clone(), hex(publisher)))
+    }
     fn budgets(&mut self) -> &mut ReadBudgets {
         &mut self.budgets
     }
     fn tags(&mut self) -> &mut TagOwners {
         &mut self.tags
+    }
+    fn storage_batches(&self, key: &JsString) -> Result<Vec<ClaimedBatch>, JsString> {
+        Ok(self.claims.get(key).cloned().unwrap_or_default())
+    }
+    fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
+        self.claimants
+            .iter()
+            .find(|(_, batches)| batches.contains(batch_id))
+            .map(|(key, _)| key.clone())
     }
 }
 
@@ -483,6 +636,20 @@ impl TestWorld {
                 assert_eq!(value, "revoked");
                 self.messaging.remove(key);
             }
+            // The site's ACT grants, every publisher's.
+            "act" => {
+                assert_eq!(value, "revoked");
+                self.act.retain(|(k, _)| k != key);
+            }
+            // The storage grant (#1416): its claims kept.
+            "storage" => {
+                assert_eq!(value, "revoked");
+                self.storage.remove(key);
+            }
+            "vault" => {
+                assert_eq!(value, "locked");
+                self.bee_wallet = None;
+            }
             other => panic!("a world change this harness doesn't make: {other}"),
         }
     }
@@ -516,9 +683,15 @@ pub fn reason_phrase(status: u16) -> &'static str {
         402 => "Payment Required",
         404 => "Not Found",
         500 => "Internal Server Error",
+        302 => "Found",
         307 => "Temporary Redirect",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
+        403 => "Forbidden",
+        405 => "Method Not Allowed",
+        410 => "Gone",
+        501 => "Not Implemented",
+        504 => "Gateway Timeout",
         other => panic!("no reason phrase for {other}"),
     }
 }
@@ -646,6 +819,11 @@ pub struct Node {
     pub stopped: bool,
     /// GET /stamps' JSON (`{ stamps: [] }` when the case gives none).
     pub stamps: Option<Vec<u8>>,
+    /// GET /stamps' JSON once the node adopted a batch (`stamps_adopted`).
+    pub stamps_adopted: Option<Vec<u8>>,
+    /// The node adopted a batch: `POST /v0/storage/connect`, answered by
+    /// the node itself.
+    pub adopted: std::cell::Cell<bool>,
     /// GET /tags/<uid>'s JSON, by uid.
     pub tags: BTreeMap<String, Vec<u8>>,
     /// The next `swarm-tag` of a `/bzz` or `/bytes` upload.
@@ -654,11 +832,112 @@ pub struct Node {
     pub uploaded: std::cell::RefCell<BTreeMap<String, Vec<u8>>>,
     /// GET /addresses' JSON, when the case gives it.
     pub addresses: Option<Vec<u8>>,
+    /// GET /health's JSON (Ant's), when the case gives it.
+    pub health: Option<Vec<u8>>,
+    /// The ACT shares the node opens (#1187), as swarm-node.js's `act`.
+    pub act: Vec<ActShareSpec>,
+}
+
+/// One ACT share the node opens: its coordinates, its bytes and type.
+pub struct ActShareSpec {
+    pub reference: String,
+    pub publisher: String,
+    pub history: String,
+    pub timestamp: Option<String>,
+    /// For a file in a manifest: its path, decoded.
+    pub path: Option<String>,
+    pub body: Vec<u8>,
+    pub content_type: String,
+}
+
+impl Node {
+    /// An ACT share's GET (`swarm-act-*` headers), as Ant answers it: the
+    /// share whose reference, publisher, history, path and timestamp (when
+    /// it names one) match, else 404 `act or history entry not found`.
+    pub fn act_reply(&self, call: &NodeCall) -> ReplySpec {
+        let header = |name: &str| {
+            call.headers
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let (reference, path) = match call.path.strip_prefix("/bytes/") {
+            Some(reference) => (reference.to_owned(), None),
+            None => {
+                let rest = call.path.strip_prefix("/bzz/").unwrap();
+                let (reference, path) = rest.split_once('/').unwrap();
+                let decoded = path
+                    .split('/')
+                    .map(percent_decode)
+                    .collect::<Vec<_>>()
+                    .join("/");
+                (reference.to_owned(), Some(decoded))
+            }
+        };
+        let share = self.act.iter().find(|s| {
+            s.reference == reference
+                && Some(s.publisher.as_str()) == header("swarm-act-publisher")
+                && Some(s.history.as_str()) == header("swarm-act-history-address")
+                && s.path == path
+                && s.timestamp
+                    .as_deref()
+                    .is_none_or(|t| Some(t) == header("swarm-act-timestamp"))
+        });
+        match share {
+            Some(share) => ReplySpec::ok(share.body.clone(), &share.content_type),
+            None => ReplySpec {
+                body: br#"{"code":404,"message":"act or history entry not found"}"#.to_vec(),
+                ..ReplySpec::not_found()
+            },
+        }
+    }
+}
+
+fn percent_decode(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            out.push(u8::from_str_radix(&segment[at + 1..at + 3], 16).unwrap());
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
 }
 
 pub struct Keys {
     pub bee: k256::ecdsa::SigningKey,
     pub publishers: BTreeMap<u64, k256::ecdsa::SigningKey>,
+    sites: Vec<(SiteKey, k256::ecdsa::SigningKey)>,
+    encryption: Vec<SiteEncryption>,
+}
+
+/// A site's encryption key as keys.json gives it: its public key,
+/// compressed, and what it shares with each key listed beside it.
+struct SiteEncryption {
+    site: String,
+    public: [u8; 33],
+    shared: Vec<([u8; 33], [u8; 32])>,
+}
+
+/// A public key's compressed form, from its hex (compressed, or `04 ‖ x ‖
+/// y`).
+pub fn compressed(hex: &str) -> [u8; 33] {
+    let bytes = unhex(hex);
+    match bytes.len() {
+        33 => bytes.try_into().unwrap(),
+        65 => {
+            let mut out = [0u8; 33];
+            out[0] = 0x02 | (bytes[64] & 1);
+            out[1..].copy_from_slice(&bytes[1..33]);
+            out
+        }
+        n => panic!("a public key of {n} bytes"),
+    }
 }
 
 impl Keys {
@@ -668,6 +947,28 @@ impl Keys {
         }
         let index: u64 = name.strip_prefix("publisher:").unwrap().parse().unwrap();
         &self.publishers[&index]
+    }
+
+    /// A site's encryption key's answer, as keys.json records it: its
+    /// public key, or what it shares with each of `keys`.
+    pub fn encryption(&self, site: &str, keys: Option<&[[u8; 33]]>) -> Encryption {
+        let found = self.encryption.iter().find(|e| e.site == site);
+        let key = found.unwrap_or_else(|| panic!("keys.json lacks {site}'s encryption key"));
+        match keys {
+            None => Encryption::Public(key.public),
+            Some(keys) => Encryption::Secrets(shared_secrets(keys.iter().map(|asked| {
+                let found = key.shared.iter().find(|(k, _)| k == asked);
+                found
+                    .unwrap_or_else(|| panic!("keys.json lists no secret for {asked:?}"))
+                    .1
+            }))),
+        }
+    }
+
+    /// A site's own publisher key, of the sites keys.json lists.
+    pub fn site(&self, key: SiteKey) -> &k256::ecdsa::SigningKey {
+        let found = self.sites.iter().find(|(site, _)| *site == key);
+        &found.unwrap_or_else(|| panic!("keys.json lacks {key:?}")).1
     }
 }
 
@@ -684,6 +985,33 @@ pub fn keys(index: &Index<'_>) -> Keys {
         publishers: get(vector, "publisherKeys")
             .children()
             .map(|k| (number(get(k, "originIndex")) as u64, key(k)))
+            .collect(),
+        sites: get(vector, "sitePublisherKeys")
+            .children()
+            .map(|k| {
+                let site = string(get(k, "site"));
+                (SiteKey::publisher(&site, number(get(k, "index"))), key(k))
+            })
+            .collect(),
+        encryption: get(vector, "siteEncryptionKeys")
+            .children()
+            .map(|k| {
+                let shared = get(k, "shared")
+                    .children()
+                    .map(|s| {
+                        let secret = unhex(&string(get(s, "secret")));
+                        (
+                            compressed(&string(get(s, "public"))),
+                            secret.try_into().unwrap(),
+                        )
+                    })
+                    .collect();
+                SiteEncryption {
+                    site: string(get(k, "site")),
+                    public: compressed(&string(get(k, "publicKey"))),
+                    shared,
+                }
+            })
             .collect(),
     }
 }
@@ -714,10 +1042,14 @@ impl Node {
             feeds: BTreeMap::new(),
             stopped: false,
             stamps: None,
+            stamps_adopted: None,
+            adopted: std::cell::Cell::new(false),
             tags: BTreeMap::new(),
             bzz_tag: std::cell::Cell::new(101),
             uploaded: std::cell::RefCell::new(BTreeMap::new()),
             addresses: None,
+            health: None,
+            act: Vec::new(),
         }
     }
 
@@ -797,9 +1129,13 @@ impl Node {
                     }
                 }
                 "stamps" => node.stamps = Some(v.stringify(KeyOrder::Property).into_bytes()),
+                "stamps_adopted" => {
+                    node.stamps_adopted = Some(v.stringify(KeyOrder::Property).into_bytes());
+                }
                 "addresses" => {
                     node.addresses = Some(v.stringify(KeyOrder::Property).into_bytes());
                 }
+                "health" => node.health = Some(v.stringify(KeyOrder::Property).into_bytes()),
                 // The usable batch, its label that many bytes of `l`
                 // (swarm-run.js's nodeWorld).
                 "stamps_label_bytes" => {
@@ -816,6 +1152,26 @@ impl Node {
                     for (uid, tag) in v.members() {
                         node.tags
                             .insert(string(uid), tag.stringify(KeyOrder::Property).into_bytes());
+                    }
+                }
+                // What the node sends on main's subscription sockets, which
+                // the core never sees (D16).
+                "socket_messages" => {}
+                "act" => {
+                    for share in v.children() {
+                        node.act.push(ActShareSpec {
+                            reference: string(get(share, "reference")),
+                            publisher: string(get(share, "publisher")),
+                            history: string(get(share, "history")),
+                            timestamp: share
+                                .get("timestamp")
+                                .map(|t| (number(t) as u64).to_string()),
+                            path: share.get("path").map(string),
+                            body: string(get(share, "body")).into_bytes(),
+                            content_type: share
+                                .get("contentType")
+                                .map_or_else(|| "application/octet-stream".to_owned(), string),
+                        });
                     }
                 }
                 other => panic!("node spec {other:?}"),
@@ -912,10 +1268,16 @@ impl Node {
         {
             return ReplySpec::ok(body.clone(), "application/json; charset=utf-8");
         }
+        if method == "GET"
+            && path == "/health"
+            && let Some(body) = &self.health
+        {
+            return ReplySpec::ok(body.clone(), "application/json; charset=utf-8");
+        }
         if method == "GET" && path == "/stamps" {
-            let body = self
-                .stamps
-                .clone()
+            let adopted = self.stamps_adopted.clone().filter(|_| self.adopted.get());
+            let body = adopted
+                .or_else(|| self.stamps.clone())
                 .unwrap_or_else(|| br#"{"stamps":[]}"#.to_vec());
             return ReplySpec::ok(body, "application/json; charset=utf-8");
         }
@@ -933,6 +1295,26 @@ impl Node {
                 .unwrap_or_else(ReplySpec::not_found);
         }
         panic!("the fake node has no answer for {method} {path}")
+    }
+
+    /// Ant's own answer to `POST /v0/storage/connect` (swarm-node.js's
+    /// `own()`): 201 with the batch's ID and relay, the node's listing from
+    /// now on the case's `stamps_adopted`.
+    pub fn connect(&self, body: &[u8]) -> ReplySpec {
+        let text = std::str::from_utf8(body).unwrap();
+        let index = Index::new(text).unwrap();
+        let sent = index.root();
+        let mut out = format!(r#"{{"batchID":{}"#, get(sent, "batchId").raw());
+        if let Some(relay) = sent.get("relay") {
+            out.push_str(&format!(r#","relay":{}"#, relay.raw()));
+        }
+        out.push('}');
+        self.adopted.set(true);
+        ReplySpec {
+            status: 201,
+            status_text: "Created".to_owned(),
+            ..ReplySpec::ok(out.into_bytes(), "application/json; charset=utf-8")
+        }
     }
 
     /// `shell.swarm_ready { check: "reachable" }`: main's 5 s `GET /node`.
@@ -962,6 +1344,17 @@ pub fn main_answer(node: &Node, call: &NodeCall) -> (bool, Vec<Event>) {
     if node.stopped {
         // Main has no node to dial (`node_stopped`): `{ failed: "stopped" }`.
         return (false, vec![Event::Failed(Failed::Stopped)]);
+    }
+    if matches!(call.form, Form::ActBytes | Form::ActBzz)
+        && node.rule(call.method(), &call.path).is_none()
+    {
+        return forward(&node.act_reply(call), call);
+    }
+    if call.form == Form::StorageConnect && node.rule(call.method(), &call.path).is_none() {
+        let Some(Body::Base64(body)) = &call.body else {
+            panic!("a connect with no body");
+        };
+        return forward(&node.connect(body), call);
     }
     forward(&node.reply(call.method(), &call.path), call)
 }
@@ -1157,6 +1550,13 @@ pub fn run(world: &mut TestWorld, node: &Node, call: &Call) -> Ran {
                     assert_eq!(ask.charge, expected, "{}", node_call.path);
                 }
                 let (abort_page, events) = main_answer(node, &node_call);
+                // The world changes as the rule's request arrives (the
+                // name moved, a grant revoked).
+                if let Some(rule) = node.matching(node_call.method(), &node_call.path) {
+                    for (what, value) in rule.world.clone() {
+                        world.apply(&call.key, &what, &value);
+                    }
+                }
                 let body = events.iter().find_map(|e| match e {
                     Event::Reply(r) if r.ok() => Some(r.body.clone()),
                     _ => None,
@@ -1218,6 +1618,12 @@ pub fn run(world: &mut TestWorld, node: &Node, call: &Call) -> Ran {
                 request.answer(world, ask.id, Event::Live(live));
                 queue.extend(take_effects(&mut request, &mut open, &mut most_open));
             }
+            // The storage methods' node wallet (#1416).
+            Need::Owner(SignKey::BeeWallet) => {
+                assert_eq!(ask.charge, 0);
+                request.answer(world, ask.id, Event::Owner(Ok(world.bee_wallet)));
+                queue.extend(take_effects(&mut request, &mut open, &mut most_open));
+            }
             other => panic!("an ask this part's machines don't make: {other:?}"),
         }
     }
@@ -1261,7 +1667,80 @@ pub fn publish_readiness(case: V<'_, '_>) -> Result<(), JsString> {
     }
 }
 
-/// Runs a step whose ready check is main's publish readiness.
+/// Whether main's node has Ant's PSS mailbox, as its answers say: to
+/// `getCapabilities`, and by the time a subscription opens. The case's
+/// `ant`, or Freedom's own antd.
+pub fn mailbox(case: V<'_, '_>) -> (bool, bool) {
+    match case.get("ant").map(string).as_deref() {
+        None => (true, true),
+        Some("other") => (false, false),
+        Some("starting") => (true, false),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The vault's answer about `owner` (identity-manager.js's
+/// `getFreedomSigningAddresses`) in the case's world: the Bee wallet's
+/// address while the vault is unlocked; with no `vault_meta`, a vault
+/// whose accounts aren't known; else its `addresses`, and the `accounts`
+/// `accounts.list` gives (or `throws`).
+pub fn ownership(case: V<'_, '_>, keys: &Keys, owner: &[u8; 20]) -> Ownership {
+    let unlocked = !case.get("vault").is_some_and(|v| v.is_str("locked"));
+    let mut held = BTreeSet::new();
+    let add = |held: &mut BTreeSet<String>, address: Option<V<'_, '_>>| {
+        if let Some(text) = address.filter(|a| a.kind() == Kind::String).map(string)
+            && !text.is_empty()
+        {
+            let bare = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
+            held.insert(bare.unwrap_or(&text).to_lowercase());
+        }
+    };
+    if unlocked {
+        held.insert(hex(&fc_evm::address_of(&keys.bee)));
+    }
+    let mut complete = false;
+    if let Some(meta) = case.get("vault_meta") {
+        complete = true;
+        let addresses = meta.get("addresses");
+        let bee = addresses.and_then(|a| a.get("beeWallet"));
+        add(&mut held, bee);
+        add(&mut held, addresses.and_then(|a| a.get("userWallet")));
+        if !unlocked && !bee.is_some_and(|b| b.truthy()) {
+            complete = false;
+        }
+        match case.get("accounts") {
+            Some(accounts) if accounts.is_str("throws") => return Ownership::Unread,
+            Some(accounts) => {
+                for wallet in accounts.children() {
+                    match wallet.get("address") {
+                        Some(address) if address.truthy() => add(&mut held, Some(address)),
+                        _ => complete = false,
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+    if held.contains(&hex(owner)) {
+        Ownership::Freedom
+    } else if !complete {
+        Ownership::Unknown
+    } else {
+        Ownership::Other
+    }
+}
+
+/// Main's refusal of a `history` subscription on a node without the
+/// mailbox.
+pub fn no_mailbox() -> OpenFailed {
+    OpenFailed {
+        reason: Some(JsString::from("unsupported_option")),
+        message: JsString::from("history is not available on this node"),
+    }
+}
+
+/// Runs a `getCapabilities`, whose ready check is main's publish readiness
+/// and its node's mailbox.
 pub fn run_with_readiness(world: &mut TestWorld, node: &Node, call: &Call, case: V<'_, '_>) -> Ran {
     let mut request = Request::start(call, world).expect("a method this part brings");
     let mut ran = Ran {
@@ -1275,9 +1754,13 @@ pub fn run_with_readiness(world: &mut TestWorld, node: &Node, call: &Call, case:
     for effect in effects {
         match effect {
             Effect::Ask(ask) => match ask.need {
-                Need::Ready(ReadyCheck::Publish) => {
-                    ran.ready.push((ReadyCheck::Publish, 0));
-                    request.answer(world, ask.id, Event::Ready(publish_readiness(case)));
+                Need::Ready(check @ ReadyCheck::Capabilities) => {
+                    ran.ready.push((check, 0));
+                    let answer = Event::Capabilities {
+                        ready: publish_readiness(case),
+                        pss_history: mailbox(case).0,
+                    };
+                    request.answer(world, ask.id, answer);
                 }
                 other => panic!("getCapabilities asks {other:?}"),
             },
@@ -1418,6 +1901,9 @@ pub fn handoff(step: V<'_, '_>, origin: &JsString, world: &mut TestWorld) -> Opt
                 world.grants.insert(key);
             } else if get(change, "op").is_str("messaging") {
                 world.messaging.insert(key);
+            } else if get(change, "op").is_str("storage") {
+                // The storage grant (#1416), its claims kept.
+                world.storage.insert(key);
             } else if get(change, "op").is_str("flag") {
                 // "Always allow": the site's rule for the flag's type.
                 let flag = Capability::from_key(&string(get(change, "flag"))).unwrap();
