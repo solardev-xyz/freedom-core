@@ -1475,6 +1475,13 @@ function methodCases(env) {
   oa('granted-in-custody', () => actParams, { grants: actGrant([PUB]), custody: true });
   oa('granted-in-custody-unticked', () => actParams, { grants: actGrant([PUB]), custody: true,
     prompts: [{ kind: 'swarm.act', approve: true, choices: { alwaysAllow: false } }] });
+  // Custody taken, or the grant removed, after the dispatcher read them,
+  // as the request reaches the service: a request the grant answered reads
+  // both again (custody at the read's guard, just before the node opens the
+  // share), and opens nothing; a prompt's request is the user's, and opens.
+  oa('granted-custody-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { custody: true } });
+  oa('granted-revoked-before-open', () => actParams, { grants: actGrant([PUB]), at_execute: { act: 'revoked' } });
+  oa('prompt-custody-before-open', () => actParams, { at_execute: { custody: true } });
   // What the node is asked: the compressed key whatever the page's spelling,
   // the timestamp when given, a path's segments each encoded.
   oa('whole-key', () => ({ ...actParams, publisher: PUB_WHOLE }));

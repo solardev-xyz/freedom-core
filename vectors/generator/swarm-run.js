@@ -442,8 +442,8 @@ async function withReference(env, spec, fn) {
   world.requestCount = () => node.requests.length;
   // A reply marked abortPage aborts the page's request (pageContext). The
   // world changes (Agent custody taken; the site's rule, its messaging grant,
-  // its connection or its feed access gone; the name moved; the vault
-  // locked) as a node rule's request arrives (its `world`), or as the
+  // its connection, its feed access or its ACT grants gone; the name moved;
+  // the vault locked) as a node rule's request arrives (its `world`), or as the
   // dispatcher hands the request to the service (`at_execute`).
   node.abortPage = () => world.abortPage?.();
   world.change = (change) => {
@@ -455,6 +455,8 @@ async function withReference(env, spec, fn) {
       else if (what === 'rule_off') {
         world.grants[key] = { ...world.grants[key], autoApprove: { ...world.grants[key].autoApprove, [value]: false } };
       } else if (what === 'messaging' && value === 'revoked') world.grants[key] = { ...world.grants[key], messaging: false };
+      // The site's ACT grants, as its permission panel removes them.
+      else if (what === 'act' && value === 'revoked') world.grants[key] = (({ act, ...rest }) => rest)(world.grants[key]);
       else if (what === 'connection' && value === 'revoked') delete world.grants[key];
       // Main's own feed store, as Settings revokes a site's feed access.
       else if (what === 'feed_access' && value === 'revoked') world.ref.feedStore.revokeFeedAccess(key, { source: 'user' });
