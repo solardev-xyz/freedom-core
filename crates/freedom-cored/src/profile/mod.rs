@@ -56,6 +56,8 @@ mod forget;
 mod lock;
 mod migrate;
 pub(crate) mod preconditions;
+
+pub(crate) use migrate::pick_up_late_entries;
 mod remove;
 mod store;
 

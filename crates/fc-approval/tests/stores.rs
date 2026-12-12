@@ -10,8 +10,8 @@
 use std::path::PathBuf;
 
 use fc_approval::stores::{
-    CapStore, Charge, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, StoreKind, SwarmFlag,
-    SwarmStore, Unreadable, js_text,
+    CapStore, Charge, ClaimsWrite, DappStore, Effect, JsValue, Parked, RadicleFlag, RadicleStore,
+    StoreKind, SwarmFlag, SwarmStore, Unreadable, js_text,
 };
 use fc_approval::x402::asset_key;
 
@@ -118,6 +118,16 @@ trait Store: Sized {
     fn load(bytes: &[u8], at_ms: u64) -> Result<Self, Unreadable>;
     fn text(&self) -> String;
     fn apply(&mut self, op: &str, args: &JsValue, at_ms: u64) -> Answer;
+    /// The run's parked claims (#1416's second Swarm file), as the core
+    /// reads them: `Err(())` where the text gives no object (moved aside).
+    fn park(&mut self, _start: Option<&[u8]>, _unreadable: bool) -> Result<(), ()> {
+        Ok(())
+    }
+    /// The parked claims' text, and the order of the last change's claims
+    /// write; `None` while they can't be read.
+    fn claims(&mut self) -> Option<(String, Option<ClaimsWrite>)> {
+        None
+    }
 }
 
 impl Store for DappStore {
@@ -204,6 +214,25 @@ impl Store for SwarmStore {
     }
     fn text(&self) -> String {
         SwarmStore::text(self).unwrap()
+    }
+    fn park(&mut self, start: Option<&[u8]>, unreadable: bool) -> Result<(), ()> {
+        let parked = match (start, unreadable) {
+            (_, true) => Parked::Unreadable,
+            (None, false) => Parked::default(),
+            (Some(bytes), false) => match Parked::read(bytes) {
+                Ok(parked) => parked,
+                Err(_) => {
+                    self.set_parked(Parked::default());
+                    return Err(());
+                }
+            },
+        };
+        self.set_parked(parked);
+        Ok(())
+    }
+    fn claims(&mut self) -> Option<(String, Option<ClaimsWrite>)> {
+        let write = self.take_claims_write();
+        Some((self.claims_text()?.unwrap(), write))
     }
     fn apply(&mut self, op: &str, args: &JsValue, now: u64) -> Answer {
         if op == "getAllPermissions" {
@@ -396,8 +425,9 @@ fn cap_list(store: &CapStore) -> JsValue {
 /// A run of a site store: each step done by the core, or read from the
 /// reference's text where the core doesn't do it (`core: load`). Where the
 /// core differs (`deviation`, the Swarm store's `storage-batches-shape`),
-/// the step's `core` is its answer, its write and the text after it. The
-/// rows of the steps that differ.
+/// the step's `core` is its answer, its write and the text after it (and
+/// the claims file's, in a run with parked claims). The rows of the steps
+/// that differ.
 fn replay<S: Store>(run: &JsValue) -> Vec<String> {
     let id = format!("{}/{}", S::KIND.name(), run.at("id").text());
     let mut store = match run.at("start").as_str() {
@@ -407,6 +437,25 @@ fn replay<S: Store>(run: &JsValue) -> Vec<String> {
     let mut deviations = Vec::new();
     // Whether the store's text is the file's yet: from the first write.
     let mut synced = false;
+    // The parked claims (#1416), for a run that names them: their file's
+    // text before the run, and whether the core read it as one to move
+    // aside.
+    let claims = run.get("claims");
+    let claims_start = claims
+        .and_then(|c| c.at("start").as_str())
+        .map(str::to_owned);
+    let mut claims_before = claims_start.clone();
+    let mut claims_synced = false;
+    let corrupt = match claims {
+        Some(c) => store
+            .park(
+                claims_start.as_deref().map(str::as_bytes),
+                c.at("unreadable") == &boolean(true),
+            )
+            .is_err(),
+        None => false,
+    };
+    let mut moved_aside = false;
     for (index, step) in run.at("steps").items().iter().enumerate() {
         let op = step.at("op").text();
         let label = format!("{id} step {index} ({op})");
@@ -445,9 +494,20 @@ fn replay<S: Store>(run: &JsValue) -> Vec<String> {
             None => {}
         }
         if op == "reload" {
-            // A new process: the file read again.
+            // A new process: the file read again, and the claims file with
+            // it.
             if let Some(text) = file {
                 store = S::load(text.as_bytes(), at(step)).unwrap();
+            }
+            if let Some(c) = claims {
+                let text = step.at("claims").as_str();
+                let read = store.park(
+                    text.map(str::as_bytes),
+                    c.at("unreadable") == &boolean(true),
+                );
+                assert!(read.is_ok(), "{label}: the claims file reads");
+                claims_before = text.map(str::to_owned);
+                claims_synced = text.is_some();
             }
             continue;
         }
@@ -472,7 +532,29 @@ fn replay<S: Store>(run: &JsValue) -> Vec<String> {
         if synced {
             assert_eq!(Some(store.text().as_str()), file, "{label}");
         }
+        if claims.is_none() {
+            continue;
+        }
+        let after = expected.at("claims").as_str().map(str::to_owned);
+        moved_aside |= expected.at("aside").items().iter().any(|name| {
+            name.text()
+                .starts_with("swarm-storage-claims.json.corrupt-")
+        });
+        match store.claims() {
+            // Unreadable: never written over.
+            None => assert_eq!(after, claims_start, "{label}: the claims file"),
+            Some((text, write)) => {
+                let wrote = after != claims_before && after.is_some();
+                assert_eq!(write.is_some(), wrote, "{label}: a claims write");
+                claims_synced |= wrote;
+                if claims_synced {
+                    assert_eq!(Some(text), after.clone(), "{label}: the claims file");
+                }
+            }
+        }
+        claims_before = after;
     }
+    assert_eq!(corrupt, moved_aside, "{id}: a claims file moved aside");
     deviations
 }
 

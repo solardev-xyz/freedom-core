@@ -12,8 +12,14 @@
 //! `storage` is main's #1416 (site-funded storage): the grant, held while
 //! `grantedAt` is there, and the batches the site added with
 //! `swarm_addBatch`, its claims on them. The claims outlive the grant: a
-//! storage revoke keeps them, and a connect brings back the ones a live
-//! record held. `autoApprove.storage` is its rule, in every new entry.
+//! storage revoke keeps them, a disconnect parks them in
+//! `swarm-storage-claims.json` ([`Parked`]), and a connect brings back the
+//! parked ones and those of the live entry it replaces, without the grant.
+//! `autoApprove.storage` is its rule, in every new entry.
+//!
+//! The store holds both files' contents, so that one change, under one
+//! lock, keeps them in step; [`SwarmStore::take_claims_write`] tells the
+//! writer whether the claims file is written too, and in which order.
 //!
 //! One deviation from main's (design 0012, `storage-batches-shape`): a
 //! claim lives only in a `storage.batches` that is an object. Where it is
@@ -22,6 +28,7 @@
 //! property of its live cache, which the file never gets. It fails closed,
 //! and only a damaged or hand-edited file has that shape.
 
+use super::claims::Parked;
 use super::{
     Applied, Effect, JsString, JsValue, Refused, ToPrimitiveError, Unreadable, assign, number,
     object, parse_sites, props, records_by_last_used, remove, set_auto_approve, text_of, truthy,
@@ -105,7 +112,7 @@ pub fn act_publisher(text: &str) -> Option<String> {
 /// `{ ...value }`'s own properties, as an object spread copies them: an
 /// object's, in its order; an array's items and a string's UTF-16 code
 /// units under their indices; nothing from a number or a boolean.
-fn own_entries(value: &JsValue) -> Vec<(JsString, JsValue)> {
+pub(super) fn own_entries(value: &JsValue) -> Vec<(JsString, JsValue)> {
     match value {
         JsValue::Object(props) => props.clone(),
         JsValue::Array(items) => items
@@ -133,6 +140,44 @@ fn batches_of(entry: Option<&JsValue>) -> Option<&JsValue> {
     entry.and_then(|entry| entry.get("storage"))?.get("batches")
 }
 
+/// `record?.storage?.batches || record?.batches`: where
+/// `findStorageBatchOrigin` looks in an entry, or a parked one; `None` when
+/// both are falsy.
+pub(super) fn batches_or_top(record: &JsValue) -> Option<&JsValue> {
+    batches_of(Some(record))
+        .filter(|b| b.truthy())
+        .or_else(|| record.get("batches"))
+        .filter(|b| b.truthy())
+}
+
+/// main's `hasBatches`: `!!batches && typeof batches === 'object' &&
+/// Object.keys(batches).length > 0`.
+fn has_batches(batches: Option<&JsValue>) -> bool {
+    match batches {
+        Some(JsValue::Object(props)) => !props.is_empty(),
+        Some(JsValue::Array(items)) => !items.is_empty(),
+        _ => false,
+    }
+}
+
+/// What a change did to the parked claims, for the writer of the two files
+/// (#1416's order, so a failed write leaves a claim in one file or both,
+/// never neither).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimsWrite {
+    /// A disconnect parked its claims: the claims file first. If that write
+    /// fails the park is dropped (the claims stay as they were) and the
+    /// disconnect goes on, which fails closed.
+    Before,
+    /// A connect took its parked claims back: the entries' file first, then
+    /// the claims'. If the second write fails, the parked entry stays, in
+    /// both files.
+    After,
+    /// A parked claim removed: the claims file alone, a widening (kept in
+    /// memory only once written).
+    Alone,
+}
+
 /// One batch's record as `getStorageBatches` lists it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StorageBatch {
@@ -155,15 +200,32 @@ fn default_auto_approve() -> JsValue {
     rules
 }
 
-/// The Swarm store.
-#[derive(Debug, Clone, PartialEq)]
+/// The Swarm store: `swarm-permissions.json`'s entries, and the parked
+/// claims of `swarm-storage-claims.json`.
+#[derive(Debug, Clone)]
 pub struct SwarmStore {
     entries: JsValue,
+    parked: Parked,
+    /// What the last change did to the parked claims, until the writer
+    /// takes it.
+    claims_write: Option<ClaimsWrite>,
 }
 
 impl Default for SwarmStore {
     fn default() -> Self {
-        SwarmStore { entries: object() }
+        SwarmStore {
+            entries: object(),
+            parked: Parked::default(),
+            claims_write: None,
+        }
+    }
+}
+
+/// Two stores are alike when their files would be: the pending claims
+/// write is the writer's, not the store's.
+impl PartialEq for SwarmStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries && self.parked == other.parked
     }
 }
 
@@ -172,10 +234,40 @@ impl SwarmStore {
         SwarmStore::default()
     }
 
+    /// The entries from `swarm-permissions.json`'s bytes, with no parked
+    /// claims ([`SwarmStore::set_parked`] gives them).
     pub fn load(bytes: &[u8]) -> Result<Self, Unreadable> {
         Ok(SwarmStore {
             entries: parse_sites(bytes)?,
+            ..SwarmStore::default()
         })
+    }
+
+    /// The parked claims, as `swarm-storage-claims.json` gave them.
+    pub fn set_parked(&mut self, parked: Parked) {
+        self.parked = parked;
+    }
+
+    /// The parked claims.
+    pub fn parked(&self) -> &Parked {
+        &self.parked
+    }
+
+    /// The parked claims of `from`, put back: a claims write that failed
+    /// leaves them as the file has them.
+    pub fn keep_parked_of(&mut self, from: &SwarmStore) {
+        self.parked = from.parked.clone();
+    }
+
+    /// Whether the last change wrote the parked claims, and in which order;
+    /// taken once.
+    pub fn take_claims_write(&mut self) -> Option<ClaimsWrite> {
+        self.claims_write.take()
+    }
+
+    /// The claims file's text; `None` while it can't be read.
+    pub fn claims_text(&self) -> Option<Result<String, Refused>> {
+        self.parked.claims().map(|claims| claims.text())
     }
 
     pub fn text(&self) -> Result<String, Refused> {
@@ -195,22 +287,36 @@ impl SwarmStore {
 
     /// A connect (`grantPermission`): the key's entry, new or replaced where
     /// it stands, with no rule, no messaging grant and no storage grant.
-    /// The batch claims a live entry it replaces held come back, without
-    /// the grant (#1416): `storage: { batches }`, as a storage revoke
-    /// leaves them.
+    /// Its batch claims come back, without the grant (#1416): `storage: {
+    /// batches }`, as a storage revoke leaves them, from its parked claims
+    /// and the live entry it replaces. Its parked entry then goes, written
+    /// after the entries ([`ClaimsWrite::After`]).
     pub fn connect(&mut self, key: &str, now_ms: u64) -> Applied<JsValue> {
         let mut entry = object();
         entry.set("origin", JsValue::string(key));
         entry.set("connectedAt", number(now_ms));
         entry.set("lastUsed", number(now_ms));
         entry.set("autoApprove", default_auto_approve());
-        // `{ ...(permissions[key]?.storage?.batches || {}) }`, kept when it
-        // has a key (`hasBatches`).
+        // `{ ...(claims[key]?.batches || {}), ...(permissions[key]?.storage?
+        // .batches || {}) }`, kept when it has a key (`hasBatches`).
         let mut batches = object();
-        if let Some(live) = batches_of(self.entries.get(key)).filter(|b| b.truthy()) {
-            for (id, record) in own_entries(live) {
+        let parked = self
+            .parked
+            .claims()
+            .and_then(|claims| claims.batches(key))
+            .filter(|b| b.truthy());
+        let live = batches_of(self.entries.get(key)).filter(|b| b.truthy());
+        for source in [parked, live].into_iter().flatten() {
+            for (id, record) in own_entries(source) {
                 batches.set(id, record);
             }
+        }
+        // `if (claims[key]) { delete claims[key]; saveStorageClaims(); }`.
+        if let Parked::Claims(claims) = &mut self.parked
+            && claims.holds(key)
+        {
+            claims.take(key);
+            self.claims_write = Some(ClaimsWrite::After);
         }
         if !props(&batches).is_empty() {
             let mut storage = object();
@@ -221,13 +327,23 @@ impl SwarmStore {
         Applied::new(entry, Effect::Widening)
     }
 
-    /// A disconnect (`revokePermission`): whether the key had an entry.
+    /// A disconnect (`revokePermission`): whether the key had an entry. Its
+    /// batch claims are parked first ([`ClaimsWrite::Before`]): merged into
+    /// its parked entry, as `{ batches: { ...parked, ...live } }`. While the
+    /// claims file can't be read they are dropped, which fails closed.
     pub fn revoke(&mut self, key: &str) -> Applied<bool> {
-        if remove(&mut self.entries, key).is_some() {
-            Applied::new(true, Effect::Narrowing)
-        } else {
-            Applied::new(false, Effect::Unchanged)
+        let Some(entry) = self.entries.get(key) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        let batches = batches_of(Some(entry));
+        if has_batches(batches)
+            && let (Some(batches), Parked::Claims(claims)) = (batches.cloned(), &mut self.parked)
+        {
+            claims.park(key, &batches);
+            self.claims_write = Some(ClaimsWrite::Before);
         }
+        remove(&mut self.entries, key);
+        Applied::new(true, Effect::Narrowing)
     }
 
     /// A use (`updateLastUsed`). Whether the key has an entry.
@@ -455,43 +571,51 @@ impl SwarmStore {
         Applied::new(true, Effect::Widening)
     }
 
-    /// A batch claim removed from the key's entry (#1416's
-    /// `removeStorageBatch`, which only `swarm_addBatch` calls, when the
-    /// node refused the batch). Whether the entry held it: only an object
-    /// holds a claim, since [`Self::record_storage_batch`] records into no
-    /// other (`storage-batches-shape`), where main's removes an array's
-    /// named property from its live cache. The claim gone frees the batch
-    /// for every other site, so it counts as a widening: kept in memory
-    /// only once written.
+    /// A batch claim removed (#1416's `removeStorageBatch`, which only
+    /// `swarm_addBatch` calls, when the node refused the batch): from the
+    /// key's entry, else from its parked claims (it disconnected while the
+    /// node answered; [`ClaimsWrite::Alone`]). Whether either held it: only
+    /// an object holds a claim, since [`Self::record_storage_batch`] records
+    /// into no other (`storage-batches-shape`), where main's removes an
+    /// array's named property from its live cache. The claim gone frees the
+    /// batch for every other site, so it counts as a widening: kept in
+    /// memory only once written.
     pub fn remove_storage_batch(&mut self, key: &str, batch_id: &str) -> Applied<bool> {
-        let Some(batches @ JsValue::Object(_)) = self
+        if let Some(batches @ JsValue::Object(_)) = self
             .entries
             .get_mut(key)
             .and_then(|entry| entry.get_mut("storage"))
             .and_then(|storage| storage.get_mut("batches"))
-        else {
-            return Applied::new(false, Effect::Unchanged);
-        };
-        if remove(batches, batch_id).is_none() {
-            return Applied::new(false, Effect::Unchanged);
+            && remove(batches, batch_id).is_some()
+        {
+            return Applied::new(true, Effect::Widening);
         }
-        Applied::new(true, Effect::Widening)
+        if let Parked::Claims(claims) = &mut self.parked
+            && claims.remove_batch(key, batch_id)
+        {
+            self.claims_write = Some(ClaimsWrite::Alone);
+            return Applied::new(true, Effect::Widening);
+        }
+        Applied::new(false, Effect::Unchanged)
     }
 
-    /// The key whose entry claims `batch_id` (#1416's
-    /// `findStorageBatchOrigin`, over this file): the first entry, in the
-    /// file's order, whose `storage?.batches || batches` holds it, a
-    /// revoked grant's included. Only an object holds one
+    /// The key that claims `batch_id` (#1416's `findStorageBatchOrigin`):
+    /// the first entry, in the file's order, whose `storage?.batches ||
+    /// batches` holds it, a revoked grant's included; then the first parked
+    /// entry. `batch_id` is 64 lowercase hex characters, so no array's or
+    /// string's index matches it. Only an object holds one
     /// (`storage-batches-shape`): an array is never a claimant here, where
     /// main's names the site whose array its live cache gave the batch as a
     /// named property.
     pub fn storage_batch_origin(&self, batch_id: &str) -> Option<&JsString> {
-        props(&self.entries).iter().find_map(|(key, entry)| {
-            let batches = batches_of(Some(entry))
-                .filter(|b| b.truthy())
-                .or_else(|| entry.get("batches"))?;
-            batches.get(batch_id).map(|_| key)
-        })
+        props(&self.entries)
+            .iter()
+            .find_map(|(key, entry)| batches_or_top(entry)?.get(batch_id).map(|_| key))
+            .or_else(|| {
+                self.parked
+                    .claims()
+                    .and_then(|claims| claims.batch_origin(batch_id))
+            })
     }
 
     /// The batches the key added, oldest first (#1416's

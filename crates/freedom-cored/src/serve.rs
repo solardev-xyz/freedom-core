@@ -1003,6 +1003,11 @@ struct Setup {
 ///   open below, as fc-service's gate makes it, where a failure is logged
 ///   and the home, if it isn't a directory then, left out of the grant.
 /// - **The records planned** and the Radicle gate files opened (C6, C3).
+/// - **A late entry picked up** when `--user-data-dir` is given (design
+///   0013, "Late entries"): `swarm-storage-claims.json`, left at a moved
+///   profile's root by a move whose list lacked it, renamed into the
+///   Freedom root (`profile::pick_up_late_entries`). A failure is logged,
+///   and the file stays.
 /// - **The legacy receipts handed over** (C5) when `--user-data-dir` is
 ///   given, whatever the hello's `store_moved` will say: the profile's
 ///   root is out of reach once confined. Nothing is done when it is the
@@ -1035,6 +1040,17 @@ fn setup(options: &Options, gate: &gate::Gate) -> Result<Setup, Exit> {
                 "roots": prepared.grant.len(),
                 "gate_files": prepared.gates.count(),
             }),
+        );
+    }
+    // A late entry a completed move left at the profile's root (design
+    // 0013, "Late entries"), renamed into the Freedom root while that root
+    // is in reach, before the hello loads any store.
+    if let Some(dir) = options.user_data_dir.as_deref()
+        && let Err(e) = crate::profile::pick_up_late_entries(dir, &options.grant_root)
+    {
+        log::error(
+            "cannot pick up a late entry from the profile's root: it stays there",
+            serde_json::json!({ "error": e.kind().to_string() }),
         );
     }
     let handover = options

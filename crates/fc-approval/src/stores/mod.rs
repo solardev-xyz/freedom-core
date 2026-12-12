@@ -39,15 +39,17 @@
 //!   normalize it again.
 
 mod caps;
+mod claims;
 mod dapp;
 mod radicle;
 mod swarm;
 
 pub use caps::{Cap, CapStore, Charge, NarrowRefusal};
+pub use claims::{Corrupt, Parked, STORAGE_CLAIMS_FILE, StorageClaims};
 pub use dapp::{DappStore, LIMITED_FIELD, RULE_TTL_MS, SigningRule, TransactionRule};
 pub use fc_json::{JsString, JsValue, ToPrimitiveError};
 pub use radicle::{RadicleFlag, RadicleStore};
-pub use swarm::{StorageBatch, SwarmFlag, SwarmStore, act_publisher};
+pub use swarm::{ClaimsWrite, StorageBatch, SwarmFlag, SwarmStore, act_publisher};
 
 use crate::js;
 

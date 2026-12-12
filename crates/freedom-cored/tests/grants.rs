@@ -10,6 +10,10 @@
 //! went at SWM-9 (design 0002's amendment); the core's Swarm machine checks
 //! it now (design 0015, D15; `tests/swarm_writes.rs`).
 //!
+//! #1416's parked claims: a disconnect's and a reconnect's two files, each
+//! write failing at each step, and a moved profile's claims file left at
+//! its root picked up and read (design 0013, "Late entries").
+//!
 //! From APR-7 a page writes no dApp grant and mints no token itself: the
 //! core does both on an approve answer to its own prompt. The tests of the
 //! dApp file's writes make them directly, through the test build's hook
@@ -1276,4 +1280,278 @@ fn an_empty_origin_reaches_no_grant_rule_or_token() {
         "approval.touch",
         json!({ "store": "dapp" }),
     ));
+}
+
+const CLAIMS: &str = "swarm-storage-claims.json";
+const BATCH: &str = "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a";
+const OTHER_BATCH: &str = "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b";
+
+/// `swarm-permissions.json` with the site connected, its storage grant
+/// revoked and `batch` still claimed, as #1416's storage revoke leaves it.
+fn claimed_entry(batch: &str) -> String {
+    serde_json::to_string_pretty(&json!({ SITE: {
+        "origin": SITE, "connectedAt": 1_u64, "lastUsed": 1_u64,
+        "autoApprove": { "feeds": false, "messaging": false },
+        "storage": { "batches": { batch: { "relay": null, "addedAt": 3_u64 } } },
+    } }))
+    .unwrap()
+}
+
+/// `swarm-storage-claims.json` with the site's `batch` parked.
+fn parked_claims(batch: &str) -> String {
+    serde_json::to_string_pretty(&json!({ SITE: {
+        "batches": { batch: { "relay": null, "addedAt": 3_u64 } },
+    } }))
+    .unwrap()
+}
+
+/// A file's JSON, or `None` where it is missing.
+fn json_at(path: &Path) -> Option<Value> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(serde_json::from_slice(&bytes).unwrap())
+}
+
+/// Whether `file`, read as `json_at`, holds the site's claim on `batch`:
+/// its live entry's (`swarm-permissions.json`) or its parked one's.
+fn holds(file: &Option<Value>, batch: &str) -> bool {
+    file.as_ref().is_some_and(|file| {
+        file[SITE]["storage"]["batches"][batch].is_object()
+            || file[SITE]["batches"][batch].is_object()
+    })
+}
+
+/// One two-file change on a fresh core whose grant root holds
+/// `permissions` and `claims` (each `None`: missing), with
+/// `FREEDOM_CORED_TEST_GRANT_WRITE_FAIL` naming `fail`: the answer, then
+/// both files as the change left them on disk.
+fn two_file_change(
+    permissions: Option<String>,
+    claims: Option<String>,
+    fail: &str,
+    connect: bool,
+) -> (Value, Option<Value>, Option<Value>) {
+    let root = tempfile::tempdir().unwrap();
+    let dir = common::default_grant_root(&root.path().join("identity"));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in [("swarm-permissions.json", permissions), (CLAIMS, claims)] {
+        if let Some(text) = text {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+    }
+    let hook = root.path().join("hook");
+    std::fs::write(&hook, fail).unwrap();
+    let hook_env = hook.to_string_lossy().into_owned();
+    let mut core = start(
+        root.path(),
+        &["swarm"],
+        false,
+        &[("FREEDOM_CORED_TEST_GRANT_WRITE_FAIL", &hook_env)],
+    );
+    let mut id = 10;
+    let reply = if connect {
+        grant(
+            &mut core,
+            &mut id,
+            &site(),
+            "swarm",
+            json!({ "op": "connect" }),
+        )
+    } else {
+        call_as(
+            &mut core,
+            &mut id,
+            &chrome(),
+            "approval.revoke",
+            json!({ "store": "swarm", "key": SITE, "what": "grant" }),
+        )
+    };
+    drop(core);
+    (
+        reply,
+        json_at(&dir.join("swarm-permissions.json")),
+        json_at(&dir.join(CLAIMS)),
+    )
+}
+
+/// #1416's disconnect writes the claims file first, then
+/// `swarm-permissions.json`, failing at each step of each write:
+/// - **the claims file before its rename** (`write`, `fsync`, `rename`):
+///   nothing parked, the claims file as it was, and the disconnect goes on,
+///   saved and durable: the batch is claimed by no file, which fails
+///   closed;
+/// - **its flush:** both files written, the claim parked, and the answer
+///   `durable: false`, whichever file's flush failed;
+/// - **the permissions file before its rename:** the claim parked, the
+///   site's entry with its claim still in the permissions file, and the
+///   narrowing answered as applied but not saved.
+#[test]
+fn a_disconnect_parks_first_and_each_failed_write_is_answered() {
+    let disconnect = |fail: &str| two_file_change(Some(claimed_entry(BATCH)), None, fail, false);
+    // Every step saved: parked, the entry gone, durable.
+    let (reply, permissions, claims) = disconnect("");
+    assert_eq!(result(&reply), &json!({ "revoked": true }));
+    assert!(permissions.unwrap().get(SITE).is_none());
+    assert!(holds(&claims, BATCH), "{claims:?}");
+    for step in ["write", "fsync", "rename"] {
+        let (reply, permissions, claims) = disconnect(&format!("swarm_claims:{step}"));
+        assert_eq!(result(&reply), &json!({ "revoked": true }), "{step}");
+        assert!(permissions.unwrap().get(SITE).is_none(), "{step}");
+        assert_eq!(claims, None, "{step}");
+
+        let (reply, permissions, claims) = disconnect(&format!("swarm:{step}"));
+        assert_eq!(reply["error"]["code"], "storage", "{step}: {reply}");
+        assert_eq!(
+            reply["error"]["data"],
+            json!({ "store": "swarm", "applied": true }),
+            "{step}"
+        );
+        assert!(holds(&permissions, BATCH), "{step}: {permissions:?}");
+        assert!(holds(&claims, BATCH), "{step}: {claims:?}");
+    }
+    for fail in ["swarm_claims:flush", "swarm:flush"] {
+        let (reply, permissions, claims) = disconnect(fail);
+        assert_eq!(
+            result(&reply),
+            &json!({ "revoked": true, "durable": false }),
+            "{fail}"
+        );
+        assert!(permissions.unwrap().get(SITE).is_none(), "{fail}");
+        assert!(holds(&claims, BATCH), "{fail}: {claims:?}");
+    }
+}
+
+/// A connect writes `swarm-permissions.json` first, its entry with the
+/// parked claim brought back, then the claims file without the parked
+/// entry, failing at each step of each write:
+/// - **the permissions file before its rename:** a widening, so nothing
+///   changes: no entry, the claim still parked, and a storage error;
+/// - **the claims file before its rename:** the entry with its claim
+///   saved, and the parked entry kept in the claims file too (the claim in
+///   both, never neither), the connect answered as saved;
+/// - **either flush:** both files written, and the answer `durable: false`
+///   (review of #675: the claims file's flush, the second write's, was
+///   dropped).
+#[test]
+fn a_reconnect_writes_its_entry_first_and_each_failed_write_is_answered() {
+    let connect = |fail: &str| two_file_change(None, Some(parked_claims(BATCH)), fail, true);
+    let restored = |reply: &Value| result(reply)["grant"]["storage"]["batches"][BATCH].is_object();
+    // Every step saved: the claim back in the entry, the parked entry gone.
+    let (reply, permissions, claims) = connect("");
+    assert!(restored(&reply), "{reply}");
+    assert!(result(&reply).get("durable").is_none(), "{reply}");
+    assert!(holds(&permissions, BATCH), "{permissions:?}");
+    assert_eq!(claims, Some(json!({})));
+    for step in ["write", "fsync", "rename"] {
+        let (reply, permissions, claims) = connect(&format!("swarm:{step}"));
+        assert_eq!(reply["error"]["code"], "storage", "{step}: {reply}");
+        assert_eq!(
+            reply["error"]["data"],
+            json!({ "store": "swarm", "applied": false }),
+            "{step}"
+        );
+        assert_eq!(permissions, None, "{step}");
+        assert!(holds(&claims, BATCH), "{step}: {claims:?}");
+
+        let (reply, permissions, claims) = connect(&format!("swarm_claims:{step}"));
+        assert!(restored(&reply), "{step}: {reply}");
+        assert!(result(&reply).get("durable").is_none(), "{step}: {reply}");
+        assert!(holds(&permissions, BATCH), "{step}: {permissions:?}");
+        assert!(holds(&claims, BATCH), "{step}: {claims:?}");
+    }
+    for fail in ["swarm:flush", "swarm_claims:flush"] {
+        let (reply, permissions, claims) = connect(fail);
+        assert!(restored(&reply), "{fail}: {reply}");
+        assert_eq!(result(&reply)["durable"], false, "{fail}: {reply}");
+        assert!(holds(&permissions, BATCH), "{fail}: {permissions:?}");
+        assert_eq!(claims, Some(json!({})), "{fail}");
+    }
+}
+
+/// Design 0013, "Late entries": a profile moved by a build whose list
+/// lacked `swarm-storage-claims.json` left it at the profile's root.
+/// `serve` renames it into the Freedom root before it confines itself, and
+/// the hello's Swarm store reads it: the site's reconnect brings its claim
+/// back. With a file in the Freedom root too, that one is read, and the
+/// root's stays as it is.
+#[test]
+fn a_moved_profile_s_root_claims_are_picked_up_and_read() {
+    let moved = |root: &Path, user_data: &Path| {
+        let freedom = user_data.join("freedom");
+        let mut core = spawn_env(
+            "serve",
+            &root.join("identity"),
+            &root.join("locks"),
+            &[
+                "--grant-root",
+                freedom.to_str().unwrap(),
+                "--user-data-dir",
+                user_data.to_str().unwrap(),
+            ],
+            &[],
+        );
+        core.grant_moved = vec!["swarm"];
+        let hello = core.call_shell(
+            1,
+            "core.hello",
+            json!({
+                "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                "frames": ["stream"], "grant_root": freedom,
+                "user_data_dir": user_data, "grant_moved": ["swarm"],
+            }),
+        );
+        assert_eq!(hello["result"]["protocol"], 2, "{hello}");
+        core
+    };
+    let layout = |user_data: &Path| {
+        let freedom = user_data.join("freedom");
+        std::fs::create_dir_all(&freedom).unwrap();
+        std::fs::write(freedom.join("layout.json"), "{}").unwrap();
+        freedom
+    };
+    let mut id = 10;
+
+    let root = tempfile::tempdir().unwrap();
+    let user_data = root.path().join("userData");
+    let freedom = layout(&user_data);
+    std::fs::write(user_data.join(CLAIMS), parked_claims(BATCH)).unwrap();
+    let mut core = moved(root.path(), &user_data);
+    assert!(!user_data.join(CLAIMS).exists());
+    assert!(holds(&json_at(&freedom.join(CLAIMS)), BATCH));
+    let reply = grant(
+        &mut core,
+        &mut id,
+        &site(),
+        "swarm",
+        json!({ "op": "connect" }),
+    );
+    assert!(
+        result(&reply)["grant"]["storage"]["batches"][BATCH].is_object(),
+        "{reply}"
+    );
+    assert_eq!(json_at(&freedom.join(CLAIMS)), Some(json!({})));
+    assert!(!user_data.join(CLAIMS).exists());
+    drop(core);
+
+    // Both there: the Freedom root's is read; the root's is left.
+    let root = tempfile::tempdir().unwrap();
+    let user_data = root.path().join("userData");
+    let freedom = layout(&user_data);
+    std::fs::write(user_data.join(CLAIMS), parked_claims(OTHER_BATCH)).unwrap();
+    std::fs::write(freedom.join(CLAIMS), parked_claims(BATCH)).unwrap();
+    let mut core = moved(root.path(), &user_data);
+    let reply = grant(
+        &mut core,
+        &mut id,
+        &site(),
+        "swarm",
+        json!({ "op": "connect" }),
+    );
+    let batches = &result(&reply)["grant"]["storage"]["batches"];
+    assert!(batches[BATCH].is_object(), "{reply}");
+    assert!(batches.get(OTHER_BATCH).is_none(), "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(user_data.join(CLAIMS)).unwrap(),
+        parked_claims(OTHER_BATCH)
+    );
+    assert_eq!(json_at(&freedom.join(CLAIMS)), Some(json!({})));
 }
