@@ -124,6 +124,19 @@ impl Call {
             Call::Manifest(op) => matches!(op, manifest::Op::Check { .. }),
         }
     }
+
+    /// How many of D13's waits a gated call can take (design 0015, D13),
+    /// which is what main's hang watchdog for it allows, plus its margin: a
+    /// check its place and base, its fetch's charge and its fetch (main's
+    /// 195 s); an identities op that reads owners its place and base
+    /// (main's 75 s). None for a call that takes no place.
+    pub fn waits(&self) -> u32 {
+        match self {
+            Call::Manifest(manifest::Op::Check { .. }) => 3,
+            Call::Identities(op) if op.reads_owners() => 1,
+            Call::Identities(_) | Call::History(_) | Call::Manifest(_) => 0,
+        }
+    }
 }
 
 /// What the Swarm grants (design 0012's handle, D2) answer and take for a
@@ -302,6 +315,29 @@ impl Op {
         self.ticket
     }
 
+    /// Whether it only takes access away: the chrome's
+    /// `revoke-feed-access`, and its manifest `disconnect`. Once its wait
+    /// for SW-1's hold has run out, it is made through the hold
+    /// ([`Op::through_hold`] for a `disconnect`; the keeper's deferred
+    /// change for a revoke) rather than refused.
+    pub fn narrows(&self) -> bool {
+        match &self.run {
+            Run::Identities(run) => run.narrows(),
+            Run::Manifest(run) => run.disconnects(),
+            Run::History(_) => false,
+        }
+    }
+
+    /// A `swarm.manifest` `disconnect` waiting for SW-1's hold
+    /// ([`Waiting::Hold`]), made now through it: its wait has run out.
+    /// [`Step::Ended`] for any other op.
+    pub fn through_hold(&mut self, stores: &mut Stores<'_>) -> Step {
+        match &mut self.run {
+            Run::Manifest(run) => run.through_hold(stores),
+            Run::Identities(_) | Run::History(_) => Step::Ended,
+        }
+    }
+
     /// The site whose manifest record a `swarm.manifest` op reads or
     /// changes (`check`'s and `decide`'s `key`, the chrome's ops'
     /// `origin`); `None` for `release`, which reads no record, and for
@@ -429,16 +465,91 @@ impl Cx<'_> {
 /// with no record keeps nothing to change. A store that can't be read or
 /// written keeps its record, as the reference only logs that failure.
 ///
-/// `false`, with nothing changed, while SW-1's hold would defer a
-/// feed-store change it makes (the disconnect's revoke of a held site's
+/// [`Detached::Held`], with nothing changed, while SW-1's hold would defer
+/// a feed-store change it makes (the disconnect's revoke of a held site's
 /// feed grant, or a journal it replays): the caller tries again once a
 /// hold ends, as a manifest op waits ([`Waiting::Hold`]).
-pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+///
+/// [`Detached::Failed`] when the store can't be read or one of the
+/// transaction's writes fails: the record is left as it was. What the
+/// user's change took away is made sure of by [`close`] all the same.
+pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> Detached {
     if manifest::detach_held(stores, key, projection) {
-        return false;
+        return Detached::Held;
     }
-    manifest::detach(stores, key, projection);
-    true
+    if manifest::detach(stores, key, projection) {
+        Detached::Done
+    } else {
+        Detached::Failed
+    }
+}
+
+/// The user's narrowing of site `key`'s `projection` (a disconnect, a rule
+/// turned off, the messaging grant revoked), made sure of after its
+/// detach (design 0015, D17), whether that ran or failed: made again on
+/// the stores it narrows, wherever they still grant it, and written. The
+/// event loop writes the user's change at once (deviation
+/// `grant-check-order`), so a manifest decision that came before it can
+/// run after it and give back what it took away; in the reference the
+/// decision comes first, under the site's lock, and the user's change
+/// last. A disconnect turns off the site's feed grant (through SW-1's hold,
+/// if one stands, as a narrowing whose wait has run out is) and its
+/// connection; a rule, the rule; the messaging grant, the grant and its
+/// rule.
+///
+/// A narrowing always stands in memory, whether its write succeeded or not
+/// (the grants' and the feed store's keep a failed narrowing), so nothing
+/// reads what it took away. A file a failed write left behind is the
+/// caller's to write again ([`Keeper::settle`], [`Grants::settle`]); a
+/// crash before it is written reloads the file as it was.
+///
+/// A disconnect takes back every projection a manifest can manage
+/// ([`Projection::all`]), each as a manifest's own `enabled: false` would,
+/// wherever the stores find it granting, without asking the manifest store
+/// what the record lists: the event loop may have connected the site again
+/// after the user's disconnect, a connection the caller keeps (D17's
+/// numbers), and a manifest op that came before the disconnect may have
+/// projected into that entry since, which a record, its journal or its
+/// backup can each fail to name.
+pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+    manifest::close(stores, key, projection);
+}
+
+/// Whether SW-1's hold would defer a feed-store change the detach of
+/// `projection` makes, or one of a journal it replays: tried on a copy,
+/// nothing made.
+pub fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    manifest::detach_held(stores, key, projection)
+}
+
+/// A pending journal, any site's, replayed and committed now, as the next
+/// manifest op would (`recoverPending`): whether it stands, or there was
+/// none. A narrowing's detach runs it before its take-back (design 0015,
+/// D17), so nothing it replays comes after the take-back, and waits while
+/// it can't, as a journal replayed later could give back what it took.
+pub fn recover(stores: &mut Stores<'_>) -> bool {
+    manifest::recover(stores)
+}
+
+/// The files a failed write left behind memory written: the feed store's
+/// and the grants'. Whether both now hold what memory does.
+pub fn settle(stores: &mut Stores<'_>) -> bool {
+    let io = &mut *stores.io;
+    let feeds = stores
+        .keeper
+        .settle(&mut |text: &str| io.write_feeds(text))
+        .is_ok();
+    feeds & stores.grants.settle().is_ok()
+}
+
+/// What [`detach`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detached {
+    Done,
+    /// SW-1's hold defers it: nothing changed.
+    Held,
+    /// Its transaction failed: the record is left as it was.
+    Failed,
 }
 
 /// A feed-store change's refusal as its caller reads it: the reference's

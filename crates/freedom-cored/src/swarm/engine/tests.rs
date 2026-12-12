@@ -44,7 +44,7 @@ struct Fake {
     hashes: Vec<(u64, AskId, Job)>,
     /// `swarm-feeds.json`'s texts written, in order.
     feed_texts: Vec<String>,
-    /// The next feed store write fails.
+    /// Every feed store write fails while set.
     fail_feeds: bool,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
@@ -54,6 +54,22 @@ struct Fake {
     changed: Vec<String>,
     /// `swarm-manifest-grants.json`'s texts saved, in order.
     manifest_saves: Vec<String>,
+    /// Every save of `swarm-manifest-grants.json` fails.
+    fail_manifests: bool,
+    /// The saves from this many made on fail, until cleared.
+    fail_saves_from: Option<usize>,
+    /// Set once this many saves are made: the disk is gone from then on,
+    /// for the saves after it and whatever else reads the flag.
+    dies_after: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
+    /// `swarm-manifest-grants.json` read back as the last save left it.
+    reads_saves: bool,
+    /// How many reads of `swarm-manifest-grants.json` from now fail, as an
+    /// unreadable file reads (`u32::MAX`: all of them).
+    fail_reads: u32,
+    /// `swarm-manifest-grants.json` is missing.
+    primary_missing: bool,
+    /// What `swarm-manifest-grants.json.bak` holds, if there is one.
+    backup: Option<String>,
     /// The mining batches handed out, with their lane thread.
     batches: Vec<(u64, fc_swarm_provider::mining::Batch)>,
 }
@@ -113,14 +129,30 @@ impl Io for Fake {
         self.batches.push((lane, batch));
     }
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
-        if std::mem::take(&mut self.fail_feeds) {
+        if self.fail_feeds {
             return Err(JsString::from("disk full"));
         }
         self.feed_texts.push(text.to_owned());
         Ok(())
     }
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
+        use std::sync::atomic::Ordering;
+        let dead = self
+            .dies_after
+            .as_ref()
+            .is_some_and(|(_, dead)| dead.load(Ordering::SeqCst));
+        let from = self
+            .fail_saves_from
+            .is_some_and(|from| self.manifest_saves.len() >= from);
+        if self.fail_manifests || from || dead {
+            return Err(JsString::from("ENOSPC"));
+        }
         self.manifest_saves.push(save.text.clone());
+        if let Some((after, dead)) = &self.dies_after
+            && self.manifest_saves.len() == *after
+        {
+            dead.store(true, Ordering::SeqCst);
+        }
         Ok(())
     }
     fn history(&mut self, statements: &[Statement]) -> Result<(), JsString> {
@@ -135,10 +167,23 @@ impl Io for Fake {
         self.vaults.push((tag, ask));
     }
     fn read_manifests(&mut self) -> Option<Vec<u8>> {
-        None
+        if self.fail_reads > 0 {
+            if self.fail_reads != u32::MAX {
+                self.fail_reads -= 1;
+            }
+            // What an unreadable file gives the store, its backup
+            // missing: `Unreadable`.
+            return Some(Vec::new());
+        }
+        if self.primary_missing || !self.reads_saves {
+            return None;
+        }
+        self.manifest_saves
+            .last()
+            .map(|text| text.clone().into_bytes())
     }
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        None
+        self.backup.clone().map(String::into_bytes)
     }
     fn random(&mut self) -> Option<[u8; 24]> {
         Some([7; 24])

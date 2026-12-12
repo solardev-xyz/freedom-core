@@ -745,6 +745,11 @@ pub struct SwarmChange {
     /// reference's, run inside the change, comes before any such connect
     /// (D17, [`crate::grants::LoopConnects`]).
     pub since: u64,
+    /// The change took access away (a revoke, a rule turned off, the
+    /// messaging grant revoked): its detach makes it again on the grants,
+    /// whatever a manifest decision that came before it and ran after it
+    /// projected (D17).
+    pub narrowed: bool,
 }
 
 /// A Swarm rule's projection (`autoApprove.<rule>`).
@@ -2219,11 +2224,13 @@ impl Approvals {
         change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
     ) -> Result<Written<bool>, ErrorBody> {
         let found = std::cell::Cell::new(false);
+        let narrowed = std::cell::Cell::new(false);
         self.write_then::<SwarmStore, _>(
             key,
             |store| {
                 let applied = change(store);
                 found.set(applied.value);
+                narrowed.set(applied.effect == Effect::Narrowing);
                 applied
             },
             |this| {
@@ -2232,6 +2239,7 @@ impl Approvals {
                         key: key.to_owned(),
                         projection,
                         since: this.grants.swarm_connected(),
+                        narrowed: narrowed.get(),
                     });
                 }
             },
@@ -3456,7 +3464,8 @@ mod tests {
     /// (the messaging revoke, its grant). A connect, main's own writes
     /// (`shell`: a manifest's projection) and a change that found nothing
     /// report nothing. Each carries the number of the loop's last connect
-    /// (a page's, or main's), which its detach looks past.
+    /// (a page's, or main's), which its detach looks past, and says whether
+    /// it took access away.
     #[test]
     fn a_users_swarm_grant_change_is_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -3484,11 +3493,12 @@ mod tests {
                 .unwrap();
             approvals.take_swarm_changes()
         };
-        let change = |projection, since| {
+        let change = |projection, since, narrowed| {
             vec![SwarmChange {
                 key: site.to_owned(),
                 projection,
                 since,
+                narrowed,
             }]
         };
         let grant = |change: Value| json!({ "store": "swarm", "change": change });
@@ -3519,11 +3529,11 @@ mod tests {
                 grant(json!({ "op": "flag", "flag": "publish" })),
                 &page
             ),
-            change(publish, 1)
+            change(publish, 1, false)
         );
         assert_eq!(
             run("approval.grant", grant(json!({ "op": "messaging" })), &page),
-            change(Projection::MessagingGrant, 1)
+            change(Projection::MessagingGrant, 1, false)
         );
         // Main's own writes are a manifest's projections.
         let keyed = |mut change: Value| {
@@ -3553,7 +3563,7 @@ mod tests {
                 revoke(json!({ "flag": "publish" })),
                 &Context::chrome()
             ),
-            change(publish, 1)
+            change(publish, 1, true)
         );
         assert_eq!(
             run(
@@ -3561,7 +3571,7 @@ mod tests {
                 revoke(json!("messaging")),
                 &Context::chrome()
             ),
-            change(Projection::MessagingGrant, 1)
+            change(Projection::MessagingGrant, 1, true)
         );
         // The messaging grant gone, its revoke finds nothing.
         assert!(
@@ -3574,7 +3584,7 @@ mod tests {
         );
         assert_eq!(
             run("approval.revoke", revoke(json!("grant")), &page),
-            change(Projection::Connection, 1)
+            change(Projection::Connection, 1, true)
         );
         // Main's revoke of a connection is a manifest's projection.
         run("approval.grant", grant(json!({ "op": "connect" })), &page);
@@ -3607,7 +3617,7 @@ mod tests {
         let gone = json!({ "store": "swarm", "key": site, "what": "grant" });
         assert_eq!(
             failing(&mut approvals, "approval.revoke", gone, &Context::chrome()),
-            (json!(true), change(Projection::Connection, 3))
+            (json!(true), change(Projection::Connection, 3, true))
         );
         // Each revoke took the site's number with its entry, the one whose
         // write failed too: it stands in memory.

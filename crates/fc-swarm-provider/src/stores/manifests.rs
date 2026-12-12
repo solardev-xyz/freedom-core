@@ -185,6 +185,11 @@ impl Projection {
     }
 
     pub fn from_key(key: &str) -> Option<Projection> {
+        Projection::all().find(|p| p.key() == key)
+    }
+
+    /// Every projection a record can manage: each one `from_key` reads.
+    pub fn all() -> impl Iterator<Item = Projection> {
         [
             Projection::Connection,
             Projection::Identity,
@@ -193,7 +198,6 @@ impl Projection {
         ]
         .into_iter()
         .chain(Capability::ALL.map(Projection::AutoApprove))
-        .find(|p| p.key() == key)
     }
 
     /// `IDENTITY_PROJECTIONS`: the ones that mean something only with a
@@ -1289,14 +1293,7 @@ fn new_record() -> JsValue {
 }
 
 fn all_projections() -> impl Iterator<Item = Projection> {
-    [
-        Projection::Connection,
-        Projection::Identity,
-        Projection::FeedGrant,
-        Projection::MessagingGrant,
-    ]
-    .into_iter()
-    .chain(Capability::ALL.map(Projection::AutoApprove))
+    Projection::all()
 }
 
 /// `record.detached ||= {}; record.detached.connection = true; delete
@@ -1424,6 +1421,24 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
         Projection::MessagingGrant => reads.messaging(key),
         Projection::AutoApprove(capability) => reads.auto_approve(key, capability),
     }
+}
+
+/// What takes `projection` back from site `key`, where it still grants:
+/// the effect of a manifest's own `enabled: false` for it
+/// ([`effect_of`]), none where it grants nothing now. The identity has
+/// none: `enabled: false` makes nothing of it.
+pub fn take_back(reads: &impl Reads, key: &JsString, projection: Projection) -> Option<Effect> {
+    if !current_value(reads, key, projection) {
+        return None;
+    }
+    effect_of(
+        reads,
+        key,
+        Operation {
+            projection,
+            enabled: false,
+        },
+    )
 }
 
 /// `applyProjectionValue(origin, projection, enabled)`: the effect, if any,
