@@ -37,7 +37,18 @@
 //! (`swarm.manifest`). Each write holds the lock from the copy it changes
 //! to the change put in place, its file written between ([`write_swarm`]),
 //! so the two writers' changes are serialised and neither loses the
-//! other's. Whether the file is behind memory (a narrowing whose write
+//! other's.
+//!
+//! **The parked claims** (`swarm-storage-claims.json`, freedom-browser
+//! main's #1416) move with `swarm`: a disconnected site's batch claims,
+//! which the Swarm store holds beside its entries, so one change under the
+//! one lock keeps both files in step. A disconnect writes the claims file
+//! before `swarm-permissions.json`, a connect after it, so a failed write
+//! leaves a claim in one file or both, never neither ([`ClaimsWrite`]). As
+//! main's `loadStorageClaims` has it, a claims file whose text gives no
+//! object is moved aside as `<name>.corrupt-<ms>` and the claims start
+//! empty; one that can't be read is left where it is, read as no claims,
+//! read again before each change, and never written over. Whether the file is behind memory (a narrowing whose write
 //! failed) is shared too ([`SwarmFile`]): the swarm thread's write of a
 //! change that leaves the store as it is still writes a file that is
 //! behind, so the file holds memory's store before a manifest transaction
@@ -50,8 +61,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use fc_approval::stores::{
-    Applied, CapStore, DappStore, Effect, MAX_FILE_BYTES, RadicleStore, Refused, StoreKind,
-    SwarmStore, Unreadable,
+    Applied, CapStore, ClaimsWrite, DappStore, Effect, MAX_FILE_BYTES, Parked, RadicleStore,
+    Refused, STORAGE_CLAIMS_FILE, StoreKind, SwarmStore, Unreadable,
 };
 
 use fc_store::file::{Read, read_file, set_aside, write_file};
@@ -72,6 +83,18 @@ pub trait StoreFile: Clone + Default {
     /// Runs `f` on the store in memory, nothing else changing it
     /// meanwhile: the shared Swarm store's lock held throughout (D2).
     fn locked<R>(grants: &mut Grants, f: impl FnOnce(&mut Self) -> R) -> R;
+    /// The second file a change wrote in memory (the Swarm store's parked
+    /// claims): when it is written, and its text (`None` while it can't be
+    /// read, when nothing changes it).
+    fn claims_write(_next: &mut Self) -> Option<(ClaimsWrite, Result<String, Refused>)> {
+        None
+    }
+    /// A claims write that failed: the copy's parked claims put back as
+    /// `slot` has them.
+    fn keep_claims(_next: &mut Self, _slot: &Self) {}
+    /// Before a change: parked claims that couldn't be read, read again
+    /// (main's `loadStorageClaims` tries at each use).
+    fn refresh_claims(_slot: &mut Self, _dir: &Path) {}
 }
 
 impl StoreFile for DappStore {
@@ -103,6 +126,60 @@ impl StoreFile for SwarmStore {
     }
     fn locked<R>(grants: &mut Grants, f: impl FnOnce(&mut Self) -> R) -> R {
         f(&mut grants.swarm())
+    }
+    fn claims_write(next: &mut Self) -> Option<(ClaimsWrite, Result<String, Refused>)> {
+        let when = next.take_claims_write()?;
+        Some((when, next.claims_text()?))
+    }
+    fn keep_claims(next: &mut Self, slot: &Self) {
+        next.keep_parked_of(slot);
+    }
+    fn refresh_claims(slot: &mut Self, dir: &Path) {
+        if *slot.parked() == Parked::Unreadable {
+            slot.set_parked(load_parked(dir));
+        }
+    }
+}
+
+/// `swarm-storage-claims.json` as main's `loadStorageClaims` reads it:
+/// missing, empty claims; a text that gives no object, moved aside as
+/// `<name>.corrupt-<ms>`, byte for byte, and empty claims (or, where that
+/// rename fails, the file left and unreadable); a file that can't be read
+/// (an I/O error, not a regular file the user owns, past the bound), left
+/// where it is and unreadable.
+fn load_parked(dir: &Path) -> Parked {
+    let path = dir.join(STORAGE_CLAIMS_FILE);
+    let bytes = match read_file(&path, MAX_FILE_BYTES) {
+        Read::Missing => return Parked::default(),
+        Read::Bytes(bytes) => bytes,
+        Read::Unreadable | Read::Failed(_) => {
+            crate::log::warn(
+                "the storage claims file can't be read: left in place, read as none",
+                serde_json::json!({}),
+            );
+            return Parked::Unreadable;
+        }
+    };
+    if let Ok(parked) = Parked::read(&bytes) {
+        return parked;
+    }
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let aside = dir.join(format!(
+        "{STORAGE_CLAIMS_FILE}.corrupt-{}",
+        crate::testhooks::wall_clock(ms)
+    ));
+    let moved = std::fs::rename(&path, &aside).and_then(|()| fsx::sync_dir(dir));
+    crate::log::warn(
+        "the storage claims file doesn't parse: moved aside, the claims start empty",
+        serde_json::json!({ "moved": moved.is_ok() }),
+    );
+    match moved {
+        // Renamed: the flush is best effort, as the rename stands.
+        Ok(()) => Parked::default(),
+        Err(_) if !path.exists() => Parked::default(),
+        Err(_) => Parked::Unreadable,
     }
 }
 
@@ -235,7 +312,16 @@ impl Grants {
             self.dapp = self.load_moved::<DappStore>(wall_s);
         }
         if self.moved(StoreKind::Swarm) {
-            let store = self.load_moved::<SwarmStore>(wall_s);
+            let mut store = self.load_moved::<SwarmStore>(wall_s);
+            if let Some(root) = self.root.as_ref() {
+                if let Err(e) = fsx::remove_temps(root, STORAGE_CLAIMS_FILE) {
+                    crate::log::warn(
+                        "cannot remove the storage claims file's temp files",
+                        serde_json::json!({ "kind": e.kind().to_string() }),
+                    );
+                }
+                store.set_parked(load_parked(root));
+            }
             *self.swarm() = store;
         }
         if self.moved(StoreKind::Radicle) {
@@ -340,6 +426,9 @@ impl Grants {
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
         let (result, file) = S::locked(self, |slot| {
+            if let Some(dir) = path.parent() {
+                S::refresh_claims(slot, dir);
+            }
             let behind = shared
                 .as_ref()
                 .map_or(own, |behind| behind.load(Ordering::SeqCst));
@@ -394,6 +483,48 @@ fn write_slot<S: StoreFile, T>(
 ) -> (Result<Written<T>, WriteFailure>, File) {
     let mut next = slot.clone();
     let applied = change(&mut next);
+    let claims = S::claims_write(&mut next);
+    let claims_path = path.with_file_name(STORAGE_CLAIMS_FILE);
+    let write_claims = |text: &Result<String, Refused>| match text {
+        Ok(text) => write_file(&claims_path, text.as_bytes(), &GrantWrite("swarm_claims"))
+            .map_err(|e| e.kind().to_string()),
+        Err(refused) => Err(refused.to_string()),
+    };
+    let claims_failed = |kind: String| {
+        crate::log::error(
+            "the storage claims file's write failed",
+            serde_json::json!({ "kind": kind }),
+        );
+    };
+    match &claims {
+        // A parked claim removed: the claims file alone, a widening.
+        Some((ClaimsWrite::Alone, text)) => {
+            return match write_claims(text) {
+                Ok(done) => {
+                    *slot = next;
+                    let written = Written {
+                        value: applied.value,
+                        effect: applied.effect,
+                        durable: done == Done::Durable,
+                    };
+                    (Ok(written), File::Unchanged)
+                }
+                Err(kind) => {
+                    claims_failed(kind);
+                    (Err(WriteFailure::Io { applied: false }), File::Unchanged)
+                }
+            };
+        }
+        // A disconnect's park, before the entry goes: dropped if it can't
+        // be written, and the disconnect goes on.
+        Some((ClaimsWrite::Before, text)) => {
+            if let Err(kind) = write_claims(text) {
+                claims_failed(kind);
+                S::keep_claims(&mut next, slot);
+            }
+        }
+        Some((ClaimsWrite::After, _)) | None => {}
+    }
     if applied.effect == Effect::Unchanged && !behind {
         let written = Written {
             value: applied.value,
@@ -408,6 +539,14 @@ fn write_slot<S: StoreFile, T>(
     };
     match write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())) {
         Ok(done) => {
+            // A connect's parked entry goes once its entry is written; if
+            // that fails, it stays, in both files.
+            if let Some((ClaimsWrite::After, text)) = &claims
+                && let Err(kind) = write_claims(text)
+            {
+                claims_failed(kind);
+                S::keep_claims(&mut next, slot);
+            }
             *slot = next;
             let written = Written {
                 value: applied.value,
@@ -457,6 +596,9 @@ pub fn write_swarm<T>(
     let mut store = handle
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(dir) = file.path.parent() {
+        SwarmStore::refresh_claims(&mut store, dir);
+    }
     let behind = file.behind.load(Ordering::SeqCst);
     let (result, written) = write_slot(&mut *store, &file.path, change, behind);
     written.mark(&file.behind);
@@ -489,6 +631,134 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    const SITE: &str = "https://app.example";
+
+    fn swarm_grants(dir: &Path) -> Grants {
+        let mut grants = Grants::new();
+        grants.configure(dir.to_path_buf(), vec![StoreKind::Swarm], 0);
+        grants
+    }
+
+    fn claimed(grants: &mut Grants, batch: &str) {
+        grants
+            .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+            .unwrap();
+        grants
+            .write::<SwarmStore, _>(|s| s.grant_storage(SITE, 2))
+            .unwrap();
+        grants
+            .write::<SwarmStore, _>(|s| s.record_storage_batch(SITE, batch, None, 3))
+            .unwrap();
+    }
+
+    /// #1416's parked claims: a disconnect parks a site's claims in
+    /// `swarm-storage-claims.json` before its entry goes; a new start reads
+    /// them; a connect brings them back into its entry and drops the parked
+    /// entry; a parked claim is removed from the claims file alone.
+    #[test]
+    fn a_disconnect_parks_the_claims_and_a_connect_brings_them_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let claims = dir.path().join(STORAGE_CLAIMS_FILE);
+        let permissions = dir.path().join("swarm-permissions.json");
+        let batch = "1a".repeat(32);
+        let other = "2b".repeat(32);
+        let mut grants = swarm_grants(dir.path());
+        claimed(&mut grants, &batch);
+        grants
+            .write::<SwarmStore, _>(|s| s.record_storage_batch(SITE, &other, None, 4))
+            .unwrap();
+        assert!(!claims.exists());
+        grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+        let parked = std::fs::read_to_string(&claims).unwrap();
+        assert!(
+            parked.contains(&batch) && parked.contains(&other),
+            "{parked}"
+        );
+        assert!(
+            !std::fs::read_to_string(&permissions)
+                .unwrap()
+                .contains(SITE)
+        );
+        // A new start reads both files; the claim is still the site's.
+        let mut grants = swarm_grants(dir.path());
+        let origin = |grants: &Grants, batch: &str| {
+            grants
+                .view::<SwarmStore>(0)
+                .storage_batch_origin(batch)
+                .map(|key| key.as_str().to_owned())
+        };
+        assert_eq!(origin(&grants, &batch).as_deref(), Some(SITE));
+        // The node refused one while the site was away: the claims file
+        // alone.
+        let before = std::fs::read_to_string(&permissions).unwrap();
+        let removed = grants
+            .write::<SwarmStore, _>(|s| s.remove_storage_batch(SITE, &other))
+            .unwrap();
+        assert!(removed.value);
+        assert_eq!(std::fs::read_to_string(&permissions).unwrap(), before);
+        assert!(!std::fs::read_to_string(&claims).unwrap().contains(&other));
+        // Back: the claim in the entry, without the grant, and the parked
+        // entry gone.
+        grants
+            .write::<SwarmStore, _>(|s| s.connect(SITE, 5))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&claims).unwrap(), "{}");
+        let entry = std::fs::read_to_string(&permissions).unwrap();
+        assert!(
+            entry.contains(&batch) && !entry.contains("grantedAt"),
+            "{entry}"
+        );
+        assert_eq!(origin(&grants, &batch).as_deref(), Some(SITE));
+    }
+
+    /// main's `loadStorageClaims`: a claims file whose text gives no object
+    /// is moved aside, byte for byte, as `<name>.corrupt-<ms>`, and the
+    /// claims start empty; one that can't be read (here, a directory at its
+    /// name) is left where it is, read as no claims, never written over (a
+    /// park is dropped, and the disconnect goes on), and read again before
+    /// the next change.
+    #[test]
+    fn a_claims_file_that_does_not_parse_is_moved_aside_and_an_unreadable_one_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let claims = dir.path().join(STORAGE_CLAIMS_FILE);
+        std::fs::write(&claims, b"{\"https://other.example\": {\"batches\": {").unwrap();
+        let _ = swarm_grants(dir.path());
+        assert!(!claims.exists());
+        let aside: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("swarm-storage-claims.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(
+            std::fs::read(dir.path().join(&aside[0])).unwrap(),
+            b"{\"https://other.example\": {\"batches\": {"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let claims = dir.path().join(STORAGE_CLAIMS_FILE);
+        std::fs::create_dir(&claims).unwrap();
+        let batch = "1a".repeat(32);
+        let mut grants = swarm_grants(dir.path());
+        assert_eq!(*grants.view::<SwarmStore>(0).parked(), Parked::Unreadable);
+        claimed(&mut grants, &batch);
+        grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+        assert!(claims.is_dir());
+        assert!(grants.view::<SwarmStore>(0).entry(SITE).is_none());
+        assert!(
+            grants
+                .view::<SwarmStore>(0)
+                .storage_batch_origin(&batch)
+                .is_none()
+        );
+        // Readable again: read before the next change.
+        std::fs::remove_dir(&claims).unwrap();
+        std::fs::write(&claims, b"{}").unwrap();
+        claimed(&mut grants, &batch);
+        grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+        assert!(std::fs::read_to_string(&claims).unwrap().contains(&batch));
+    }
 
     /// D2: the loop's write of the shared Swarm store and the swarm
     /// thread's each hold the store's lock from the copy they change to the

@@ -55,6 +55,8 @@ pub const MOVED_ENTRIES: &[&str] = &[
     "safe-pending.json",
     "dapp-permissions.json",
     "swarm-permissions.json",
+    // #1416's parked storage claims, beside the Swarm grants.
+    "swarm-storage-claims.json",
     "radicle-permissions.json",
     "x402-permissions.json",
     "phone-payments.json",
