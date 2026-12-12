@@ -1024,7 +1024,7 @@ impl Machine {
     /// `invalidateCachedProvider`. The machine's bounds stay.
     pub fn configure(&mut self, config: Config, reset_providers: bool) -> Generations {
         let mut config = config.with_distinct_endpoints();
-        let (ens_changed, tezos_changed) = {
+        let (ens_changed, tezos_changed, regrouped) = {
             let mut state = self.ctx.state.borrow_mut();
             config.bounds = state.config.bounds;
             let bound = config.bounds.retired_endpoints;
@@ -1044,7 +1044,12 @@ impl Machine {
                     .retain(|(e, _, _)| *e != endpoint);
             }
             let old = &state.config;
-            let ens_changed = old.rpc != config.rpc
+            // Endpoints regrouped into providers (#1097; freedom-core #665's
+            // review): agreement found under the old grouping may have been
+            // one provider's twice.
+            let regrouped = old.providers != config.providers;
+            let ens_changed = regrouped
+                || old.rpc != config.rpc
                 || old.direct != config.direct
                 || old.order != config.order
                 || old.prefer_verified != config.prefer_verified
@@ -1053,7 +1058,7 @@ impl Machine {
                 || old.prover != config.prover;
             let tezos_changed = old.tezos != config.tezos;
             state.config = config;
-            (ens_changed, tezos_changed)
+            (ens_changed, tezos_changed, regrouped)
         };
         if ens_changed {
             self.ens_generation += 1;
@@ -1104,7 +1109,9 @@ impl Machine {
                     attempts: caller.attempts,
                 }));
         }
-        if reset_providers {
+        // A regrouping also drops what was verified under the old grouping:
+        // the anchor and the caches, as `reset: "providers"` does.
+        if reset_providers || regrouped {
             self.invalidate_providers();
         }
         self.generations()
@@ -1449,6 +1456,7 @@ mod tests {
             direct: None,
             order: vec!["quorum".into()],
             prefer_verified: false,
+            providers: Default::default(),
             quorum: crate::jsjson::parse(r#"{"k":3,"m":2,"anchor":"latest"}"#).unwrap(),
             myotis_enabled: false,
             prover: None,

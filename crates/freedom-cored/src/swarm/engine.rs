@@ -580,6 +580,10 @@ pub struct Shared {
     /// The Swarm grants' writer for a manifest's projections, once they
     /// have moved (D2); `None` before.
     pub grants_writer: Option<Box<dyn GrantsWriter>>,
+    /// The event loop's Swarm connects, which a user's change's detach
+    /// leaves alone (D17): the loop's own once the grants have moved, read,
+    /// and forgotten with a site's entry, under the grants' lock.
+    pub connects: crate::grants::LoopConnects,
 }
 
 impl Shared {
@@ -595,6 +599,7 @@ impl Shared {
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),
             grants_writer: None,
+            connects: crate::grants::LoopConnects::default(),
         }
     }
 }

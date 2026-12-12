@@ -45,7 +45,7 @@ fn core_with(grants: &Value, env: &[(&str, &str)]) -> (tempfile::TempDir, Core) 
             "read_order": ["direct"], "broadcast_order": ["direct"],
             "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },
             "rpc": rpc.iter().map(|e| json!({ "endpoint": e, "user_configured": false })).collect::<Vec<_>>(),
-            "prover": null, "myotis": false, "blockscout": null,
+            "prover": null, "myotis": false,
         })
     };
     let chains = [
@@ -263,7 +263,7 @@ fn a_read_a_configuration_change_ends_goes_again_once() {
             "read_order": ["direct"], "broadcast_order": ["direct"],
             "quorum": { "k": 3, "m": 2, "timeout_ms": timeout_ms },
             "rpc": [{ "endpoint": "e1", "user_configured": false }],
-            "prover": null, "myotis": false, "blockscout": null,
+            "prover": null, "myotis": false,
         });
         core.send(&json!({
             "type": "request", "id": id, "method": "chain.configure",
@@ -429,7 +429,7 @@ fn a_read_carries_the_page_s_key_as_its_routing_hint() {
         "read_order": ["quorum", "colibri"], "broadcast_order": ["direct"],
         "quorum": { "k": 1, "m": 1, "timeout_ms": 20000 },
         "rpc": [{ "endpoint": "e1", "user_configured": false }],
-        "prover": null, "myotis": false, "blockscout": null,
+        "prover": null, "myotis": false,
     });
     let reply = core.call(3, "chain.configure", json!({ "chains": [chain] }));
     assert!(reply["result"]["generations"].is_object(), "{reply}");

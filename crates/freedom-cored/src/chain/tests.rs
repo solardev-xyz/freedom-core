@@ -182,7 +182,6 @@ fn chain_snapshot(read: &[&str], rpc: &[&str]) -> Value {
         "rpc": rpc.iter().map(|e| json!({ "endpoint": e, "user_configured": false })).collect::<Vec<_>>(),
         "prover": null,
         "myotis": false,
-        "blockscout": null,
     })
 }
 
@@ -245,11 +244,9 @@ fn configure_is_validated_strictly() {
     huge_id["chain_id"] = json!(1u64 << 53);
     let mut no_order = ok.clone();
     no_order.as_object_mut().unwrap().remove("read_order");
-    // `prover` and `blockscout` are required, `null` when absent.
+    // `prover` is required, `null` when absent.
     let mut no_prover = ok.clone();
     no_prover.as_object_mut().unwrap().remove("prover");
-    let mut no_blockscout = ok.clone();
-    no_blockscout.as_object_mut().unwrap().remove("blockscout");
     // Positional arrays where objects belong, at any depth.
     let positional: Vec<Value> = ok.as_object().unwrap().values().cloned().collect();
     let mut array_rpc = ok.clone();
@@ -258,28 +255,57 @@ fn configure_is_validated_strictly() {
     array_prover["prover"] = json!(["p1", true]);
     let mut array_quorum = ok.clone();
     array_quorum["quorum"] = json!([3, 2, 5000]);
+    // A provider named for some endpoints and not the others (#1097).
+    let mut some_providers = ok.clone();
+    some_providers["rpc"][0]["provider"] = json!(0);
+    some_providers["rpc"][2]["provider"] = json!(1);
+    let mut bad_provider = ok.clone();
+    for (i, entry) in bad_provider["rpc"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["provider"] = if i == 0 { json!(-1) } else { json!(i) };
+    }
     for chains in [
         json!([many]),
         json!([unknown]),
         json!([huge_id]),
         json!([no_order]),
         json!([no_prover]),
-        json!([no_blockscout]),
         json!([positional]),
         json!([array_rpc]),
         json!([array_prover]),
         json!([array_quorum]),
+        json!([some_providers]),
+        json!([bad_provider]),
         json!([ok.clone(), ok.clone()]),
         json!("nope"),
     ] {
         let reply = t.configure(chains.clone());
         assert_eq!(reply["error"]["code"], "invalid_argument", "{chains}");
     }
+    // Every endpoint with its provider, or none (an older main), is fine,
+    // and a regrouping is a change.
+    let mut grouped = ok.clone();
+    for (i, entry) in grouped["rpc"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        entry["provider"] = json!(i);
+    }
+    assert!(t.configure(json!([grouped.clone()]))["result"].is_object());
+    let generation = |reply: Value| reply["result"]["generations"]["1"].clone();
+    let before = generation(t.configure(json!([grouped.clone()])));
+    grouped["rpc"][1]["provider"] = json!(0);
+    assert_ne!(generation(t.configure(json!([grouped]))), before);
     // At most 64 endpoints is fine.
-    let mut both = ok.clone();
-    both["prover"] = json!({ "endpoint": "p1", "zk": true });
-    both["blockscout"] = json!({ "endpoint": "b1" });
-    assert!(t.configure(json!([both]))["result"].is_object());
+    let mut prover = ok.clone();
+    prover["prover"] = json!({ "endpoint": "p1", "zk": true });
+    assert!(t.configure(json!([prover]))["result"].is_object());
     let mut sixty_four = ok;
     sixty_four["rpc"] = (0..64)
         .map(|i| json!({ "endpoint": format!("e{i}"), "user_configured": i == 0 }))
@@ -1445,17 +1471,6 @@ fn mains_answers_take_one_closed_shape() {
             body: b"{}".to_vec()
         })
     );
-    assert_eq!(
-        answer(
-            Kind::Blockscout,
-            raw(r#"{"status":429,"headers":{"retry-after":"3"},"body":""}"#)
-        ),
-        Some(Answer::Blockscout {
-            status: 429,
-            headers: vec![("retry-after".into(), "3".into())],
-            body: Vec::new(),
-        })
-    );
     let read = |text: &str| answer(Kind::MyotisRead, raw(text));
     assert_eq!(
         read(r#"{"payload":{"a":1},"block_before":5,"block_after":null}"#),
@@ -1606,7 +1621,6 @@ fn mains_answers_take_one_closed_shape() {
         // proof that nothing was sent, nor a refusal.
         (Kind::Rpc, "[true]"),
         (Kind::Rpc, "[200,\"e30=\"]"),
-        (Kind::Blockscout, "[true]"),
         (Kind::MyotisRead, "[true]"),
         (Kind::MyotisRead, r#"[{"a":1},5,5]"#),
         (Kind::MyotisBroadcast, "[true]"),
@@ -1662,19 +1676,6 @@ fn mains_answers_take_one_closed_shape() {
         (Kind::Colibri, r#"{"failure":"capacity","revert":null}"#),
         (Kind::Colibri, r#"{"result":1,"revert":null}"#),
         (Kind::Colibri, r#"{"revert":null}"#),
-        // A Blockscout page with more headers than any page needs (R2-M3).
-        (
-            Kind::Blockscout,
-            r#"{"status":200,"headers":{"a":"","b":"","c":"","d":"","e":"","f":"","g":"","h":"","i":""},"body":""}"#,
-        ),
-        (
-            Kind::Blockscout,
-            r#"{"status":200,"headers":{"a":1},"body":""}"#,
-        ),
-        (
-            Kind::Blockscout,
-            r#"{"status":200,"headers":null,"body":""}"#,
-        ),
     ] {
         assert_eq!(answer(kind, raw(text)), None, "{kind:?} {text}");
     }
@@ -1694,22 +1695,23 @@ fn shell_request(request: &Request, generation: u64, left: Ms) -> (&'static str,
 #[test]
 fn requests_to_main_take_the_designs_forms() {
     let (method, kind, params) = shell_request(
-        &Request::Blockscout {
-            endpoint: "b1".into(),
-            query: "?module=logs&topic0=0x\"1".into(),
+        &Request::Rpc {
+            endpoint: "a".into(),
+            body: "{\"jsonrpc\":\"2.0\"}".into(),
             max_bytes: 8 << 20,
             deadline_ms: 15_000,
         },
         3,
         14_000,
     );
-    assert_eq!((method, kind), ("shell.blockscout", Kind::Blockscout));
+    assert_eq!((method, kind), ("shell.rpc", Kind::Rpc));
     let value: Value = serde_json::from_slice(&params).unwrap();
     assert_eq!(
         value,
         json!({
-            "endpoint": "b1",
-            "query": "?module=logs&topic0=0x\"1",
+            "endpoint": "a",
+            "body": "{\"jsonrpc\":\"2.0\"}",
+            "policy": "plain",
             "max_bytes": 8 << 20,
             "generation": 3,
             "deadline_ms": 14_000,
@@ -2081,27 +2083,6 @@ fn a_read_may_carry_null_blocks_and_a_colibri_result_may_be_null() {
     assert_eq!(
         answer(Kind::Colibri, raw(r#"{"result":null}"#)),
         Some(Answer::Colibri(ColibriReply::Result("null".into())))
-    );
-}
-
-#[test]
-fn a_page_keeps_the_headers_the_core_reads() {
-    // R2-M3: at most eight headers; the three the core reads are kept, in
-    // a vector whose places the answer counts.
-    let page = r#"{"status":429,"headers":{"Retry-After":"3","content-type":"application/json","x-ratelimit-reset":"1000","date":"x"},"body":""}"#;
-    let Some(Answer::Blockscout {
-        status, headers, ..
-    }) = answer(Kind::Blockscout, raw(page))
-    else {
-        panic!("not a page");
-    };
-    assert_eq!(status, 429);
-    assert_eq!(
-        headers,
-        [
-            ("Retry-After".to_owned(), "3".to_owned()),
-            ("x-ratelimit-reset".to_owned(), "1000".to_owned()),
-        ]
     );
 }
 
@@ -2728,8 +2709,7 @@ fn a_request_late_by_this_threads_count_never_goes_whatever_the_machine_says() {
 #[test]
 fn replies_are_checked_in_place() {
     // R3-M2: names and values stay raw JSON; an escaped name, which
-    // JSON.stringify never writes for these, is malformed, and only the
-    // headers the core keeps are unescaped.
+    // JSON.stringify never writes for these, is malformed.
     for (kind, text) in [
         (
             Kind::Rpc,
@@ -2758,22 +2738,6 @@ fn replies_are_checked_in_place() {
     ] {
         assert_eq!(answer(kind, raw(&text)), None, "{text}");
     }
-    let page = format!(
-        r#"{{"status":429,"headers":{{"Retry-After":"{}","x":"{}{}","content-length":"5"}},"body":""}}"#,
-        u("0033"),
-        "\\".repeat(4),
-        u("0041"),
-    );
-    let Some(Answer::Blockscout { headers, .. }) = answer(Kind::Blockscout, raw(&page)) else {
-        panic!("not a page: {page}");
-    };
-    assert_eq!(
-        headers,
-        [
-            ("Retry-After".to_owned(), "3".to_owned()),
-            ("content-length".to_owned(), "5".to_owned()),
-        ]
-    );
     // What serde_json keeps on its scratch stack for a raw value.
     for (text, depth) in [
         ("1", 0),
@@ -3144,7 +3108,7 @@ fn a_request_excludes_on_top_of_its_profile() {
     assert!(
         call_params(
             "chain.request",
-            &params("default", json!(["blockscout", "nobody"]))
+            &params("default", json!(["quorum", "nobody"]))
         )
         .is_none()
     );

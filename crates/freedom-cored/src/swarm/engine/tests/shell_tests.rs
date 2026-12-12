@@ -862,7 +862,9 @@ fn a_users_grant_change_detaches_its_projection() {
     let mut engine = managed();
     let mut io = Fake::default();
     let publish = Projection::AutoApprove(Capability::Publish);
-    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, publish, 0)
+        .unwrap();
     // The journal, then the commit.
     assert_eq!(io.manifest_saves.len(), 2);
     assert!(io.manifest_saves[0].contains(r#""pending""#));
@@ -875,14 +877,14 @@ fn a_users_grant_change_detaches_its_projection() {
     assert_eq!(engine.requests(), 0);
     // A site with no record: nothing saved.
     engine
-        .grant_changed(&mut io, 0, "https://b.example", publish)
+        .grant_changed(&mut io, 0, "https://b.example", publish, 0)
         .unwrap();
     assert_eq!(io.manifest_saves.len(), 2);
     // The connection, which the event loop revoked first: the record goes,
     // and nothing is told (the revoke finds no grant left).
     let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0)
         .unwrap();
     assert_eq!(io.manifest_saves.len(), 4);
     assert_eq!(saved_record(&io, SITE_BZZ), None);
@@ -894,7 +896,7 @@ fn a_users_grant_change_detaches_its_projection() {
         true,
     );
     let mut io = Fake::default();
-    unmoved.grant_changed(&mut io, 0, SITE, publish).unwrap();
+    unmoved.grant_changed(&mut io, 0, SITE, publish, 0).unwrap();
     assert!(io.manifest_saves.is_empty());
     assert!(!unmoved.shared_mut().manifests.is_loaded());
 }
@@ -921,7 +923,9 @@ fn a_detach_keeps_its_place_among_the_sites_ops() {
     let (fetch, method, _) = io.last();
     assert_eq!(method, "shell.swarm_manifest");
     let publish = Projection::AutoApprove(Capability::Publish);
-    engine.grant_changed(&mut io, 0, SITE_BZZ, publish).unwrap();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, publish, 0)
+        .unwrap();
     assert!(
         io.manifest_saves.is_empty(),
         "the detach waits for the check"
@@ -1023,7 +1027,7 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
     let _ = shared.grants.lock().unwrap().revoke(SITE_BZZ);
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection)
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0)
         .unwrap();
     assert!(io.manifest_saves.is_empty());
     assert!(io.feed_texts.is_empty());
@@ -1055,6 +1059,110 @@ fn a_detach_waits_for_a_hold_on_its_site() {
     );
     engine.written(&mut io, 0, 1).unwrap();
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// D17 and the loop's connects: a user's revoke whose detach runs after
+/// the event loop wrote a page's connect that came next leaves that
+/// connection, as the reference's detach, run inside the revoke, comes
+/// before it; the record goes all the same, and nothing is told. A
+/// connection a manifest's projection made again in between, which the
+/// loop didn't number, is still taken back, and told. Once no detach
+/// waits, the numbers are forgotten.
+#[test]
+fn a_detach_leaves_a_connect_the_loop_made_after_the_change() {
+    use crate::grants::Grants;
+    use fc_approval::stores::StoreKind;
+    use fc_swarm_provider::stores::manifests::Projection;
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(MemoryWriter));
+    shared.connects = file.connects.clone();
+    let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
+    shared
+        .manifests
+        .load(Some(records.as_bytes()), || None)
+        .unwrap();
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let connected = |grants: &Grants| grants.view::<SwarmStore>(0).entry(SITE_BZZ).is_some();
+    // Connected, revoked by the user, and connected again by the page,
+    // all on the loop before the thread runs the revoke's detach.
+    grants.connect_swarm(SITE_BZZ, 1).unwrap();
+    grants
+        .write::<SwarmStore, _>(|store| store.revoke(SITE_BZZ))
+        .unwrap();
+    let since = grants.swarm_connected();
+    grants.connect_swarm(SITE_BZZ, 2).unwrap();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since)
+        .unwrap();
+    assert!(connected(&grants), "the page's connect stands");
+    assert_eq!(saved_record(&io, SITE_BZZ), None, "the record went");
+    assert!(io.changed.is_empty());
+    // Revoked again; a manifest's projection connects the site before the
+    // detach runs: the detach takes it back, and tells main.
+    grants
+        .write::<SwarmStore, _>(|store| store.revoke(SITE_BZZ))
+        .unwrap();
+    let since = grants.swarm_connected();
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .connect(SITE_BZZ, 3);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, since)
+        .unwrap();
+    assert!(!connected(&grants));
+    assert_eq!(io.changed, [SITE_BZZ]);
+    // No detach waits: the loop's numbers up to the last change's are gone.
+    assert!(!file.connects.after(SITE_BZZ, 0));
+}
+
+/// D17's numbers stay bounded: a site's number goes with its entry, so
+/// the connects the loop makes and the chrome's manifest disconnects take
+/// away leave none behind, however many sites come and go.
+#[test]
+fn the_loops_numbers_go_with_the_entries_a_disconnect_takes() {
+    use crate::grants::Grants;
+    use fc_approval::stores::StoreKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(MemoryWriter));
+    shared.connects = file.connects.clone();
+    shared
+        .manifests
+        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .unwrap();
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    for n in 0..100u64 {
+        let site = format!("https://s{n}.example");
+        grants.connect_swarm(&site, n).unwrap();
+        let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{site}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                n + 1,
+                ops::MANIFEST,
+                Some(&disconnect),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        engine.written(&mut io, 0, n + 1).unwrap();
+        assert!(grants.view::<SwarmStore>(0).entry(&site).is_none());
+    }
+    assert_eq!(file.connects.len(), 0);
 }
 
 /// An `invalid_argument`'s text is at most 256 bytes, its ellipsis within

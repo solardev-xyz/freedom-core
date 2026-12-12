@@ -204,3 +204,29 @@ fn the_vault_owners_sign_in_order_until_the_threshold() {
     // Locked: none.
     assert!(signers(&VaultState::new(), &records(false), &vault, 2).is_empty());
 }
+
+/// An owner at a path the user chose (freedom-browser #1095) signs with
+/// the key there.
+#[test]
+fn a_vault_owner_at_a_path_signs_with_the_key_there() {
+    let meta = serde_json::json!({
+        "derivedWallets": [
+            { "index": 0, "name": "Wallet 1", "address": A },
+            { "index": 1_000_000, "name": "Wallet 2", "address": C, "type": "mnemonic",
+              "path": "m/44'/60'/2'/0/0" },
+        ],
+    });
+    let records = Records::Read(VaultMeta::load(meta.to_string().as_bytes()).unwrap());
+    let hash = [0x42; 32];
+    let owner = address(C);
+    let signed = vault_signature(
+        &unlocked(),
+        &records,
+        1_000_000,
+        &owner,
+        &[address(A), owner],
+        &hash,
+    )
+    .unwrap();
+    assert_eq!(recover_address(&hash, signed.signature()).unwrap(), owner);
+}

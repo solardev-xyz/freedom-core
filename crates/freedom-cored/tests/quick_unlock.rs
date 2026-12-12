@@ -61,7 +61,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -616,6 +616,8 @@ fn enroll_unlock_export_and_disable() {
     // The exports, locked: they unlock first, as the Touch ID path does.
     main.call("vault.lock", json!({}));
     let phrase = main.call("quick_unlock.export_mnemonic", json!({}));
+    // It says that there's no BIP-39 passphrase.
+    assert_eq!(phrase["result"]["passphrase_b64"], "");
     let phrase = STANDARD
         .decode(phrase["result"]["mnemonic_b64"].as_str().unwrap())
         .unwrap();
@@ -686,6 +688,45 @@ fn enroll_checks_the_password_and_shares_the_throttle() {
     // And the other way: enroll waits too, with the right password.
     assert_eq!(error_code(&main.enroll()), "throttled");
     assert!(main.keychain.calls.is_empty());
+}
+
+/// Quick unlock waits for no one's wrong passwords, and the stored password
+/// opening the vault resets them, as a right typed one does
+/// (freedom-browser#961). One that doesn't open it resets nothing.
+#[test]
+fn a_quick_unlock_resets_the_wrong_passwords() {
+    let mut main = enrolled();
+    let wrong =
+        |main: &mut Main| main.call("vault.unlock", json!({ "password_b64": b64("wrongpass") }));
+    for _ in 0..5 {
+        assert_eq!(error_code(&wrong(&mut main)), "incorrect_password");
+    }
+    let right = json!({ "password_b64": b64(PASSWORD) });
+    let reply = main.call("vault.unlock", right.clone());
+    assert_eq!(error_code(&reply), "throttled", "{reply}");
+    // The exports unlock as quick unlock does.
+    for (method, params) in [
+        ("quick_unlock.unlock", json!({})),
+        ("quick_unlock.export_mnemonic", json!({})),
+        ("quick_unlock.export_private_key", json!({ "account": 0 })),
+    ] {
+        let opened = main.call(method, params);
+        assert!(opened["result"].is_object(), "{method}: {opened}");
+        // Five more are free again.
+        for _ in 0..5 {
+            assert_eq!(error_code(&wrong(&mut main)), "incorrect_password");
+        }
+        let reply = main.call("vault.unlock", right.clone());
+        assert_eq!(error_code(&reply), "throttled", "{method}: {reply}");
+    }
+    assert_eq!(
+        main.call("quick_unlock.disable", json!({}))["result"],
+        json!({})
+    );
+    let refused = main.call("quick_unlock.unlock", json!({}));
+    assert_eq!(error_code(&refused), "not_found");
+    let reply = main.call("vault.unlock", right);
+    assert_eq!(error_code(&reply), "throttled", "{reply}");
 }
 
 /// Design 0013, API: enroll is main's own (`shell`); the rest are the
@@ -3863,4 +3904,140 @@ fn a_target_the_older_build_changed_sets_the_record_aside() {
     ok(&run.steps, 1, "createAccount");
     assert_ne!(run.after.meta, run.crashed.meta, "{label}");
     run.set_aside(label);
+}
+
+// ----- A vault that changes under a job
+
+/// The core held before a vault job's claim, and the vault's file swapped
+/// for `other` meanwhile (`None`: removed): the job's answer.
+fn swapped(
+    main: &mut Main,
+    hold: &Path,
+    method: &str,
+    params: Value,
+    other: Option<&[u8]>,
+) -> Value {
+    let marker = |suffix: &str| PathBuf::from(format!("{}.{suffix}", hold.display()));
+    let (held, release) = (marker("held"), marker("release"));
+    let (vault, hold) = (main.vault_path(), hold.to_path_buf());
+    let other = other.map(<[u8]>::to_vec);
+    std::fs::write(&hold, "before-vault-claim").unwrap();
+    let swap = std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !held.exists() {
+            assert!(Instant::now() < until, "never held");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        match other {
+            Some(bytes) => std::fs::write(&vault, bytes).unwrap(),
+            None => std::fs::remove_file(&vault).unwrap(),
+        }
+        std::fs::write(&hold, "").unwrap();
+        std::fs::write(&release, "").unwrap();
+    });
+    let reply = main.call(method, params);
+    swap.join().unwrap();
+    reply
+}
+
+/// freedom-browser#939: a job replaces or removes only the vault it started
+/// from. One put there while it checks a password or seals the new vault
+/// stays, the answer says so, and nothing else changes: not the credential
+/// of the vault it started from, which opens it again once it is back.
+#[test]
+fn a_vault_put_there_meanwhile_is_left_alone() {
+    let import = |quick: bool, knows: bool| {
+        let mut params = json!({
+            "password_b64": b64(NEW_PASSWORD), "mnemonic_b64": b64(LEGAL), "overwrite": true,
+        });
+        if quick {
+            params["quick_unlock"] = json!(true);
+        }
+        if knows {
+            params["user_knows_password"] = json!(false);
+        }
+        params
+    };
+    let delete = json!({ "password_b64": b64(PASSWORD) });
+    let change = json!({ "password_b64": b64(PASSWORD), "new_password_b64": b64(NEW_PASSWORD) });
+    let create = json!({ "password_b64": b64(PASSWORD), "words": 12 });
+    let mut create_moved = create.clone();
+    create_moved["user_knows_password"] = json!(false);
+    // The method, its params, whether `vault_meta` is moved, and the vault
+    // before it: none, one, or one with quick unlock.
+    let cases = [
+        ("vault.delete", delete.clone(), false, Some(false)),
+        ("vault.delete", delete, false, Some(true)),
+        ("vault.change_password", change.clone(), false, Some(false)),
+        ("vault.change_password", change, false, Some(true)),
+        ("vault.import", import(false, false), false, Some(true)),
+        ("vault.import", import(true, false), false, Some(true)),
+        ("vault.import", import(false, true), true, Some(false)),
+        ("vault.import", import(true, true), true, Some(true)),
+        ("vault.create", create, false, None),
+        ("vault.create", create_moved, true, None),
+    ];
+    for (method, params, moved, before) in cases {
+        let label = format!("{method} {params} moved {moved} before {before:?}");
+        let mut main = match before {
+            Some(true) => enrolled_stopped(),
+            Some(false) => with_vault(),
+            None => Main::new(),
+        };
+        main.moved = moved;
+        let dir = tempfile::tempdir().unwrap();
+        let hold = dir.path().join("hold");
+        main.start(&[("FREEDOM_CORED_TEST_STEP_HOLD", hold.to_str().unwrap())]);
+        let old = std::fs::read(main.vault_path()).ok();
+        let entries = main.entries();
+        let mut other = old.clone().unwrap_or_default();
+        other.push(b'\n');
+        let reply = swapped(&mut main, &hold, method, params, Some(&other));
+        assert_eq!(error_code(&reply), "storage", "{label}: {reply}");
+        assert_eq!(
+            reply["error"]["data"],
+            json!({ "kind": "changed" }),
+            "{label}"
+        );
+        assert_eq!(
+            reply["error"]["message"],
+            if method == "vault.delete" {
+                "The vault changed while it was being deleted; nothing was removed"
+            } else {
+                "The vault changed while it was being saved; nothing was replaced"
+            },
+            "{label}"
+        );
+        assert_eq!(std::fs::read(main.vault_path()).unwrap(), other, "{label}");
+        main.no_delete_left();
+        let names: Vec<String> = std::fs::read_dir(&main.data)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("journal") || name.contains("freedom-new"))
+            .collect();
+        assert!(names.is_empty(), "{label}: {names:?}");
+        let Some(old) = old else { continue };
+        std::fs::write(main.vault_path(), &old).unwrap();
+        assert_eq!(main.entries(), entries, "{label}");
+        assert!(main.verifies(PASSWORD), "{label}");
+        if before == Some(true) {
+            let unlocked = main.call("quick_unlock.unlock", json!({}));
+            assert!(unlocked["result"].is_object(), "{label}: {unlocked}");
+        }
+    }
+    // A vault already gone is what a delete is for.
+    for quick in [false, true] {
+        let mut main = if quick {
+            enrolled_stopped()
+        } else {
+            with_vault()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let hold = dir.path().join("hold");
+        main.start(&[("FREEDOM_CORED_TEST_STEP_HOLD", hold.to_str().unwrap())]);
+        let params = json!({ "password_b64": b64(PASSWORD) });
+        let reply = swapped(&mut main, &hold, "vault.delete", params, None);
+        assert_eq!(reply["result"], json!({}), "{reply}");
+        assert!(!main.vault_path().exists() && !main.enrolled());
+    }
 }

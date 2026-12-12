@@ -380,7 +380,7 @@ impl Instances {
             table.admitted += 1;
             // A `direct` instance's address table needs NAT64 discovery
             // running before it dials (0007, "Network-specific NAT64
-            // prefixes"); a `socks5` one learns nothing.
+            // prefixes"); a `socks5` or `none` one learns nothing.
             let nat64 = matches!(start.network, network::NetworkPolicy::Direct)
                 .then(|| self.discovery.lease());
             table.active.insert(

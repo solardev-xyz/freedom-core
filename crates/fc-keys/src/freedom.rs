@@ -4,7 +4,7 @@
 //! `deriveSiteEncryptionKey`).
 
 use crate::{
-    ChildIndex, DerivationPath, Ed25519Key, Error, Secp256k1Key, Seed, derive_ed25519,
+    ChildIndex, DerivationPath, Ed25519Key, Error, Secp256k1Key, Seed, WalletPath, derive_ed25519,
     derive_secp256k1,
 };
 
@@ -14,6 +14,12 @@ pub const BEE_WALLET: &str = "m/44'/60'/0'/0/1";
 pub const RADICLE: &str = "m/44'/73404'/0'/0'/0'";
 /// IPFS PeerID key, SLIP-10 Ed25519.
 pub const IPFS: &str = "m/44'/73405'/0'/0'/0'";
+
+/// The coin types under `m/44'` whose keys are Freedom's own, where no
+/// wallet account may sit ([`WalletPath`]): [`RADICLE`]'s, [`IPFS`]'s, the
+/// Swarm publishers' ([`publisher_path`]) and the sites' encryption keys'
+/// (freedom-browser #991), which agree on keys and never sign.
+pub(crate) const RESERVED_COIN_TYPES: [u32; 4] = [73404, 73405, 73406, 73407];
 
 /// `m/44'/60'/{account}'/0/0`: the user's wallet accounts.
 pub fn user_wallet_path(account: u32) -> Result<DerivationPath, Error> {
@@ -102,6 +108,11 @@ pub fn derive_all(seed: &Seed) -> Result<FreedomKeys, Error> {
 
 pub fn derive_user_wallet(seed: &Seed, account: u32) -> Result<Secp256k1Key, Error> {
     derive_secp256k1(seed, &user_wallet_path(account)?)
+}
+
+/// A wallet account at its own path.
+pub fn derive_wallet_at(seed: &Seed, path: &WalletPath) -> Result<Secp256k1Key, Error> {
+    derive_secp256k1(seed, path.path())
 }
 
 pub fn derive_publisher(seed: &Seed, origin: u32) -> Result<Secp256k1Key, Error> {

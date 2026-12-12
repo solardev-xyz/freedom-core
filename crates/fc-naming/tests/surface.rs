@@ -63,6 +63,7 @@ fn config() -> Config {
         direct: None,
         order: vec!["quorum".into()],
         prefer_verified: false,
+        providers: Default::default(),
         quorum: jsjson::parse(
             r#"{"k":3,"m":2,"timeoutMs":5000,"anchor":"latest","anchorTtlMs":30000}"#,
         )

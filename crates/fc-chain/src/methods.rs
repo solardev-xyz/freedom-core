@@ -44,10 +44,6 @@ pub fn is_read_method(method: &str) -> bool {
     READ_METHODS.contains(&method) || SINGLE_NODE_METHODS.contains(&method)
 }
 
-/// The opt-in source: in no read order, joined before the quorum when the
-/// caller names it and the request is one it serves.
-pub const BLOCKSCOUT: &str = "blockscout";
-
 /// Whether `source` serves `method` at all (`sourceServesMethod`). A source
 /// the router doesn't know serves everything; it is refused when tried.
 pub fn source_serves_method(source: &str, method: &str) -> bool {
@@ -58,8 +54,6 @@ pub fn source_serves_method(source: &str, method: &str) -> bool {
                 && method != "eth_getLogs"
                 && !COLIBRI_UNPROVEN_METHODS.contains(&method)
         }
-        // Every read method but eth_getLogs.
-        BLOCKSCOUT => method == "eth_getLogs" || !is_read_method(method),
         _ => true,
     }
 }
@@ -100,9 +94,6 @@ pub fn colibri_request_params(method: &str, params: &str) -> ColibriParams {
 /// The sources of one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceOrder<'a> {
-    /// The read order with the opt-in sources inserted before each
-    /// `quorum`.
-    pub configured: Vec<&'a str>,
     /// What the request tries, in order.
     pub order: Vec<&'a str>,
     /// What it leaves out, in the configured order: the caller's exclusions
@@ -110,49 +101,21 @@ pub struct SourceOrder<'a> {
     pub dropped: Vec<&'a str>,
 }
 
-/// The order `request()` builds:
-/// - each source the caller includes, once, if it is opt-in and not already
-///   in the read order, and (for Blockscout) `blockscout_eligible`: an
-///   `eth_getLogs` xBZZ Transfer scan over a numeric range by the Ant
-///   profile;
-/// - those inserted before every `quorum` of the read order;
-/// - then the caller's exclusions and the sources that don't serve the
-///   method are dropped, duplicates included.
+/// The order `request()` builds: the read order, without the caller's
+/// exclusions and the sources that don't serve the method, duplicates
+/// included.
 pub fn source_order<'a>(
     read_order: &[&'a str],
-    include_sources: &[&'a str],
     exclude_sources: &[&str],
     method: &str,
-    blockscout_eligible: bool,
 ) -> SourceOrder<'a> {
-    let mut opt_in: Vec<&'a str> = Vec::new();
-    for &source in include_sources {
-        if source == BLOCKSCOUT
-            && blockscout_eligible
-            && !read_order.contains(&source)
-            && !opt_in.contains(&source)
-        {
-            opt_in.push(source);
-        }
-    }
-    let mut configured = Vec::with_capacity(read_order.len() + opt_in.len());
-    for &source in read_order {
-        if source == "quorum" {
-            configured.extend_from_slice(&opt_in);
-        }
-        configured.push(source);
-    }
     let excluded =
         |source: &str| exclude_sources.contains(&source) || !source_serves_method(source, method);
-    let (dropped, order) = configured
+    let (dropped, order) = read_order
         .iter()
         .copied()
         .partition(|source| excluded(source));
-    SourceOrder {
-        configured,
-        order,
-        dropped,
-    }
+    SourceOrder { order, dropped }
 }
 
 #[cfg(test)]
@@ -161,17 +124,10 @@ mod tests {
 
     #[test]
     fn orders() {
-        let order = source_order(
-            &["myotis", "quorum", "direct"],
-            &[BLOCKSCOUT, "direct", BLOCKSCOUT],
-            &["direct"],
-            "eth_getLogs",
-            true,
-        );
-        assert_eq!(order.configured, ["myotis", BLOCKSCOUT, "quorum", "direct"]);
-        assert_eq!(order.order, ["myotis", BLOCKSCOUT, "quorum"]);
+        let order = source_order(&["myotis", "quorum", "direct"], &["direct"], "eth_getLogs");
+        assert_eq!(order.order, ["myotis", "quorum"]);
         assert_eq!(order.dropped, ["direct"]);
-        let order = source_order(&["colibri"], &[BLOCKSCOUT], &[], "eth_getLogs", false);
+        let order = source_order(&["colibri"], &[], "eth_getLogs");
         assert!(order.order.is_empty());
         assert_eq!(order.dropped, ["colibri"]);
         assert!(source_serves_method("foo", "web3_sha3"));
@@ -204,7 +160,7 @@ mod tests {
             "eth_estimateGas",
             "eth_maxPriorityFeePerGas",
         ] {
-            let order = source_order(&["colibri", "direct"], &[], &[], method, false);
+            let order = source_order(&["colibri", "direct"], &[], method);
             assert_eq!(order.order, ["direct"], "{method}");
             assert_eq!(order.dropped, ["colibri"], "{method}");
         }

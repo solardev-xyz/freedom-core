@@ -34,13 +34,13 @@ fn answers_to_ended_callers_are_dropped_at_once() {
         rpc: vec![RpcEndpoint {
             endpoint: "a".into(),
             user_configured: false,
+            provider: None,
         }],
         prover: Some(Prover {
             endpoint: "p".into(),
             zk: true,
         }),
         myotis: false,
-        blockscout: None,
     };
     let bounds = Bounds {
         request_bytes: 16 * MIB,

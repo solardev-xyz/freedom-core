@@ -98,11 +98,11 @@ fn chain(read: &[&str], rpc: &[(&str, bool)], k: &str, m: &str) -> ChainConfig {
             .map(|(endpoint, user_configured)| RpcEndpoint {
                 endpoint: (*endpoint).to_owned(),
                 user_configured: *user_configured,
+                provider: None,
             })
             .collect(),
         prover: None,
         myotis: false,
-        blockscout: None,
     }
 }
 

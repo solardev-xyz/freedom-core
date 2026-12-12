@@ -292,7 +292,6 @@ fn run(rx: &Receiver<Mail>, mut chain: Chain) -> Stop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Rpc,
-    Blockscout,
     MyotisRead,
     MyotisBroadcast,
     Colibri,
@@ -314,7 +313,7 @@ struct Queued {
     /// The machine's id of that chain request: once it has replied, the
     /// request never goes (57-M2).
     owner: Option<u64>,
-    /// An exchange's own deadline (Direct's, Blockscout's, Colibri's): the
+    /// An exchange's own deadline (Direct's, Colibri's): the
     /// machine's own timer for it ends then. `None` for a Myotis
     /// operation, which main runs whole while its request runs.
     own: Option<Ms>,
@@ -956,7 +955,6 @@ impl Chain {
                     let caller = owner.and_then(|owner| self.callers.get(&owner));
                     let own = match &request {
                         Request::Rpc { deadline_ms, .. }
-                        | Request::Blockscout { deadline_ms, .. }
                         | Request::Verified(VerifiedOp::Colibri { deadline_ms, .. }) => {
                             Some(at.saturating_add(*deadline_ms))
                         }
@@ -1289,21 +1287,6 @@ fn shell_params(
                 .deadline_slot()
                 .finish_params(),
         ),
-        Request::Blockscout {
-            endpoint,
-            query,
-            max_bytes,
-            ..
-        } => (
-            "shell.blockscout",
-            Object::new()
-                .string("endpoint", endpoint)
-                .string("query", query)
-                .number("max_bytes", *max_bytes as u64)
-                .number("generation", generation)
-                .deadline_slot()
-                .finish_params(),
-        ),
         Request::Verified(VerifiedOp::MyotisRead {
             chain_id,
             operation,
@@ -1372,7 +1355,6 @@ fn shell_params(
 fn kind_of(request: &Request) -> Kind {
     match request {
         Request::Rpc { .. } => Kind::Rpc,
-        Request::Blockscout { .. } => Kind::Blockscout,
         Request::Verified(VerifiedOp::MyotisRead { .. }) => Kind::MyotisRead,
         Request::Verified(VerifiedOp::MyotisBroadcast { .. }) => Kind::MyotisBroadcast,
         Request::Verified(VerifiedOp::Colibri { .. }) => Kind::Colibri,
@@ -1383,9 +1365,6 @@ fn kind_of(request: &Request) -> Kind {
 fn request_bytes(request: &Request) -> usize {
     match request {
         Request::Rpc { endpoint, body, .. } => endpoint.len() + body.len(),
-        Request::Blockscout {
-            endpoint, query, ..
-        } => endpoint.len() + query.len(),
         Request::Verified(VerifiedOp::MyotisRead { operation, .. }) => match operation {
             MyotisOperation::Account { address } | MyotisOperation::Code { address } => {
                 address.as_ref().map_or(0, String::len)
@@ -1409,7 +1388,7 @@ fn request_bytes(request: &Request) -> usize {
 /// completes, so its slot is freed.
 fn unsent(kind: Kind) -> Answer {
     match kind {
-        Kind::Rpc | Kind::Blockscout => Answer::NotSent,
+        Kind::Rpc => Answer::NotSent,
         Kind::MyotisRead => Answer::Myotis(MyotisReply::Failure(MyotisClass::Error)),
         Kind::MyotisBroadcast => Answer::Myotis(MyotisReply::NotSent),
         Kind::Colibri => Answer::Colibri(ColibriReply::Failure {
@@ -1424,7 +1403,7 @@ fn unsent(kind: Kind) -> Answer {
 /// reply over the cap does (design 0005, Verified operations).
 fn too_large(kind: Kind) -> Answer {
     match kind {
-        Kind::Rpc | Kind::Blockscout => Answer::NotSent,
+        Kind::Rpc => Answer::NotSent,
         Kind::MyotisRead => Answer::Myotis(MyotisReply::Failure(MyotisClass::TooLarge)),
         Kind::MyotisBroadcast => Answer::Myotis(MyotisReply::NotSent),
         Kind::Colibri => Answer::Colibri(ColibriReply::Failure {
@@ -1666,43 +1645,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOf<T> {
     }
 }
 
-/// The most headers a Blockscout page's reply carries. The core reads
-/// three ([`BLOCKSCOUT_HEADERS`]), so main sends those it has; a few more
-/// are tolerated, any more is a malformed reply (design 0005, Requests the
-/// core makes; PR #57 review, round 2, R2-M3).
-const MAX_BLOCKSCOUT_HEADERS: usize = 8;
-
-/// The headers the core reads from a Blockscout page, by name, as
-/// `Headers#get` does (ASCII case ignored): the size check and the
-/// cooldown (design 0005, Logs).
-const BLOCKSCOUT_HEADERS: [&str; 3] = ["content-length", "x-ratelimit-reset", "retry-after"];
-
-/// A page's headers, checked in place: an object of at most
-/// [`MAX_BLOCKSCOUT_HEADERS`] strings, none unescaped.
-fn headers_of(raw: &RawValue) -> Option<RawObject<'_, MAX_BLOCKSCOUT_HEADERS>> {
-    let headers = RawObject::<MAX_BLOCKSCOUT_HEADERS>::parse(raw.get())?;
-    let strings = headers.iter().all(|(_, value)| is_string(value));
-    strings.then_some(headers)
-}
-
-/// The headers the core reads, unescaped into a vector of
-/// [`MAX_BLOCKSCOUT_HEADERS`] places: the caller has reserved room for
-/// those places and for every string the object holds. Only these three
-/// are unescaped; `None` when one is no valid string.
-fn kept_headers(raw: &RawValue) -> Option<Vec<(String, String)>> {
-    let headers = headers_of(raw)?;
-    let mut kept = Vec::with_capacity(MAX_BLOCKSCOUT_HEADERS);
-    for (name, value) in headers.iter() {
-        if BLOCKSCOUT_HEADERS
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(name))
-        {
-            kept.push((name.to_owned(), decode_string(value.get())?));
-        }
-    }
-    Some(kept)
-}
-
 /// A transport failure: one of the closed set, with no text and no data
 /// (design 0004, Transport errors); `None` for anything else, which is
 /// malformed. Only `not_sent` proves nothing was sent, so every failure may
@@ -1732,11 +1674,6 @@ enum Shape<'a> {
     },
     Http {
         status: u16,
-        body: &'a str,
-    },
-    Page {
-        status: u16,
-        headers: &'a RawValue,
         body: &'a str,
     },
     Read {
@@ -1851,18 +1788,6 @@ impl<'a> Shape<'a> {
                     body: plain(reply.get("body")?)?,
                 })
             }
-            Kind::Blockscout => {
-                if !reply.are(&["status", "headers", "body"]) {
-                    return None;
-                }
-                let headers = reply.get("headers")?;
-                headers_of(headers)?;
-                Some(Shape::Page {
-                    status: status(reply.get("status")?)?,
-                    headers,
-                    body: plain(reply.get("body")?)?,
-                })
-            }
             Kind::MyotisRead | Kind::MyotisBroadcast | Kind::Colibri => {
                 Self::verified(kind, &reply)
             }
@@ -1939,7 +1864,7 @@ impl<'a> Shape<'a> {
                     None
                 }
             }
-            Kind::Rpc | Kind::Blockscout => None,
+            Kind::Rpc => None,
         }
     }
 
@@ -1963,27 +1888,6 @@ impl<'a> Shape<'a> {
                 let mut reservation = reserve(0)?;
                 let body = decode_base64(body, &mut reservation)?;
                 (Answer::Rpc { status, body }, reservation)
-            }
-            Shape::Page {
-                status,
-                headers,
-                body,
-            } => {
-                // The vector's places, and every string the object holds,
-                // each at most its JSON text, all of them at once while the
-                // object is read (R2-M3).
-                let places = MAX_BLOCKSCOUT_HEADERS * std::mem::size_of::<(String, String)>();
-                let mut reservation = reserve(places.saturating_add(headers.get().len()))?;
-                let headers = kept_headers(headers).ok_or(Unread::Malformed)?;
-                let body = decode_base64(body, &mut reservation)?;
-                (
-                    Answer::Blockscout {
-                        status,
-                        headers,
-                        body,
-                    },
-                    reservation,
-                )
             }
             Shape::Read {
                 payload,
@@ -2169,8 +2073,6 @@ struct ChainParam<'a> {
     #[serde(deserialize_with = "nullable")]
     prover: Option<ObjectOf<ProverParam>>,
     myotis: bool,
-    #[serde(deserialize_with = "nullable")]
-    blockscout: Option<ObjectOf<BlockscoutParam>>,
 }
 
 #[derive(Deserialize)]
@@ -2189,6 +2091,10 @@ struct QuorumParam<'a> {
 struct RpcParam {
     endpoint: String,
     user_configured: bool,
+    /// The provider main finds it reaches (freedom-browser #1097), a
+    /// number of main's choosing; absent: one of its own.
+    #[serde(default)]
+    provider: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -2198,16 +2104,12 @@ struct ProverParam {
     zk: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BlockscoutParam {
-    endpoint: String,
-}
-
 /// `chain.configure`'s snapshot as the machine takes it; `None` when it is
-/// invalid: a chain ID JavaScript can't represent, one given twice, or more
-/// than 64 endpoints. Orders keep unknown and repeated names, which the
-/// machine drops (deviation `order-validation`); quorum values stay raw.
+/// invalid: a chain ID JavaScript can't represent, one given twice, more
+/// than 64 endpoints, or a provider named for some of a chain's endpoints
+/// and not the others (#1097: one left out would count as a provider of its
+/// own). Orders keep unknown and repeated names, which the machine drops
+/// (deviation `order-validation`); quorum values stay raw.
 fn configure_params(params: &str) -> Option<Vec<ChainConfig>> {
     let snapshot: ConfigureParams = parse(params)?;
     let mut seen = BTreeSet::new();
@@ -2218,6 +2120,10 @@ fn configure_params(params: &str) -> Option<Vec<ChainConfig>> {
             || !seen.insert(chain.chain_id)
             || chain.rpc.len() > MAX_RPC_ENDPOINTS
         {
+            return None;
+        }
+        let named = chain.rpc.iter().filter(|e| e.provider.is_some()).count();
+        if named != 0 && named != chain.rpc.len() {
             return None;
         }
         let raw = |value: Option<&RawValue>| value.map(|v| v.get().to_owned());
@@ -2242,6 +2148,7 @@ fn configure_params(params: &str) -> Option<Vec<ChainConfig>> {
                     RpcEndpoint {
                         endpoint: e.endpoint,
                         user_configured: e.user_configured,
+                        provider: e.provider,
                     }
                 })
                 .collect(),
@@ -2253,7 +2160,6 @@ fn configure_params(params: &str) -> Option<Vec<ChainConfig>> {
                 }
             }),
             myotis: chain.myotis,
-            blockscout: chain.blockscout.map(|b| b.into_inner().endpoint),
         });
     }
     Some(chains)
@@ -2451,14 +2357,7 @@ fn label(call: &Call) -> &'static str {
 }
 
 /// The sources a result can name, for the log.
-const SOURCES: &[&str] = &[
-    "myotis",
-    "colibri",
-    "quorum",
-    "direct",
-    "blockscout",
-    "reconcile",
-];
+const SOURCES: &[&str] = &["myotis", "colibri", "quorum", "direct", "reconcile"];
 
 /// Logs a request's outcome by chain, method and source only (design 0005,
 /// Errors and text): never an origin, an address or a message.

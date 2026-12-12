@@ -26,7 +26,7 @@ const CHECK_TIMEOUT = 180000;
 const FILES = ['keys.json', 'mnemonic-validation.json', 'identity-formats.json', 'signing.json', 'naming.json', 'naming-replay.json',
   'chain.json', 'chain-replay.json', 'fixtures/vaults.json', 'fixtures/bee-keystores.json', 'fixtures/radicle-openssh.json',
   'generator/generate.js', 'generator/site-keys.js', 'generator/signing.js', 'generator/naming.js', 'generator/naming-replay.js', 'generator/chain.js',
-  'generator/chain-replay.js'];
+  'generator/chain-replay.js', 'generator/chain-direct-scans.js'];
 
 FILES.push('dweb.json', 'dweb-verify-plans.json', 'generator/dweb.js');
 FILES.push('streams.json', 'generator/streams.js');
@@ -594,7 +594,7 @@ function chainGlobals() {
 
 test('chain replay leaves its input unchanged and repeats exactly', async () => {
   const FakeTimers = chainReplay.loadFakeTimers(REFERENCE);
-  for (const id of ['router-colibri-cooldown-escalation', 'ant-index-first-wallet-scan']) {
+  for (const id of ['router-colibri-cooldown-escalation', 'ant-direct-first-scan']) {
     const scenario = chainDefinition(id);
     const before = structuredClone(scenario);
     const first = await chainReplay.runScenario(REFERENCE, FakeTimers, scenario);
@@ -625,25 +625,19 @@ test('chain replay fails loudly on unscripted I/O', async () => {
   const colibri = structuredClone(chainDefinition('router-colibri-deadline'));
   delete colibri.world.colibri;
   await assert.rejects(chainReplay.runScenario(REFERENCE, FakeTimers, colibri), /unscripted Colibri eth_getBalance/);
-  const dns = structuredClone(chainDefinition('blockscout-redirect-dns-fails'));
-  delete dns.world.dns;
-  await assert.rejects(chainReplay.runScenario(REFERENCE, FakeTimers, dns), /undeclared DNS name nowhere\.example/);
 });
 
-test('chain replay attributes every request to its call and every hop to its page', () => {
+test('chain replay attributes every request to its call', () => {
   const vectors = JSON.parse(fs.readFileSync(path.join(SOURCE, 'chain-replay.json'), 'utf8'));
   const ids = new Set();
   for (const scenario of vectors.scenarios) {
     assert.ok(!ids.has(scenario.id), `${scenario.id} twice`);
     ids.add(scenario.id);
-    const byId = new Map(scenario.io.map((entry) => [entry.id, entry]));
     for (const entry of scenario.io) {
       if (entry.kind === 'event') continue;
       assert.equal(typeof entry.call, 'number', `${scenario.id}: ${entry.kind} ${entry.id} has no call`);
       const calls = scenario.steps[entry.step].calls;
       assert.ok(entry.call < calls.length && entry.t >= calls[entry.call].started, `${scenario.id}: ${entry.id} before its call`);
-      if (['blockscout', 'dns'].includes(entry.kind)) assert.equal(byId.get(entry.within)?.kind, 'blockscout-page', `${scenario.id}: ${entry.id}`);
-      if (entry.kind === 'blockscout-page') assert.equal(byId.get(entry.within)?.kind, 'blockscout-read', `${scenario.id}: ${entry.id}`);
       if (entry.kind === 'rpc') assert.match(entry.body, /^\{"jsonrpc":"2\.0","id":0,"method":"/);
     }
   }
@@ -708,9 +702,6 @@ test('chain replay fails when a fixture drifts from its source test\'s settle ti
   const drifted = structuredClone(chainDefinition('truncation-direct-check-one-attempt'));
   for (const plan of Object.values(drifted.world.rpc)) plan.rules[0].then.delay = 10;
   await assert.rejects(chainReplay.runScenario(REFERENCE, FakeTimers, drifted), /settled after 5010 ms, not 5000/);
-  const bounded = structuredClone(chainDefinition('ant-index-blockscout-hung'));
-  bounded.steps[1].calls[0].expect_settle_max_ms = 1000;
-  await assert.rejects(chainReplay.runScenario(REFERENCE, FakeTimers, bounded), /settled after 25000 ms, over 1000/);
 });
 
 test('check rejects a changed dweb outcome', () => {

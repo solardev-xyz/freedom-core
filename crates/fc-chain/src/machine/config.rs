@@ -14,6 +14,11 @@ pub struct RpcEndpoint {
     pub endpoint: Endpoint,
     /// `isUserConfiguredRpc`: Direct's trust is `user-configured` for it.
     pub user_configured: bool,
+    /// The provider it reaches, as main tells them apart
+    /// (`endpoint-identity.js`; freedom-browser #1094, #1097): endpoints of
+    /// one provider are one quorum member, at the first of them, and Direct
+    /// still fails over from one to the next. None: a provider of its own.
+    pub provider: Option<u32>,
 }
 
 /// The Colibri prover.
@@ -46,19 +51,17 @@ pub struct ChainConfig {
     pub quorum: QuorumConfig,
     /// `getEndpoints(chainId, 'rpc')`, in registry order. A reference
     /// listed again is the same endpoint: the machine keeps its first
-    /// place (deviation `endpoint-dedup`).
+    /// place (deviation `endpoint-dedup`). Main names each one's provider.
     pub rpc: Vec<RpcEndpoint>,
     /// The first prover.
     pub prover: Option<Prover>,
     /// Myotis serves this chain.
     pub myotis: bool,
-    /// The Ant profile's log index.
-    pub blockscout: Option<Endpoint>,
 }
 
 /// The sources the router knows. Anything else is dropped from an order
 /// (deviation `order-validation`), and a request can't exclude it.
-pub const SOURCES: [&str; 5] = ["myotis", "colibri", "quorum", "direct", "blockscout"];
+pub const SOURCES: [&str; 4] = ["myotis", "colibri", "quorum", "direct"];
 
 /// A chain as the machine runs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,9 +79,11 @@ pub(crate) struct Chain {
     pub timeout: f64,
     /// Each endpoint once, in registry order (deviation `endpoint-dedup`).
     pub rpc: Vec<RpcEndpoint>,
+    /// The quorum's endpoints: each provider once, at its first endpoint
+    /// in registry order (main's `quorumEndpoints`, #1097).
+    pub quorum_rpc: Vec<Endpoint>,
     pub prover: Option<Prover>,
     pub myotis: bool,
-    pub blockscout: Option<Endpoint>,
 }
 
 /// `Number(value)` for a JSON value's text; `None` is `undefined` (NaN).
@@ -129,6 +134,26 @@ fn distinct(rpc: &[RpcEndpoint], limit: usize) -> Vec<RpcEndpoint> {
     out
 }
 
+/// The quorum's endpoints (main's `quorumEndpoints`, freedom-browser
+/// #1097): each provider at its first endpoint, in registry order. Every
+/// member counts on its own, so one provider listed twice (two paths, two
+/// keys, `localhost` and `127.0.0.1`) would agree with itself. A reference
+/// listed again names the provider of its first entry.
+fn quorum_members(rpc: &[RpcEndpoint]) -> Vec<Endpoint> {
+    let mut seen: Vec<u32> = Vec::new();
+    rpc.iter()
+        .filter(|entry| match entry.provider {
+            None => true,
+            Some(provider) if seen.contains(&provider) => false,
+            Some(provider) => {
+                seen.push(provider);
+                true
+            }
+        })
+        .map(|entry| entry.endpoint.clone())
+        .collect()
+}
+
 /// An order with duplicates and unknown sources dropped.
 fn cleaned(order: &[String]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
@@ -169,9 +194,9 @@ impl Chain {
             m,
             timeout,
             rpc: distinct(&config.rpc, bounds.endpoints),
+            quorum_rpc: quorum_members(&distinct(&config.rpc, bounds.endpoints)),
             prover: config.prover.clone(),
             myotis: config.myotis,
-            blockscout: config.blockscout.clone(),
         }
     }
 
@@ -180,10 +205,18 @@ impl Chain {
         self.rpc.iter().map(|e| e.endpoint.clone()).collect()
     }
 
-    /// `endpoints.slice(0, k)`: distinct endpoints, so each agreeing
-    /// member is another endpoint.
+    /// The quorum's endpoints, each provider once ([`Chain::quorum_rpc`]).
+    pub(crate) fn quorum_urls(&self) -> Vec<Endpoint> {
+        self.quorum_rpc.clone()
+    }
+
+    /// `endpoints.slice(0, k)`: distinct providers, so each agreeing
+    /// member is another provider.
     pub(crate) fn members(&self) -> Vec<Endpoint> {
-        self.urls().into_iter().take(slice_end(self.k)).collect()
+        self.quorum_urls()
+            .into_iter()
+            .take(slice_end(self.k))
+            .collect()
     }
 
     /// Whether this chain's quorum is verified evidence: only when it
@@ -249,7 +282,6 @@ mod tests {
             rpc: Vec::new(),
             prover: None,
             myotis: true,
-            blockscout: None,
         };
         Chain::new(&config, &Bounds::default())
     }
@@ -281,6 +313,7 @@ mod tests {
                 .map(|i| RpcEndpoint {
                     endpoint: format!("e{i}"),
                     user_configured: false,
+                    provider: None,
                 })
                 .collect(),
             ..ChainConfig {
@@ -292,7 +325,6 @@ mod tests {
                 rpc: Vec::new(),
                 prover: None,
                 myotis: false,
-                blockscout: None,
             }
         };
         let c = Chain::new(&endpoints, &Bounds::default());
@@ -308,6 +340,7 @@ mod tests {
         let entry = |endpoint: &str, user_configured: bool| RpcEndpoint {
             endpoint: endpoint.into(),
             user_configured,
+            provider: None,
         };
         let config = ChainConfig {
             chain_id: 1,
@@ -325,11 +358,19 @@ mod tests {
             ],
             prover: None,
             myotis: false,
-            blockscout: None,
         };
         let c = Chain::new(&config, &Bounds::default());
         assert_eq!(c.urls(), ["a", "b", "c"]);
         assert_eq!(c.members(), ["a", "b", "c"]);
+        // Providers main names (#1097): the quorum takes each once, at its
+        // first endpoint; every endpoint stays the other sources'.
+        let mut grouped = config.clone();
+        for (entry, provider) in grouped.rpc.iter_mut().zip([7, 7, 7, 7, 8, 7]) {
+            entry.provider = Some(provider);
+        }
+        let g = Chain::new(&grouped, &Bounds::default());
+        assert_eq!(g.urls(), ["a", "b", "c"]);
+        assert_eq!(g.members(), ["a", "c"]);
         assert!(c.user_configured("a"));
         assert!(!c.user_configured("b"));
         let bounded = Chain::new(

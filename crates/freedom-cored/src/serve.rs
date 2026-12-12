@@ -261,6 +261,10 @@ const CAPABILITIES: &[&str] = &[
     "accounts.meta",
     "accounts.active",
     "accounts.add_mnemonic",
+    "accounts.preview_path",
+    "accounts.add_at_path",
+    "accounts.preview_import",
+    "accounts.import",
     "accounts.add_ledger",
     "accounts.add_remote",
     "accounts.record_address_check",
@@ -279,6 +283,7 @@ const CAPABILITIES: &[&str] = &[
     "nodes.adopt_bee_password",
     "keys.generate_mnemonic",
     "keys.validate_mnemonic",
+    "keys.preview_import",
     "keys.addresses",
     "keys.radicle_did",
     "sign.transaction",
@@ -2693,6 +2698,7 @@ impl Core {
                             swarm::In::GrantChanged {
                                 key: change.key,
                                 projection: change.projection,
+                                since: change.since,
                             },
                             None,
                         ) =>

@@ -152,7 +152,9 @@ fn the_designs_eleven_kinds() {
             None => assert_eq!(kind["design"], false, "{name}"),
         }
     }
-    assert_eq!(taken, Kind::ALL.len());
+    // `sign-in` is main's later kind (freedom-browser #1152).
+    assert_eq!(Kind::from_name("sign-in"), Some(Kind::SignIn));
+    assert_eq!(taken, Kind::ALL.len() - 1);
 }
 
 /// Every kind binds the reference's facts: what it binds gets a token that

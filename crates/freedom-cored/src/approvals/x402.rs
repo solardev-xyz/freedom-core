@@ -622,11 +622,12 @@ impl Approvals {
         // The account's own record, once `vault_meta` is moved (G20):
         // checked before anything is spent or charged. The vault pays only
         // for its own accounts (G20b): a mnemonic record in the hardware
-        // range is refused as `withVaultAccount` refuses it, before any key.
+        // range with no path is refused as `withVaultAccount` refuses it,
+        // before any key.
         if let Some(recorded) = self.recorded(account)? {
             recorded_device(&recorded, device.as_ref())?;
             if recorded == Account::Vault {
-                self.vault_signs(account)?;
+                self.vault_key(account)?;
             }
         }
         // A payment made with `now_s` is signed on the device lane with the
@@ -742,8 +743,9 @@ impl Approvals {
         let (key, from) = match device {
             Some(address) => (None, address),
             None => {
-                let key = state
-                    .user_wallet(account)
+                let key = self
+                    .vault_key(account)?
+                    .derive(state)
                     .map_err(crate::vault::locked_or_internal)?;
                 let from = fc_evm::address_of(key.signing_key());
                 (Some(key), from)

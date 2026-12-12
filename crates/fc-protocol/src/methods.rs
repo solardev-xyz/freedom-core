@@ -268,6 +268,12 @@ pub const METHODS: &[Method] = &[
     row("accounts.meta", CS, false, VAULT),
     row("accounts.active", CS, false, VAULT),
     row("accounts.add_mnemonic", CS, true, VAULT),
+    // freedom-browser #1095: an account at a path the user chose.
+    row("accounts.preview_path", CS, false, VAULT),
+    row("accounts.add_at_path", CS, true, VAULT),
+    // freedom-browser #1037: an account list file, which main reads.
+    row("accounts.preview_import", SHELL, false, VAULT),
+    row("accounts.import", SHELL, true, VAULT),
     row("accounts.add_ledger", SHELL, true, VAULT),
     row("accounts.add_remote", SHELL, true, VAULT),
     row("accounts.record_address_check", SHELL, true, VAULT),
@@ -292,6 +298,8 @@ pub const METHODS: &[Method] = &[
     row("nodes.adopt_bee_password", SHELL, false, KEYSTORE),
     row("keys.generate_mnemonic", CS, false, NOW),
     row("keys.validate_mnemonic", CS, false, NOW),
+    // freedom-browser #1107: the address an import would give.
+    row("keys.preview_import", CS, false, NOW),
     row("keys.addresses", CS, false, NOW),
     row("keys.radicle_did", CS, false, NOW),
     // Design 0012: a page signs as `page`, with its `PageContext`, and an
@@ -714,6 +722,10 @@ mod tests {
             ("accounts.meta", true),
             ("accounts.active", true),
             ("accounts.add_mnemonic", true),
+            ("accounts.preview_path", true),
+            ("accounts.add_at_path", true),
+            ("accounts.preview_import", false),
+            ("accounts.import", false),
             ("accounts.add_ledger", false),
             ("accounts.add_remote", false),
             ("accounts.record_address_check", false),

@@ -413,6 +413,17 @@ jobs:
           ref: 28ea03d76423ffd51627dcd30df56741b9c12ea3
           path: safe-phone-reference
           persist-credentials: false
+      # The wallet vectors' own reference (wallet-reference.js): main's, with
+      # BIP-39 passphrases (#1107) and accounts at a path (#1095). Its generators read ethers, @scure/bip39,
+      # @scure/base, micro-key-producer and @metamask/browser-passworder,
+      # which the main reference's lockfile pins at the same versions and
+      # integrity, so it links that install (below).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: solardev-xyz/freedom-browser
+          ref: 893566f6cdee14fcec8c959ac768ccb50d8176d3
+          path: wallet-reference
+          persist-credentials: false
       # The vectors' meta records the Node version; it is part of the check.
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
@@ -433,6 +444,13 @@ jobs:
         run: ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules" swarm-reference/node_modules
       - name: Link the Safe phone reference to the Radicle reference's install
         run: ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules" safe-phone-reference/node_modules
+      - name: Link the wallet reference to the main reference's install
+        run: ln -s "$GITHUB_WORKSPACE/reference/node_modules" wallet-reference/node_modules
+      - name: Check the wallet vectors against their reference
+        run: |
+          node vectors/generator/wallet-seed.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
+          node vectors/generator/wallet-paths.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
+          node vectors/generator/account-list.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
       - name: Check every vector against the reference
         env:
           FREEDOM_BROWSER_CHECKOUT: ${{ github.workspace }}/reference

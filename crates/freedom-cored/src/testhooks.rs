@@ -200,7 +200,9 @@
 //!   `after-delete-vault`, `after-delete-done`), or of a re-wrap (design
 //!   0013, "The re-wrap": `before-stage-pending`, `after-stage-pending`,
 //!   `before-stage`, `after-stage` for the writes of the new vault's
-//!   credential; `before-vault-rename` (the vault's temp file written and
+//!   credential; `before-vault-claim` (before a vault's write or delete
+//!   checks that the vault is still the one it started from and claims);
+//!   `before-vault-rename` (the vault's temp file written and
 //!   checked, the claim taken), `after-vault-rename`; `before-fold`,
 //!   `after-fold` after the commit; `before-rollback`, `after-rollback`
 //!   after a failure), or of the vault and metadata journal

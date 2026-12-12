@@ -22,7 +22,7 @@
 //! no clock.
 
 use fc_keys::freedom::{self, FreedomKeys};
-use fc_keys::{Mnemonic, Secp256k1Key, Seed};
+use fc_keys::{Mnemonic, Secp256k1Key, Seed, WalletPath};
 
 use crate::Error;
 
@@ -206,6 +206,11 @@ impl VaultState {
     /// User wallet `account` (`m/44'/60'/{account}'/0/0`), derived now.
     pub fn user_wallet(&self, account: u32) -> Result<Secp256k1Key, Error> {
         freedom::derive_user_wallet(&self.unlocked()?.prepared.seed, account).map_err(Error::Keys)
+    }
+
+    /// The wallet account at `path`, derived now.
+    pub fn wallet_at(&self, path: &WalletPath) -> Result<Secp256k1Key, Error> {
+        freedom::derive_wallet_at(&self.unlocked()?.prepared.seed, path).map_err(Error::Keys)
     }
 
     /// Swarm publisher key `origin` (`m/44'/73406'/{origin}'/0/0`), derived

@@ -6,9 +6,9 @@
 //!
 //! Compared exactly:
 //! - every I/O request the core owns (`shell.rpc` endpoint and body,
-//!   verifier operation and params, Blockscout page), its start, and its
-//!   place in the reference's order: no request answers an earlier record
-//!   than one already matched;
+//!   verifier operation and params), its start, and its place in the
+//!   reference's order: no request answers an earlier record than one
+//!   already matched;
 //! - every cancel: an exchange the reference aborted at T is cancelled at
 //!   T, and no other is cancelled, except in the permitted races
 //!   ([`Race`], counted in [`RACES`]). Main never delivers an answer the
@@ -157,7 +157,6 @@ fn publish_trust(trust: &str) -> String {
 const MYOTIS_NETWORKS: [u64; 2] = [1, 100];
 const DEFAULT_READ_ORDER: [&str; 4] = ["myotis", "colibri", "quorum", "direct"];
 const DEFAULT_NON_MYOTIS_READ_ORDER: [&str; 3] = ["colibri", "quorum", "direct"];
-const LOG_INDEX: &str = "https://gnosis.blockscout.com/api";
 
 fn strings(value: Option<&Json>) -> Option<Vec<String>> {
     value.and_then(Json::as_array).map(|items| {
@@ -223,6 +222,7 @@ fn configs(world: &Json) -> Vec<ChainConfig> {
                 .into_iter()
                 .map(|url| RpcEndpoint {
                     user_configured: user_configured(world, entry, id, &url),
+                    provider: None,
                     endpoint: url,
                 })
                 .collect();
@@ -251,7 +251,6 @@ fn configs(world: &Json) -> Vec<ChainConfig> {
                 rpc,
                 prover,
                 myotis,
-                blockscout: (chain_id == 100).then(|| LOG_INDEX.to_owned()),
             }
         })
         .collect()
@@ -614,8 +613,6 @@ struct Slot {
 }
 
 struct Driver {
-    /// Every record of the scenario's I/O, Blockscout's hops included.
-    records: Vec<Json>,
     machine: Machine,
     world: Json,
     io: Vec<Exchange>,
@@ -962,12 +959,6 @@ impl Driver {
                             && text_field(entry, "params_json")
                                 .is_some_and(|recorded| same_json(&recorded, &params))
                     }
-                    Request::Blockscout {
-                        endpoint, query, ..
-                    } => {
-                        str_of(entry, "kind") == "blockscout-page"
-                            && str_of(entry, "url") == format!("{endpoint}{query}")
-                    }
                 }
         };
         let whole = self.whole();
@@ -1066,7 +1057,6 @@ impl Driver {
         self.last_matched = Some(self.last_matched.map_or(seq, |last| last.max(seq)));
         let end = entry.get("end").and_then(Json::as_u64);
         let answer = match str_of(&entry, "kind") {
-            "blockscout-page" => self.page_answer(&entry),
             "rpc" => match str_of(&entry, "outcome") {
                 "answered" => entry.get("answer").map(|answer| Answer::Rpc {
                     status: u16::try_from(num(answer, "status")).unwrap_or(0),
@@ -1213,52 +1203,6 @@ impl Driver {
         ))
     }
 
-    /// Main's reply for a Blockscout page: the last hop's answer, after the
-    /// redirects it followed; or the failure that ended the page before an
-    /// answer (`None` for one that ended on the page's own deadline or the
-    /// caller's abort, which the machine sees on its own).
-    fn page_answer(&self, page: &Json) -> Option<Answer> {
-        let id = num(page, "id");
-        let hop = self
-            .records
-            .iter()
-            .rfind(|r| {
-                str_of(r, "kind") == "blockscout"
-                    && r.get("within").and_then(Json::as_u64) == Some(id)
-                    && str_of(r, "outcome") == "answered"
-            })
-            .filter(|r| {
-                let status = r.get("answer").map_or(0, |a| num(a, "status"));
-                ![301, 302, 303, 307, 308].contains(&status)
-            });
-        if let Some(hop) = hop {
-            let answer = hop.get("answer")?;
-            let headers = answer
-                .get("headers")
-                .and_then(Json::as_object)
-                .map(|h| {
-                    h.iter()
-                        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_owned()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            return Some(Answer::Blockscout {
-                status: u16::try_from(num(answer, "status")).unwrap_or(0),
-                headers,
-                body: text_field(answer, "body").unwrap_or_default().into_bytes(),
-            });
-        }
-        let thrown = page.get("answer")?.get("thrown")?;
-        let message = thrown_message(thrown);
-        if message == "unreachable" {
-            Some(Answer::Failed(Transport::Network))
-        } else if message.starts_with("redirected") {
-            Some(Answer::Failed(Transport::Refused))
-        } else {
-            None
-        }
-    }
-
     /// The optimistic block numbers main samples around a Myotis read: the
     /// call's status records just before and after the operation.
     fn status_samples(&mut self, op: &Json) -> (Option<String>, Option<String>) {
@@ -1337,9 +1281,6 @@ fn describe_request(io: &Request, at: u64) -> String {
             let (host, name, chain, params) = verified_params(op);
             format!("{host} {name} chain {chain} at {at} {params}")
         }
-        Request::Blockscout {
-            endpoint, query, ..
-        } => format!("blockscout {endpoint}{query} at {at}"),
     }
 }
 
@@ -1353,7 +1294,6 @@ fn describe_record(entry: &Json) -> String {
             str_of(entry, "url"),
             text_field(entry, "body").unwrap_or_default()
         ),
-        "blockscout-page" => format!("blockscout {} at {t}", str_of(entry, "url")),
         _ => format!(
             "{} {} chain {} at {t} {}",
             str_of(entry, "host"),
@@ -1388,7 +1328,6 @@ fn call_of(call: &Json) -> Call {
                 for (key, value) in extra {
                     match key.as_str() {
                         "excludeSources" => options.exclude_sources = strings(Some(value)).unwrap(),
-                        "includeSources" => options.include_sources = strings(Some(value)).unwrap(),
                         "directTimeoutMs" => options.direct_timeout_ms = value.as_f64(),
                         "quorumTimeoutMs" => options.quorum_timeout_ms = value.as_f64(),
                         "rankError" => {
@@ -1708,32 +1647,9 @@ fn tables_json(tables: &StateTables) -> Json {
                             "slowFrom": e.slow_from,
                             "slowUntil": e.slow_until,
                             "coolUntil": e.cool_until,
+                            "servedSpan": e.served_span,
                         }])
                     })
-                    .collect(),
-            ),
-        );
-    }
-    if !tables.log_index_cool_until.is_empty() {
-        out.insert(
-            "log_index_cool_until".into(),
-            Json::Array(
-                tables
-                    .log_index_cool_until
-                    .iter()
-                    .map(|(chain, at)| serde_json::json!([chain, at]))
-                    .collect(),
-            ),
-        );
-    }
-    if !tables.log_index_pair_cool_until.is_empty() {
-        out.insert(
-            "log_index_pair_cool_until".into(),
-            Json::Array(
-                tables
-                    .log_index_pair_cool_until
-                    .iter()
-                    .map(|(key, at)| serde_json::json!([key, at]))
                     .collect(),
             ),
         );
@@ -1784,9 +1700,6 @@ enum Race {
     /// A quorum member, cancelled when another member's answer, delivered
     /// to the same call in that tick, settled the round.
     QuorumTail,
-    /// A Blockscout page, cancelled by the scan's deadline in the tick its
-    /// own fetch failed with `no answer within`.
-    PageDeadline,
 }
 
 /// Whether a cancel at `at`, made after `cause`, is a permitted race with
@@ -1806,14 +1719,6 @@ fn race(e: &Json, at: u64, cause: Cause) -> Option<Race> {
                 started,
             },
         ) if when == at && by == owner && started == Some(num(e, "t")) => Some(Race::QuorumTail),
-        ("blockscout-page", "failed", Cause::Timer(when))
-            if when == at
-                && e.get("answer")
-                    .and_then(|a| a.get("thrown"))
-                    .is_some_and(|t| thrown_message(t).starts_with("no answer within")) =>
-        {
-            Some(Race::PageDeadline)
-        }
         _ => None,
     }
 }
@@ -1830,13 +1735,7 @@ fn replay(scenario: &Json, expect: Option<&'static Expected>) -> Outcome {
         .into_iter()
         .flatten()
         .enumerate()
-        .filter(|(_, e)| match str_of(e, "kind") {
-            "rpc" | "verified-op" => e.get("within").is_none(),
-            // A Blockscout page is one `shell.blockscout`; its hops and DNS
-            // lookups are main's.
-            "blockscout-page" => true,
-            _ => false,
-        })
+        .filter(|(_, e)| matches!(str_of(e, "kind"), "rpc" | "verified-op"))
         .map(|(seq, e)| Exchange {
             entry: e.clone(),
             seq,
@@ -1854,13 +1753,7 @@ fn replay(scenario: &Json, expect: Option<&'static Expected>) -> Outcome {
         .filter(|e| str_of(e, "kind") == "myotis-status")
         .map(|e| (e.clone(), false))
         .collect();
-    let records = scenario
-        .get("io")
-        .and_then(Json::as_array)
-        .cloned()
-        .unwrap_or_default();
     let mut driver = Driver {
-        records,
         machine: Machine::new(0, Bounds::default()),
         world,
         io,
@@ -2026,15 +1919,8 @@ fn replay(scenario: &Json, expect: Option<&'static Expected>) -> Outcome {
         }
         // Cancellations: an exchange the reference aborted at T is cancelled
         // at T; one it let finish is never cancelled before its answer,
-        // except in a permitted race ([`Race`]). A Blockscout page the
-        // caller's abort ended records the `AbortError` it failed with.
-        let abort_error = e
-            .get("answer")
-            .and_then(|a| a.get("thrown"))
-            .is_some_and(|t| str_of(t, "name") == "AbortError");
-        let mut aborted = (str_of(e, "outcome") == "aborted"
-            || (str_of(e, "kind") == "blockscout-page" && abort_error))
-            .then(|| num(e, "end"));
+        // except in a permitted race ([`Race`]).
+        let mut aborted = (str_of(e, "outcome") == "aborted").then(|| num(e, "end"));
         if let Some((_, at)) =
             expect.and_then(|x| x.cancels.iter().find(|(r, _)| *r == num(e, "id")))
         {
@@ -2820,13 +2706,13 @@ const DEVIATIONS: &[Expected] = &[
 
 /// The score: scenarios replayed exactly (deviation scenarios with their
 /// asserted difference included), and those not replayed yet.
-const PASSING: usize = 373;
+const PASSING: usize = 345;
 const NOT_REPLAYED: usize = 0;
 /// The permitted races, counted: each is a cancel the machine made in the
 /// tick the reference's exchange settled, after what [`race`] names. Main
 /// withholds each quorum member's answer; a page's deadline failure is the
 /// machine's own timer.
-const RACES: &[(Race, usize)] = &[(Race::QuorumTail, 147), (Race::PageDeadline, 4)];
+const RACES: &[(Race, usize)] = &[(Race::QuorumTail, 94)];
 
 #[test]
 // The score is the test's report, printed with `--nocapture`.

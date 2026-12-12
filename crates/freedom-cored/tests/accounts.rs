@@ -45,6 +45,26 @@ fn every_method() -> Vec<(&'static str, Value, bool)> {
         ("accounts.active", json!({}), true),
         ("accounts.add_mnemonic", json!({ "name": "Spare" }), true),
         (
+            "accounts.preview_path",
+            json!({ "path": "m/44'/60'/0'/0/2" }),
+            true,
+        ),
+        (
+            "accounts.add_at_path",
+            json!({ "name": "Old", "path": "m/44'/60'/0'/0/2" }),
+            true,
+        ),
+        (
+            "accounts.preview_import",
+            json!({ "accounts": [{ "type": "remote", "name": "Phone", "address": SAFE }] }),
+            false,
+        ),
+        (
+            "accounts.import",
+            json!({ "accounts": [{ "type": "remote", "name": "Phone", "address": SAFE }] }),
+            false,
+        ),
+        (
             "accounts.add_ledger",
             json!({ "address": "0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1", "path": "44'/60'/0'/0/0" }),
             false,
@@ -442,9 +462,18 @@ fn every_vault_meta_vector_through_the_daemon() {
             *replayed.entry(method).or_default() += 1;
         }
     }
-    // Every method but the reads' `accounts.meta` has steps.
+    // Every method has steps, but the reads' `accounts.meta`, and #1095's
+    // two and #1037's, which the vectors' reference predates
+    // (tests/wallet_paths.rs).
+    let without = [
+        "accounts.meta",
+        "accounts.preview_path",
+        "accounts.add_at_path",
+        "accounts.preview_import",
+        "accounts.import",
+    ];
     for method in every_method().iter().map(|(m, _, _)| *m) {
-        if method != "accounts.meta" {
+        if !without.contains(&method) {
             assert!(replayed.get(method).copied().unwrap_or(0) > 0, "{method}");
         }
     }
@@ -522,7 +551,15 @@ fn callers_and_not_moved() {
             let reaches = caller == "shell" || (caller == "chrome" && chrome_too);
             if !reaches {
                 assert_eq!(code(&reply), "forbidden", "{method} {caller}: {reply}");
-            } else if ["accounts.list", "accounts.meta", "accounts.active"].contains(&method) {
+            } else if [
+                "accounts.list",
+                "accounts.meta",
+                "accounts.active",
+                "accounts.preview_path",
+                "accounts.preview_import",
+            ]
+            .contains(&method)
+            {
                 assert!(reply["result"].is_object(), "{method} {caller}: {reply}");
             } else {
                 assert_eq!(code(&reply), "not_moved", "{method} {caller}: {reply}");
@@ -1108,6 +1145,63 @@ fn read_pending(grant_root: &Path) -> Value {
 
 fn pending_bytes(grant_root: &Path) -> Vec<u8> {
     std::fs::read(grant_root.join("safe-pending.json")).unwrap()
+}
+
+/// An import with a BIP-39 passphrase (freedom-browser #1107) writes the
+/// vault and its metadata as one: the metadata's addresses are the
+/// passphrase's wallet's, and so are the accounts added to it after a
+/// restart. The addresses are ethers 6.17.0's.
+#[test]
+fn an_import_with_a_passphrase_writes_its_accounts() {
+    const MAIN: &str = "0x9d26A9f30d258ce9B9084aDa8030522D8C830342";
+    const BEE: &str = "0x40427DB5948869C3C6D6c7643Fc2d1dC80ED21C0";
+    const SECOND: &str = "0x2331bD02FD6cb6130dC5c21B6123Ce6680d5550b";
+    let root = tempfile::tempdir().unwrap();
+    let mut id = 1;
+    let (mut core, _) = start(root.path(), &["vault_meta"], &["dapp"], &[]);
+    let imported = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "vault.import",
+        json!({
+            "password_b64": STANDARD.encode(PASSWORD), "mnemonic_b64": STANDARD.encode(ABANDON),
+            "passphrase_b64": STANDARD.encode(" Secret "), "user_knows_password": true,
+        }),
+    );
+    assert_eq!(
+        result(&imported)["addresses"]["user_wallet"],
+        MAIN,
+        "{imported}"
+    );
+    assert!(imported["result"].get("durable").is_none(), "{imported}");
+    let meta = read_meta(root.path()).unwrap();
+    assert!(!meta.contains("Secret"), "{meta}");
+    let meta: Value = serde_json::from_str(&meta).unwrap();
+    assert_eq!(
+        meta["addresses"],
+        json!({ "userWallet": MAIN, "beeWallet": BEE })
+    );
+    drop(core);
+
+    let mut id = 1;
+    let (mut core, _) = start(root.path(), &["vault_meta"], &["dapp"], &[]);
+    let unlocked = call_as(
+        &mut core,
+        &mut id,
+        &shell(),
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode(PASSWORD) }),
+    );
+    assert_eq!(result(&unlocked)["addresses"]["user_wallet"], MAIN);
+    let added = call_as(
+        &mut core,
+        &mut id,
+        &chrome(),
+        "accounts.add_mnemonic",
+        json!({ "name": "Second" }),
+    );
+    assert_eq!(result(&added)["wallet"]["address"], SECOND, "{added}");
 }
 
 /// Design 0013, "`accounts.remove`": once `safe_pending` is moved, a

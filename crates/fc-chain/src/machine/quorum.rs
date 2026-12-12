@@ -14,7 +14,7 @@ use super::exchange::{ResultText, digest, exchange};
 use super::logs::{Keeper, LogRange};
 use super::read::SourceResult;
 use super::trust::{direct_level, quorum_trust};
-use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_ROUNDS, log_range_refusal_text};
+use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
 use crate::stable::StableDigest;
 
 /// A round's options.
@@ -29,8 +29,30 @@ pub(crate) struct QuorumOptions<'a> {
     /// A background caller's wider budget; never narrower.
     pub quorum_timeout: Option<f64>,
     pub log_range: Option<LogRange>,
-    /// When a scan's rounds end together (a `Date.now()` instant).
-    pub ends_at: Option<u64>,
+}
+
+/// An answer a log scan's round got, for its next rounds: it counts as a
+/// vote there, so an endpoint asked later can agree with one asked before.
+pub(crate) struct Vote {
+    url: String,
+    digest: StableDigest,
+    /// Kept only for the first vote of each digest.
+    value: Option<ResultText>,
+}
+
+/// What a log scan's earlier rounds left.
+#[derive(Clone, Copy, Default)]
+struct Prior<'a> {
+    votes: &'a [Vote],
+    /// Every endpoint they asked: the evidence names them.
+    queried: &'a [String],
+}
+
+/// A failed round.
+struct RoundMiss {
+    error: Thrown,
+    /// Every answer so far, the earlier rounds' first.
+    votes: Vec<Vote>,
 }
 
 type Member<'a> = Pin<Box<dyn Future<Output = Result<ResultText, Thrown>> + 'a>>;
@@ -44,22 +66,25 @@ struct Group {
 }
 
 struct Candidate {
-    index: usize,
+    /// Its place among the round's members; an earlier round's answer goes
+    /// before them all.
+    index: isize,
     url: String,
     digest: StableDigest,
-    /// Kept only for the lowest-index candidate: Direct's reuse.
+    /// Kept only where it can still be used ([`retain`]).
     value: Option<ResultText>,
 }
 
 /// `requestQuorumRound`: asks `urls` at once and settles on the first m
-/// that agree.
-pub(crate) async fn round(
+/// that agree, the earlier rounds' answers counted.
+async fn round(
     req: &Req,
     method: &str,
     params: &str,
     urls: Vec<String>,
     options: &QuorumOptions<'_>,
-) -> Result<SourceResult, Thrown> {
+    prior: Prior<'_>,
+) -> Result<SourceResult, RoundMiss> {
     let chain = &req.chain;
     let m = chain.m;
     let configured = chain.timeout;
@@ -71,7 +96,12 @@ pub(crate) async fn round(
         Some(deadline) if deadline != 0.0 && deadline < configured => deadline,
         _ => budget,
     };
-    let endpoint_timeout = if options.allow_direct_fallback {
+    // Members are cut at the configured timeout when Direct follows, so a
+    // widened Direct can retry the ones that did not answer. A log scan keeps
+    // the whole budget: Direct reuses a lone answer rather than asking again,
+    // and leaves out an endpoint the quorum timed out.
+    let scan = options.log_range.is_some();
+    let endpoint_timeout = if options.allow_direct_fallback && !scan {
         configured
     } else {
         timeout
@@ -87,6 +117,36 @@ pub(crate) async fn round(
     let mut groups: Vec<Group> = Vec::new();
     let mut fulfilled: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
+    for (vote, index) in prior.votes.iter().rev().zip(1..) {
+        candidates.push(Candidate {
+            index: -index,
+            url: vote.url.clone(),
+            digest: vote.digest,
+            value: vote.value.clone(),
+        });
+    }
+    candidates.reverse();
+    for vote in prior.votes {
+        match groups.iter_mut().find(|g| g.digest == vote.digest) {
+            Some(group) => {
+                group.count += 1;
+                group.urls.push(vote.url.clone());
+            }
+            None => groups.push(Group {
+                digest: vote.digest,
+                count: 1,
+                value: vote.value.clone(),
+                urls: vec![vote.url.clone()],
+            }),
+        }
+    }
+    // What the evidence names: every endpoint asked in the scan so far.
+    let mut queried = prior.queried.to_vec();
+    for url in &urls {
+        if !queried.contains(url) {
+            queried.push(url.clone());
+        }
+    }
     // Only their kinds: the failure's own kind comes from them.
     let mut errors: Vec<Option<FailureKind>> = Vec::new();
     let mut answered = vec![false; urls.len()];
@@ -122,7 +182,7 @@ pub(crate) async fn round(
                         Err(_) => return Poll::Pending,
                     };
                     candidates.push(Candidate {
-                        index: i,
+                        index: isize::try_from(i).unwrap_or(isize::MAX),
                         url: urls[i].clone(),
                         digest,
                         value: Some(value.clone()),
@@ -149,15 +209,15 @@ pub(crate) async fn round(
                     }
                 }
                 Err(error) => {
-                    options.keeper.borrow_mut().note(&error);
-                    if let Some(range) = &options.log_range {
+                    let endpoint_cap = options.log_range.as_ref().is_some_and(|range| {
                         let now = req.now();
                         req.ctx
                             .state
                             .borrow_mut()
                             .logs
-                            .note_failure(chain_id, &urls[i], range.span, &error, range, now);
-                    }
+                            .note_failure(chain_id, &urls[i], range.span, &error, range, now)
+                    });
+                    options.keeper.borrow_mut().note_scan(&error, endpoint_cap);
                     let kind = error.failure_kind();
                     if kind != Some(FailureKind::Timeout) {
                         answered[i] = true;
@@ -177,7 +237,7 @@ pub(crate) async fn round(
                     return Poll::Ready(End::Failed { deadline: false });
                 }
             }
-            retain(&mut candidates, &mut groups, pending, &reaches);
+            retain(&mut candidates, &mut groups, pending, scan, &reaches);
         }
         if let Some(t) = timer.as_mut()
             && Pin::new(t).poll(cx).is_ready()
@@ -209,8 +269,11 @@ pub(crate) async fn round(
             let group = &mut groups[at];
             let result = group.value.take().flatten();
             let trust = options.include_trust.then(|| {
-                let dissented: Vec<String> = fulfilled
+                let dissented: Vec<String> = prior
+                    .votes
                     .iter()
+                    .map(|vote| &vote.url)
+                    .chain(&fulfilled)
                     .filter(|url| !group.urls.contains(url))
                     .cloned()
                     .collect();
@@ -221,7 +284,7 @@ pub(crate) async fn round(
                 } else {
                     direct_level(group.urls.iter().any(|url| chain.user_configured(url)))
                 };
-                quorum_trust(level, &group.urls, &dissented, &urls, m)
+                quorum_trust(level, &group.urls, &dissented, &queried, m)
             });
             Ok(SourceResult { result, trust })
         }
@@ -266,6 +329,7 @@ pub(crate) async fn round(
                 .map(|(_, url)| url.clone())
                 .collect();
             candidates.sort_by_key(|c| c.index);
+            retain(&mut candidates, &mut groups, 0, scan, &reaches);
             let fallback = candidates.first().map(|first| {
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
                     candidates.iter().partition(|c| c.digest == first.digest);
@@ -274,34 +338,48 @@ pub(crate) async fn round(
                     result: first.value.clone().flatten(),
                     agreed: agreed.iter().map(|c| c.url.clone()).collect(),
                     dissented: dissented.iter().map(|c| c.url.clone()).collect(),
-                    queried: urls.clone(),
-                    k: urls.len(),
+                    k: queried.len(),
+                    queried,
                     m,
                 })
             });
             error.quorum = Some(Rc::new(QuorumMiss {
                 unanswered,
-                attempted: urls.clone(),
+                attempted: urls,
                 fallback,
+                serves_span: false,
             }));
-            Err(error)
+            let votes = candidates
+                .into_iter()
+                .map(|c| Vote {
+                    url: c.url,
+                    digest: c.digest,
+                    value: c.value,
+                })
+                .collect();
+            Err(RoundMiss { error, votes })
         }
     }
 }
 
 /// What a round keeps (design 0005, Answers): each group's first-arrived
 /// text while the group can still reach m, and the lowest-index answer for
-/// Direct. Every other text is dropped.
+/// Direct; for a log scan the lowest-index one of each group, which a later
+/// round may still agree with. Every other text is dropped.
 fn retain(
     candidates: &mut [Candidate],
     groups: &mut [Group],
     pending: usize,
+    scan: bool,
     reaches: &dyn Fn(usize) -> bool,
 ) {
-    let lowest = candidates.iter().map(|c| c.index).min();
-    for candidate in candidates.iter_mut() {
-        if Some(candidate.index) != lowest {
-            candidate.value = None;
+    for at in 0..candidates.len() {
+        let Candidate { index, digest, .. } = candidates[at];
+        let lower = candidates
+            .iter()
+            .any(|c| c.index < index && (!scan || c.digest == digest));
+        if lower {
+            candidates[at].value = None;
         }
     }
     for group in groups.iter_mut() {
@@ -312,8 +390,8 @@ fn retain(
 }
 
 /// `requestQuorum`: one round over the first k endpoints, or, for a
-/// range-capped log scan, up to two rounds over the endpoints that can
-/// serve its span.
+/// range-capped log scan, rounds over the endpoints that can serve its
+/// span ([`scan`]).
 pub(crate) async fn request_quorum(
     req: &Req,
     method: &str,
@@ -322,80 +400,184 @@ pub(crate) async fn request_quorum(
 ) -> Result<SourceResult, Thrown> {
     let chain = &req.chain;
     let m = chain.m;
-    let endpoints = chain.urls();
+    // Each provider once (#1097): Direct, after it, keeps every endpoint.
+    let endpoints = chain.quorum_urls();
     #[allow(clippy::cast_precision_loss)]
     if (endpoints.len() as f64) < m {
         return Err(Thrown::unavailable(
             format!("RPC quorum needs {} endpoints", number_text(m)).as_str(),
         ));
     }
-    let Some(range) = options.log_range else {
-        return round(req, method, params, chain.members(), options).await;
-    };
-    let chain_id = chain.chain_id;
+    match options.log_range {
+        None => round(
+            req,
+            method,
+            params,
+            chain.members(),
+            options,
+            Prior::default(),
+        )
+        .await
+        .map_err(|miss| miss.error),
+        Some(range) => scan(req, method, params, options, range, &endpoints).await,
+    }
+}
+
+/// A range-capped log scan's quorum: the first k endpoints able to serve
+/// its span. A round whose members failed has just taken them out (capped,
+/// cooling, or failed in this scan); while another quorum with an endpoint
+/// not asked yet can serve the span, it is asked straight away, within the
+/// scan's budget ([`LOG_SCAN_QUORUM_BUDGETS`]). When none can:
+/// - a span no quorum is known to serve ([`super::logs::LogState::quorum_serves`])
+///   goes on to Direct if it comes next, with the first answer a member
+///   gave;
+/// - any other stays the quorum's, whatever comes next: when its members
+///   disagree, or are down or hanging, one endpoint's word doesn't settle
+///   it. The caller is told the widest span a quorum can still verify, so
+///   it narrows to it, or that there is none.
+async fn scan(
+    req: &Req,
+    method: &str,
+    params: &str,
+    options: &QuorumOptions<'_>,
+    range: LogRange,
+    endpoints: &[String],
+) -> Result<SourceResult, Thrown> {
+    let chain = &req.chain;
+    let (chain_id, m, configured) = (chain.chain_id, chain.m, chain.timeout);
     let k = slice_end(chain.k);
-    let mut asked: Option<Vec<String>> = None;
+    #[allow(clippy::cast_precision_loss)]
+    let wide = range.span as f64;
+    // The rounds share one deadline: a later round runs only on what is left
+    // of it, and not at all once less than the configured timeout is left.
+    let budget = match options.quorum_timeout {
+        Some(widened) if widened.is_finite() => configured.max(widened),
+        _ => configured,
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let ends_at = req.now() as f64 + f64::from(LOG_SCAN_QUORUM_BUDGETS) * budget;
+    // Endpoints that answered an earlier round, with a result or an error:
+    // not asked again in this scan. One cut at its deadline, or still
+    // running when its round gave up, may be.
+    let mut asked: Vec<String> = Vec::new();
+    let mut queried: Vec<String> = Vec::new();
+    let mut unanswered: Vec<String> = Vec::new();
+    let mut votes: Vec<Vote> = Vec::new();
     let mut last: Option<Thrown> = None;
-    for number in 1..=LOG_SCAN_QUORUM_ROUNDS {
+    for number in 0..endpoints.len() {
         let now = req.now();
-        #[allow(clippy::cast_precision_loss)]
         let urls: Vec<String> = {
             let state = req.ctx.state.borrow();
             endpoints
                 .iter()
-                .filter(|url| state.logs.servable(chain_id, url, now) >= range.span as f64)
+                .filter(|url| {
+                    !asked.contains(url) && state.logs.servable(chain_id, url, now) >= wide
+                })
                 .take(k)
                 .cloned()
                 .collect()
         };
+        let leading = votes
+            .iter()
+            .map(|vote| votes.iter().filter(|v| v.digest == vote.digest).count())
+            .max()
+            .unwrap_or(0);
         #[allow(clippy::cast_precision_loss)]
-        let few = (urls.len() as f64) < m;
-        let repeated = asked
-            .as_ref()
-            .is_some_and(|asked| urls.iter().all(|url| asked.contains(url)));
-        if few || repeated {
+        let reachable = (leading + urls.len()) as f64 >= m;
+        if urls.is_empty() || !reachable {
             break;
         }
         let mut round_options = *options;
-        if let Some(ends_at) = options.ends_at
-            && number > 1
-        {
+        if number > 0 {
             #[allow(clippy::cast_precision_loss)]
-            let left = ends_at as f64 - now as f64;
-            if left < chain.timeout {
+            let left = ends_at - now as f64;
+            if left < configured {
                 break;
             }
             round_options.quorum_timeout = Some(left);
         }
-        match round(req, method, params, urls.clone(), &round_options).await {
+        let prior = Prior {
+            votes: &votes,
+            queried: &queried,
+        };
+        match round(req, method, params, urls.clone(), &round_options, prior).await {
             Ok(result) => return Ok(result),
-            Err(error) => {
-                asked = Some(urls);
-                last = Some(error);
+            Err(miss) => {
+                for url in urls {
+                    let silent = miss
+                        .error
+                        .quorum
+                        .as_ref()
+                        .is_some_and(|quorum| quorum.unanswered.contains(&url));
+                    if silent && !unanswered.contains(&url) {
+                        unanswered.push(url.clone());
+                    }
+                    if !queried.contains(&url) {
+                        queried.push(url.clone());
+                    }
+                    if !silent {
+                        asked.push(url);
+                    }
+                }
+                votes = miss.votes;
+                last = Some(miss.error);
             }
         }
     }
-    // `noQuorum`: the widest span a quorum can still verify, so the caller
-    // narrows to it.
-    let servable = {
-        let now = req.now();
-        req.ctx
-            .state
-            .borrow()
-            .logs
-            .quorum_span(chain_id, &endpoints, m, now)
+    drop(votes);
+    // `noQuorum`.
+    let (servable, serves) = {
+        let state = req.ctx.state.borrow();
+        (
+            state.logs.quorum_span(chain_id, endpoints, m, req.now()),
+            state.logs.quorum_serves(chain_id, endpoints, m, range.span),
+        )
     };
-    #[allow(clippy::cast_precision_loss)]
-    if servable > 0.0 && servable < range.span as f64 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let refusal = Thrown::error(&log_range_refusal_text(servable as u64)).with(
-            "code",
-            Prop::Json(LOG_RANGE_REFUSAL_CODE.to_string().into()),
-        );
+    let to_direct = options.allow_direct_fallback && !serves;
+    let ended = |mut error: Thrown, fallback: Option<Rc<Fallback>>| {
+        if options.allow_direct_fallback {
+            // What every round together leaves for Direct, or that it isn't
+            // asked.
+            error.quorum = Some(Rc::new(QuorumMiss {
+                unanswered,
+                attempted: queried,
+                fallback,
+                serves_span: !to_direct,
+            }));
+        }
+        Err(error)
+    };
+    // A round's fallback carries every answer so far: the last one's names
+    // them all.
+    let fallback = last
+        .as_ref()
+        .filter(|_| to_direct)
+        .and_then(|error| error.quorum.as_ref())
+        .and_then(|miss| miss.fallback.clone());
+    if servable > 0.0 && servable < wide {
+        if to_direct {
+            let error = Thrown::unavailable(
+                format!("No RPC quorum can verify {} blocks", range.span).as_str(),
+            );
+            return ended(error, fallback);
+        }
+        let refusal = range_refusal(servable);
         options.keeper.borrow_mut().note(&refusal);
-        return Err(refusal);
+        return ended(refusal, None);
     }
-    Err(last.unwrap_or_else(|| {
+    let error = last.unwrap_or_else(|| {
         Thrown::unavailable(format!("No RPC quorum available for {method}").as_str())
-    }))
+    });
+    ended(error, fallback)
+}
+
+/// `logRangeRefusal`: what a log scan gets when no source can serve its
+/// span, naming the widest one can, so the caller narrows to it.
+pub(crate) fn range_refusal(span: f64) -> Thrown {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let text = log_range_refusal_text(span as u64);
+    Thrown::error(&text).with(
+        "code",
+        Prop::Json(LOG_RANGE_REFUSAL_CODE.to_string().into()),
+    )
 }

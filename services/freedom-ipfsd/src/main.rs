@@ -30,10 +30,11 @@
 //!    persistent process, the gate, which creates the data directory;
 //! 3. **confinement** ([`confine::confine`]), while the process has one
 //!    thread: its data directory read-write (none for the ephemeral
-//!    process), NAT64's resolver files read-only, the network policy, and
-//!    the lock as the one descriptor it keeps. On Windows, in the relaunched
-//!    process, this is also where it walks its data directory's ACLs,
-//!    reverts to the restricted token and lowers itself to Low;
+//!    process), NAT64's resolver files read-only (none under `--network
+//!    none`), the network policy, and the lock as the one descriptor it
+//!    keeps. On Windows, in the relaunched process, this is also where it
+//!    walks its data directory's ACLs, reverts to the restricted token and
+//!    lowers itself to Low;
 //! 4. only then logging's writer, the runtime and the connection to main on
 //!    stdin and stdout, until it ends and every instance is torn down.
 //!    Lines before logging's writer are written directly.
@@ -58,6 +59,7 @@ mod nat64;
 mod network;
 mod oom;
 mod params;
+mod policy;
 mod progress;
 mod requests;
 mod service;
@@ -70,13 +72,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fc_service::conn::{self, Options};
-use fc_service::network::NetworkPolicy;
 use fc_service::{Exit, confine, gate, log};
 use serde_json::{Value, json};
 
 use crate::args::{Command, Mode};
 use crate::budget::Budgets;
 use crate::instances::{Instances, Kind, STORE_FILE};
+use crate::policy::NetworkPolicy;
 use crate::requests::Requests;
 use crate::service::IpfsService;
 use crate::stats::{STATS_DEADLINE, Stats};

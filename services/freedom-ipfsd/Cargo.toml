@@ -9,7 +9,7 @@
 [package]
 name = "freedom-ipfsd"
 description = "The freedom-ipfs service process: IPFS nodes as owned instances, over stdin and stdout frames (design 0007)"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -28,7 +28,7 @@ members = [".", "../nat64"]
 # FREEDOM_IPFSD_TEST_* variables: see src/testhooks.rs. Without the feature
 # every hook is a no-op and no variable is read. build.rs refuses it in any
 # release-profile or optimized build, and CI checks that it does.
-testhooks = ["dep:hickory-resolver"]
+testhooks = []
 
 [dependencies]
 # The frame codec and error codes, shared with the core.
@@ -71,18 +71,21 @@ fc-service = { path = "../../crates/fc-service" }
 # whose servers stayed silent reads it again even when its caller drops it
 # (#94; freedom-core #629): the routing request's 10 s drop, which ended the
 # lookup before it could fail and so prevented the at-once read, now
-# triggers it. src/build_info.rs reports the same commit.
+# triggers it. Then an offline node's miss leaves no provider record (#95;
+# freedom-browser #1476): an empty provider set an offline lookup found is no
+# longer cached for 30 s in the store an online node shares, so switching
+# IPFS on serves at once. src/build_info.rs reports the same commit.
 # freedom-ipfs-core: the memory budget's `Reservation`, which the gateway
 # crate doesn't re-export, and `CoreError`, which the test hooks inject.
-freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "5451fb6cbcc68e2ebcacc54687e4f26329dced56" }
-freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "5451fb6cbcc68e2ebcacc54687e4f26329dced56", features = ["socks"] }
-freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "5451fb6cbcc68e2ebcacc54687e4f26329dced56" }
-# The test hooks' fixture DNS configuration (src/testhooks.rs,
-# FREEDOM_IPFSD_TEST_DNS_SERVERS): a nameserver at an address and port, as
-# freedom-ipfs-net's `DnsConfig::custom` takes it. Only with `testhooks`,
-# which no release build has; already in freedom-ipfs's graph, at its
-# version.
-hickory-resolver = { version = "0.26.2", default-features = false, optional = true }
+freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de" }
+freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de", features = ["socks"] }
+freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de" }
+# A DNS configuration as freedom-ipfs-net's `DnsConfig::custom` takes it:
+# `--network none`'s, with no server (src/network.rs), and the test hooks'
+# fixture one (src/testhooks.rs, FREEDOM_IPFSD_TEST_DNS_SERVERS), a
+# nameserver at an address and port. Its configuration types alone; already
+# in freedom-ipfs's graph, at its version.
+hickory-resolver = { version = "0.26.2", default-features = false }
 # The `Stream` trait, to read a response's body as it comes; already in
 # freedom-ipfs's graph.
 futures-core = "0.3"
@@ -101,7 +104,7 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 hickory-proto = { version = "0.26.2", default-features = false, features = ["std"] }
 # Upstream's SOCKS5 test proxy and test servers (its `test-util` feature),
 # for the `socks5` tests through the binary; the same pin as the gateway's.
-freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "5451fb6cbcc68e2ebcacc54687e4f26329dced56", features = ["test-util"] }
+freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de", features = ["test-util"] }
 tempfile = "3"
 
 # tests/confinement.rs: the kernel's Landlock ABI, which the report must name

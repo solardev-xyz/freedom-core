@@ -1342,6 +1342,7 @@ mod tests {
                     | Kind::IntentClose
                     | Kind::ExecutorSend
                     | Kind::X402Payment
+                    | Kind::SignIn
             );
             assert_eq!(Minter::Page.mints(kind), page, "{}", kind.name());
             assert_eq!(Minter::Shell.mints(kind), wallet, "{}", kind.name());

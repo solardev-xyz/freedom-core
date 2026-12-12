@@ -1078,7 +1078,6 @@ fn gnosis(read_order: &[&str]) -> Value {
         ],
         "prover": null,
         "myotis": false,
-        "blockscout": null,
     })
 }
 
@@ -1307,6 +1306,13 @@ fn pending_renders_each_entry_as_the_board_does() {
     let reply = h.call("safe.pending", json!({}));
     assert_eq!(result(&reply)["states"], json!([]));
     assert!(h.asked.is_empty());
+    // Nothing set aside: no `set_aside`. A damaged file the board's own
+    // read sets aside is named in that same answer (#1086; #664's review).
+    assert!(result(&reply).get("set_aside").is_none(), "{reply}");
+    std::fs::write(h.path(), b"{ not json").unwrap();
+    let reply = h.call("safe.pending", json!({}));
+    assert_eq!(result(&reply)["states"], json!([]));
+    assert_eq!(result(&reply)["set_aside"], "safe-pending.json.unreadable");
 }
 
 #[test]

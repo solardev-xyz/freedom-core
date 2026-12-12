@@ -61,14 +61,20 @@
 use std::path::PathBuf;
 
 use fc_approval::standing::AccountKind;
+use fc_evm::checksum_address;
 use fc_json::JsValue;
+use fc_keys::{Secp256k1Key, WalletPath, WalletPathError};
 use fc_ledger::LedgerPath;
 use fc_protocol::error::{ErrorBody, ErrorCode};
+use fc_safe::{Setup, parse_salt};
 use fc_store::file::{Read, read_file, set_aside, write_file};
 use fc_store::fsx::{self, Done};
 use fc_vault::state::VaultState;
+use fc_wallet_state::account_list::{self, PathError};
 use fc_wallet_state::value_address_bytes;
-use fc_wallet_state::vault_meta::{self, Device, Failed, Refusal, SafeParams, VaultMeta};
+use fc_wallet_state::vault_meta::{
+    self, Device, Failed, MnemonicAccount, Refusal, SafeParams, VaultMeta,
+};
 use serde_json::json;
 
 use crate::approvals::Approvals;
@@ -85,6 +91,10 @@ pub const METHODS: &[&str] = &[
     "accounts.meta",
     "accounts.active",
     "accounts.add_mnemonic",
+    "accounts.preview_path",
+    "accounts.add_at_path",
+    "accounts.preview_import",
+    "accounts.import",
     "accounts.add_ledger",
     "accounts.add_remote",
     "accounts.record_address_check",
@@ -97,7 +107,18 @@ pub const METHODS: &[&str] = &[
 
 /// The methods served before the store is named: reads that write nothing
 /// then.
-const READS: &[&str] = &["accounts.list", "accounts.meta", "accounts.active"];
+const READS: &[&str] = &[
+    "accounts.list",
+    "accounts.meta",
+    "accounts.active",
+    "accounts.preview_path",
+    "accounts.preview_import",
+];
+
+/// `previewWalletAtPath`'s refusal while the vault is locked, and
+/// `addWalletAtPath`'s.
+const UNLOCK_TO_PREVIEW: &str = "Vault must be unlocked to preview a wallet";
+const UNLOCK_TO_ADD: &str = "Vault must be unlocked to create a new wallet";
 
 /// What a request asks, its parameters checked at admission.
 pub enum Op {
@@ -106,6 +127,19 @@ pub enum Op {
     Active,
     AddMnemonic {
         name: JsValue,
+    },
+    PreviewPath {
+        path: JsValue,
+    },
+    AddAtPath {
+        name: JsValue,
+        path: JsValue,
+    },
+    /// An account list file's `accounts` (#1037): what importing them would
+    /// do, or that done.
+    Import {
+        accounts: JsValue,
+        preview: bool,
     },
     AddLedger {
         name: JsValue,
@@ -170,7 +204,14 @@ pub enum Op {
 
 impl Op {
     fn writes(&self) -> bool {
-        !matches!(self, Op::List | Op::Meta | Op::Active)
+        !matches!(
+            self,
+            Op::List
+                | Op::Meta
+                | Op::Active
+                | Op::PreviewPath { .. }
+                | Op::Import { preview: true, .. }
+        )
     }
 
     /// The answer when the store can't keep the result: for discovery's
@@ -368,7 +409,7 @@ impl Store {
     /// A damaged file lists none, as before the move; a read the OS failed
     /// is `storage`.
     pub fn listed(&self, state: &VaultState) -> Result<Vec<JsValue>, ErrorBody> {
-        self.meta()?.listed(|indices| derive_all(state, indices))
+        self.meta()?.listed(|accounts| derive_all(state, accounts))
     }
 
     /// The file as it stands whether moved or not, read and never written,
@@ -425,6 +466,26 @@ impl Store {
                 let p = members(raw, &["name"])?;
                 Op::AddMnemonic {
                     name: any(&p, "name"),
+                }
+            }
+            "accounts.preview_path" => {
+                let p = members(raw, &["path"])?;
+                Op::PreviewPath {
+                    path: any(&p, "path"),
+                }
+            }
+            "accounts.add_at_path" => {
+                let p = members(raw, &["name", "path"])?;
+                Op::AddAtPath {
+                    name: any(&p, "name"),
+                    path: any(&p, "path"),
+                }
+            }
+            "accounts.preview_import" | "accounts.import" => {
+                let p = members(raw, &["accounts"])?;
+                Op::Import {
+                    accounts: any(&p, "accounts"),
+                    preview: method == "accounts.preview_import",
                 }
             }
             "accounts.add_ledger" => {
@@ -611,7 +672,7 @@ impl Store {
                 false
             }
             Op::List => {
-                let listed = meta.list(|indices| derive_all(state, indices))?;
+                let listed = meta.list(|accounts| derive_all(state, accounts))?;
                 answer.set("wallets", JsValue::Array(listed.value));
                 // Before the move the default is answered, not written.
                 listed.wrote && self.moved
@@ -625,6 +686,35 @@ impl Store {
                     })?;
                 answer.set("wallet", changed.value);
                 changed.wrote
+            }
+            Op::PreviewPath { path } => {
+                let at = at_path(&meta, state, &path, UNLOCK_TO_PREVIEW)?;
+                answer.set("path", JsValue::string(&at.path));
+                answer.set("address", JsValue::string(&at.address));
+                let existing = vault_meta::listed_at(&at.listed, &at.address)
+                    .and_then(|wallet| wallet.get("name"));
+                answer.set("existing_name", existing.cloned().unwrap_or(JsValue::Null));
+                false
+            }
+            Op::AddAtPath { name, path } => {
+                let at = at_path(&meta, state, &path, UNLOCK_TO_ADD)?;
+                let changed = meta
+                    .add_at_path(&name, &at.path, &at.address, &at.listed)
+                    .map_err(refused)?;
+                answer.set("wallet", changed.value);
+                changed.wrote
+            }
+            Op::Import { accounts, preview } => {
+                let accounts = account_list::parse(&accounts, list_path).map_err(refused)?;
+                let listed = meta.listed(|accounts| derive_all(state, accounts))?;
+                let changed = meta
+                    .import_accounts(&accounts, &listed, &Importer(state))
+                    .map_err(|failed| match failed {
+                        Failed::Refused(refusal) => refused(refusal),
+                        Failed::Derive(body) => body,
+                    })?;
+                answer.set("rows", JsValue::Array(changed.value));
+                changed.wrote && !preview
             }
             Op::AddLedger {
                 name,
@@ -951,7 +1041,7 @@ impl Records {
             return (Vec::new(), None);
         };
         let listed = meta
-            .listed(|indices| derive_all(state, indices))
+            .listed(|accounts| derive_all(state, accounts))
             .unwrap_or_default();
         // The codec loads no file whose `activeWalletIndex` isn't an
         // integer, so `?? 0` is `active_index`'s number.
@@ -976,12 +1066,13 @@ impl Records {
         }
     }
 
-    /// Whether the vault signs for account `index` ([`vault_signs`]): the
-    /// reference's refusal, `invalid_argument` with its message, if not.
-    pub fn vault_signs(&self, index: u32) -> Result<(), ErrorBody> {
+    /// The key the vault signs for account `index` with ([`vault_key`]):
+    /// the reference's refusal, `invalid_argument` with its message, if it
+    /// doesn't.
+    pub fn vault_key(&self, index: u32) -> Result<VaultKey, ErrorBody> {
         match self {
             Records::Pending | Records::Unread => Err(storage("other")),
-            Records::Read(meta) => vault_signs(meta, index)
+            Records::Read(meta) => vault_key(meta, index)
                 .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
         }
     }
@@ -1114,30 +1205,79 @@ pub const SAFE_SIGNS: &str = "Safe accounts cannot sign directly — execute thr
 pub const ON_DEVICE: &str =
     "This account keeps its key on another device; sign via its device signer";
 
-/// Whether the vault signs for account `index` as `meta` records it (G20b),
-/// as the reference decides before its vault backend touches the key:
-/// `getSigner` refuses no record at a hardware index ([`DEVICE_GONE`]) and
-/// a Safe ([`SAFE_SIGNS`]), sends a Ledger or a phone to its device, and
-/// `withVaultAccount` refuses any other hardware index or a `type` other
-/// than `mnemonic` ([`ON_DEVICE`]). So the vault signs for an index below
-/// the hardware range with a mnemonic record or none; the core refuses a
-/// device's index with `withVaultAccount`'s text, the vault's refusal of it.
-pub fn vault_signs(meta: &VaultMeta, index: u32) -> Result<(), &'static str> {
+/// Which of the vault's keys an account's is. It says where the key is, and
+/// holds none of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VaultKey {
+    /// Freedom's own scheme, `m/44'/60'/{index}'/0/0`.
+    Index(u32),
+    /// The record's `path` (freedom-browser #1095).
+    Path(WalletPath),
+}
+
+impl VaultKey {
+    /// The key, derived now; it wipes on drop.
+    pub fn derive(&self, state: &VaultState) -> Result<Secp256k1Key, fc_vault::Error> {
+        match self {
+            VaultKey::Index(index) => state.user_wallet(*index),
+            VaultKey::Path(path) => state.wallet_at(path),
+        }
+    }
+
+    /// A mnemonic account's, its `path` checked again: the file it comes
+    /// from is outside the encrypted vault.
+    fn of(account: &MnemonicAccount, index: u32) -> Result<Self, WalletPathError> {
+        account
+            .path
+            .as_ref()
+            .map_or(Ok(VaultKey::Index(index)), |path| {
+                wallet_path(path).map(VaultKey::Path)
+            })
+    }
+}
+
+/// A path as given: the refusal of malformed text for any other value.
+fn wallet_path(path: &JsValue) -> Result<WalletPath, WalletPathError> {
+    path.as_js_string()
+        .filter(|text| text.is_well_formed())
+        .ok_or(WalletPathError::Malformed)?
+        .as_str()
+        .parse()
+}
+
+/// The key the vault signs for account `index` with, as `meta` records it
+/// (G20b), or why it doesn't, as the reference decides before its vault
+/// backend touches the key: `getSigner` refuses no record at a hardware
+/// index ([`DEVICE_GONE`]) and a Safe ([`SAFE_SIGNS`]), sends a Ledger or a
+/// phone to its device, and `withVaultAccount` refuses any other hardware
+/// index or a `type` other than `mnemonic` ([`ON_DEVICE`]). So the vault
+/// signs for an index below the hardware range with a mnemonic record or
+/// none, and for any index whose mnemonic record names its path, which is
+/// where the key is then; the core refuses a device's index with
+/// `withVaultAccount`'s text, the vault's refusal of it.
+///
+/// The path is what makes a hardware index sign: a stale reference to a
+/// deleted device's index would otherwise derive a key the user never saw.
+pub fn vault_key(meta: &VaultMeta, index: u32) -> Result<VaultKey, &'static str> {
     let at = f64::from(index);
     let hardware = at >= vault_meta::HARDWARE_INDEX_BASE;
-    let record = meta.record(at);
+    let Some(record) = meta.record(at) else {
+        return if hardware {
+            Err(DEVICE_GONE)
+        } else {
+            Ok(VaultKey::Index(index))
+        };
+    };
     // The type normalized (`record.type || 'mnemonic'`), compared with
     // `===`: a type that isn't a string is none of the named ones.
-    let kind = record
-        .as_ref()
-        .map(|record| record.get("type").and_then(JsValue::as_str));
-    match kind {
-        None if hardware => Err(DEVICE_GONE),
-        Some(Some("safe")) => Err(SAFE_SIGNS),
-        _ if hardware => Err(ON_DEVICE),
-        None | Some(Some("mnemonic")) => Ok(()),
-        Some(_) => Err(ON_DEVICE),
+    if record.get("type").and_then(JsValue::as_str) == Some("safe") {
+        return Err(SAFE_SIGNS);
     }
+    let account = MnemonicAccount::of(&record).ok_or(ON_DEVICE)?;
+    if hardware && account.path.is_none() {
+        return Err(ON_DEVICE);
+    }
+    VaultKey::of(&account, index).map_err(WalletPathError::message)
 }
 
 /// A removed Safe's `safe-pending.json` entry, cleared once `safe_pending`
@@ -1164,27 +1304,40 @@ fn account_index(index: f64) -> Option<u32> {
     (index.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&index)).then_some(index as u32)
 }
 
-/// User wallet `index`'s address, as `keys.addresses` answers it.
-fn address_of(state: &VaultState, index: f64) -> Result<String, ErrorBody> {
-    // An index `keys.addresses` wouldn't take is its `invalid_argument`.
-    let account = account_index(index).ok_or_else(invalid)?;
-    let key = state
-        .user_wallet(account)
-        .map_err(|_| crate::vault::internal())?;
+/// The address of an account's key, as `keys.addresses` answers one.
+fn address_of(state: &VaultState, key: &VaultKey) -> Result<String, ErrorBody> {
+    let key = key.derive(state).map_err(|_| crate::vault::internal())?;
     Ok(key.address().to_string())
 }
 
-/// `deriveAddresses({ accounts })`: none while the vault is locked.
+/// `deriveAddresses({ accounts })`, each account's at its path when its
+/// record names one: none while the vault is locked, and none for a path
+/// it refuses (a file edited by hand), which is logged and doesn't take the
+/// rest of the list down with it.
 fn derive_all(
     state: &VaultState,
-    indices: &[f64],
-) -> Result<Option<Vec<(f64, String)>>, ErrorBody> {
+    accounts: &[MnemonicAccount],
+) -> Result<Option<Vec<Option<String>>>, ErrorBody> {
     if !state.is_unlocked() {
         return Ok(None);
     }
-    indices
+    accounts
         .iter()
-        .map(|index| Ok((*index, address_of(state, *index)?)))
+        .map(|account| {
+            // An index `keys.addresses` wouldn't take is its
+            // `invalid_argument`.
+            let index = account_index(account.index).ok_or_else(invalid)?;
+            match VaultKey::of(account, index) {
+                Ok(key) => address_of(state, &key).map(Some),
+                Err(refused) => {
+                    crate::log::warn(
+                        "a wallet account's path is refused",
+                        json!({ "index": index, "reason": refused.message() }),
+                    );
+                    Ok(None)
+                }
+            }
+        })
         .collect::<Result<Vec<_>, _>>()
         .map(Some)
 }
@@ -1194,7 +1347,80 @@ fn derive_one(state: &VaultState, index: f64) -> Result<Option<String>, ErrorBod
     if !state.is_unlocked() {
         return Ok(None);
     }
-    address_of(state, index).map(Some)
+    let index = account_index(index).ok_or_else(invalid)?;
+    address_of(state, &VaultKey::Index(index)).map(Some)
+}
+
+/// What the unlocked vault has at a path the user chose.
+struct AtPath {
+    /// Canonical.
+    path: String,
+    address: String,
+    /// The wallet list, for an account already at that address.
+    listed: Vec<JsValue>,
+}
+
+/// `previewWalletAtPath`'s and `addWalletAtPath`'s checks, in their order:
+/// `locked` while the vault is, no file, a path no account may sit on.
+fn at_path(
+    meta: &VaultMeta,
+    state: &VaultState,
+    path: &JsValue,
+    locked: &str,
+) -> Result<AtPath, ErrorBody> {
+    let refused = |message: &str| ErrorBody::new(ErrorCode::InvalidArgument, message);
+    if !state.is_unlocked() {
+        return Err(refused(locked));
+    }
+    if !meta.exists() {
+        return Err(refused("No vault found"));
+    }
+    let path = wallet_path(path).map_err(|error| refused(error.message()))?;
+    let listed = meta.listed(|accounts| derive_all(state, accounts))?;
+    let text = path.to_string();
+    Ok(AtPath {
+        address: address_of(state, &VaultKey::Path(path))?,
+        path: text,
+        listed,
+    })
+}
+
+/// An account list's path, canonical (`normalizeWalletPath`), where an
+/// account may sit on it.
+fn list_path(text: &str) -> Result<String, PathError> {
+    match text.parse::<WalletPath>() {
+        Ok(path) => Ok(path.to_string()),
+        Err(WalletPathError::Malformed) => Err(PathError::Malformed),
+        Err(WalletPathError::SwarmNode | WalletPathError::Reserved) => Err(PathError::Reserved),
+    }
+}
+
+/// What an account list's import asks of the vault, and of a Safe's
+/// parameters.
+struct Importer<'a>(&'a VaultState);
+
+impl account_list::Vault for Importer<'_> {
+    type Error = ErrorBody;
+
+    fn unlocked(&self) -> bool {
+        self.0.is_unlocked()
+    }
+
+    fn address_at(&self, path: &str) -> Result<String, ErrorBody> {
+        let path = path.parse().map_err(|_| crate::vault::internal())?;
+        address_of(self.0, &VaultKey::Path(path))
+    }
+
+    fn safe_address(&self, safe: &account_list::Safe) -> Option<String> {
+        let owners = safe
+            .owners
+            .iter()
+            .map(|owner| fc_wallet_state::address_bytes(owner))
+            .collect::<Option<Vec<_>>>()?;
+        let salt = parse_salt(&safe.salt_nonce).ok()?;
+        let setup = Setup::new(owners, safe.threshold).ok()?;
+        Some(checksum_address(&setup.address(&salt)))
+    }
 }
 
 #[cfg(test)]
@@ -1372,7 +1598,8 @@ mod tests {
     }
 
     /// The vault signs for an index below the hardware range with a
-    /// mnemonic record or none, and for nothing else.
+    /// mnemonic record or none, for a mnemonic record at a path no key of
+    /// Freedom's own is at, and for nothing else.
     #[test]
     fn the_vault_signs_for_its_own_records_alone() {
         let device = format!("0x{}", "a1".repeat(20));
@@ -1389,12 +1616,35 @@ mod tests {
                 { "index": 1_000_002, "name": "Safe", "address": device, "type": "safe" },
                 { "index": 1_000_003, "name": "High", "type": "mnemonic" },
                 { "index": 1_000_004, "name": "High odd", "type": "other" },
+                { "index": 1_000_005, "name": "Path", "type": "mnemonic", "path": "44'/060'/0'/0/2" },
+                { "index": 1_000_006, "name": "Path, no type", "path": "m/1" },
+                { "index": 1_000_007, "name": "Phone path", "type": "remote", "path": "m/1" },
+                { "index": 1_000_008, "name": "Ledger path", "type": "ledger", "path": "m/1" },
+                { "index": 1_000_009, "name": "Empty path", "type": "mnemonic", "path": "" },
+                { "index": 1_000_010, "name": "Node", "type": "mnemonic", "path": "m/44'/60'/0'/0/1" },
+                { "index": 1_000_011, "name": "Key", "type": "mnemonic", "path": "m/44'/73407'/1'" },
+                { "index": 1_000_012, "name": "Number", "type": "mnemonic", "path": 7 },
+                { "index": 8, "name": "Low path", "path": "m/2" },
+                { "index": 9, "name": "Low node", "path": "m/44'/60'/0'/0/1" },
             ],
         })
         .to_string();
         let meta = VaultMeta::load(text.as_bytes()).unwrap();
         for index in [0, 1, 2, 6, 999_999] {
-            assert_eq!(vault_signs(&meta, index), Ok(()), "{index}");
+            assert_eq!(vault_key(&meta, index), Ok(VaultKey::Index(index)));
+        }
+        // Where the record says, whatever its index: the address listed for
+        // it is that key's, so a signature is too.
+        for (index, path) in [
+            (1_000_005, "m/44'/60'/0'/0/2"),
+            (1_000_006, "m/1"),
+            (8, "m/2"),
+        ] {
+            assert_eq!(
+                vault_key(&meta, index),
+                Ok(VaultKey::Path(path.parse().unwrap())),
+                "{index}"
+            );
         }
         for (index, refusal) in [
             (3, ON_DEVICE),
@@ -1405,14 +1655,21 @@ mod tests {
             (1_000_002, SAFE_SIGNS),
             (1_000_003, ON_DEVICE),
             (1_000_004, ON_DEVICE),
-            (1_000_005, DEVICE_GONE),
+            (1_000_007, ON_DEVICE),
+            (1_000_008, ON_DEVICE),
+            (1_000_009, ON_DEVICE),
+            (1_000_010, WalletPathError::SwarmNode.message()),
+            (1_000_011, WalletPathError::Reserved.message()),
+            (1_000_012, WalletPathError::Malformed.message()),
+            (9, WalletPathError::SwarmNode.message()),
+            (1_000_013, DEVICE_GONE),
             (u32::MAX, DEVICE_GONE),
         ] {
-            assert_eq!(vault_signs(&meta, index), Err(refusal), "{index}");
+            assert_eq!(vault_key(&meta, index), Err(refusal), "{index}");
         }
         // No file: the vault's below the hardware range, gone above.
-        assert_eq!(vault_signs(&VaultMeta::none(), 7), Ok(()));
-        assert_eq!(vault_signs(&VaultMeta::none(), 1_000_000), Err(DEVICE_GONE));
+        assert_eq!(vault_key(&VaultMeta::none(), 7), Ok(VaultKey::Index(7)));
+        assert_eq!(vault_key(&VaultMeta::none(), 1_000_000), Err(DEVICE_GONE));
     }
 
     /// A device record in any form `isAddress` took (`stores.json`'s
