@@ -221,8 +221,10 @@ const publishAnswer = (result) => ({ reference: result.reference, tag_uid: resul
  * then the raw batch's `exists` and `propagating` where booleans, the
  * node's own `batchTTL` where a finite number, and its `relay` and
  * `stampedChunks` where main's batch model keeps them (stamp-service.js's
- * normalizeBatch, #1416 and #1444: a string; a non-negative safe integer):
- * swarm.stamps' answer.
+ * normalizeBatch, #1416 and #1444: a string; a non-negative safe integer),
+ * and `fundedBy`, always there: the site that added the batch, or null, as
+ * main's getStamps reads it (#1445's findStorageBatchOrigin of its
+ * batchIdKey): swarm.stamps' answer.
  */
 function mappedFields(batch) {
   return {
@@ -241,6 +243,7 @@ function stampAnswer(ref, batch, raw) {
   const model = ref.load('./stamp-service.js').normalizeBatch(batch, raw);
   if (model.relay !== null) out.relay = model.relay;
   if (model.stampedChunks !== null) out.stampedChunks = model.stampedChunks;
+  out.fundedBy = ref.permissions.findStorageBatchOrigin(ref.swarmService.batchIdKey(batch.batchID.toHex()));
   return out;
 }
 
@@ -250,7 +253,8 @@ function stampAnswer(ref, batch, raw) {
  * and the history are recorded around it.
  */
 async function nodeCase(env, spec) {
-  return withReference(env, { node: spec.node, clock: spec.clock ?? T0, ipc: spec.ipc }, async (ref, node, world) => {
+  return withReference(env, { node: spec.node, clock: spec.clock ?? T0, ipc: spec.ipc,
+    ...(spec.grants ? { grants: spec.grants } : {}), ...(spec.parked ? { parked: spec.parked } : {}) }, async (ref, node, world) => {
     if (spec.ipc) {
       ref.publishService.registerPublishIpc();
       ref.history.registerPublishHistoryIpc();
@@ -272,7 +276,10 @@ async function nodeCase(env, spec) {
       method: spec.method,
       row: spec.row,
       ...(spec.deviation ? { deviation: spec.deviation.id } : {}),
-      world: { node: spec.node ?? {}, clock: spec.clock ?? T0, vault: 'unlocked' },
+      world: { node: spec.node ?? {}, clock: spec.clock ?? T0, vault: 'unlocked',
+        // The Swarm grants' batch claims and the parked ones, which
+        // swarm.stamps' `fundedBy` reads (#1445).
+        ...(spec.grants ? { grants: spec.grants } : {}), ...(spec.parked ? { parked: spec.parked } : {}) },
       steps: [step],
       ...(spec.deviation ? { core: spec.deviation.core } : {}),
       after: { history: ref.history.getEntries() },
@@ -599,8 +606,8 @@ function stampCases(env) {
   const out = [];
   const listed = [C.batch({ batchTTL: 2000 }), C.batch({ batchID: C.BATCH_C, usable: false, propagating: true, batchTTL: 10 }),
     C.batch({ batchID: C.BATCH_B, immutableFlag: false, utilization: 16, depth: 20, exists: false })];
-  const list = (id, nodeSpec, raws) => ({
-    id: `stamps-${id}`, method: 'swarm.stamps', row: 'swarm.stamps', caller: 'chrome', node: nodeSpec, params: {},
+  const list = (id, nodeSpec, raws, over = {}) => ({
+    id: `stamps-${id}`, method: 'swarm.stamps', row: 'swarm.stamps', caller: 'chrome', node: nodeSpec, params: {}, ...over,
     run: (ref) => service('stamp.getAll', [], async () => ref.swarmService.getBee().stamp.getAll(),
       (batches) => batches.map((b, k) => stampAnswer(ref, b, raws[k])), (batches) => batches.map(mappedFields)),
   });
@@ -622,6 +629,20 @@ function stampCases(env) {
     C.batch({ batchID: id('c9'), relay: ['wss://relay.example'], stampedChunks: true }),
   ];
   out.push(list('list-relay-chunks', { stamps: { stamps: relays } }, relays));
+  // Which site funds each batch (#1445): the site that added it, with the
+  // grant, a revoked grant's, a top-level record's, a disconnected site's
+  // parked claim, and none (the node's own).
+  const SITE = 'https://site.example';
+  const funded = [C.batch({ batchID: id('1a') }), C.batch({ batchID: id('2b') }), C.batch({ batchID: id('3c') }),
+    C.batch({ batchID: id('4d') }), C.batch({ batchID: id('5e') }), C.batch({ batchID: id('6f').toUpperCase() })];
+  const claim = { relay: null, addedAt: T0 - 1000 };
+  const fundedGrants = {
+    ...C.connected(C.ORIGIN, { storage: { grantedAt: T0 - 9000, batches: { [id('1a')]: claim, [id('6f')]: claim } } }),
+    ...C.connected(SITE, { storage: { batches: { [id('2b')]: claim } } }),
+    ...C.connected(C.OTHER, { batches: { [id('3c')]: claim } }),
+  };
+  out.push(list('list-funded-by', { stamps: { stamps: funded } }, funded,
+    { grants: fundedGrants, parked: { 'https://gone.example': { batches: { [id('4d')]: claim } } } }));
   // The same as text JSON.stringify can't write: -0, an exponent, past
   // the doubles, escapes and repeated keys (the last one counts, as
   // JSON.parse keeps it). A lone surrogate is stamps.mapped's: the pipe's

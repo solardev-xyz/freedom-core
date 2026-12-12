@@ -30,6 +30,7 @@ const PATCHES = [
   '1164-site-publisher-keys.diff',
   '1416-storage-extension.diff',
   '1444-stored-bytes.diff',
+  '1445-storage-view.diff',
 ];
 
 const DIR = 'swarm-patches';

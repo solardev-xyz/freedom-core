@@ -15,7 +15,8 @@
       "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89",
       "1416-storage-extension.diff": "9de7571d28f689b3096c9c4eafd88a5edd1edd62341e79c478c844e55e66e3bc",
-      "1444-stored-bytes.diff": "7faccab363e8ee25ce4ed963146e07e3097baf417037a58a0790bfef697da9b0"
+      "1444-stored-bytes.diff": "7faccab363e8ee25ce4ed963146e07e3097baf417037a58a0790bfef697da9b0",
+      "1445-storage-view.diff": "162c00afd60cdcd80c96c65c14eaedab6ad250ef4eb0b83c032600fbfe2b2706"
     },
     "packages": {
       "@ethersphere/bee-js": "13.2.0",
@@ -201728,6 +201729,12 @@
                       {
                         "number": "2000"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -201840,6 +201847,12 @@
                       {
                         "number": "10"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -201945,6 +201958,12 @@
                       "batchTTL",
                       {
                         "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
                       }
                     ]
                   ]
@@ -202612,6 +202631,12 @@
                       {
                         "number": "28"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -202730,6 +202755,12 @@
                       {
                         "number": "0"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -202835,6 +202866,12 @@
                       "batchTTL",
                       {
                         "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
                       }
                     ]
                   ]
@@ -202942,6 +202979,12 @@
                       {
                         "number": "864000"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -203047,6 +203090,12 @@
                       "batchTTL",
                       {
                         "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
                       }
                     ]
                   ]
@@ -203160,6 +203209,12 @@
                       {
                         "string": "wss://relä.example/ü"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -203272,6 +203327,12 @@
                       {
                         "number": "9007199254740991"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -203377,6 +203438,12 @@
                       "batchTTL",
                       {
                         "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
                       }
                     ]
                   ]
@@ -203484,6 +203551,12 @@
                       {
                         "number": "864000"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 }
@@ -203519,6 +203592,1001 @@
                 "body": {
                   "bytes": 2658,
                   "base64": "eyJzdGFtcHMiOlt7ImJhdGNoSUQiOiJhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExIiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDAsInJlbGF5Ijoid3NzOi8vcmVsYXkuZXhhbXBsZS9jaHVua3Mvc3RyZWFtIiwic3RhbXBlZENodW5rcyI6Mjh9LHsiYmF0Y2hJRCI6ImIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjIiLCJ1dGlsaXphdGlvbiI6MCwidXNhYmxlIjp0cnVlLCJsYWJlbCI6ImZyZWVkb20iLCJkZXB0aCI6MjIsImFtb3VudCI6IjEwMDAwMDAwMDAwMCIsImJ1Y2tldERlcHRoIjoxNiwiYmxvY2tOdW1iZXIiOjEwMDAsImltbXV0YWJsZUZsYWciOnRydWUsImV4aXN0cyI6dHJ1ZSwiYmF0Y2hUVEwiOjg2NDAwMCwicmVsYXkiOiIiLCJzdGFtcGVkQ2h1bmtzIjowfSx7ImJhdGNoSUQiOiJjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzIiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDAsInJlbGF5Ijo3LCJzdGFtcGVkQ2h1bmtzIjoiMjgifSx7ImJhdGNoSUQiOiJkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0IiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDAsInJlbGF5IjpudWxsLCJzdGFtcGVkQ2h1bmtzIjpudWxsfSx7ImJhdGNoSUQiOiJlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1IiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDAsInJlbGF5Ijp7ImhyZWYiOiJ3c3M6Ly9yZWxheS5leGFtcGxlIn0sInN0YW1wZWRDaHVua3MiOjEuNX0seyJiYXRjaElEIjoiZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNmY2ZjZmNiIsInV0aWxpemF0aW9uIjowLCJ1c2FibGUiOnRydWUsImxhYmVsIjoiZnJlZWRvbSIsImRlcHRoIjoyMiwiYW1vdW50IjoiMTAwMDAwMDAwMDAwIiwiYnVja2V0RGVwdGgiOjE2LCJibG9ja051bWJlciI6MTAwMCwiaW1tdXRhYmxlRmxhZyI6dHJ1ZSwiZXhpc3RzIjp0cnVlLCJiYXRjaFRUTCI6ODY0MDAwLCJyZWxheSI6IndzczovL3JlbMOkLmV4YW1wbGUvw7wiLCJzdGFtcGVkQ2h1bmtzIjotMX0seyJiYXRjaElEIjoiYTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhNyIsInV0aWxpemF0aW9uIjowLCJ1c2FibGUiOnRydWUsImxhYmVsIjoiZnJlZWRvbSIsImRlcHRoIjoyMiwiYW1vdW50IjoiMTAwMDAwMDAwMDAwIiwiYnVja2V0RGVwdGgiOjE2LCJibG9ja051bWJlciI6MTAwMCwiaW1tdXRhYmxlRmxhZyI6dHJ1ZSwiZXhpc3RzIjp0cnVlLCJiYXRjaFRUTCI6ODY0MDAwLCJzdGFtcGVkQ2h1bmtzIjo5MDA3MTk5MjU0NzQwOTkxfSx7ImJhdGNoSUQiOiJiOGI4YjhiOGI4YjhiOGI4YjhiOGI4YjhiOGI4YjhiOGI4YjhiOGI4YjhiOGI4YjhiOGI4YjhiOGI4YjhiOGI4IiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDAsInN0YW1wZWRDaHVua3MiOjkwMDcxOTkyNTQ3NDA5OTJ9LHsiYmF0Y2hJRCI6ImM5YzljOWM5YzljOWM5YzljOWM5YzljOWM5YzljOWM5YzljOWM5YzljOWM5YzljOWM5YzljOWM5YzljOWM5YzkiLCJ1dGlsaXphdGlvbiI6MCwidXNhYmxlIjp0cnVlLCJsYWJlbCI6ImZyZWVkb20iLCJkZXB0aCI6MjIsImFtb3VudCI6IjEwMDAwMDAwMDAwMCIsImJ1Y2tldERlcHRoIjoxNiwiYmxvY2tOdW1iZXIiOjEwMDAsImltbXV0YWJsZUZsYWciOnRydWUsImV4aXN0cyI6dHJ1ZSwiYmF0Y2hUVEwiOjg2NDAwMCwicmVsYXkiOlsid3NzOi8vcmVsYXkuZXhhbXBsZSJdLCJzdGFtcGVkQ2h1bmtzIjp0cnVlfV19"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "after": {
+        "history": []
+      }
+    },
+    {
+      "id": "stamps-list-funded-by",
+      "method": "swarm.stamps",
+      "row": "swarm.stamps",
+      "world": {
+        "node": {
+          "stamps": {
+            "stamps": [
+              {
+                "batchID": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "exists": true,
+                "batchTTL": 864000
+              },
+              {
+                "batchID": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "exists": true,
+                "batchTTL": 864000
+              },
+              {
+                "batchID": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "exists": true,
+                "batchTTL": 864000
+              },
+              {
+                "batchID": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "exists": true,
+                "batchTTL": 864000
+              },
+              {
+                "batchID": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "exists": true,
+                "batchTTL": 864000
+              },
+              {
+                "batchID": "6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F6F",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "exists": true,
+                "batchTTL": 864000
+              }
+            ]
+          }
+        },
+        "clock": 1767225600123,
+        "vault": "unlocked",
+        "grants": {
+          "https://app.example": {
+            "origin": "https://app.example",
+            "connectedAt": 1767225540123,
+            "lastUsed": 1767225540123,
+            "autoApprove": {
+              "publish": false,
+              "feeds": false,
+              "signing": false,
+              "messaging": false
+            },
+            "storage": {
+              "grantedAt": 1767225591123,
+              "batches": {
+                "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a": {
+                  "relay": null,
+                  "addedAt": 1767225599123
+                },
+                "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f": {
+                  "relay": null,
+                  "addedAt": 1767225599123
+                }
+              }
+            }
+          },
+          "https://site.example": {
+            "origin": "https://site.example",
+            "connectedAt": 1767225540123,
+            "lastUsed": 1767225540123,
+            "autoApprove": {
+              "publish": false,
+              "feeds": false,
+              "signing": false,
+              "messaging": false
+            },
+            "storage": {
+              "batches": {
+                "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b": {
+                  "relay": null,
+                  "addedAt": 1767225599123
+                }
+              }
+            }
+          },
+          "https://other.example": {
+            "origin": "https://other.example",
+            "connectedAt": 1767225540123,
+            "lastUsed": 1767225540123,
+            "autoApprove": {
+              "publish": false,
+              "feeds": false,
+              "signing": false,
+              "messaging": false
+            },
+            "batches": {
+              "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c": {
+                "relay": null,
+                "addedAt": 1767225599123
+              }
+            }
+          }
+        },
+        "parked": {
+          "https://gone.example": {
+            "batches": {
+              "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d": {
+                "relay": null,
+                "addedAt": 1767225599123
+              }
+            }
+          }
+        }
+      },
+      "steps": [
+        {
+          "caller": "chrome",
+          "params": {},
+          "reference": {
+            "call": "stamp.getAll",
+            "args": {
+              "array": []
+            },
+            "result": [
+              {
+                "batchID": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "usage": 0,
+                "usageText": "0%",
+                "size": 7070000000,
+                "remainingSize": 7070000000,
+                "theoreticalSize": 17179869184,
+                "duration": 864000
+              },
+              {
+                "batchID": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "usage": 0,
+                "usageText": "0%",
+                "size": 7070000000,
+                "remainingSize": 7070000000,
+                "theoreticalSize": 17179869184,
+                "duration": 864000
+              },
+              {
+                "batchID": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "usage": 0,
+                "usageText": "0%",
+                "size": 7070000000,
+                "remainingSize": 7070000000,
+                "theoreticalSize": 17179869184,
+                "duration": 864000
+              },
+              {
+                "batchID": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "usage": 0,
+                "usageText": "0%",
+                "size": 7070000000,
+                "remainingSize": 7070000000,
+                "theoreticalSize": 17179869184,
+                "duration": 864000
+              },
+              {
+                "batchID": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "usage": 0,
+                "usageText": "0%",
+                "size": 7070000000,
+                "remainingSize": 7070000000,
+                "theoreticalSize": 17179869184,
+                "duration": 864000
+              },
+              {
+                "batchID": "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f",
+                "utilization": 0,
+                "usable": true,
+                "label": "freedom",
+                "depth": 22,
+                "amount": "100000000000",
+                "bucketDepth": 16,
+                "blockNumber": 1000,
+                "immutableFlag": true,
+                "usage": 0,
+                "usageText": "0%",
+                "size": 7070000000,
+                "remainingSize": 7070000000,
+                "theoreticalSize": 17179869184,
+                "duration": 864000
+              }
+            ]
+          },
+          "answer": {
+            "result_typed": {
+              "array": [
+                {
+                  "object": [
+                    [
+                      "batchID",
+                      {
+                        "string": "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+                      }
+                    ],
+                    [
+                      "utilization",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usable",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "label",
+                      {
+                        "string": "freedom"
+                      }
+                    ],
+                    [
+                      "depth",
+                      {
+                        "number": "22"
+                      }
+                    ],
+                    [
+                      "amount",
+                      {
+                        "string": "100000000000"
+                      }
+                    ],
+                    [
+                      "bucketDepth",
+                      {
+                        "number": "16"
+                      }
+                    ],
+                    [
+                      "blockNumber",
+                      {
+                        "number": "1000"
+                      }
+                    ],
+                    [
+                      "immutableFlag",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "usage",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usageText",
+                      {
+                        "string": "0%"
+                      }
+                    ],
+                    [
+                      "size",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "remainingSize",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "theoreticalSize",
+                      {
+                        "number": "17179869184"
+                      }
+                    ],
+                    [
+                      "duration",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "exists",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "batchTTL",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "string": "https://app.example"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "object": [
+                    [
+                      "batchID",
+                      {
+                        "string": "2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b"
+                      }
+                    ],
+                    [
+                      "utilization",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usable",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "label",
+                      {
+                        "string": "freedom"
+                      }
+                    ],
+                    [
+                      "depth",
+                      {
+                        "number": "22"
+                      }
+                    ],
+                    [
+                      "amount",
+                      {
+                        "string": "100000000000"
+                      }
+                    ],
+                    [
+                      "bucketDepth",
+                      {
+                        "number": "16"
+                      }
+                    ],
+                    [
+                      "blockNumber",
+                      {
+                        "number": "1000"
+                      }
+                    ],
+                    [
+                      "immutableFlag",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "usage",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usageText",
+                      {
+                        "string": "0%"
+                      }
+                    ],
+                    [
+                      "size",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "remainingSize",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "theoreticalSize",
+                      {
+                        "number": "17179869184"
+                      }
+                    ],
+                    [
+                      "duration",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "exists",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "batchTTL",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "string": "https://site.example"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "object": [
+                    [
+                      "batchID",
+                      {
+                        "string": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+                      }
+                    ],
+                    [
+                      "utilization",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usable",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "label",
+                      {
+                        "string": "freedom"
+                      }
+                    ],
+                    [
+                      "depth",
+                      {
+                        "number": "22"
+                      }
+                    ],
+                    [
+                      "amount",
+                      {
+                        "string": "100000000000"
+                      }
+                    ],
+                    [
+                      "bucketDepth",
+                      {
+                        "number": "16"
+                      }
+                    ],
+                    [
+                      "blockNumber",
+                      {
+                        "number": "1000"
+                      }
+                    ],
+                    [
+                      "immutableFlag",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "usage",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usageText",
+                      {
+                        "string": "0%"
+                      }
+                    ],
+                    [
+                      "size",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "remainingSize",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "theoreticalSize",
+                      {
+                        "number": "17179869184"
+                      }
+                    ],
+                    [
+                      "duration",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "exists",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "batchTTL",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "string": "https://other.example"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "object": [
+                    [
+                      "batchID",
+                      {
+                        "string": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d"
+                      }
+                    ],
+                    [
+                      "utilization",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usable",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "label",
+                      {
+                        "string": "freedom"
+                      }
+                    ],
+                    [
+                      "depth",
+                      {
+                        "number": "22"
+                      }
+                    ],
+                    [
+                      "amount",
+                      {
+                        "string": "100000000000"
+                      }
+                    ],
+                    [
+                      "bucketDepth",
+                      {
+                        "number": "16"
+                      }
+                    ],
+                    [
+                      "blockNumber",
+                      {
+                        "number": "1000"
+                      }
+                    ],
+                    [
+                      "immutableFlag",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "usage",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usageText",
+                      {
+                        "string": "0%"
+                      }
+                    ],
+                    [
+                      "size",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "remainingSize",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "theoreticalSize",
+                      {
+                        "number": "17179869184"
+                      }
+                    ],
+                    [
+                      "duration",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "exists",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "batchTTL",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "string": "https://gone.example"
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "object": [
+                    [
+                      "batchID",
+                      {
+                        "string": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+                      }
+                    ],
+                    [
+                      "utilization",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usable",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "label",
+                      {
+                        "string": "freedom"
+                      }
+                    ],
+                    [
+                      "depth",
+                      {
+                        "number": "22"
+                      }
+                    ],
+                    [
+                      "amount",
+                      {
+                        "string": "100000000000"
+                      }
+                    ],
+                    [
+                      "bucketDepth",
+                      {
+                        "number": "16"
+                      }
+                    ],
+                    [
+                      "blockNumber",
+                      {
+                        "number": "1000"
+                      }
+                    ],
+                    [
+                      "immutableFlag",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "usage",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usageText",
+                      {
+                        "string": "0%"
+                      }
+                    ],
+                    [
+                      "size",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "remainingSize",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "theoreticalSize",
+                      {
+                        "number": "17179869184"
+                      }
+                    ],
+                    [
+                      "duration",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "exists",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "batchTTL",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
+                    ]
+                  ]
+                },
+                {
+                  "object": [
+                    [
+                      "batchID",
+                      {
+                        "string": "6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f"
+                      }
+                    ],
+                    [
+                      "utilization",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usable",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "label",
+                      {
+                        "string": "freedom"
+                      }
+                    ],
+                    [
+                      "depth",
+                      {
+                        "number": "22"
+                      }
+                    ],
+                    [
+                      "amount",
+                      {
+                        "string": "100000000000"
+                      }
+                    ],
+                    [
+                      "bucketDepth",
+                      {
+                        "number": "16"
+                      }
+                    ],
+                    [
+                      "blockNumber",
+                      {
+                        "number": "1000"
+                      }
+                    ],
+                    [
+                      "immutableFlag",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "usage",
+                      {
+                        "number": "0"
+                      }
+                    ],
+                    [
+                      "usageText",
+                      {
+                        "string": "0%"
+                      }
+                    ],
+                    [
+                      "size",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "remainingSize",
+                      {
+                        "number": "7070000000"
+                      }
+                    ],
+                    [
+                      "theoreticalSize",
+                      {
+                        "number": "17179869184"
+                      }
+                    ],
+                    [
+                      "duration",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "exists",
+                      {
+                        "boolean": true
+                      }
+                    ],
+                    [
+                      "batchTTL",
+                      {
+                        "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "string": "https://app.example"
+                      }
+                    ]
+                  ]
+                }
+              ]
+            }
+          },
+          "requests": [
+            {
+              "via": "fetch",
+              "method": "GET",
+              "path": "/stamps",
+              "headers": [
+                [
+                  "accept",
+                  "application/json, text/plain, */*"
+                ]
+              ],
+              "status": 200,
+              "form": "stamps",
+              "reply": {
+                "status": 200,
+                "status_text": "OK",
+                "headers": [
+                  [
+                    "content-type",
+                    "application/json; charset=utf-8"
+                  ],
+                  [
+                    "content-length",
+                    "1518"
+                  ]
+                ],
+                "body": {
+                  "bytes": 1518,
+                  "base64": "eyJzdGFtcHMiOlt7ImJhdGNoSUQiOiIxYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhMWExYTFhIiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDB9LHsiYmF0Y2hJRCI6IjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIyYjJiMmIiLCJ1dGlsaXphdGlvbiI6MCwidXNhYmxlIjp0cnVlLCJsYWJlbCI6ImZyZWVkb20iLCJkZXB0aCI6MjIsImFtb3VudCI6IjEwMDAwMDAwMDAwMCIsImJ1Y2tldERlcHRoIjoxNiwiYmxvY2tOdW1iZXIiOjEwMDAsImltbXV0YWJsZUZsYWciOnRydWUsImV4aXN0cyI6dHJ1ZSwiYmF0Y2hUVEwiOjg2NDAwMH0seyJiYXRjaElEIjoiM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYzNjM2MzYyIsInV0aWxpemF0aW9uIjowLCJ1c2FibGUiOnRydWUsImxhYmVsIjoiZnJlZWRvbSIsImRlcHRoIjoyMiwiYW1vdW50IjoiMTAwMDAwMDAwMDAwIiwiYnVja2V0RGVwdGgiOjE2LCJibG9ja051bWJlciI6MTAwMCwiaW1tdXRhYmxlRmxhZyI6dHJ1ZSwiZXhpc3RzIjp0cnVlLCJiYXRjaFRUTCI6ODY0MDAwfSx7ImJhdGNoSUQiOiI0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkNGQ0ZDRkIiwidXRpbGl6YXRpb24iOjAsInVzYWJsZSI6dHJ1ZSwibGFiZWwiOiJmcmVlZG9tIiwiZGVwdGgiOjIyLCJhbW91bnQiOiIxMDAwMDAwMDAwMDAiLCJidWNrZXREZXB0aCI6MTYsImJsb2NrTnVtYmVyIjoxMDAwLCJpbW11dGFibGVGbGFnIjp0cnVlLCJleGlzdHMiOnRydWUsImJhdGNoVFRMIjo4NjQwMDB9LHsiYmF0Y2hJRCI6IjVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWU1ZTVlNWUiLCJ1dGlsaXphdGlvbiI6MCwidXNhYmxlIjp0cnVlLCJsYWJlbCI6ImZyZWVkb20iLCJkZXB0aCI6MjIsImFtb3VudCI6IjEwMDAwMDAwMDAwMCIsImJ1Y2tldERlcHRoIjoxNiwiYmxvY2tOdW1iZXIiOjEwMDAsImltbXV0YWJsZUZsYWciOnRydWUsImV4aXN0cyI6dHJ1ZSwiYmF0Y2hUVEwiOjg2NDAwMH0seyJiYXRjaElEIjoiNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RjZGNkY2RiIsInV0aWxpemF0aW9uIjowLCJ1c2FibGUiOnRydWUsImxhYmVsIjoiZnJlZWRvbSIsImRlcHRoIjoyMiwiYW1vdW50IjoiMTAwMDAwMDAwMDAwIiwiYnVja2V0RGVwdGgiOjE2LCJibG9ja051bWJlciI6MTAwMCwiaW1tdXRhYmxlRmxhZyI6dHJ1ZSwiZXhpc3RzIjp0cnVlLCJiYXRjaFRUTCI6ODY0MDAwfV19"
                 }
               }
             }
@@ -203803,6 +204871,12 @@
                       {
                         "number": "-0"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -203915,6 +204989,12 @@
                       {
                         "number": "1000"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -204026,6 +205106,12 @@
                       "relay",
                       {
                         "string": "ä😀"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
                       }
                     ]
                   ]
@@ -204145,6 +205231,12 @@
                       {
                         "number": "28"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -204251,6 +205343,12 @@
                       {
                         "number": "864000"
                       }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
+                      }
                     ]
                   ]
                 },
@@ -204356,6 +205454,12 @@
                       "batchTTL",
                       {
                         "number": "864000"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
                       }
                     ]
                   ]
@@ -204474,6 +205578,12 @@
                       "stampedChunks",
                       {
                         "number": "-0"
+                      }
+                    ],
+                    [
+                      "fundedBy",
+                      {
+                        "null": true
                       }
                     ]
                   ]
@@ -204690,6 +205800,12 @@
                   "batchTTL",
                   {
                     "number": "4000"
+                  }
+                ],
+                [
+                  "fundedBy",
+                  {
+                    "null": true
                   }
                 ]
               ]
@@ -204918,6 +206034,12 @@
                   "stampedChunks",
                   {
                     "number": "1024"
+                  }
+                ],
+                [
+                  "fundedBy",
+                  {
+                    "null": true
                   }
                 ]
               ]

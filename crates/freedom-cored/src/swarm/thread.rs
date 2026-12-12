@@ -869,6 +869,9 @@ impl Thread {
             reset: bool,
             clock: Option<u64>,
             grants: Option<Box<RawValue>>,
+            /// The parked batch claims beside `grants` (#1416's
+            /// `swarm-storage-claims.json`).
+            claims: Option<Box<RawValue>>,
             tags: Option<Vec<(u64, String)>>,
             feeds: Option<String>,
             #[serde(default)]
@@ -917,7 +920,12 @@ impl Thread {
             });
         }
         if let Some(grants) = world.grants {
-            let store = SwarmStore::load(grants.get().as_bytes()).unwrap_or_default();
+            let mut store = SwarmStore::load(grants.get().as_bytes()).unwrap_or_default();
+            if let Some(claims) = world.claims {
+                store.set_parked(
+                    fc_approval::stores::Parked::read(claims.get().as_bytes()).unwrap_or_default(),
+                );
+            }
             *shared
                 .grants
                 .lock()
