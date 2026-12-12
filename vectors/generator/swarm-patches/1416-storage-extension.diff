@@ -1,11 +1,26 @@
 freedom-browser main's #1416 (177df66f8): sites fund storage for the user's
-node (the storage extension). So far only main's diff of stamp-service.js,
-whose batch model gains `propagating`, `expired` and `relay`, the last read
-from the node's raw `/stamps` (Ant's relay upload mode). The context lines
-are the swarm reference's, with one place written by hand, where the pin's
-code is its own: the pin's stamp-service.js has no `batch-sizes.js` (main's
-#1257), so the first hunk's context lacks its require. main's docs,
-changelog fragment and tests are left out.
+node (the storage extension). So far:
+- main's diff of stamp-service.js, whose batch model gains `propagating`,
+  `expired` and `relay`, the last read from the node's raw `/stamps`
+  (Ant's relay upload mode);
+- main's diff of permission-manifests.js, whose new `storage` capability
+  projects the connection, the storage grant and its rule.
+The context lines are the swarm reference's, with these places written by
+hand, where the pin's code is its own:
+- the pin's stamp-service.js has no `batch-sizes.js` (main's #1257), so
+  the first hunk's context lacks its require;
+- the pin's applyProjectionValue awaits each grant write, which goes to the
+  core, so the storage grant's two calls are awaited too, as the
+  messaging grant's are;
+- and all by hand, since the pin's store is the core's: swarm-permissions.js's
+  storage functions over the core's grant store, as far as
+  permission-manifests.js calls them (grantStorage and revokeStorage send
+  `approval.grant { op: 'storage' }` and `approval.revoke { what: 'storage' }`;
+  hasStorageGrant is main's own over the entry; `storage` joins the rule
+  types). In the core a manifest's projection is the core's own write
+  (design 0015's D17), never main's `shell` op, which the core refuses
+  for storage.
+main's docs, changelog fragment and tests are left out.
 
 diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
 index f18bbcdb9..9f74bcd7b 100644
@@ -63,3 +78,115 @@ index f18bbcdb9..9f74bcd7b 100644
    normalizeBatch,
    registerSwarmIpc,
  };
+diff --git a/src/main/swarm/permission-manifests.js b/src/main/swarm/permission-manifests.js
+index 1f2ab1d5d..7b89bcffe 100644
+--- a/src/main/swarm/permission-manifests.js
++++ b/src/main/swarm/permission-manifests.js
+@@ -48,17 +48,22 @@
+ const FINGERPRINT_SCHEMA_ALIASES = { 'swarm-manifest/1': 'freedom-manifest/1' };
+-const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging'];
++const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging', 'storage'];
+ const CAPABILITY_META = {
+   publish: { label: 'Publish content', detail: 'Use your postage stamps and bandwidth.' },
+   feeds: { label: 'Manage feeds', detail: 'Create and update app feeds without repeated approval.' },
+   signing: {
+     label: 'Sign Swarm content',
+     detail: 'Use an app-scoped publisher identity and this site’s encryption key.',
+   },
+   messaging: { label: 'Send and receive messages', detail: 'Use PSS and GSOC messaging.' },
++  storage: {
++    label: 'Provide storage',
++    detail: 'Learn your node’s wallet address, add storage it paid for, and sign you in with that address.',
++  },
+ };
+ const PROJECTIONS = {
+   publish: ['connection', 'autoApprove.publish'],
+   feeds: ['connection', 'identity', 'feedGrant', 'autoApprove.feeds'],
+   signing: ['connection', 'identity', 'feedGrant', 'autoApprove.signing'],
+   messaging: ['connection', 'messagingGrant', 'autoApprove.messaging'],
++  storage: ['connection', 'storageGrant', 'autoApprove.storage'],
+ };
+@@ -362,4 +367,5 @@
+   if (key === 'messagingGrant') return permissions.hasMessagingGrant(origin);
++  if (key === 'storageGrant') return permissions.hasStorageGrant(origin);
+   if (key.startsWith('autoApprove.')) return permissions.getAutoApprove(origin, key.slice(12));
+   return false;
+ }
+@@ -384,6 +390,9 @@
+   } else if (key === 'messagingGrant') {
+     if (enabled) await permissions.grantMessaging(origin, { source: 'manifest' });
+     else await permissions.revokeMessaging(origin, { source: 'manifest' });
++  } else if (key === 'storageGrant') {
++    if (enabled) await permissions.grantStorage(origin, { source: 'manifest' });
++    else await permissions.revokeStorage(origin, { source: 'manifest' });
+   } else if (key.startsWith('autoApprove.')) {
+     await permissions.setAutoApprove(origin, key.slice(12), enabled, { source: 'manifest' });
+   }
+diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissions.js
+--- a/src/main/swarm/swarm-permissions.js
++++ b/src/main/swarm/swarm-permissions.js
+@@ -32,4 +32,13 @@
+  * origin drops it with everything else. Only a page writes it, from main's
+  * ACT prompt (`approval.grant { op: 'act' }` under `page`).
++ *
++ * `storage` is the storage tier (#1416): `{ grantedAt?, batches }`, the grant
++ * held while `grantedAt` is there, and `batches` the origin's claims on the
++ * batches it added with swarm_addBatch, which only the core writes. A page
++ * grants it from main's storage prompt (`approval.grant { op: 'storage' }`
++ * under `page`); a revoke (`approval.revoke { what: 'storage' }`) drops the
++ * grant and its rule and keeps the claims. A manifest's `storage` projection
++ * is the core's own write (freedom-core design 0015, D17), so main never
++ * sends it as `shell`.
+  */
+ const { ipcMain } = require('electron');
+@@ -186,1 +196,1 @@
+-const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging']);
++const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging', 'storage']);
+@@ -254,4 +264,41 @@
+ function hasMessagingGrant(origin) {
+   const permission = getPermission(origin);
+   return !!permission?.messaging;
+ }
++
++/**
++ * Grant the storage tier (site-funded batches, #1416) to an already-connected
++ * origin. Batches it added before keep being listed.
++ * @param {string} origin
++ * @param {{ page?: object, source?: string }} [options]
++ * @returns {Promise<boolean>} True if granted
++ */
++async function grantStorage(origin, options = {}) {
++  const key = normalizeOrigin(origin);
++  if (!getPermission(key)) return false;
++  const caller = callerFor(key, options, true);
++  await store().grant(withKey({ op: 'storage' }, caller, key), caller);
++  if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
++
++  console.log('[SwarmPermissions] Storage granted for:', key);
++  return true;
++}
++
++async function revokeStorage(origin, options = {}) {
++  const key = normalizeOrigin(origin);
++  if (!getPermission(key)?.storage?.grantedAt) return false;
++  await store().revoke(key, 'storage', callerFor(key, options));
++  notifyRevokeListeners(key);
++  if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
++  return true;
++}
++
++/**
++ * Check whether an origin holds the storage-tier grant.
++ * @param {string} origin
++ * @returns {boolean}
++ */
++function hasStorageGrant(origin) {
++  const permission = getPermission(origin);
++  return !!permission?.storage?.grantedAt;
++}
+@@ -422,2 +470,5 @@
+   hasMessagingGrant,
++  grantStorage,
++  revokeStorage,
++  hasStorageGrant,
+   grantActPublisher,

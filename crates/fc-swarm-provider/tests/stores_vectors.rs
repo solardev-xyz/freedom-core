@@ -208,7 +208,7 @@ fn every_stores_case() {
         .iter()
         .map(|(k, ids)| (k.as_str(), ids.len()))
         .collect();
-    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 17)]);
+    assert_eq!(counts, [("feeds", 28), ("history", 10), ("manifests", 22)]);
     let keys = feeds_keys();
     let mut played = 0;
     for case in &cases {
@@ -221,7 +221,7 @@ fn every_stores_case() {
         }
         played += 1;
     }
-    assert_eq!(played, 55);
+    assert_eq!(played, 60);
     // The deviations the stores mark, and only those.
     let marked: Vec<(String, String)> = cases
         .iter()
@@ -579,9 +579,6 @@ fn grant_record(key: &JsString) -> JsValue {
     for capability in Capability::ALL {
         auto.set(capability.key(), JsValue::Bool(false));
     }
-    // The store's DEFAULT_AUTO_APPROVE has #1416's storage rule too, which
-    // no manifest capability manages yet.
-    auto.set("storage", JsValue::Bool(false));
     let mut record = JsValue::Object(Vec::new());
     record.set("origin", JsValue::String(key.clone()));
     record.set("connectedAt", JsValue::Number(T0 as f64));
@@ -605,6 +602,13 @@ impl Reads for ManifestWorld {
     fn messaging(&self, key: &JsString) -> bool {
         grant_of(&self.grants, key)
             .and_then(|g| g.get("messaging"))
+            .is_some_and(JsValue::truthy)
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        grant_of(&self.grants, key)
+            .and_then(|g| g.get("storage"))
+            .and_then(|s| s.get("grantedAt"))
             .is_some_and(JsValue::truthy)
     }
 
@@ -662,6 +666,44 @@ impl World for ManifestWorld {
                 if enabled || record.is_some() {
                     let mut record = record.unwrap_or_else(|| grant_record(key));
                     record.set("messaging", JsValue::Bool(enabled));
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(true) => {
+                // `grantStorage`: a connected site's, its claims kept.
+                if let Some(mut record) = record {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("grantedAt", JsValue::Number(T0 as f64));
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    self.grants.set(key.clone(), record);
+                }
+            }
+            Effect::Storage(false) => {
+                // `revokeStorage`: the grant and its rule go, the claims stay.
+                if let Some(mut record) = record.filter(|r| {
+                    r.get("storage")
+                        .and_then(|s| s.get("grantedAt"))
+                        .is_some_and(JsValue::truthy)
+                }) {
+                    let batches = record
+                        .get("storage")
+                        .and_then(|s| s.get("batches"))
+                        .filter(|b| b.truthy())
+                        .cloned()
+                        .unwrap_or_else(|| JsValue::Object(Vec::new()));
+                    let mut storage = JsValue::Object(Vec::new());
+                    storage.set("batches", batches);
+                    record.set("storage", storage);
+                    let mut auto = record.get("autoApprove").cloned().unwrap();
+                    auto.set("storage", JsValue::Bool(false));
+                    record.set("autoApprove", auto);
                     self.grants.set(key.clone(), record);
                 }
             }

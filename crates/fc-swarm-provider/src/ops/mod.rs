@@ -133,11 +133,13 @@ pub trait Grants {
     fn connected(&self, key: &JsString) -> bool;
     /// `permissions.hasMessagingGrant(key)`.
     fn messaging(&self, key: &JsString) -> bool;
+    /// `permissions.hasStorageGrant(key)`.
+    fn storage(&self, key: &JsString) -> bool;
     /// `permissions.getAutoApprove(key, capability)`.
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// One of a projection's grant effects ([`Effect::Connect`],
-    /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`]),
-    /// written durably as main's own change; the write's text if it fails.
+    /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`],
+    /// [`Effect::Storage`]), written durably as main's own change; the write's text if it fails.
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString>;
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands

@@ -122,14 +122,17 @@ pub enum Capability {
     Feeds,
     Signing,
     Messaging,
+    /// #1416's storage tier: the storage grant and its rule.
+    Storage,
 }
 
 impl Capability {
-    pub const ALL: [Capability; 4] = [
+    pub const ALL: [Capability; 5] = [
         Capability::Publish,
         Capability::Feeds,
         Capability::Signing,
         Capability::Messaging,
+        Capability::Storage,
     ];
 
     pub fn key(self) -> &'static str {
@@ -138,6 +141,7 @@ impl Capability {
             Capability::Feeds => "feeds",
             Capability::Signing => "signing",
             Capability::Messaging => "messaging",
+            Capability::Storage => "storage",
         }
     }
 
@@ -152,6 +156,7 @@ impl Capability {
             Capability::Feeds => "Manage feeds",
             Capability::Signing => "Sign Swarm content",
             Capability::Messaging => "Send and receive messages",
+            Capability::Storage => "Provide storage",
         }
     }
 
@@ -164,6 +169,9 @@ impl Capability {
                 "Use an app-scoped publisher identity and this site’s encryption key."
             }
             Capability::Messaging => "Use PSS and GSOC messaging.",
+            Capability::Storage => {
+                "Learn your node’s wallet address, add storage it paid for, and sign you in with that address."
+            }
         }
     }
 
@@ -191,6 +199,11 @@ impl Capability {
                 Projection::MessagingGrant,
                 Projection::AutoApprove(Capability::Messaging),
             ],
+            Capability::Storage => &[
+                Projection::Connection,
+                Projection::StorageGrant,
+                Projection::AutoApprove(Capability::Storage),
+            ],
         }
     }
 
@@ -211,6 +224,9 @@ pub enum Projection {
     FeedGrant,
     /// The messaging grant (0012).
     MessagingGrant,
+    /// The storage grant (0012, "A page's storage grant"): `grantedAt`;
+    /// the batch claims aren't a projection.
+    StorageGrant,
     /// An auto-approve flag (0012).
     AutoApprove(Capability),
 }
@@ -222,10 +238,12 @@ impl Projection {
             Projection::Identity => "identity",
             Projection::FeedGrant => "feedGrant",
             Projection::MessagingGrant => "messagingGrant",
+            Projection::StorageGrant => "storageGrant",
             Projection::AutoApprove(Capability::Publish) => "autoApprove.publish",
             Projection::AutoApprove(Capability::Feeds) => "autoApprove.feeds",
             Projection::AutoApprove(Capability::Signing) => "autoApprove.signing",
             Projection::AutoApprove(Capability::Messaging) => "autoApprove.messaging",
+            Projection::AutoApprove(Capability::Storage) => "autoApprove.storage",
         }
     }
 
@@ -235,6 +253,7 @@ impl Projection {
             Projection::Identity,
             Projection::FeedGrant,
             Projection::MessagingGrant,
+            Projection::StorageGrant,
         ]
         .into_iter()
         .chain(Capability::ALL.map(Projection::AutoApprove))
@@ -289,6 +308,10 @@ pub enum Effect {
     /// `grantMessaging`, for a connected site, or `revokeMessaging`, for a
     /// site that holds it.
     Messaging(bool),
+    /// `grantStorage`, for a connected site (its batch claims kept), or
+    /// `revokeStorage`, for a site that holds the grant (its rule off too,
+    /// its batch claims kept).
+    Storage(bool),
     /// `grantFeedAccess` or `revokeFeedAccess` with `source: 'manifest'`
     /// ([`FeedStore::grant_feed_access`]).
     FeedGrant(bool),
@@ -304,6 +327,8 @@ pub trait Reads {
     fn connected(&self, key: &JsString) -> bool;
     /// `permissions.hasMessagingGrant(key)`.
     fn messaging(&self, key: &JsString) -> bool;
+    /// `permissions.hasStorageGrant(key)`.
+    fn storage(&self, key: &JsString) -> bool;
     /// `permissions.getAutoApprove(key, capability)`.
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// The feed store, as it stands.
@@ -1404,6 +1429,7 @@ fn all_projections() -> impl Iterator<Item = Projection> {
         Projection::Identity,
         Projection::FeedGrant,
         Projection::MessagingGrant,
+        Projection::StorageGrant,
     ]
     .into_iter()
     .chain(Capability::ALL.map(Projection::AutoApprove))
@@ -1532,6 +1558,7 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
         Projection::FeedGrant => reads.feeds().has_feed_grant(key),
         Projection::Identity => reads.feeds().has_identity_mode(key),
         Projection::MessagingGrant => reads.messaging(key),
+        Projection::StorageGrant => reads.storage(key),
         Projection::AutoApprove(capability) => reads.auto_approve(key, capability),
     }
 }
@@ -1557,6 +1584,14 @@ pub fn effect_of(reads: &impl Reads, key: &JsString, operation: Operation) -> Op
                 reads.messaging(key)
             };
             applies.then_some(Effect::Messaging(enabled))
+        }
+        Projection::StorageGrant => {
+            let applies = if enabled {
+                reads.connected(key)
+            } else {
+                reads.storage(key)
+            };
+            applies.then_some(Effect::Storage(enabled))
         }
         Projection::AutoApprove(capability) => reads.connected(key).then_some(Effect::Flag {
             capability,
@@ -1996,6 +2031,7 @@ mod tests {
     #[derive(Default)]
     struct TestWorld {
         connected: BTreeMap<String, (bool, Vec<Capability>)>,
+        storage: Vec<String>,
         feeds: FeedStore,
         files: BTreeMap<&'static str, String>,
         saves: Vec<Save>,
@@ -2009,6 +2045,9 @@ mod tests {
         }
         fn messaging(&self, key: &JsString) -> bool {
             self.connected.get(key.as_str()).is_some_and(|g| g.0)
+        }
+        fn storage(&self, key: &JsString) -> bool {
+            self.storage.iter().any(|k| k == key.as_str())
         }
         fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
             self.connected
@@ -2047,6 +2086,12 @@ mod tests {
                     }
                 }
                 Effect::Messaging(on) => self.connected.entry(k).or_default().0 = on,
+                Effect::Storage(on) => {
+                    self.storage.retain(|s| *s != k);
+                    if on {
+                        self.storage.push(k);
+                    }
+                }
                 Effect::FeedGrant(on) => {
                     let changed = if on {
                         self.feeds.grant_feed_access(key, Source::Manifest)

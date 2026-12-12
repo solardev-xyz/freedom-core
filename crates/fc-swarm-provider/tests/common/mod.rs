@@ -375,6 +375,8 @@ pub struct TestWorld {
     pub tags: TagOwners,
     /// The sites with the messaging grant (a grant's `messaging`).
     pub messaging: BTreeSet<JsString>,
+    /// The sites with the storage grant (a grant's `storage.grantedAt`).
+    pub storage: BTreeSet<JsString>,
     /// Each site's ACT grants (a grant's `act`): (key, compressed key).
     pub act: BTreeSet<(JsString, String)>,
 }
@@ -395,6 +397,7 @@ impl TestWorld {
             name_holds: true,
             tags: TagOwners::new(),
             messaging: BTreeSet::new(),
+            storage: BTreeSet::new(),
             act: BTreeSet::new(),
         }
     }
@@ -425,6 +428,15 @@ impl TestWorld {
             .filter(|(_, g)| g.get("messaging").is_some_and(|m| m.kind() == Kind::True))
             .map(|(k, _)| js(k))
             .collect();
+        let storage = get(case, "grants")
+            .members()
+            .filter(|(_, g)| {
+                g.get("storage")
+                    .and_then(|s| s.get("grantedAt"))
+                    .is_some_and(|t| t.kind() == Kind::Number)
+            })
+            .map(|(k, _)| js(k))
+            .collect();
         let act = get(case, "grants")
             .members()
             .flat_map(|(k, g)| {
@@ -440,6 +452,7 @@ impl TestWorld {
         TestWorld {
             rules,
             messaging,
+            storage,
             act,
             custody: case.get("custody").is_some_and(|c| c.kind() == Kind::True),
             grants: get(case, "grants").members().map(|(k, _)| js(k)).collect(),
@@ -460,6 +473,10 @@ impl Reads for TestWorld {
         // `getPermission(origin)?.messaging`: the grant needs the
         // connection.
         self.grants.contains(key) && self.messaging.contains(key)
+    }
+    fn storage(&self, key: &JsString) -> bool {
+        // `!!getPermission(origin)?.storage?.grantedAt`.
+        self.grants.contains(key) && self.storage.contains(key)
     }
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
         self.rules.contains(&(key.clone(), capability.key()))

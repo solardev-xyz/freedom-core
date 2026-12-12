@@ -12,7 +12,7 @@
       "1170-latest-feed-entry.diff": "ca22f8a1454149949e176db80bf26e63c92e6b55062ff19170d586209934d1d3",
       "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89",
-      "1416-storage-extension.diff": "c1ed493dc33b956dcda587c7536fa3a119f886ea64c869337e21c68a0b3ddf40",
+      "1416-storage-extension.diff": "bb99743ddb35fb8ee8c5509745a20a7a3ec4ba8f3987508f24b0faae0da36b8c",
       "1444-stored-bytes.diff": "abd863e29628e8c828a95419d5e0f74cf48421d6efd48fe70219f4057e7cb001"
     },
     "packages": {
@@ -149327,6 +149327,643 @@
       }
     },
     {
+      "id": "manifest-allow-storage",
+      "kind": "manifests",
+      "site": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "before": null,
+      "grants": {},
+      "feeds": null,
+      "steps": [
+        {
+          "op": "check",
+          "manifest": "{\"schema\":\"freedom-manifest/1\",\"name\":\"Freedom Notes\",\"description\":\"Notes on Swarm\",\"capabilities\":{\"swarm\":{\"publish\":{\"why\":\"To publish your notes\"},\"storage\":{\"why\":\"To storage your notes\"}}}}",
+          "fetched": [
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json"
+          ],
+          "options": {
+            "eager": true
+          },
+          "result": {
+            "kind": "consent",
+            "token": "(the consent token)",
+            "model": {
+              "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm",
+              "changed": [
+                {
+                  "key": "publish",
+                  "label": "Publish content",
+                  "detail": "Use your postage stamps and bandwidth.",
+                  "why": "To publish your notes"
+                },
+                {
+                  "key": "storage",
+                  "label": "Provide storage",
+                  "detail": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address.",
+                  "why": "To storage your notes"
+                }
+              ],
+              "removed": [],
+              "createsIdentity": false,
+              "preservedIdentity": false,
+              "isUpdate": false
+            }
+          }
+        },
+        {
+          "op": "decide",
+          "outcome": "allow",
+          "result": {
+            "allowed": true,
+            "mode": "allow"
+          }
+        },
+        {
+          "op": "get",
+          "result": {
+            "managed": {
+              "connection": [
+                "publish",
+                "storage"
+              ],
+              "autoApprove.publish": [
+                "publish"
+              ],
+              "storageGrant": [
+                "storage"
+              ],
+              "autoApprove.storage": [
+                "storage"
+              ]
+            },
+            "acknowledged": {
+              "publish": {
+                "decision": "managed",
+                "source": "sheet",
+                "whyShown": "To publish your notes",
+                "decidedAt": 1767225600123
+              },
+              "storage": {
+                "decision": "managed",
+                "source": "sheet",
+                "whyShown": "To storage your notes",
+                "decidedAt": 1767225600123
+              }
+            },
+            "observed": {
+              "fingerprint": "a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3",
+              "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6",
+              "capabilities": {
+                "publish": {
+                  "why": "To publish your notes"
+                },
+                "storage": {
+                  "why": "To storage your notes"
+                }
+              },
+              "checkedAt": 1767225600123
+            },
+            "app": {
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm"
+            },
+            "revision": 1,
+            "receipts": [
+              {
+                "decidedAt": 1767225600123,
+                "outcome": "managed",
+                "originShown": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "manifestNameShown": "Freedom Notes",
+                "manifestDescriptionShown": "Notes on Swarm",
+                "rows": [
+                  {
+                    "capability": "publish",
+                    "browserLabelVersion": 1,
+                    "whyShown": "To publish your notes"
+                  },
+                  {
+                    "capability": "storage",
+                    "browserLabelVersion": 1,
+                    "whyShown": "To storage your notes"
+                  }
+                ],
+                "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+              }
+            ]
+          }
+        }
+      ],
+      "grants_after": {
+        "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+          "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "connectedAt": 1767225600123,
+          "lastUsed": 1767225600123,
+          "autoApprove": {
+            "publish": true,
+            "feeds": false,
+            "signing": false,
+            "messaging": false,
+            "storage": true
+          },
+          "storage": {
+            "grantedAt": 1767225600123,
+            "batches": {}
+          }
+        }
+      },
+      "files": {
+        "swarm-manifest-grants.json": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {\n        \"connection\": [\n          \"publish\",\n          \"storage\"\n        ],\n        \"autoApprove.publish\": [\n          \"publish\"\n        ],\n        \"storageGrant\": [\n          \"storage\"\n        ],\n        \"autoApprove.storage\": [\n          \"storage\"\n        ]\n      },\n      \"acknowledged\": {\n        \"publish\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To publish your notes\",\n          \"decidedAt\": 1767225600123\n        },\n        \"storage\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To storage your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3\",\n        \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          },\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 1,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"publish\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To publish your notes\"\n            },\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\"\n        }\n      ]\n    }\n  }\n}",
+        "swarm-manifest-grants.json.bak": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {},\n      \"acknowledged\": {},\n      \"observed\": {\n        \"fingerprint\": \"a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3\",\n        \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          },\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 0\n    }\n  },\n  \"pending\": {\n    \"origin\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n    \"record\": {\n      \"managed\": {\n        \"connection\": [\n          \"publish\",\n          \"storage\"\n        ],\n        \"autoApprove.publish\": [\n          \"publish\"\n        ],\n        \"storageGrant\": [\n          \"storage\"\n        ],\n        \"autoApprove.storage\": [\n          \"storage\"\n        ]\n      },\n      \"acknowledged\": {\n        \"publish\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To publish your notes\",\n          \"decidedAt\": 1767225600123\n        },\n        \"storage\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To storage your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3\",\n        \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          },\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 1,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"publish\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To publish your notes\"\n            },\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\"\n        }\n      ]\n    },\n    \"operations\": [\n      {\n        \"projection\": \"connection\",\n        \"enabled\": true\n      },\n      {\n        \"projection\": \"autoApprove.publish\",\n        \"enabled\": true\n      },\n      {\n        \"projection\": \"storageGrant\",\n        \"enabled\": true\n      },\n      {\n        \"projection\": \"autoApprove.storage\",\n        \"enabled\": true\n      }\n    ]\n  }\n}"
+      }
+    },
+    {
+      "id": "manifest-removed-storage",
+      "kind": "manifests",
+      "site": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "before": null,
+      "grants": {
+        "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+          "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "batches": {
+              "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a": {
+                "relay": "wss://relay.example/chunks/stream",
+                "addedAt": 1
+              }
+            }
+          }
+        }
+      },
+      "feeds": null,
+      "steps": [
+        {
+          "op": "check",
+          "manifest": "{\"schema\":\"freedom-manifest/1\",\"name\":\"Freedom Notes\",\"description\":\"Notes on Swarm\",\"capabilities\":{\"swarm\":{\"publish\":{\"why\":\"To publish your notes\"},\"storage\":{\"why\":\"To storage your notes\"}}}}",
+          "fetched": [
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json"
+          ],
+          "options": {
+            "eager": true
+          },
+          "result": {
+            "kind": "consent",
+            "token": "(the consent token)",
+            "model": {
+              "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm",
+              "changed": [
+                {
+                  "key": "publish",
+                  "label": "Publish content",
+                  "detail": "Use your postage stamps and bandwidth.",
+                  "why": "To publish your notes"
+                },
+                {
+                  "key": "storage",
+                  "label": "Provide storage",
+                  "detail": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address.",
+                  "why": "To storage your notes"
+                }
+              ],
+              "removed": [],
+              "createsIdentity": false,
+              "preservedIdentity": false,
+              "isUpdate": false
+            }
+          }
+        },
+        {
+          "op": "decide",
+          "outcome": "allow",
+          "result": {
+            "allowed": true,
+            "mode": "allow"
+          }
+        },
+        {
+          "op": "check",
+          "manifest": "{\"schema\":\"freedom-manifest/1\",\"name\":\"Freedom Notes\",\"description\":\"Notes on Swarm\",\"capabilities\":{\"swarm\":{\"publish\":{\"why\":\"To publish your notes\"}}}}",
+          "fetched": [
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json"
+          ],
+          "options": {
+            "eager": false
+          },
+          "result": {
+            "kind": "ready"
+          }
+        },
+        {
+          "op": "get",
+          "result": {
+            "managed": {
+              "autoApprove.publish": [
+                "publish"
+              ]
+            },
+            "acknowledged": {
+              "publish": {
+                "decision": "managed",
+                "source": "sheet",
+                "whyShown": "To publish your notes",
+                "decidedAt": 1767225600123
+              }
+            },
+            "observed": {
+              "fingerprint": "fa8a2c4c946b5b2bb65fad95823de6240c1fbf5307c582bf0566391e7149d7d2",
+              "rawHash": "79b4574028492d9c6f2ce089fb80ed428a20b512f9e0cd06ef9e35a096d1f08f",
+              "capabilities": {
+                "publish": {
+                  "why": "To publish your notes"
+                }
+              },
+              "checkedAt": 1767225600123
+            },
+            "app": {
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm"
+            },
+            "revision": 2,
+            "receipts": [
+              {
+                "decidedAt": 1767225600123,
+                "outcome": "managed",
+                "originShown": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "manifestNameShown": "Freedom Notes",
+                "manifestDescriptionShown": "Notes on Swarm",
+                "rows": [
+                  {
+                    "capability": "publish",
+                    "browserLabelVersion": 1,
+                    "whyShown": "To publish your notes"
+                  },
+                  {
+                    "capability": "storage",
+                    "browserLabelVersion": 1,
+                    "whyShown": "To storage your notes"
+                  }
+                ],
+                "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+              }
+            ]
+          }
+        }
+      ],
+      "grants_after": {
+        "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+          "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": true,
+            "feeds": false,
+            "signing": false,
+            "messaging": false,
+            "storage": false
+          },
+          "storage": {
+            "batches": {
+              "1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a": {
+                "relay": "wss://relay.example/chunks/stream",
+                "addedAt": 1
+              }
+            }
+          }
+        }
+      },
+      "files": {
+        "swarm-manifest-grants.json": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {\n        \"autoApprove.publish\": [\n          \"publish\"\n        ]\n      },\n      \"acknowledged\": {\n        \"publish\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To publish your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"fa8a2c4c946b5b2bb65fad95823de6240c1fbf5307c582bf0566391e7149d7d2\",\n        \"rawHash\": \"79b4574028492d9c6f2ce089fb80ed428a20b512f9e0cd06ef9e35a096d1f08f\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 2,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"publish\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To publish your notes\"\n            },\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\"\n        }\n      ]\n    }\n  }\n}",
+        "swarm-manifest-grants.json.bak": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {\n        \"autoApprove.publish\": [\n          \"publish\"\n        ],\n        \"storageGrant\": [\n          \"storage\"\n        ],\n        \"autoApprove.storage\": [\n          \"storage\"\n        ]\n      },\n      \"acknowledged\": {\n        \"publish\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To publish your notes\",\n          \"decidedAt\": 1767225600123\n        },\n        \"storage\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To storage your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3\",\n        \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          },\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 1,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"publish\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To publish your notes\"\n            },\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\"\n        }\n      ]\n    }\n  },\n  \"pending\": {\n    \"origin\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n    \"record\": {\n      \"managed\": {\n        \"autoApprove.publish\": [\n          \"publish\"\n        ]\n      },\n      \"acknowledged\": {\n        \"publish\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To publish your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"fa8a2c4c946b5b2bb65fad95823de6240c1fbf5307c582bf0566391e7149d7d2\",\n        \"rawHash\": \"79b4574028492d9c6f2ce089fb80ed428a20b512f9e0cd06ef9e35a096d1f08f\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 2,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"publish\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To publish your notes\"\n            },\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\"\n        }\n      ]\n    },\n    \"operations\": [\n      {\n        \"projection\": \"storageGrant\",\n        \"enabled\": false\n      },\n      {\n        \"projection\": \"autoApprove.storage\",\n        \"enabled\": false\n      }\n    ]\n  }\n}"
+      }
+    },
+    {
+      "id": "manifest-storage-satisfied-by-grant",
+      "kind": "manifests",
+      "site": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "before": null,
+      "grants": {
+        "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+          "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false,
+            "storage": true
+          },
+          "storage": {
+            "grantedAt": 1,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "steps": [
+        {
+          "op": "check",
+          "manifest": "{\"schema\":\"freedom-manifest/1\",\"name\":\"Freedom Notes\",\"description\":\"Notes on Swarm\",\"capabilities\":{\"swarm\":{\"storage\":{\"why\":\"To storage your notes\"}}}}",
+          "fetched": [
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json"
+          ],
+          "options": {
+            "eager": true
+          },
+          "result": {
+            "kind": "ready"
+          }
+        }
+      ],
+      "grants_after": {
+        "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+          "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false,
+            "storage": true
+          },
+          "storage": {
+            "grantedAt": 1,
+            "batches": {}
+          }
+        }
+      },
+      "files": {
+        "swarm-manifest-grants.json": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {},\n      \"acknowledged\": {\n        \"storage\": {\n          \"decision\": \"individual\",\n          \"source\": \"existing-grant\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d\",\n        \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\",\n        \"capabilities\": {\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 1\n    }\n  }\n}",
+        "swarm-manifest-grants.json.bak": "{\n  \"version\": 1,\n  \"records\": {},\n  \"pending\": {\n    \"origin\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n    \"record\": {\n      \"managed\": {},\n      \"acknowledged\": {\n        \"storage\": {\n          \"decision\": \"individual\",\n          \"source\": \"existing-grant\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d\",\n        \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\",\n        \"capabilities\": {\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 1\n    },\n    \"operations\": []\n  }\n}"
+      }
+    },
+    {
+      "id": "manifest-storage-grant-without-rule",
+      "kind": "manifests",
+      "site": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "before": null,
+      "grants": {
+        "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+          "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false
+          },
+          "storage": {
+            "grantedAt": 1,
+            "batches": {}
+          }
+        }
+      },
+      "feeds": null,
+      "steps": [
+        {
+          "op": "check",
+          "manifest": "{\"schema\":\"freedom-manifest/1\",\"name\":\"Freedom Notes\",\"description\":\"Notes on Swarm\",\"capabilities\":{\"swarm\":{\"storage\":{\"why\":\"To storage your notes\"}}}}",
+          "fetched": [
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json"
+          ],
+          "options": {
+            "eager": true
+          },
+          "result": {
+            "kind": "consent",
+            "token": "(the consent token)",
+            "model": {
+              "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm",
+              "changed": [
+                {
+                  "key": "storage",
+                  "label": "Provide storage",
+                  "detail": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address.",
+                  "why": "To storage your notes"
+                }
+              ],
+              "removed": [],
+              "createsIdentity": false,
+              "preservedIdentity": false,
+              "isUpdate": false
+            }
+          }
+        },
+        {
+          "op": "decide",
+          "outcome": "allow",
+          "result": {
+            "allowed": true,
+            "mode": "allow"
+          }
+        },
+        {
+          "op": "get",
+          "result": {
+            "managed": {
+              "autoApprove.storage": [
+                "storage"
+              ]
+            },
+            "acknowledged": {
+              "storage": {
+                "decision": "managed",
+                "source": "sheet",
+                "whyShown": "To storage your notes",
+                "decidedAt": 1767225600123
+              }
+            },
+            "observed": {
+              "fingerprint": "b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d",
+              "rawHash": "ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6",
+              "capabilities": {
+                "storage": {
+                  "why": "To storage your notes"
+                }
+              },
+              "checkedAt": 1767225600123
+            },
+            "app": {
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm"
+            },
+            "revision": 1,
+            "receipts": [
+              {
+                "decidedAt": 1767225600123,
+                "outcome": "managed",
+                "originShown": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "manifestNameShown": "Freedom Notes",
+                "manifestDescriptionShown": "Notes on Swarm",
+                "rows": [
+                  {
+                    "capability": "storage",
+                    "browserLabelVersion": 1,
+                    "whyShown": "To storage your notes"
+                  }
+                ],
+                "rawHash": "ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6"
+              }
+            ]
+          }
+        }
+      ],
+      "grants_after": {
+        "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+          "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "connectedAt": 1767225540123,
+          "lastUsed": 1767225540123,
+          "autoApprove": {
+            "publish": false,
+            "feeds": false,
+            "signing": false,
+            "messaging": false,
+            "storage": true
+          },
+          "storage": {
+            "grantedAt": 1,
+            "batches": {}
+          }
+        }
+      },
+      "files": {
+        "swarm-manifest-grants.json": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {\n        \"autoApprove.storage\": [\n          \"storage\"\n        ]\n      },\n      \"acknowledged\": {\n        \"storage\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To storage your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d\",\n        \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\",\n        \"capabilities\": {\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 1,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\"\n        }\n      ]\n    }\n  }\n}",
+        "swarm-manifest-grants.json.bak": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {},\n      \"acknowledged\": {},\n      \"observed\": {\n        \"fingerprint\": \"b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d\",\n        \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\",\n        \"capabilities\": {\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 0\n    }\n  },\n  \"pending\": {\n    \"origin\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n    \"record\": {\n      \"managed\": {\n        \"autoApprove.storage\": [\n          \"storage\"\n        ]\n      },\n      \"acknowledged\": {\n        \"storage\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To storage your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d\",\n        \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\",\n        \"capabilities\": {\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 1,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\"\n        }\n      ]\n    },\n    \"operations\": [\n      {\n        \"projection\": \"autoApprove.storage\",\n        \"enabled\": true\n      }\n    ]\n  }\n}"
+      }
+    },
+    {
+      "id": "manifest-use-individual-storage",
+      "kind": "manifests",
+      "site": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+      "before": null,
+      "grants": {},
+      "feeds": null,
+      "steps": [
+        {
+          "op": "check",
+          "manifest": "{\"schema\":\"freedom-manifest/1\",\"name\":\"Freedom Notes\",\"description\":\"Notes on Swarm\",\"capabilities\":{\"swarm\":{\"storage\":{\"why\":\"To storage your notes\"}}}}",
+          "fetched": [
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+            "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json"
+          ],
+          "options": {
+            "eager": true
+          },
+          "result": {
+            "kind": "consent",
+            "token": "(the consent token)",
+            "model": {
+              "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm",
+              "changed": [
+                {
+                  "key": "storage",
+                  "label": "Provide storage",
+                  "detail": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address.",
+                  "why": "To storage your notes"
+                }
+              ],
+              "removed": [],
+              "createsIdentity": false,
+              "preservedIdentity": false,
+              "isUpdate": false
+            }
+          }
+        },
+        {
+          "op": "decide",
+          "outcome": "allow",
+          "result": {
+            "allowed": true,
+            "mode": "allow"
+          }
+        },
+        {
+          "op": "useIndividual",
+          "capability": "storage",
+          "result": true
+        },
+        {
+          "op": "get",
+          "result": {
+            "managed": {},
+            "acknowledged": {
+              "storage": {
+                "decision": "individual",
+                "source": "sheet",
+                "whyShown": "To storage your notes",
+                "decidedAt": 1767225600123
+              }
+            },
+            "observed": {
+              "fingerprint": "b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d",
+              "rawHash": "ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6",
+              "capabilities": {
+                "storage": {
+                  "why": "To storage your notes"
+                }
+              },
+              "checkedAt": 1767225600123
+            },
+            "app": {
+              "name": "Freedom Notes",
+              "description": "Notes on Swarm"
+            },
+            "revision": 2,
+            "receipts": [
+              {
+                "decidedAt": 1767225600123,
+                "outcome": "managed",
+                "originShown": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "manifestNameShown": "Freedom Notes",
+                "manifestDescriptionShown": "Notes on Swarm",
+                "rows": [
+                  {
+                    "capability": "storage",
+                    "browserLabelVersion": 1,
+                    "whyShown": "To storage your notes"
+                  }
+                ],
+                "rawHash": "ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6"
+              }
+            ],
+            "detached": {
+              "connection": true
+            }
+          }
+        },
+        {
+          "op": "disconnect",
+          "result": true
+        }
+      ],
+      "grants_after": {},
+      "files": {
+        "swarm-manifest-grants.json": "{\n  \"version\": 1,\n  \"records\": {}\n}",
+        "swarm-manifest-grants.json.bak": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {},\n      \"acknowledged\": {\n        \"storage\": {\n          \"decision\": \"individual\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To storage your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d\",\n        \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\",\n        \"capabilities\": {\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 2,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\"\n        }\n      ],\n      \"detached\": {\n        \"connection\": true\n      }\n    }\n  },\n  \"pending\": {\n    \"origin\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n    \"record\": null,\n    \"operations\": [\n      {\n        \"projection\": \"feedGrant\",\n        \"enabled\": false\n      },\n      {\n        \"projection\": \"connection\",\n        \"enabled\": false\n      }\n    ]\n  }\n}"
+      }
+    },
+    {
       "id": "manifest-ethereum-wallet-refused",
       "kind": "manifests",
       "site": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
@@ -181075,6 +181712,1907 @@
       "after": {
         "feeds": "{\n  \"version\": 2,\n  \"nextPublisherKeyIndex\": 0,\n  \"origins\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"activeIdentityId\": \"app-scoped:site:0\",\n      \"feedGranted\": false,\n      \"grantedAt\": 1767225600123,\n      \"identities\": {\n        \"app-scoped:site:0\": {\n          \"id\": \"app-scoped:site:0\",\n          \"mode\": \"app-scoped\",\n          \"publisherKeyIndex\": null,\n          \"siteKey\": {\n            \"site\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n            \"index\": 0\n          },\n          \"walletIndex\": null,\n          \"label\": \"App-scoped identity 1\",\n          \"createdAt\": 1767225600123,\n          \"lastUsedAt\": 1767225600123\n        }\n      },\n      \"feeds\": {}\n    }\n  }\n}",
         "manifests": "{\n  \"version\": 1,\n  \"records\": {}\n}",
+        "grants": {}
+      }
+    },
+    {
+      "id": "manifest-page-storage",
+      "method": "swarm.manifest",
+      "world": {
+        "feeds": null,
+        "manifests": null,
+        "grants": {},
+        "vault": "unlocked",
+        "clock": 1767225600123
+      },
+      "steps": [
+        {
+          "caller": "shell",
+          "params": {
+            "op": "check",
+            "key": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "url": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/index.html"
+            },
+            "eager": {
+              "boolean": true
+            }
+          },
+          "reference": {
+            "call": "checkPageManifest",
+            "result": {
+              "kind": "consent",
+              "token": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz",
+              "model": {
+                "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "name": "Freedom Notes",
+                "description": "Notes on Swarm",
+                "changed": [
+                  {
+                    "key": "publish",
+                    "label": "Publish content",
+                    "detail": "Use your postage stamps and bandwidth.",
+                    "why": "To publish your notes"
+                  },
+                  {
+                    "key": "storage",
+                    "label": "Provide storage",
+                    "detail": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address.",
+                    "why": "To storage your notes"
+                  }
+                ],
+                "removed": [],
+                "createsIdentity": false,
+                "preservedIdentity": false,
+                "isUpdate": false
+              }
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "kind",
+                  {
+                    "string": "consent"
+                  }
+                ],
+                [
+                  "token",
+                  {
+                    "string": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz"
+                  }
+                ],
+                [
+                  "model",
+                  {
+                    "object": [
+                      [
+                        "origin",
+                        {
+                          "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+                        }
+                      ],
+                      [
+                        "name",
+                        {
+                          "string": "Freedom Notes"
+                        }
+                      ],
+                      [
+                        "description",
+                        {
+                          "string": "Notes on Swarm"
+                        }
+                      ],
+                      [
+                        "changed",
+                        {
+                          "array": [
+                            {
+                              "object": [
+                                [
+                                  "key",
+                                  {
+                                    "string": "publish"
+                                  }
+                                ],
+                                [
+                                  "label",
+                                  {
+                                    "string": "Publish content"
+                                  }
+                                ],
+                                [
+                                  "detail",
+                                  {
+                                    "string": "Use your postage stamps and bandwidth."
+                                  }
+                                ],
+                                [
+                                  "why",
+                                  {
+                                    "string": "To publish your notes"
+                                  }
+                                ]
+                              ]
+                            },
+                            {
+                              "object": [
+                                [
+                                  "key",
+                                  {
+                                    "string": "storage"
+                                  }
+                                ],
+                                [
+                                  "label",
+                                  {
+                                    "string": "Provide storage"
+                                  }
+                                ],
+                                [
+                                  "detail",
+                                  {
+                                    "string": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address."
+                                  }
+                                ],
+                                [
+                                  "why",
+                                  {
+                                    "string": "To storage your notes"
+                                  }
+                                ]
+                              ]
+                            }
+                          ]
+                        }
+                      ],
+                      [
+                        "removed",
+                        {
+                          "array": []
+                        }
+                      ],
+                      [
+                        "createsIdentity",
+                        {
+                          "boolean": false
+                        }
+                      ],
+                      [
+                        "preservedIdentity",
+                        {
+                          "boolean": false
+                        }
+                      ],
+                      [
+                        "isUpdate",
+                        {
+                          "boolean": false
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          },
+          "fetches": [
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+              "answer": {
+                "status": 404,
+                "body_base64": "Tm90IEZvdW5k"
+              }
+            },
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json",
+              "answer": {
+                "status": 200,
+                "body_base64": "eyJzY2hlbWEiOiJmcmVlZG9tLW1hbmlmZXN0LzEiLCJuYW1lIjoiRnJlZWRvbSBOb3RlcyIsImRlc2NyaXB0aW9uIjoiTm90ZXMgb24gU3dhcm0iLCJjYXBhYmlsaXRpZXMiOnsic3dhcm0iOnsicHVibGlzaCI6eyJ3aHkiOiJUbyBwdWJsaXNoIHlvdXIgbm90ZXMifSwic3RvcmFnZSI6eyJ3aHkiOiJUbyBzdG9yYWdlIHlvdXIgbm90ZXMifX19fQ=="
+              }
+            }
+          ]
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "decide",
+            "key": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "token": {
+              "string": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz"
+            },
+            "outcome": {
+              "string": "allow"
+            },
+            "live": {
+              "boolean": true
+            }
+          },
+          "reference": {
+            "call": "decidePageManifest",
+            "result": {
+              "allowed": true,
+              "mode": "allow"
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "allowed",
+                  {
+                    "boolean": true
+                  }
+                ],
+                [
+                  "mode",
+                  {
+                    "string": "allow"
+                  }
+                ]
+              ]
+            }
+          }
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "get",
+            "origin": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            }
+          },
+          "reference": {
+            "call": "swarm:manifest-get",
+            "result": {
+              "managed": {
+                "connection": [
+                  "publish",
+                  "storage"
+                ],
+                "autoApprove.publish": [
+                  "publish"
+                ],
+                "storageGrant": [
+                  "storage"
+                ],
+                "autoApprove.storage": [
+                  "storage"
+                ]
+              },
+              "acknowledged": {
+                "publish": {
+                  "decision": "managed",
+                  "source": "sheet",
+                  "whyShown": "To publish your notes",
+                  "decidedAt": 1767225600123
+                },
+                "storage": {
+                  "decision": "managed",
+                  "source": "sheet",
+                  "whyShown": "To storage your notes",
+                  "decidedAt": 1767225600123
+                }
+              },
+              "observed": {
+                "fingerprint": "a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3",
+                "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6",
+                "capabilities": {
+                  "publish": {
+                    "why": "To publish your notes"
+                  },
+                  "storage": {
+                    "why": "To storage your notes"
+                  }
+                },
+                "checkedAt": 1767225600123
+              },
+              "app": {
+                "name": "Freedom Notes",
+                "description": "Notes on Swarm"
+              },
+              "revision": 1,
+              "receipts": [
+                {
+                  "decidedAt": 1767225600123,
+                  "outcome": "managed",
+                  "originShown": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "manifestNameShown": "Freedom Notes",
+                  "manifestDescriptionShown": "Notes on Swarm",
+                  "rows": [
+                    {
+                      "capability": "publish",
+                      "browserLabelVersion": 1,
+                      "whyShown": "To publish your notes"
+                    },
+                    {
+                      "capability": "storage",
+                      "browserLabelVersion": 1,
+                      "whyShown": "To storage your notes"
+                    }
+                  ],
+                  "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "managed",
+                  {
+                    "object": [
+                      [
+                        "connection",
+                        {
+                          "array": [
+                            {
+                              "string": "publish"
+                            },
+                            {
+                              "string": "storage"
+                            }
+                          ]
+                        }
+                      ],
+                      [
+                        "autoApprove.publish",
+                        {
+                          "array": [
+                            {
+                              "string": "publish"
+                            }
+                          ]
+                        }
+                      ],
+                      [
+                        "storageGrant",
+                        {
+                          "array": [
+                            {
+                              "string": "storage"
+                            }
+                          ]
+                        }
+                      ],
+                      [
+                        "autoApprove.storage",
+                        {
+                          "array": [
+                            {
+                              "string": "storage"
+                            }
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "acknowledged",
+                  {
+                    "object": [
+                      [
+                        "publish",
+                        {
+                          "object": [
+                            [
+                              "decision",
+                              {
+                                "string": "managed"
+                              }
+                            ],
+                            [
+                              "source",
+                              {
+                                "string": "sheet"
+                              }
+                            ],
+                            [
+                              "whyShown",
+                              {
+                                "string": "To publish your notes"
+                              }
+                            ],
+                            [
+                              "decidedAt",
+                              {
+                                "number": "1767225600123"
+                              }
+                            ]
+                          ]
+                        }
+                      ],
+                      [
+                        "storage",
+                        {
+                          "object": [
+                            [
+                              "decision",
+                              {
+                                "string": "managed"
+                              }
+                            ],
+                            [
+                              "source",
+                              {
+                                "string": "sheet"
+                              }
+                            ],
+                            [
+                              "whyShown",
+                              {
+                                "string": "To storage your notes"
+                              }
+                            ],
+                            [
+                              "decidedAt",
+                              {
+                                "number": "1767225600123"
+                              }
+                            ]
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "observed",
+                  {
+                    "object": [
+                      [
+                        "fingerprint",
+                        {
+                          "string": "a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3"
+                        }
+                      ],
+                      [
+                        "rawHash",
+                        {
+                          "string": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                        }
+                      ],
+                      [
+                        "capabilities",
+                        {
+                          "object": [
+                            [
+                              "publish",
+                              {
+                                "object": [
+                                  [
+                                    "why",
+                                    {
+                                      "string": "To publish your notes"
+                                    }
+                                  ]
+                                ]
+                              }
+                            ],
+                            [
+                              "storage",
+                              {
+                                "object": [
+                                  [
+                                    "why",
+                                    {
+                                      "string": "To storage your notes"
+                                    }
+                                  ]
+                                ]
+                              }
+                            ]
+                          ]
+                        }
+                      ],
+                      [
+                        "checkedAt",
+                        {
+                          "number": "1767225600123"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "app",
+                  {
+                    "object": [
+                      [
+                        "name",
+                        {
+                          "string": "Freedom Notes"
+                        }
+                      ],
+                      [
+                        "description",
+                        {
+                          "string": "Notes on Swarm"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "revision",
+                  {
+                    "number": "1"
+                  }
+                ],
+                [
+                  "receipts",
+                  {
+                    "array": [
+                      {
+                        "object": [
+                          [
+                            "decidedAt",
+                            {
+                              "number": "1767225600123"
+                            }
+                          ],
+                          [
+                            "outcome",
+                            {
+                              "string": "managed"
+                            }
+                          ],
+                          [
+                            "originShown",
+                            {
+                              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+                            }
+                          ],
+                          [
+                            "manifestNameShown",
+                            {
+                              "string": "Freedom Notes"
+                            }
+                          ],
+                          [
+                            "manifestDescriptionShown",
+                            {
+                              "string": "Notes on Swarm"
+                            }
+                          ],
+                          [
+                            "rows",
+                            {
+                              "array": [
+                                {
+                                  "object": [
+                                    [
+                                      "capability",
+                                      {
+                                        "string": "publish"
+                                      }
+                                    ],
+                                    [
+                                      "browserLabelVersion",
+                                      {
+                                        "number": "1"
+                                      }
+                                    ],
+                                    [
+                                      "whyShown",
+                                      {
+                                        "string": "To publish your notes"
+                                      }
+                                    ]
+                                  ]
+                                },
+                                {
+                                  "object": [
+                                    [
+                                      "capability",
+                                      {
+                                        "string": "storage"
+                                      }
+                                    ],
+                                    [
+                                      "browserLabelVersion",
+                                      {
+                                        "number": "1"
+                                      }
+                                    ],
+                                    [
+                                      "whyShown",
+                                      {
+                                        "string": "To storage your notes"
+                                      }
+                                    ]
+                                  ]
+                                }
+                              ]
+                            }
+                          ],
+                          [
+                            "rawHash",
+                            {
+                              "string": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              ]
+            }
+          }
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "use-individual",
+            "origin": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "capability": {
+              "string": "storage"
+            }
+          },
+          "reference": {
+            "call": "swarm:manifest-use-individual",
+            "result": true
+          },
+          "answer": {
+            "result_typed": {
+              "boolean": true
+            }
+          }
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "get",
+            "origin": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            }
+          },
+          "reference": {
+            "call": "swarm:manifest-get",
+            "result": {
+              "managed": {
+                "autoApprove.publish": [
+                  "publish"
+                ]
+              },
+              "acknowledged": {
+                "publish": {
+                  "decision": "managed",
+                  "source": "sheet",
+                  "whyShown": "To publish your notes",
+                  "decidedAt": 1767225600123
+                },
+                "storage": {
+                  "decision": "individual",
+                  "source": "sheet",
+                  "whyShown": "To storage your notes",
+                  "decidedAt": 1767225600123
+                }
+              },
+              "observed": {
+                "fingerprint": "a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3",
+                "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6",
+                "capabilities": {
+                  "publish": {
+                    "why": "To publish your notes"
+                  },
+                  "storage": {
+                    "why": "To storage your notes"
+                  }
+                },
+                "checkedAt": 1767225600123
+              },
+              "app": {
+                "name": "Freedom Notes",
+                "description": "Notes on Swarm"
+              },
+              "revision": 2,
+              "receipts": [
+                {
+                  "decidedAt": 1767225600123,
+                  "outcome": "managed",
+                  "originShown": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "manifestNameShown": "Freedom Notes",
+                  "manifestDescriptionShown": "Notes on Swarm",
+                  "rows": [
+                    {
+                      "capability": "publish",
+                      "browserLabelVersion": 1,
+                      "whyShown": "To publish your notes"
+                    },
+                    {
+                      "capability": "storage",
+                      "browserLabelVersion": 1,
+                      "whyShown": "To storage your notes"
+                    }
+                  ],
+                  "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                }
+              ],
+              "detached": {
+                "connection": true
+              }
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "managed",
+                  {
+                    "object": [
+                      [
+                        "autoApprove.publish",
+                        {
+                          "array": [
+                            {
+                              "string": "publish"
+                            }
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "acknowledged",
+                  {
+                    "object": [
+                      [
+                        "publish",
+                        {
+                          "object": [
+                            [
+                              "decision",
+                              {
+                                "string": "managed"
+                              }
+                            ],
+                            [
+                              "source",
+                              {
+                                "string": "sheet"
+                              }
+                            ],
+                            [
+                              "whyShown",
+                              {
+                                "string": "To publish your notes"
+                              }
+                            ],
+                            [
+                              "decidedAt",
+                              {
+                                "number": "1767225600123"
+                              }
+                            ]
+                          ]
+                        }
+                      ],
+                      [
+                        "storage",
+                        {
+                          "object": [
+                            [
+                              "decision",
+                              {
+                                "string": "individual"
+                              }
+                            ],
+                            [
+                              "source",
+                              {
+                                "string": "sheet"
+                              }
+                            ],
+                            [
+                              "whyShown",
+                              {
+                                "string": "To storage your notes"
+                              }
+                            ],
+                            [
+                              "decidedAt",
+                              {
+                                "number": "1767225600123"
+                              }
+                            ]
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "observed",
+                  {
+                    "object": [
+                      [
+                        "fingerprint",
+                        {
+                          "string": "a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3"
+                        }
+                      ],
+                      [
+                        "rawHash",
+                        {
+                          "string": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                        }
+                      ],
+                      [
+                        "capabilities",
+                        {
+                          "object": [
+                            [
+                              "publish",
+                              {
+                                "object": [
+                                  [
+                                    "why",
+                                    {
+                                      "string": "To publish your notes"
+                                    }
+                                  ]
+                                ]
+                              }
+                            ],
+                            [
+                              "storage",
+                              {
+                                "object": [
+                                  [
+                                    "why",
+                                    {
+                                      "string": "To storage your notes"
+                                    }
+                                  ]
+                                ]
+                              }
+                            ]
+                          ]
+                        }
+                      ],
+                      [
+                        "checkedAt",
+                        {
+                          "number": "1767225600123"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "app",
+                  {
+                    "object": [
+                      [
+                        "name",
+                        {
+                          "string": "Freedom Notes"
+                        }
+                      ],
+                      [
+                        "description",
+                        {
+                          "string": "Notes on Swarm"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "revision",
+                  {
+                    "number": "2"
+                  }
+                ],
+                [
+                  "receipts",
+                  {
+                    "array": [
+                      {
+                        "object": [
+                          [
+                            "decidedAt",
+                            {
+                              "number": "1767225600123"
+                            }
+                          ],
+                          [
+                            "outcome",
+                            {
+                              "string": "managed"
+                            }
+                          ],
+                          [
+                            "originShown",
+                            {
+                              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+                            }
+                          ],
+                          [
+                            "manifestNameShown",
+                            {
+                              "string": "Freedom Notes"
+                            }
+                          ],
+                          [
+                            "manifestDescriptionShown",
+                            {
+                              "string": "Notes on Swarm"
+                            }
+                          ],
+                          [
+                            "rows",
+                            {
+                              "array": [
+                                {
+                                  "object": [
+                                    [
+                                      "capability",
+                                      {
+                                        "string": "publish"
+                                      }
+                                    ],
+                                    [
+                                      "browserLabelVersion",
+                                      {
+                                        "number": "1"
+                                      }
+                                    ],
+                                    [
+                                      "whyShown",
+                                      {
+                                        "string": "To publish your notes"
+                                      }
+                                    ]
+                                  ]
+                                },
+                                {
+                                  "object": [
+                                    [
+                                      "capability",
+                                      {
+                                        "string": "storage"
+                                      }
+                                    ],
+                                    [
+                                      "browserLabelVersion",
+                                      {
+                                        "number": "1"
+                                      }
+                                    ],
+                                    [
+                                      "whyShown",
+                                      {
+                                        "string": "To storage your notes"
+                                      }
+                                    ]
+                                  ]
+                                }
+                              ]
+                            }
+                          ],
+                          [
+                            "rawHash",
+                            {
+                              "string": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                [
+                  "detached",
+                  {
+                    "object": [
+                      [
+                        "connection",
+                        {
+                          "boolean": true
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          }
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "manifests": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {\n        \"autoApprove.publish\": [\n          \"publish\"\n        ]\n      },\n      \"acknowledged\": {\n        \"publish\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To publish your notes\",\n          \"decidedAt\": 1767225600123\n        },\n        \"storage\": {\n          \"decision\": \"individual\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To storage your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"a70f81fcc461ab4c6984b3130969804660fe06b362f52c0f44ee13e96713bba3\",\n        \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          },\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 2,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"publish\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To publish your notes\"\n            },\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\"\n        }\n      ],\n      \"detached\": {\n        \"connection\": true\n      }\n    }\n  }\n}",
+        "grants": {
+          "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+            "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "connectedAt": 1767225600123,
+            "lastUsed": 1767225600123,
+            "autoApprove": {
+              "publish": true,
+              "feeds": false,
+              "signing": false,
+              "messaging": false,
+              "storage": false
+            },
+            "storage": {
+              "batches": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifest-page-storage-removed",
+      "method": "swarm.manifest",
+      "world": {
+        "feeds": null,
+        "manifests": null,
+        "grants": {},
+        "vault": "unlocked",
+        "clock": 1767225600123
+      },
+      "steps": [
+        {
+          "caller": "shell",
+          "params": {
+            "op": "check",
+            "key": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "url": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/index.html"
+            },
+            "eager": {
+              "boolean": true
+            }
+          },
+          "reference": {
+            "call": "checkPageManifest",
+            "result": {
+              "kind": "consent",
+              "token": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz",
+              "model": {
+                "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "name": "Freedom Notes",
+                "description": "Notes on Swarm",
+                "changed": [
+                  {
+                    "key": "publish",
+                    "label": "Publish content",
+                    "detail": "Use your postage stamps and bandwidth.",
+                    "why": "To publish your notes"
+                  },
+                  {
+                    "key": "storage",
+                    "label": "Provide storage",
+                    "detail": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address.",
+                    "why": "To storage your notes"
+                  }
+                ],
+                "removed": [],
+                "createsIdentity": false,
+                "preservedIdentity": false,
+                "isUpdate": false
+              }
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "kind",
+                  {
+                    "string": "consent"
+                  }
+                ],
+                [
+                  "token",
+                  {
+                    "string": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz"
+                  }
+                ],
+                [
+                  "model",
+                  {
+                    "object": [
+                      [
+                        "origin",
+                        {
+                          "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+                        }
+                      ],
+                      [
+                        "name",
+                        {
+                          "string": "Freedom Notes"
+                        }
+                      ],
+                      [
+                        "description",
+                        {
+                          "string": "Notes on Swarm"
+                        }
+                      ],
+                      [
+                        "changed",
+                        {
+                          "array": [
+                            {
+                              "object": [
+                                [
+                                  "key",
+                                  {
+                                    "string": "publish"
+                                  }
+                                ],
+                                [
+                                  "label",
+                                  {
+                                    "string": "Publish content"
+                                  }
+                                ],
+                                [
+                                  "detail",
+                                  {
+                                    "string": "Use your postage stamps and bandwidth."
+                                  }
+                                ],
+                                [
+                                  "why",
+                                  {
+                                    "string": "To publish your notes"
+                                  }
+                                ]
+                              ]
+                            },
+                            {
+                              "object": [
+                                [
+                                  "key",
+                                  {
+                                    "string": "storage"
+                                  }
+                                ],
+                                [
+                                  "label",
+                                  {
+                                    "string": "Provide storage"
+                                  }
+                                ],
+                                [
+                                  "detail",
+                                  {
+                                    "string": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address."
+                                  }
+                                ],
+                                [
+                                  "why",
+                                  {
+                                    "string": "To storage your notes"
+                                  }
+                                ]
+                              ]
+                            }
+                          ]
+                        }
+                      ],
+                      [
+                        "removed",
+                        {
+                          "array": []
+                        }
+                      ],
+                      [
+                        "createsIdentity",
+                        {
+                          "boolean": false
+                        }
+                      ],
+                      [
+                        "preservedIdentity",
+                        {
+                          "boolean": false
+                        }
+                      ],
+                      [
+                        "isUpdate",
+                        {
+                          "boolean": false
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          },
+          "fetches": [
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+              "answer": {
+                "status": 404,
+                "body_base64": "Tm90IEZvdW5k"
+              }
+            },
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json",
+              "answer": {
+                "status": 200,
+                "body_base64": "eyJzY2hlbWEiOiJmcmVlZG9tLW1hbmlmZXN0LzEiLCJuYW1lIjoiRnJlZWRvbSBOb3RlcyIsImRlc2NyaXB0aW9uIjoiTm90ZXMgb24gU3dhcm0iLCJjYXBhYmlsaXRpZXMiOnsic3dhcm0iOnsicHVibGlzaCI6eyJ3aHkiOiJUbyBwdWJsaXNoIHlvdXIgbm90ZXMifSwic3RvcmFnZSI6eyJ3aHkiOiJUbyBzdG9yYWdlIHlvdXIgbm90ZXMifX19fQ=="
+              }
+            }
+          ]
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "decide",
+            "key": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "token": {
+              "string": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz"
+            },
+            "outcome": {
+              "string": "allow"
+            },
+            "live": {
+              "boolean": true
+            }
+          },
+          "reference": {
+            "call": "decidePageManifest",
+            "result": {
+              "allowed": true,
+              "mode": "allow"
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "allowed",
+                  {
+                    "boolean": true
+                  }
+                ],
+                [
+                  "mode",
+                  {
+                    "string": "allow"
+                  }
+                ]
+              ]
+            }
+          }
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "check",
+            "key": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "url": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/index.html"
+            },
+            "eager": {
+              "boolean": true
+            }
+          },
+          "reference": {
+            "call": "checkPageManifest",
+            "result": {
+              "kind": "ready"
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "kind",
+                  {
+                    "string": "ready"
+                  }
+                ]
+              ]
+            }
+          },
+          "fetches": [
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+              "answer": {
+                "status": 404,
+                "body_base64": "Tm90IEZvdW5k"
+              }
+            },
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json",
+              "answer": {
+                "status": 200,
+                "body_base64": "eyJzY2hlbWEiOiJmcmVlZG9tLW1hbmlmZXN0LzEiLCJuYW1lIjoiRnJlZWRvbSBOb3RlcyIsImRlc2NyaXB0aW9uIjoiTm90ZXMgb24gU3dhcm0iLCJjYXBhYmlsaXRpZXMiOnsic3dhcm0iOnsicHVibGlzaCI6eyJ3aHkiOiJUbyBwdWJsaXNoIHlvdXIgbm90ZXMifX19fQ=="
+              }
+            }
+          ]
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "get",
+            "origin": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            }
+          },
+          "reference": {
+            "call": "swarm:manifest-get",
+            "result": {
+              "managed": {
+                "connection": [
+                  "publish"
+                ],
+                "autoApprove.publish": [
+                  "publish"
+                ]
+              },
+              "acknowledged": {
+                "publish": {
+                  "decision": "managed",
+                  "source": "sheet",
+                  "whyShown": "To publish your notes",
+                  "decidedAt": 1767225600123
+                }
+              },
+              "observed": {
+                "fingerprint": "fa8a2c4c946b5b2bb65fad95823de6240c1fbf5307c582bf0566391e7149d7d2",
+                "rawHash": "79b4574028492d9c6f2ce089fb80ed428a20b512f9e0cd06ef9e35a096d1f08f",
+                "capabilities": {
+                  "publish": {
+                    "why": "To publish your notes"
+                  }
+                },
+                "checkedAt": 1767225600123
+              },
+              "app": {
+                "name": "Freedom Notes",
+                "description": "Notes on Swarm"
+              },
+              "revision": 2,
+              "receipts": [
+                {
+                  "decidedAt": 1767225600123,
+                  "outcome": "managed",
+                  "originShown": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                  "manifestNameShown": "Freedom Notes",
+                  "manifestDescriptionShown": "Notes on Swarm",
+                  "rows": [
+                    {
+                      "capability": "publish",
+                      "browserLabelVersion": 1,
+                      "whyShown": "To publish your notes"
+                    },
+                    {
+                      "capability": "storage",
+                      "browserLabelVersion": 1,
+                      "whyShown": "To storage your notes"
+                    }
+                  ],
+                  "rawHash": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                }
+              ]
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "managed",
+                  {
+                    "object": [
+                      [
+                        "connection",
+                        {
+                          "array": [
+                            {
+                              "string": "publish"
+                            }
+                          ]
+                        }
+                      ],
+                      [
+                        "autoApprove.publish",
+                        {
+                          "array": [
+                            {
+                              "string": "publish"
+                            }
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "acknowledged",
+                  {
+                    "object": [
+                      [
+                        "publish",
+                        {
+                          "object": [
+                            [
+                              "decision",
+                              {
+                                "string": "managed"
+                              }
+                            ],
+                            [
+                              "source",
+                              {
+                                "string": "sheet"
+                              }
+                            ],
+                            [
+                              "whyShown",
+                              {
+                                "string": "To publish your notes"
+                              }
+                            ],
+                            [
+                              "decidedAt",
+                              {
+                                "number": "1767225600123"
+                              }
+                            ]
+                          ]
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "observed",
+                  {
+                    "object": [
+                      [
+                        "fingerprint",
+                        {
+                          "string": "fa8a2c4c946b5b2bb65fad95823de6240c1fbf5307c582bf0566391e7149d7d2"
+                        }
+                      ],
+                      [
+                        "rawHash",
+                        {
+                          "string": "79b4574028492d9c6f2ce089fb80ed428a20b512f9e0cd06ef9e35a096d1f08f"
+                        }
+                      ],
+                      [
+                        "capabilities",
+                        {
+                          "object": [
+                            [
+                              "publish",
+                              {
+                                "object": [
+                                  [
+                                    "why",
+                                    {
+                                      "string": "To publish your notes"
+                                    }
+                                  ]
+                                ]
+                              }
+                            ]
+                          ]
+                        }
+                      ],
+                      [
+                        "checkedAt",
+                        {
+                          "number": "1767225600123"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "app",
+                  {
+                    "object": [
+                      [
+                        "name",
+                        {
+                          "string": "Freedom Notes"
+                        }
+                      ],
+                      [
+                        "description",
+                        {
+                          "string": "Notes on Swarm"
+                        }
+                      ]
+                    ]
+                  }
+                ],
+                [
+                  "revision",
+                  {
+                    "number": "2"
+                  }
+                ],
+                [
+                  "receipts",
+                  {
+                    "array": [
+                      {
+                        "object": [
+                          [
+                            "decidedAt",
+                            {
+                              "number": "1767225600123"
+                            }
+                          ],
+                          [
+                            "outcome",
+                            {
+                              "string": "managed"
+                            }
+                          ],
+                          [
+                            "originShown",
+                            {
+                              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+                            }
+                          ],
+                          [
+                            "manifestNameShown",
+                            {
+                              "string": "Freedom Notes"
+                            }
+                          ],
+                          [
+                            "manifestDescriptionShown",
+                            {
+                              "string": "Notes on Swarm"
+                            }
+                          ],
+                          [
+                            "rows",
+                            {
+                              "array": [
+                                {
+                                  "object": [
+                                    [
+                                      "capability",
+                                      {
+                                        "string": "publish"
+                                      }
+                                    ],
+                                    [
+                                      "browserLabelVersion",
+                                      {
+                                        "number": "1"
+                                      }
+                                    ],
+                                    [
+                                      "whyShown",
+                                      {
+                                        "string": "To publish your notes"
+                                      }
+                                    ]
+                                  ]
+                                },
+                                {
+                                  "object": [
+                                    [
+                                      "capability",
+                                      {
+                                        "string": "storage"
+                                      }
+                                    ],
+                                    [
+                                      "browserLabelVersion",
+                                      {
+                                        "number": "1"
+                                      }
+                                    ],
+                                    [
+                                      "whyShown",
+                                      {
+                                        "string": "To storage your notes"
+                                      }
+                                    ]
+                                  ]
+                                }
+                              ]
+                            }
+                          ],
+                          [
+                            "rawHash",
+                            {
+                              "string": "c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6"
+                            }
+                          ]
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              ]
+            }
+          }
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "manifests": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {\n        \"connection\": [\n          \"publish\"\n        ],\n        \"autoApprove.publish\": [\n          \"publish\"\n        ]\n      },\n      \"acknowledged\": {\n        \"publish\": {\n          \"decision\": \"managed\",\n          \"source\": \"sheet\",\n          \"whyShown\": \"To publish your notes\",\n          \"decidedAt\": 1767225600123\n        }\n      },\n      \"observed\": {\n        \"fingerprint\": \"fa8a2c4c946b5b2bb65fad95823de6240c1fbf5307c582bf0566391e7149d7d2\",\n        \"rawHash\": \"79b4574028492d9c6f2ce089fb80ed428a20b512f9e0cd06ef9e35a096d1f08f\",\n        \"capabilities\": {\n          \"publish\": {\n            \"why\": \"To publish your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 2,\n      \"receipts\": [\n        {\n          \"decidedAt\": 1767225600123,\n          \"outcome\": \"managed\",\n          \"originShown\": \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\",\n          \"manifestNameShown\": \"Freedom Notes\",\n          \"manifestDescriptionShown\": \"Notes on Swarm\",\n          \"rows\": [\n            {\n              \"capability\": \"publish\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To publish your notes\"\n            },\n            {\n              \"capability\": \"storage\",\n              \"browserLabelVersion\": 1,\n              \"whyShown\": \"To storage your notes\"\n            }\n          ],\n          \"rawHash\": \"c8af9d05cc64bf8f68244eff3bc9b2279d6f219ade3d8447093d76bef7ac1ca6\"\n        }\n      ]\n    }\n  }\n}",
+        "grants": {
+          "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a": {
+            "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+            "connectedAt": 1767225600123,
+            "lastUsed": 1767225600123,
+            "autoApprove": {
+              "publish": true,
+              "feeds": false,
+              "signing": false,
+              "messaging": false,
+              "storage": false
+            },
+            "storage": {
+              "batches": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "manifest-page-storage-release",
+      "method": "swarm.manifest",
+      "world": {
+        "feeds": null,
+        "manifests": null,
+        "grants": {},
+        "vault": "unlocked",
+        "clock": 1767225600123
+      },
+      "steps": [
+        {
+          "caller": "shell",
+          "params": {
+            "op": "check",
+            "key": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "url": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/index.html"
+            },
+            "eager": {
+              "boolean": true
+            }
+          },
+          "reference": {
+            "call": "checkPageManifest",
+            "result": {
+              "kind": "consent",
+              "token": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz",
+              "model": {
+                "origin": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+                "name": "Freedom Notes",
+                "description": "Notes on Swarm",
+                "changed": [
+                  {
+                    "key": "storage",
+                    "label": "Provide storage",
+                    "detail": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address.",
+                    "why": "To storage your notes"
+                  }
+                ],
+                "removed": [],
+                "createsIdentity": false,
+                "preservedIdentity": false,
+                "isUpdate": false
+              }
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "object": [
+                [
+                  "kind",
+                  {
+                    "string": "consent"
+                  }
+                ],
+                [
+                  "token",
+                  {
+                    "string": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz"
+                  }
+                ],
+                [
+                  "model",
+                  {
+                    "object": [
+                      [
+                        "origin",
+                        {
+                          "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+                        }
+                      ],
+                      [
+                        "name",
+                        {
+                          "string": "Freedom Notes"
+                        }
+                      ],
+                      [
+                        "description",
+                        {
+                          "string": "Notes on Swarm"
+                        }
+                      ],
+                      [
+                        "changed",
+                        {
+                          "array": [
+                            {
+                              "object": [
+                                [
+                                  "key",
+                                  {
+                                    "string": "storage"
+                                  }
+                                ],
+                                [
+                                  "label",
+                                  {
+                                    "string": "Provide storage"
+                                  }
+                                ],
+                                [
+                                  "detail",
+                                  {
+                                    "string": "Learn your node’s wallet address, add storage it paid for, and sign you in with that address."
+                                  }
+                                ],
+                                [
+                                  "why",
+                                  {
+                                    "string": "To storage your notes"
+                                  }
+                                ]
+                              ]
+                            }
+                          ]
+                        }
+                      ],
+                      [
+                        "removed",
+                        {
+                          "array": []
+                        }
+                      ],
+                      [
+                        "createsIdentity",
+                        {
+                          "boolean": false
+                        }
+                      ],
+                      [
+                        "preservedIdentity",
+                        {
+                          "boolean": false
+                        }
+                      ],
+                      [
+                        "isUpdate",
+                        {
+                          "boolean": false
+                        }
+                      ]
+                    ]
+                  }
+                ]
+              ]
+            }
+          },
+          "fetches": [
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/swarm-manifest.json",
+              "answer": {
+                "status": 404,
+                "body_base64": "Tm90IEZvdW5k"
+              }
+            },
+            {
+              "url": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a/freedom-manifest.json",
+              "answer": {
+                "status": 200,
+                "body_base64": "eyJzY2hlbWEiOiJmcmVlZG9tLW1hbmlmZXN0LzEiLCJuYW1lIjoiRnJlZWRvbSBOb3RlcyIsImRlc2NyaXB0aW9uIjoiTm90ZXMgb24gU3dhcm0iLCJjYXBhYmlsaXRpZXMiOnsic3dhcm0iOnsic3RvcmFnZSI6eyJ3aHkiOiJUbyBzdG9yYWdlIHlvdXIgbm90ZXMifX19fQ=="
+              }
+            }
+          ]
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "release",
+            "token": {
+              "string": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz"
+            }
+          },
+          "reference": {
+            "call": "releasePageManifest",
+            "result_typed": {
+              "undefined": true
+            }
+          },
+          "answer": {
+            "result_typed": {
+              "undefined": true
+            }
+          }
+        },
+        {
+          "caller": "shell",
+          "params": {
+            "op": "decide",
+            "key": {
+              "string": "bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+            },
+            "token": {
+              "string": "ZXaq0v0Rrt23u-MLnH6QxBbU6R_s83pz"
+            },
+            "outcome": {
+              "string": "allow"
+            },
+            "live": {
+              "boolean": true
+            }
+          },
+          "reference": {
+            "call": "decidePageManifest",
+            "error": {
+              "name": "Error",
+              "message": "Manifest consent expired"
+            }
+          },
+          "answer": {
+            "error_typed": {
+              "object": [
+                [
+                  "name",
+                  {
+                    "string": "Error"
+                  }
+                ],
+                [
+                  "message",
+                  {
+                    "string": "Manifest consent expired"
+                  }
+                ]
+              ]
+            }
+          }
+        }
+      ],
+      "after": {
+        "feeds": null,
+        "manifests": "{\n  \"version\": 1,\n  \"records\": {\n    \"bzz://5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a\": {\n      \"managed\": {},\n      \"acknowledged\": {},\n      \"observed\": {\n        \"fingerprint\": \"b430fba68df16c763f7984f4d6832994cf4d5f045891faf92753fe1bc2d3041d\",\n        \"rawHash\": \"ae4b4498546fa42f8da5a29c6a462408e2a36347a354806b7da83276c2af90f6\",\n        \"capabilities\": {\n          \"storage\": {\n            \"why\": \"To storage your notes\"\n          }\n        },\n        \"checkedAt\": 1767225600123\n      },\n      \"app\": {\n        \"name\": \"Freedom Notes\",\n        \"description\": \"Notes on Swarm\"\n      },\n      \"revision\": 0\n    }\n  }\n}",
         "grants": {}
       }
     },

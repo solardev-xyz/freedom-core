@@ -741,17 +741,16 @@ pub struct SwarmChange {
     pub projection: Projection,
 }
 
-/// A Swarm rule's projection (`autoApprove.<rule>`), for a rule a
-/// manifest can manage. No manifest manages the storage rule yet (#1416's
-/// `storage` capability comes with its own change), so turning it on or
-/// off detaches nothing.
+/// A Swarm rule's projection (`autoApprove.<rule>`): every rule is one a
+/// manifest can manage, the storage rule through #1416's `storage`
+/// capability.
 fn rule_projection(flag: SwarmFlag) -> Option<Projection> {
     Some(Projection::AutoApprove(match flag {
         SwarmFlag::Publish => Capability::Publish,
         SwarmFlag::Feeds => Capability::Feeds,
         SwarmFlag::Signing => Capability::Signing,
         SwarmFlag::Messaging => Capability::Messaging,
-        SwarmFlag::Storage => return None,
+        SwarmFlag::Storage => Capability::Storage,
     }))
 }
 
@@ -2676,12 +2675,14 @@ impl Approvals {
                 (written.value, written.durable)
             }
             // The storage tier (#1416), for a connected site: its batch
-            // claims stay as they are. No manifest manages it yet, so it
-            // reports no projection.
+            // claims stay as they are. Only a page's reaches here (above),
+            // the user's decision, which detaches the manifest's
+            // `storageGrant` (D17).
             (StoreKind::Swarm, "storage") => {
                 object(&fields["change"], &with(&[]), keyed)?;
+                let report = user.then_some(Projection::StorageGrant);
                 let written =
-                    self.write_swarm(&key, None, |store| store.grant_storage(&key, now))?;
+                    self.write_swarm(&key, report, |store| store.grant_storage(&key, now))?;
                 (written.value, written.durable)
             }
             (StoreKind::Radicle, "connect") => {
@@ -2813,8 +2814,12 @@ impl Approvals {
                 self.write_swarm(&key, report, |store| store.revoke_messaging(&key))?
             }
             // The storage grant and its rule; the batch claims stay (#1416).
+            // The chrome's and a page's are the user's (D17), as for
+            // messaging: `storageGrant` alone, as main's `revokeStorage`
+            // reports it.
             (StoreKind::Swarm, Some("storage")) => {
-                self.write_swarm(&key, None, |store| store.revoke_storage(&key))?
+                let report = user.then_some(Projection::StorageGrant);
+                self.write_swarm(&key, report, |store| store.revoke_storage(&key))?
             }
             (StoreKind::Swarm, None) if what.get("act").is_some() => {
                 let what = object(what, &["act"], &[])?;
@@ -3632,8 +3637,9 @@ mod tests {
     /// grant"): the grant and its rule written only under `page`, for its
     /// own key, never by main (`shell`) nor the chrome; the chrome and the
     /// page narrow it, the batch claims kept; a connect over the live entry
-    /// brings the claims back without the grant; no change reports a
-    /// manifest projection.
+    /// brings the claims back without the grant. Each user's change that
+    /// found its entry reports its manifest projection (D17): `storageGrant`
+    /// for the grant and its revoke, `autoApprove.storage` for the rule.
     #[test]
     fn the_storage_grant_is_a_pages_own_from_its_prompts() {
         let dir = tempfile::tempdir().unwrap();
@@ -3786,9 +3792,19 @@ mod tests {
             reply["grant"]["storage"],
             json!({ "batches": { batch.clone(): { "relay": "wss://relay.example", "addedAt": CLOCKS.wall_ms } } })
         );
-        // No manifest manages the storage grant or its rule: only main's
-        // `publish` projection was written, and it reports nothing either.
-        assert!(approvals.take_swarm_changes().is_empty());
+        // The user's changes that found their entry, in order: not the
+        // grant before the connect, nor another page's refused revoke, nor
+        // main's `publish` projection.
+        let reported = |projection| SwarmChange {
+            key: site.to_owned(),
+            projection,
+        };
+        let grant = Projection::StorageGrant;
+        let rule = Projection::AutoApprove(Capability::Storage);
+        assert_eq!(
+            approvals.take_swarm_changes(),
+            [grant, rule, grant, grant, rule, rule].map(reported)
+        );
     }
 
     /// D17: the Swarm grant writes that report a user's change to the swarm

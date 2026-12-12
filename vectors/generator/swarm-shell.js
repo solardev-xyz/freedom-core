@@ -1133,6 +1133,16 @@ function manifestCases() {
       m.chrome('disconnect', 'swarm:manifest-disconnect', site, { origin: site }),
       get(m)],
     { feeds: json(feedStore({}, 0)), fetch: fetches([{ text: text(['publish', 'feeds']) }]) }),
+    // #1416's `storage` capability through main's page flow: the
+    // connection, the storage grant and its rule; then the chrome's
+    // use-individual, and the capability taken out (revokeStorage).
+    make('manifest-page-storage', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), get(m),
+      m.chrome('use-individual', 'swarm:manifest-use-individual', { origin: site, capability: 'storage' }, { origin: site, capability: 'storage' }), get(m)],
+    { fetch: fetches([{ text: text(['publish', 'storage']) }]) }),
+    make('manifest-page-storage-removed', (m) => [m.check(site, url, true), m.decide(site, 0, 'allow', true), m.check(site, url, true), get(m)],
+      { fetch: fetches([{ text: text(['publish', 'storage']) }, { text: text(['publish']) }]) }),
+    make('manifest-page-storage-release', (m) => [m.check(site, url, true), m.release(0), m.decide(site, 0, 'allow', true)],
+      { fetch: fetches([{ text: text(['storage']) }]) }),
     // The page consents' bound: 64 wait at once; a 65th check drops the
     // oldest, whose decision is then expired.
     make('manifest-page-consent-bound', (m) => [...Array.from({ length: 65 }, () => m.check(site, url, true)),

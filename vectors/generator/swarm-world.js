@@ -141,6 +141,11 @@ function loadReference(checkout, world) {
       if (change.op === 'connect') world.grants[key] = record;
       else if (change.op === 'flag') world.grants[key] = { ...record, autoApprove: { ...record.autoApprove, [change.flag]: true } };
       else if (change.op === 'messaging') world.grants[key] = { ...record, messaging: true };
+      // The storage grant (#1416), as the core's store writes it: a
+      // connected site's, its batch claims kept.
+      else if (change.op === 'storage' && world.grants[key]) {
+        world.grants[key] = { ...record, storage: { grantedAt: world.clock.now, batches: record.storage?.batches || {} } };
+      }
       // An ACT grant (#1187), as the core's store writes it.
       else if (change.op === 'act' && world.grants[key]) {
         const act = record.act && typeof record.act === 'object' ? record.act : {};
@@ -153,6 +158,13 @@ function loadReference(checkout, world) {
       if (!record) return;
       if (what === 'grant') delete world.grants[key];
       else if (what === 'messaging') world.grants[key] = { ...record, messaging: false };
+      // The storage revoke: the grant and its rule go, the claims stay.
+      else if (what === 'storage') {
+        if (record.storage?.grantedAt) {
+          world.grants[key] = { ...record, storage: { batches: record.storage.batches || {} },
+            autoApprove: { ...record.autoApprove, storage: false } };
+        }
+      }
       else if (what?.act) {
         const { [what.act]: _gone, ...act } = record.act || {};
         const { act: _old, ...rest } = record;
