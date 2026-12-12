@@ -28,7 +28,7 @@ members = [".", "../nat64"]
 # FREEDOM_IPFSD_TEST_* variables: see src/testhooks.rs. Without the feature
 # every hook is a no-op and no variable is read. build.rs refuses it in any
 # release-profile or optimized build, and CI checks that it does.
-testhooks = ["dep:hickory-resolver"]
+testhooks = []
 
 [dependencies]
 # The frame codec and error codes, shared with the core.
@@ -77,12 +77,12 @@ fc-service = { path = "../../crates/fc-service" }
 freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "5451fb6cbcc68e2ebcacc54687e4f26329dced56" }
 freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "5451fb6cbcc68e2ebcacc54687e4f26329dced56", features = ["socks"] }
 freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "5451fb6cbcc68e2ebcacc54687e4f26329dced56" }
-# The test hooks' fixture DNS configuration (src/testhooks.rs,
-# FREEDOM_IPFSD_TEST_DNS_SERVERS): a nameserver at an address and port, as
-# freedom-ipfs-net's `DnsConfig::custom` takes it. Only with `testhooks`,
-# which no release build has; already in freedom-ipfs's graph, at its
-# version.
-hickory-resolver = { version = "0.26.2", default-features = false, optional = true }
+# A DNS configuration as freedom-ipfs-net's `DnsConfig::custom` takes it:
+# `--network none`'s, with no server (src/network.rs), and the test hooks'
+# fixture one (src/testhooks.rs, FREEDOM_IPFSD_TEST_DNS_SERVERS), a
+# nameserver at an address and port. Its configuration types alone; already
+# in freedom-ipfs's graph, at its version.
+hickory-resolver = { version = "0.26.2", default-features = false }
 # The `Stream` trait, to read a response's body as it comes; already in
 # freedom-ipfs's graph.
 futures-core = "0.3"

@@ -145,6 +145,51 @@ fn hello_reports_the_policy_and_the_confinement_the_kernel_offers() {
     assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
 }
 
+/// A persistent process under `--network none`, the cache-only node
+/// (design 0007, "Modes", `none`): `network` is `enforced` where the OS
+/// denies every socket (Linux's seccomp, whatever Landlock's ABI; macOS's
+/// profile, with no network rule), and `unavailable` on Windows, whose
+/// restricted token and job name no network rule: there the service's
+/// revoked network enforces it (tests/network_none.rs). Nothing resolves
+/// names, so no `resolution`.
+#[test]
+fn under_none_the_os_denies_every_socket_where_it_can() {
+    let dirs = Dirs::new();
+    let mut ipfsd = Ipfsd::persistent_on(&dirs, "none", &[]);
+    let hello = ipfsd.hello();
+    let result = &hello["result"];
+    assert_eq!(result["network"], json!({ "mode": "none" }), "{hello}");
+    let confinement = &result["confinement"];
+    match landlock_abi() {
+        Some(abi) if cfg!(target_os = "linux") => {
+            assert_eq!(
+                confinement["mechanism"],
+                format!("landlock-{abi}+seccomp"),
+                "{confinement}"
+            );
+            assert_eq!(confinement["network"], "enforced", "{confinement}");
+        }
+        _ if cfg!(target_os = "macos") => {
+            assert_eq!(confinement["mechanism"], "seatbelt", "{confinement}");
+            assert_eq!(confinement["network"], "enforced", "{confinement}");
+        }
+        _ if cfg!(windows) => {
+            step_2(confinement, "unavailable");
+            assert!(
+                confinement["reasons"]["network"].is_string(),
+                "{confinement}"
+            );
+            summarize("the persistent process in none mode", confinement);
+        }
+        _ => assert!(confinement.is_object(), "{confinement}"),
+    }
+    assert!(confinement.get("resolution").is_none(), "{confinement}");
+    memory_capped(confinement);
+    assert!(valid_for_main(confinement), "{confinement}");
+    ipfsd.shutdown();
+    assert_eq!(ipfsd.exit_code(EXIT_TIMEOUT), Some(0));
+}
+
 /// Step 2's report on Windows (0010's 2026-12-03 amendment, T11): relaunched
 /// under the restricted token, with its job (`restricted-token+job`);
 /// `files` `partial`, with the gaps `acl_grants` and `attributes`; `exec`

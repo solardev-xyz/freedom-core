@@ -161,7 +161,7 @@ Electron main (profile P) ──spawn──▶ freedom-radicled serve --home <ra
   `HOME` points at an empty directory the service owns. With libgit2's configuration search paths emptied ([upstream](#upstream-changes)), no global or system git configuration applies.
 
   The service checks it before anything else, since a process that could have threads can't safely change its environment: it refuses to start (64) with any `RAD_*`, `GIT_*`, `SSH_AUTH_SOCK`, `LISTEN_*` or `XDG_CONFIG_HOME` set, or without `HOME` as an absolute directory.
-- **The network policy** is an argument, `--network`, in 0007's forms ([0007](0007-ipfs-service.md#spawn)). It is fixed for the process's life ([Modes](#modes)), so [0010](0010-service-confinement.md)'s confinement can apply it before `rad.hello`.
+- **The network policy** is an argument, `--network`, in 0007's `direct` and `socks5` forms ([0007](0007-ipfs-service.md#spawn)); 0007's `none` is `freedom-ipfsd`'s alone. It is fixed for the process's life ([Modes](#modes)), so [0010](0010-service-confinement.md)'s confinement can apply it before `rad.hello`.
 - **Handshake:** `rad.hello` within 10 s, as 0001. Its reply carries the X25519 public key the service made for this start ([The sealed release](#the-sealed-release)).
 - **The lock:** `<lock-dir>/radicle-<sha256(canonical home)>.lock`, under 0001's rules, which also cover the canonical path, the stable lock directory, network filesystems and bind mounts.
   - Contention retries for 5 s, then exits 75. Other errors and network filesystems exit 74.

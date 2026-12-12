@@ -7,9 +7,9 @@
 //! ```
 //!
 //! Each flag appears at most once. `--ephemeral` takes no data directory,
-//! no lock directory and no lock. `--network` is `direct` or
-//! `socks5:<ip>:<port>` (`fc_service::network`): every `serve` takes it, and
-//! `hold-lock` none.
+//! no lock directory and no lock. `--network` is `direct`,
+//! `socks5:<ip>:<port>` (`fc_service::network`) or `none` (`policy.rs`):
+//! every `serve` takes it, and `hold-lock` none.
 //!
 //! **`serve`'s `--data-dir` and `--lock-dir` are absolute,** or the command
 //! line is a usage error, on every OS. On Windows `serve` relaunches under
@@ -23,9 +23,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use fc_service::network::NetworkPolicy;
+use crate::policy::NetworkPolicy;
 
-pub const USAGE: &str = "usage: freedom-ipfsd serve (--data-dir <dir> --lock-dir <dir> | --ephemeral) --network (direct | socks5:<ip>:<port>) [--parent-pid <pid>] | freedom-ipfsd hold-lock --data-dir <dir> --lock-dir <dir>";
+pub const USAGE: &str = "usage: freedom-ipfsd serve (--data-dir <dir> --lock-dir <dir> | --ephemeral) --network (direct | socks5:<ip>:<port> | none) [--parent-pid <pid>] | freedom-ipfsd hold-lock --data-dir <dir> --lock-dir <dir>";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -184,6 +184,72 @@ mod tests {
                 lock_dir: "l".into()
             })
         );
+    }
+
+    /// `--network none`, for either process: the cache-only node is a
+    /// persistent one (freedom-browser #1476).
+    #[test]
+    fn none_is_a_network_policy() {
+        assert_eq!(
+            parse_str(&[
+                "serve",
+                "--data-dir",
+                D,
+                "--lock-dir",
+                L,
+                "--network",
+                "none",
+                "--parent-pid",
+                "7"
+            ]),
+            Some(Command::Serve {
+                mode: Mode::Persistent {
+                    data_dir: D.into(),
+                    lock_dir: L.into()
+                },
+                network: NetworkPolicy::None,
+                parent_pid: Some(7),
+            })
+        );
+        assert_eq!(
+            parse_str(&["serve", "--ephemeral", "--network", "none"]),
+            Some(Command::Serve {
+                mode: Mode::Ephemeral,
+                network: NetworkPolicy::None,
+                parent_pid: None,
+            })
+        );
+        for args in [
+            &["serve", "--ephemeral", "--network", "None"][..],
+            &["serve", "--ephemeral", "--network", "offline"],
+            &[
+                "serve",
+                "--ephemeral",
+                "--network",
+                "none",
+                "--network",
+                "none",
+            ],
+            &[
+                "serve",
+                "--ephemeral",
+                "--network",
+                "none",
+                "--network",
+                "direct",
+            ],
+            &[
+                "hold-lock",
+                "--data-dir",
+                "d",
+                "--lock-dir",
+                "l",
+                "--network",
+                "none",
+            ],
+        ] {
+            assert_eq!(parse_str(args), None, "{args:?}");
+        }
     }
 
     #[test]

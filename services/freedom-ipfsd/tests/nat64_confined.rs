@@ -1,5 +1,6 @@
 //! NAT64 discovery's link-local resolvers, confined with the service's own
-//! policy (`src/confinement.rs`, included as it is): a named zone
+//! policy (`src/confinement.rs` and `src/policy.rs`, included as they are):
+//! a named zone
 //! (`fe80::1%lo`) is still looked up, through `SIOCGIFINDEX`, the one
 //! `ioctl` the policy adds in `direct` mode; a numeric zone needs no lookup;
 //! a name the kernel doesn't know stays unaskable. Without the rule, the
@@ -23,6 +24,8 @@
 
 #[path = "../src/confinement.rs"]
 mod confinement;
+#[path = "../src/policy.rs"]
+mod policy;
 
 const CASE: &str = "NAT64_CONFINED_CASE";
 const FIXTURE: &str = "NAT64_CONFINED_FIXTURE";
@@ -38,7 +41,8 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn child(case: &str) {
     use fc_service::confine;
-    use fc_service::network::NetworkPolicy;
+
+    use crate::policy::NetworkPolicy;
 
     let _ = confine::clean_entry();
     let fixture = std::path::PathBuf::from(std::env::var(FIXTURE).unwrap());
@@ -91,7 +95,7 @@ fn run(case: &str, nameserver: &str) -> String {
 fn parent() {
     // The rule is direct mode's alone: discovery never runs in socks5 mode.
     {
-        use fc_service::network::NetworkPolicy;
+        use crate::policy::NetworkPolicy;
         let socks5 = NetworkPolicy::Socks5 {
             proxy: "127.0.0.1:9150".parse().unwrap(),
         };
