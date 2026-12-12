@@ -1096,6 +1096,47 @@ fn a_detach_leaves_a_connect_the_loop_made_after_the_change() {
     assert!(!file.connects.after(SITE_BZZ, 0));
 }
 
+/// D17's numbers stay bounded: a site's number goes with its entry, so
+/// the connects the loop makes and the chrome's manifest disconnects take
+/// away leave none behind, however many sites come and go.
+#[test]
+fn the_loops_numbers_go_with_the_entries_a_disconnect_takes() {
+    use crate::grants::Grants;
+    use fc_approval::stores::StoreKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(MemoryWriter));
+    shared.connects = file.connects.clone();
+    shared
+        .manifests
+        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .unwrap();
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    for n in 0..100u64 {
+        let site = format!("https://s{n}.example");
+        grants.connect_swarm(&site, n).unwrap();
+        let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{site}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                n + 1,
+                ops::MANIFEST,
+                Some(&disconnect),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        engine.written(&mut io, 0, n + 1).unwrap();
+        assert!(grants.view::<SwarmStore>(0).entry(&site).is_none());
+    }
+    assert_eq!(file.connects.len(), 0);
+}
+
 /// An `invalid_argument`'s text is at most 256 bytes, its ellipsis within
 /// the bound, cut at a character's boundary.
 #[test]

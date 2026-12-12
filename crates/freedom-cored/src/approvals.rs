@@ -2770,7 +2770,16 @@ impl Approvals {
             // `shell`, a manifest's projection.
             (StoreKind::Swarm, Some("grant")) => {
                 let report = user.then_some(Projection::Connection);
-                self.write_swarm(&key, report, |store| store.revoke(&key))?
+                // The site's number goes with its entry, under the store's
+                // lock (D17, [`crate::grants::LoopConnects`]).
+                let connects = self.grants.swarm_connects().clone();
+                self.write_swarm(&key, report, |store| {
+                    let applied = store.revoke(&key);
+                    if applied.value {
+                        connects.forget(&key);
+                    }
+                    applied
+                })?
             }
             (StoreKind::Swarm, Some("messaging")) => {
                 let report = user.then_some(Projection::MessagingGrant);
@@ -3600,5 +3609,8 @@ mod tests {
             failing(&mut approvals, "approval.revoke", gone, &Context::chrome()),
             (json!(true), change(Projection::Connection, 3))
         );
+        // Each revoke took the site's number with its entry, the one whose
+        // write failed too: it stands in memory.
+        assert_eq!(approvals.grants.swarm_connects().len(), 0);
     }
 }

@@ -196,10 +196,12 @@ pub struct SwarmFile {
 /// stood ([`Grants::swarm_connected`]), and its detach leaves alone a site
 /// the loop connected after it ([`LoopConnects::after`]).
 ///
-/// A number the detaches no longer need (at most the oldest waiting
-/// detach's, or the last one's when none waits) is forgotten by the swarm
-/// thread ([`LoopConnects::forget_through`]): a change that comes later
-/// carries a number at least as high.
+/// A site's number goes with its entry, whichever writer removes it (the
+/// loop's revoke, a projection's or a detach's disconnect on the swarm
+/// thread), under the same lock: a number guards only a connection the
+/// loop made that still stands, so they are no more than the store's
+/// entries. Once the entry is gone, a detach that runs later finds nothing
+/// of the loop's to leave.
 #[derive(Debug, Clone, Default)]
 pub struct LoopConnects(Arc<Mutex<HashMap<String, u64>>>);
 
@@ -210,9 +212,16 @@ impl LoopConnects {
         self.lock().get(key).is_some_and(|number| *number > since)
     }
 
-    /// The numbers at most `number` forgotten.
-    pub fn forget_through(&self, number: u64) {
-        self.lock().retain(|_, connect| *connect > number);
+    /// Site `key`'s entry has gone: its number goes too. Under the Swarm
+    /// store's lock.
+    pub fn forget(&self, key: &str) {
+        self.lock().remove(key);
+    }
+
+    /// How many numbers are kept.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lock().len()
     }
 
     /// Site `key`'s connect, numbered `number`, put in place. Set under the
@@ -285,6 +294,12 @@ impl Grants {
         self.swarm_connected
     }
 
+    /// The loop's numbered Swarm connects, for its revoke to forget a site's
+    /// number as it removes the site's entry, under the store's lock.
+    pub fn swarm_connects(&self) -> &LoopConnects {
+        &self.swarm_connects
+    }
+
     /// The shared Swarm store, locked. A poisoned lock still holds a whole
     /// store: every change is put in place in one assignment.
     fn swarm(&self) -> MutexGuard<'_, SwarmStore> {
@@ -304,7 +319,10 @@ impl Grants {
         }
         if self.moved(StoreKind::Swarm) {
             let store = self.load_moved::<SwarmStore>(wall_s);
-            *self.swarm() = store;
+            let mut swarm = self.swarm();
+            *swarm = store;
+            // None of the loop's connects stands in a store just loaded.
+            self.swarm_connects.lock().clear();
         }
         if self.moved(StoreKind::Radicle) {
             self.radicle = self.load_moved::<RadicleStore>(wall_s);
@@ -688,8 +706,9 @@ mod tests {
 
     /// D17: the loop's connects are numbered as they are put in place, and
     /// the swarm thread reads the numbers through the file it writes; a
-    /// connect whose write fails isn't in place and is numbered nowhere;
-    /// a number the detaches no longer look past is forgotten.
+    /// connect whose write fails isn't in place and is numbered nowhere; a
+    /// site's number goes with its entry, and a store loaded again keeps
+    /// none.
     #[test]
     fn the_loops_connects_are_numbered_as_they_stand() {
         let dir = tempfile::tempdir().unwrap();
@@ -720,10 +739,12 @@ mod tests {
         ));
         assert!(grants.view::<SwarmStore>(0).entry(c).is_none());
         assert!(!connects.after(c, 0));
-        connects.forget_through(since);
+        connects.forget(a);
         assert!(!connects.after(a, 0));
         assert!(connects.after(b, since));
-        connects.forget_through(grants.swarm_connected());
-        assert!(!connects.after(b, 0));
+        assert_eq!(connects.len(), 1);
+        std::fs::remove_dir_all(&file.path).unwrap();
+        grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+        assert_eq!(connects.len(), 0);
     }
 }

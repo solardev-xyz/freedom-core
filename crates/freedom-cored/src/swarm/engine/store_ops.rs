@@ -728,11 +728,7 @@ impl Engine {
                 projection,
                 since,
             });
-            self.detach_since = since;
             self.detach_due = true;
-        } else {
-            // No detach looks past the loop's connects.
-            self.shared.connects.forget_through(since);
         }
         self.drive(io, now)
     }
@@ -788,14 +784,6 @@ impl Engine {
             for key in changed {
                 io.changed(key.as_str());
             }
-        }
-        if moved {
-            // The loop's connects no waiting detach, and none to come, looks
-            // past: each comes with a number at least the latest's.
-            let oldest = self.detaches.iter().map(|detach| detach.since).min();
-            self.shared
-                .connects
-                .forget_through(oldest.unwrap_or(self.detach_since));
         }
         let mut blocked: Vec<(u64, u64)> = self
             .ops
@@ -882,7 +870,8 @@ fn with_stores<R>(
         writer: shared.grants_writer.as_deref_mut(),
         changed,
         now_ms,
-        detach: detach.map(|since| (&shared.connects, since)),
+        connects: &shared.connects,
+        detach,
     };
     let mut files = OpIo { io };
     let mut stores = ops::Stores {
@@ -901,9 +890,12 @@ struct GrantsWorld<'a> {
     writer: Option<&'a mut (dyn GrantsWriter + 'static)>,
     changed: &'a mut Vec<JsString>,
     now_ms: u64,
-    /// In a user's change's detach (D17): the loop's connects, and the
-    /// number of its last one when the change stood.
-    detach: Option<(&'a crate::grants::LoopConnects, u64)>,
+    /// The loop's numbered connects (D17): a disconnect here forgets the
+    /// site's number with its entry.
+    connects: &'a crate::grants::LoopConnects,
+    /// In a user's change's detach (D17): the number of the loop's last
+    /// connect when the change stood.
+    detach: Option<u64>,
 }
 
 impl GrantsWorld<'_> {
@@ -941,13 +933,13 @@ impl ops::Grants for GrantsWorld<'_> {
         };
         let site = key.as_str();
         let now = self.now_ms;
-        let detach = self.detach;
+        let (connects, detach) = (self.connects, self.detach);
         let mut change = |store: &mut SwarmStore| -> Applied<()> {
             // D17: the reference's detach runs inside the user's change, so
             // a site the loop connected after it (a page's connect that
             // came next) is left as the loop wrote it. Read under the
             // store's lock, as the loop sets it.
-            if detach.is_some_and(|(connects, since)| connects.after(site, since)) {
+            if detach.is_some_and(|since| connects.after(site, since)) {
                 return Applied {
                     value: (),
                     effect: GrantEffect::Unchanged,
@@ -956,7 +948,14 @@ impl ops::Grants for GrantsWorld<'_> {
             let effect = match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
                 Projected::Connect => store.connect(site, now).effect,
-                Projected::Disconnect => store.revoke(site).effect,
+                // The site's number goes with its entry.
+                Projected::Disconnect => {
+                    let applied = store.revoke(site);
+                    if applied.value {
+                        connects.forget(site);
+                    }
+                    applied.effect
+                }
                 Projected::Flag {
                     capability,
                     enabled,
