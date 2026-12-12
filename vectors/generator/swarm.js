@@ -348,13 +348,16 @@ const NO_CASE = {
     + 'reads have the request\'s deadline and main\'s idle bound',
   'storage-describe-serial': 'no case: a page\'s adds and their descriptions run one at a time per site in the core, and the reference\'s '
     + 'cases send one request at a time; freedom-cored\'s swarm engine tests hold a description and queue the next',
+  'connect-uncertain': 'no case: it needs a connect the node never answers because the connection is refused (main\'s `refused`, which the '
+    + 'core\'s `unreachable` doesn\'t tell apart), and the fake node answers every connection; fc-swarm-provider\'s add tests answer the '
+    + 'connect with each failure class',
 };
 const DEVIATION_IDS = ['feed-entry-bound', 'tar-paths', 'feed-wrap-root', 'reference-check', 'read-data-verified',
   'index-probe', 'index-allocation', 'stamps-one-read', 'deadlines', 'busy', 'reply-bounds', 'reply-syntax', 'batch-depth', 'error-body-bound', 'session-transport',
   'transport-error-text', 'subscribe-proxy', 'history-bound', 'history-blobs', 'store-shapes', 'store-refusal', 'store-error-text', 'own-keys',
   'history-retry', 'legacy-dates', 'identity-references-bound', 'collation', 'owner-read-order', 'detach-timing', 'grant-check-order',
   'picked-read-text', 'vault-soc-recheck', 'tag-owners-bound', 'store-writes', 'feed-owner', 'signed-soc-low-s',
-  'storage-read-bounds', 'storage-describe-serial', 'chain-reply-text'];
+  'storage-read-bounds', 'storage-describe-serial', 'chain-reply-text', 'connect-uncertain'];
 
 function deviationsOf(swarm) {
   const where = Object.fromEntries(DEVIATION_IDS.map((id) => [id, []]));

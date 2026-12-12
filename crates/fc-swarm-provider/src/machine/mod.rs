@@ -86,9 +86,10 @@ use crate::value::Value;
 
 /// `KNOWN_METHODS` (swarm-provider-ipc.js).
 ///
-/// #1416's `swarm_getStorageOwner` and `swarm_getStorageStatus` are here;
-/// its `swarm_addBatch` and `swarm_signIn` join with their machines.
-pub const KNOWN_METHODS: [&str; 27] = [
+/// #1416's `swarm_getStorageOwner`, `swarm_addBatch` and
+/// `swarm_getStorageStatus` are here; its `swarm_signIn` joins with its
+/// machine.
+pub const KNOWN_METHODS: [&str; 28] = [
     "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_publishData",
@@ -115,6 +116,7 @@ pub const KNOWN_METHODS: [&str; 27] = [
     "swarm_sendGsoc",
     "swarm_openAct",
     "swarm_getStorageOwner",
+    "swarm_addBatch",
     "swarm_getStorageStatus",
 ];
 
@@ -517,6 +519,33 @@ pub enum StoreWrite {
     HistoryInsert(Statement),
     /// `swarm-manifest-grants.json`.
     Manifests(Save),
+    /// A batch claim in the Swarm grants (#1416's `recordStorageBatch` and
+    /// `removeStorageBatch`, which only `swarm_addBatch` makes), written
+    /// through the grant store under its lock (D2) and answered
+    /// [`Event::Claimed`].
+    StorageClaim(ClaimChange),
+}
+
+/// A batch claim's change ([`StoreWrite::StorageClaim`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaimChange {
+    /// `recordStorageBatch(key, batch, relay)`: `storage.batches[batch] = {
+    /// relay, addedAt }` under the site's storage grant, at `added_at`
+    /// (`Date.now()`). Refused (`false`) without the grant, for a batch map
+    /// the file can't keep (`storage-batches-shape`), and, as the core
+    /// writes it, for a batch another site claims: no claim is taken from
+    /// another site.
+    Record {
+        key: JsString,
+        /// 64 lowercase hex.
+        batch: String,
+        /// The relay's `href`, or none (`null`).
+        relay: Option<String>,
+        added_at: u64,
+    },
+    /// `removeStorageBatch(key, batch)`: from the site's entry, else from
+    /// its parked claims.
+    Remove { key: JsString, batch: String },
 }
 
 /// A GSOC search (`gsoc::Miner`): the first signer whose SOC address
@@ -624,6 +653,9 @@ pub enum Event {
     /// The vault's answer to [`Need::SignIn`]: the signature, `r ‖ s ‖ v`
     /// with `v` 27 or 28, or why it didn't sign.
     SignedIn(Result<[u8; 65], SignInRefusal>),
+    /// A claim write's answer ([`StoreWrite::StorageClaim`]): whether the
+    /// claim was recorded or removed, or the write's failure's text.
+    Claimed(Result<bool, JsString>),
 }
 
 /// Whose key signs as an address, as `getFreedomSigningAddresses` tells
@@ -830,6 +862,7 @@ enum Kind {
     Sign,
     Write,
     Insert,
+    Claim,
     Turn,
     Reserve,
     Mine,
@@ -885,6 +918,7 @@ impl Asks {
             },
             Need::Sign(_) => Kind::Sign,
             Need::Write(StoreWrite::HistoryInsert(_)) => Kind::Insert,
+            Need::Write(StoreWrite::StorageClaim(_)) => Kind::Claim,
             Need::Write(_) => Kind::Write,
             Need::Upload => Kind::Turn,
             Need::Reserve => Kind::Reserve,
@@ -920,7 +954,7 @@ impl Asks {
             // comes (a close's within its bound, or the connection ends).
             if !matches!(
                 open.kind,
-                Kind::Hash | Kind::Write | Kind::Insert | Kind::Unsubscribe
+                Kind::Hash | Kind::Write | Kind::Insert | Kind::Claim | Kind::Unsubscribe
             ) {
                 self.effects.push(Effect::Cancel(id));
             }
@@ -1055,6 +1089,7 @@ impl Asks {
             | (Kind::Sign, Event::Signed(_))
             | (Kind::Write, Event::Written(_))
             | (Kind::Insert, Event::Inserted(_))
+            | (Kind::Claim, Event::Claimed(_))
             | (Kind::Turn, Event::Turn)
             | (Kind::Reserve, Event::Reserved)
             | (Kind::Mine, Event::Mined(_))
@@ -1333,6 +1368,7 @@ enum Running {
     StorageOwner(methods::storage::StorageOwner),
     StorageStatus(methods::storage::StorageStatus),
     Describe(methods::add_batch::Describe),
+    Add(Box<methods::add_batch::Add>),
 }
 
 impl Running {
@@ -1607,6 +1643,8 @@ impl Request {
             "swarm_getStorageStatus" => {
                 methods::storage::StorageStatus::start(&mut cx).map(Running::StorageStatus)
             }
+            "swarm_addBatch" => methods::add_batch::Add::start(&mut cx, params, call.approval)
+                .map(|m| Running::Add(Box::new(m))),
             other => return Err(NotBuilt(other.to_owned())),
         };
         match started {
@@ -1707,6 +1745,7 @@ impl Request {
             Running::StorageOwner(m) => m.on(&mut cx, id, event),
             Running::StorageStatus(m) => m.on(&mut cx, id, event),
             Running::Describe(m) => m.on(&mut cx, id, event),
+            Running::Add(m) => m.on(&mut cx, id, event),
         };
         if let Step::Done(outcome) = step {
             self.finish(outcome);

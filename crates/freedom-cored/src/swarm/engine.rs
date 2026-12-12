@@ -118,10 +118,11 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimedBatch, Effect, EthCall, Event,
-    Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome, Protocol,
-    REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS, SharedSecrets,
-    SignInAsk, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World, whole_charge,
+    AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Effect,
+    EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
+    Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS,
+    SharedSecrets, SignInAsk, SignKey, SignSoc, StoreWrite, TagOwners, WAITING_REQUESTS, World,
+    whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -371,6 +372,10 @@ pub trait GrantsWriter: Send {
         None
     }
 }
+
+/// A batch claim's answer where the core can't write the Swarm grants:
+/// the text a failed write of them gives.
+const CLAIM_NOT_WRITTEN: &str = "The Swarm grants could not be written";
 
 /// What a write of the Swarm grants did.
 #[derive(Debug, Clone, PartialEq)]
@@ -2197,6 +2202,59 @@ impl Engine {
         }
     }
 
+    /// A batch claim (#1416's `recordStorageBatch` and
+    /// `removeStorageBatch`, `swarm_addBatch`'s), made on the Swarm grants
+    /// and written under the store's lock, as a manifest's projection is
+    /// (D2): whether it was recorded or removed, or the write's failure. A
+    /// record over another site's claim is refused under the lock, where
+    /// the machine checked it in the step before. While main writes the
+    /// grants (not in `grant_moved`) nothing is claimed.
+    fn claim(&mut self, change: &ClaimChange) -> Result<bool, JsString> {
+        let Shared {
+            grants,
+            grants_writer,
+            ..
+        } = &mut self.shared;
+        let Some(writer) = grants_writer.as_deref_mut() else {
+            return Err(JsString::from(CLAIM_NOT_WRITTEN));
+        };
+        let mut done = false;
+        let written = writer.write(grants, &mut |store| {
+            let applied = match change {
+                ClaimChange::Record {
+                    key,
+                    batch,
+                    relay,
+                    added_at,
+                } => {
+                    let other = store
+                        .storage_batch_origin(batch)
+                        .is_some_and(|claimant| claimant.as_str() != key.as_str());
+                    if other {
+                        Applied {
+                            value: false,
+                            effect: GrantEffect::Unchanged,
+                        }
+                    } else {
+                        store.record_storage_batch(key.as_str(), batch, relay.as_deref(), *added_at)
+                    }
+                }
+                ClaimChange::Remove { key, batch } => {
+                    store.remove_storage_batch(key.as_str(), batch)
+                }
+            };
+            done = applied.value;
+            Applied {
+                value: (),
+                effect: applied.effect,
+            }
+        });
+        match written.error {
+            Some(text) => Err(text),
+            None => Ok(done),
+        }
+    }
+
     fn effect(&mut self, io: &mut impl Io, now: Ms, id: u64, effect: Effect) {
         match effect {
             Effect::Ask(ask) => self.ask(io, now, id, ask.id, ask.need, ask.charge),
@@ -2253,6 +2311,7 @@ impl Engine {
                         Event::Inserted(io.history_insert(&statement))
                     }
                     StoreWrite::Manifests(save) => Event::Written(io.save_manifests(&save)),
+                    StoreWrite::StorageClaim(change) => Event::Claimed(self.claim(&change)),
                 };
                 self.ready.push_back((id, ask_id, event));
                 return;

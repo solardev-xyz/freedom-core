@@ -3,6 +3,8 @@ node (the storage extension). So far:
 - main's diff of stamp-service.js, whose batch model gains `propagating`,
   `expired` and `relay`, the last read from the node's raw `/stamps`
   (Ant's relay upload mode);
+- main's diff of ant-storage-api.js: `connectBatch` (Ant's
+  `POST /v0/storage/connect`) and its two-minute bound;
 - main's diff of permission-manifests.js, whose new `storage` capability
   projects the connection, the storage grant and its rule;
 - main's new storage-service.js, whole, and the modules it requires that
@@ -18,27 +20,39 @@ hand, where the pin's code is its own:
   the identity core's vault (identity-manager.js's getBeeWalletAddress,
   null while it is locked), where main reads its own derived keys; its
   signIn is main's text, which no page reaches yet (the storage tier below
-  serves the two reads only);
+  serves the reads and the add);
+- ant-storage-api.js's contexts are the pin's (its `WRITE_TIMEOUT_MS` is
+  330 s where main's is 17.5 minutes; main's comment on the connect's bound
+  is kept as main wrote it);
 - swarm-provider-ipc.js's contexts are the pin's: its imports, its
   executeSwarmMethod (handleOpenAct without main's sender), and its
   capabilities (no 'ethereum-wallet' and its extension, and the pin's
   pre-flight call); AUTO_APPROVABLE_METHODS isn't the pin's, since custody
   is the dispatcher's (as for #1187);
+- swarm-provider-ipc.js's addBatchLocked reads how main approved a page's
+  add from `meta.page.storage.approval` (the dispatcher's, below), where
+  main's chrome passes `meta.approval`; and, after the description and
+  before the claim, runs a page's effect guard (`guardedEffect`, the pin's,
+  over `meta.page.effect`), as the pin runs one before every page write:
+  the name, custody and the rule for an add the rule answered, and the
+  document's key, read again after the description's waits;
 - the pin's applyProjectionValue awaits each grant write, which goes to the
   core, so the storage grant's two calls are awaited too, as the
   messaging grant's are;
 - and all by hand, since the pin's store is the core's: swarm-permissions.js's
   storage functions over the core's grant store, as far as
-  permission-manifests.js, the two reads and the add's description call
+  permission-manifests.js, the reads, the add and its description call
   them (grantStorage and revokeStorage send `approval.grant { op: 'storage' }`
   and `approval.revoke { what: 'storage' }`; hasStorageGrant,
   getStorageBatches and findStorageBatchOrigin are main's own over the
-  core's store, its entries and its parked claims; describeStorageBatch is
+  core's store, its entries and its parked claims; recordStorageBatch and
+  removeStorageBatch are the core's own writes of a claim (the store's
+  `recordBatch` and `removeBatch`: main's checks, the grant held and a
+  batch map the file keeps, are the store's); describeStorageBatch is
   main's `swarm:describe-storage-batch` handler; `storage` joins the rule
   types). In the core a manifest's projection is the core's own write
   (design 0015's D17), never main's `shell` op, which the core refuses
-  for storage. recordStorageBatch and removeStorageBatch, which only the
-  add calls, come with it;
+  for storage;
 - the storage tier of integration's page dispatcher (page-swarm.js): the
   manifest, the connection, the storage grant or main's grant prompt
   (`swarm.storage`, as main's renderer asks it, written under `page`); for
@@ -46,8 +60,9 @@ hand, where the pin's code is its own:
   refusal of it as main's renderer answers it, then the add's prompt
   (`swarm.storage`, showing the description) unless the site's rule
   answers a re-add outside Agent custody, "Always allow" setting the rule;
-  and the answer only while the name holds; page-methods.js: their class
-  and #1416's 300 s.
+  the add handed over with how main approved it (`page.storage.approval`)
+  and its effect guard (`page.effect`); and the answer only while the
+  name holds; page-methods.js: their class and #1416's 300 s.
 main's docs, changelog fragment and tests are left out.
 
 diff --git a/src/main/swarm/stamp-service.js b/src/main/swarm/stamp-service.js
@@ -106,6 +121,57 @@ index f18bbcdb9..9f74bcd7b 100644
 +  getStamps,
    normalizeBatch,
    registerSwarmIpc,
+ };
+diff --git a/src/main/swarm/ant-storage-api.js b/src/main/swarm/ant-storage-api.js
+--- a/src/main/swarm/ant-storage-api.js
++++ b/src/main/swarm/ant-storage-api.js
+@@ -34,3 +34,9 @@
+ // antd caps its storage handlers at 5 minutes; wait a little longer so its
+ // own 504 reaches us instead of a client-side abort.
+ const WRITE_TIMEOUT_MS = 330_000;
++// `POST /v0/storage/connect` sends no transaction: it reads the batch, with
++// each attempt bounded at 10 s (`CHAIN_RPC_TIMEOUT`) and up to three more
++// 5 s-spaced attempts while the owner still reads as zero, about a minute
++// at worst (crates/ant-gateway/src/chain.rs, v0.5.80). Two minutes leaves
++// room without the funded writes' 17.5.
++const CONNECT_TIMEOUT_MS = 2 * 60_000;
+@@ -146,9 +152,22 @@
+ function extendStorage({ batchId, amountPerChunk, depth }, opts = {}) {
+   return antRequest('POST', '/v0/storage/extend', {
+     timeoutMs: WRITE_TIMEOUT_MS,
+     ...opts,
+     query: { batchId, amountPerChunk, depth },
+   });
+ }
+
++/**
++ * Adopt a batch someone else paid for this node, optionally bound to a relay
++ * (Ant's `POST /v0/storage/connect`, freedom-hq/ant#354): the node checks
++ * on chain that it owns the batch and it is funded.
++ */
++function connectBatch({ batchId, relay }, opts = {}) {
++  return antRequest('POST', '/v0/storage/connect', {
++    timeoutMs: CONNECT_TIMEOUT_MS,
++    ...opts,
++    body: relay ? { batchId, relay } : { batchId },
++  });
++}
++
+ function getSettlementDeposit(opts = {}) {
+@@ -276,6 +295,7 @@
+   getStorageQuote,
+   buyStorage,
+   extendStorage,
++  connectBatch,
+   getSettlementDeposit,
+   topUpSettlementDeposit,
+   setSwapEnabled,
+@@ -284,5 +305,6 @@
+   describeAntError,
+   READ_TIMEOUT_MS,
+   QUOTE_TIMEOUT_MS,
+   WRITE_TIMEOUT_MS,
++  CONNECT_TIMEOUT_MS,
  };
 diff --git a/src/main/swarm/storage-service.js b/src/main/swarm/storage-service.js
 new file mode 100644
@@ -1095,7 +1161,7 @@ diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissi
 @@ -186,1 +196,1 @@
 -const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging']);
 +const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging', 'storage']);
-@@ -254,4 +264,93 @@
+@@ -254,4 +264,114 @@
  function hasMessagingGrant(origin) {
    const permission = getPermission(origin);
    return !!permission?.messaging;
@@ -1136,6 +1202,27 @@ diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissi
 +function hasStorageGrant(origin) {
 +  const permission = getPermission(origin);
 +  return !!permission?.storage?.grantedAt;
++}
++
++/**
++ * Remember that an origin added a batch (swarm_addBatch), under its storage
++ * grant: `storage.batches[batchId] = { relay, addedAt }`. Over the core's
++ * store, which writes it (the add is the core's): main's own checks, the
++ * grant held and a batch map the file keeps, are the store's.
++ * @returns {boolean} True if recorded
++ */
++function recordStorageBatch(origin, batchId, relay) {
++  return store().recordBatch(normalizeOrigin(origin), batchId, relay || null);
++}
++
++/**
++ * Forget a batch an origin's swarm_addBatch recorded before the node
++ * refused it: from its entry, else from its parked claims (it disconnected
++ * while the node was refusing the batch). Over the core's store.
++ * @returns {boolean} True if removed
++ */
++function removeStorageBatch(origin, batchId) {
++  return store().removeBatch(normalizeOrigin(origin), batchId);
 +}
 +
 +/**
@@ -1189,11 +1276,13 @@ diff --git a/src/main/swarm/swarm-permissions.js b/src/main/swarm/swarm-permissi
 +    claimedBy: findStorageBatchOrigin,
 +  });
 +}
-@@ -422,2 +470,8 @@
+@@ -422,2 +470,10 @@
    hasMessagingGrant,
 +  grantStorage,
 +  revokeStorage,
 +  hasStorageGrant,
++  recordStorageBatch,
++  removeStorageBatch,
 +  getStorageBatches,
 +  findStorageBatchOrigin,
 +  describeStorageBatch,
@@ -1303,7 +1392,7 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
        extensions: {
          publisherSigning: true,
          encryptionKey: true,
-@@ -697,10 +746,149 @@
+@@ -697,10 +746,157 @@
          maxTargetDepth: LIMITS.maxTargetDepth,
          maxSubscriptions: LIMITS.maxSubscriptions,
          maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
@@ -1376,6 +1465,12 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
 +    claimedBy: findStorageBatchOrigin,
 +  });
 +  if (!described.ok) return storageError(described);
++  // By hand: a page's effect guard (meta.page.effect, page-swarm.js's
++  // guardEffect), as for every page write: after the description's waits,
++  // before the claim, the name, custody and the rule for an add the rule
++  // answered, and the document's key.
++  const guard = await guardedEffect(meta, () => true);
++  if (guard.refused) return { error: guard.refused };
 +  const { batchId, relay } = described.value;
 +  const added = getStorageBatches(origin);
 +  const previous = added.find((b) => b.batchId === batchId);
@@ -1383,7 +1478,9 @@ diff --git a/src/main/swarm/swarm-provider-ipc.js b/src/main/swarm/swarm-provide
 +  // added before. A batch's first add needs the user's yes: batch owners are
 +  // public, so a site could watch for batches bought for the node wallet
 +  // and claim one another site's provider paid for, first.
-+  if (!previous && meta?.approval !== 'user') return notAuthorized('batch_not_approved');
++  // By hand: how main approved a page's add (meta.page.storage.approval).
++  const approval = meta?.page?.storage?.approval ?? meta?.approval;
++  if (!previous && approval !== 'user') return notAuthorized('batch_not_approved');
 +  if (!previous && added.length >= LIMITS.maxStorageBatchesPerOrigin) {
 +    return invalidParams('This origin has added as many batches as it may', 'limit_exceeded', {
 +      limit: LIMITS.maxStorageBatchesPerOrigin,
@@ -1548,7 +1645,7 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
      getAutoApprove,
      setAutoApprove,
      lockOrigin,
-@@ -1018,7 +1044,82 @@
+@@ -1018,7 +1044,89 @@
      if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
      return out;
    }
@@ -1619,7 +1716,14 @@ diff --git a/src/main/page/page-swarm.js b/src/main/page/page-swarm.js
 +      // The request stands; the timestamp didn't change.
 +    }
 +    const page = { document: documentKeyOf(requester) };
-+    if (method === 'swarm_addBatch') page.storage = { approval: ruled ? 'auto' : 'user' };
++    if (method === 'swarm_addBatch') {
++      page.storage = { approval: ruled ? 'auto' : 'user' };
++      // The add's effects (its claim, then the node's adoption) under the
++      // effect's guard, as every page write: after the description's
++      // waits, the name, custody and the rule for an add the rule answered,
++      // and the document's key.
++      page.effect = (run) => guardEffect(context, keyless, ruled ? 'storage' : null, run);
++    }
 +    const out = await execute(method, params, key, { page });
 +    if (out.error) return out;
 +    // After the node's wait: what it reveals goes out only while the name

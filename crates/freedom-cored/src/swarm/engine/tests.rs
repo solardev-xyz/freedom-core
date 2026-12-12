@@ -1316,6 +1316,167 @@ fn a_sites_storage_turn_goes_in_order_and_is_its_own() {
     assert_eq!(engine.topics_held(), 0);
 }
 
+/// The Swarm grants' writer, in memory, whose writes fail on demand.
+struct ClaimWriter {
+    fail: Arc<Mutex<bool>>,
+}
+
+impl GrantsWriter for ClaimWriter {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        let mut store = grants.lock().unwrap();
+        let mut next = store.clone();
+        let effect = change(&mut next).effect;
+        if *self.fail.lock().unwrap() {
+            return GrantWritten {
+                effect: GrantEffect::Unchanged,
+                error: Some(JsString::from("The Swarm grants could not be written")),
+            };
+        }
+        *store = next;
+        GrantWritten {
+            effect,
+            error: None,
+        }
+    }
+}
+
+/// `swarm_addBatch`'s claims (#1416's `recordStorageBatch` and
+/// `removeStorageBatch`): written through the Swarm grants' writer, under
+/// the store's lock, and answered at once, in order. A record needs the
+/// site's storage grant and is never made over another site's claim; a
+/// failed write records nothing; with no writer (the grants are main's)
+/// nothing is claimed.
+#[test]
+fn a_batch_claim_is_written_through_the_grants() {
+    const OTHER: &str = "https://b.example";
+    let batch = "a7".repeat(32);
+    let mut store = SwarmStore::new();
+    for site in [SITE, OTHER] {
+        let _ = store.connect(site, 1);
+        let _ = store.grant_storage(site, 1);
+    }
+    let grants = Arc::new(Mutex::new(store));
+    let fail = Arc::new(Mutex::new(false));
+    let mut shared = Shared::new(Arc::clone(&grants), Bindings::default());
+    shared.grants_writer = Some(Box::new(ClaimWriter {
+        fail: Arc::clone(&fail),
+    }));
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let (_, reference) = chunk();
+    engine
+        .request(
+            &mut io,
+            0,
+            1,
+            read_chunk(&reference, None),
+            Some(page(None)),
+        )
+        .unwrap();
+    engine.ready.clear();
+    let record = |key: &str, relay: Option<&str>| {
+        Need::Write(StoreWrite::StorageClaim(ClaimChange::Record {
+            key: JsString::from(key),
+            batch: batch.clone(),
+            relay: relay.map(str::to_owned),
+            added_at: 7,
+        }))
+    };
+    let remove = |key: &str| {
+        Need::Write(StoreWrite::StorageClaim(ClaimChange::Remove {
+            key: JsString::from(key),
+            batch: batch.clone(),
+        }))
+    };
+    let holder = || {
+        grants
+            .lock()
+            .unwrap()
+            .storage_batch_origin(&batch)
+            .map(|k| k.as_str().to_owned())
+    };
+    // A failed write records nothing.
+    *fail.lock().unwrap() = true;
+    engine.ask(&mut io, 0, 1, AskId(10), record(SITE, None), 0);
+    *fail.lock().unwrap() = false;
+    // The site's claim; another site's record of the same batch refused.
+    engine.ask(
+        &mut io,
+        0,
+        1,
+        AskId(11),
+        record(SITE, Some("wss://r.example/chunks/stream")),
+        0,
+    );
+    engine.ask(&mut io, 0, 1, AskId(12), record(OTHER, None), 0);
+    let ready: Vec<_> = engine.ready.drain(..).collect();
+    assert_eq!(
+        ready,
+        vec![
+            (
+                1,
+                AskId(10),
+                Event::Claimed(Err(JsString::from("The Swarm grants could not be written")))
+            ),
+            (1, AskId(11), Event::Claimed(Ok(true))),
+            (1, AskId(12), Event::Claimed(Ok(false))),
+        ]
+    );
+    assert_eq!(holder().as_deref(), Some(SITE));
+    let added = grants.lock().unwrap().storage_batches(SITE).unwrap();
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].added_at, 7.0);
+    // Removed, once.
+    engine.ask(&mut io, 0, 1, AskId(13), remove(SITE), 0);
+    engine.ask(&mut io, 0, 1, AskId(14), remove(SITE), 0);
+    let ready: Vec<_> = engine.ready.drain(..).collect();
+    assert_eq!(
+        ready,
+        vec![
+            (1, AskId(13), Event::Claimed(Ok(true))),
+            (1, AskId(14), Event::Claimed(Ok(false))),
+        ]
+    );
+    assert_eq!(holder(), None);
+    // No grant, no claim.
+    let _ = grants.lock().unwrap().revoke_storage(SITE);
+    engine.ask(&mut io, 0, 1, AskId(15), record(SITE, None), 0);
+    assert_eq!(
+        engine.ready.drain(..).collect::<Vec<_>>(),
+        vec![(1, AskId(15), Event::Claimed(Ok(false)))]
+    );
+    // With no writer of the grants, the core claims nothing.
+    let mut unmoved = Engine::new(
+        Bounds::default(),
+        Shared::new(Arc::clone(&grants), Bindings::default()),
+        true,
+    );
+    unmoved
+        .request(
+            &mut io,
+            0,
+            2,
+            read_chunk(&reference, None),
+            Some(page(None)),
+        )
+        .unwrap();
+    unmoved.ready.clear();
+    unmoved.ask(&mut io, 0, 2, AskId(16), record(OTHER, None), 0);
+    assert_eq!(
+        unmoved.ready.drain(..).collect::<Vec<_>>(),
+        vec![(
+            2,
+            AskId(16),
+            Event::Claimed(Err(JsString::from(CLAIM_NOT_WRITTEN)))
+        )]
+    );
+    assert_eq!(holder(), None);
+}
+
 /// A request's own reservation (`swarm.publish`'s list, design 0015's "A
 /// folder's list"): it takes room in the own budget
 /// ([`memory::OWN_BUDGET`]), first in, first out; once granted, it is the

@@ -73,6 +73,8 @@ async function nodeWorld(env, spec = {}, keyOf) {
     stamps: spec.stamps_label_bytes ? { stamps: [require('./swarm-cases').batch({ label: 'l'.repeat(spec.stamps_label_bytes) })] } : spec.stamps,
     addresses: spec.addresses,
     health: spec.health,
+    // `/stamps` once the node adopted a batch (swarm_addBatch's connect).
+    stampsAdopted: spec.stamps_adopted,
     tags: spec.tags,
     node: spec.node,
     chunks: {},
@@ -359,6 +361,8 @@ function dispatchersFor(ref, world, events) {
         handed.page = true;
         if (meta.page.soc) handed.approval = meta.page.soc.approval;
         if (meta.page.act) handed.approval = meta.page.act.approval;
+        // How main approved a page's swarm_addBatch (#1416).
+        if (meta.page.storage) handed.approval = meta.page.storage.approval;
       }
       events.push({ service: handed });
       if (world.atExecute) world.change(world.atExecute);

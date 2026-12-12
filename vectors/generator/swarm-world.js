@@ -177,6 +177,41 @@ function loadReference(checkout, world) {
       }
       else if (what?.flag) world.grants[key] = { ...record, autoApprove: { ...record.autoApprove, [what.flag]: false } };
     },
+    // A batch claim (#1416's recordStorageBatch, which only swarm_addBatch
+    // makes), as the core's store writes it: under the storage grant,
+    // `storage.batches[batchId] = { relay, addedAt }`; a batch map that is
+    // truthy and not an object is refused (storage-batches-shape).
+    recordBatch: (key, batch, relay) => {
+      const record = world.grants[key];
+      const storage = record?.storage;
+      const batches = storage?.batches;
+      const isMap = batches && typeof batches === 'object' && !Array.isArray(batches);
+      const recorded = !!storage?.grantedAt && (isMap || !batches);
+      events.push({ claim: { key, batch, relay, recorded } });
+      if (!recorded) return false;
+      world.grants[key] = { ...record, storage: { ...storage, batches: { ...(batches || {}), [batch]: { relay, addedAt: world.clock.now } } } };
+      return true;
+    },
+    // A claim removed (#1416's removeStorageBatch, when the node refused
+    // the batch), as the core's store removes it: from the site's entry,
+    // else from its parked claims.
+    removeBatch: (key, batch) => {
+      const isMap = (b) => b && typeof b === 'object' && !Array.isArray(b);
+      const live = world.grants[key]?.storage?.batches;
+      let removed = false;
+      if (isMap(live) && Object.hasOwn(live, batch)) {
+        const { [batch]: _gone, ...rest } = live;
+        world.grants[key] = { ...world.grants[key], storage: { ...world.grants[key].storage, batches: rest } };
+        removed = true;
+      } else if (isMap(world.parked?.[key]?.batches) && Object.hasOwn(world.parked[key].batches, batch)) {
+        const { [batch]: _gone, ...rest } = world.parked[key].batches;
+        if (Object.keys(rest).length) world.parked[key] = { ...world.parked[key], batches: rest };
+        else delete world.parked[key];
+        removed = true;
+      }
+      events.push({ unclaim: { key, batch, removed } });
+      return removed;
+    },
     // `approval.touch`: a page's last use, under `page`.
     touch: async (page) => {
       events.push({ touch: page?.origin === undefined ? 'shell' : 'page' });

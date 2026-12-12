@@ -1,9 +1,10 @@
-//! The storage extension's reads against vectors/swarm.json's `methods`
-//! (freedom-browser main's #1416, with #1444's stored bytes):
+//! The storage extension against vectors/swarm.json's `methods`
+//! (freedom-browser main's #1416, with #1444's stored bytes): the reads,
 //! `getStorageOwner` and `getStorageStatus`, each case's steps as main's
 //! dispatcher handed them to the service, and the dispatcher's own answers
 //! for them (no storage grant and a rejected prompt, not connected, a
-//! keyless page), which never reach the core.
+//! keyless page), which never reach the core; and `swarm_addBatch`, its
+//! description (`swarm.describe`) and the add itself, with its claims.
 //!
 //! **The world:** the case's grants (the storage grant, and each site's
 //! batch claims as `getStorageBatches` reads them), main's grant writes
@@ -28,7 +29,9 @@ use std::collections::BTreeSet;
 use common::*;
 use fc_json::JsString;
 use fc_json::index::{Index, Kind};
-use fc_swarm_provider::machine::{Call, Form, Outcome};
+use fc_swarm_provider::machine::{
+    Approval, Call, ClaimChange, ClaimedBatch, Form, Outcome, Request,
+};
 
 const METHODS: [&str; 2] = ["swarm_getStorageOwner", "swarm_getStorageStatus"];
 
@@ -205,20 +208,105 @@ fn the_status_reads_the_batches_then_the_owner() {
     }
 }
 
-/// Main's answers to a description's asks: the site's turn at once, the
-/// vault's Bee wallet, the node over the case's world, and each chain read
+/// What a storage request asked of main, played: its outcome, its node
+/// calls, how many chain reads it made, and its claim writes with their
+/// answers.
+struct Played {
+    outcome: Outcome,
+    calls: Vec<Logged>,
+    reads: usize,
+    claims: Vec<(ClaimChange, bool)>,
+}
+
+/// A claim write ([`StoreWrite::StorageClaim`]) on the test world, as the
+/// core's store makes it: a record under the site's storage grant, never
+/// over another site's claim, the batch the newest of the site's; a removal
+/// from the site's claims, else from its parked ones.
+fn claim(world: &mut TestWorld, change: &ClaimChange) -> bool {
+    use fc_swarm_provider::machine::{Reads, World};
+    match change {
+        ClaimChange::Record {
+            key, batch, relay, ..
+        } => {
+            if !world.storage(key)
+                || world
+                    .storage_batch_origin(batch)
+                    .is_some_and(|claimant| claimant != *key)
+            {
+                return false;
+            }
+            let claims = world.claims.entry(key.clone()).or_default();
+            claims.retain(|c| c.batch_id != batch.as_str());
+            claims.push(ClaimedBatch {
+                batch_id: JsString::from(batch.as_str()),
+                relay: relay
+                    .as_deref()
+                    .map_or(fc_swarm_provider::value::Value::Null, |r| {
+                        fc_swarm_provider::value::Value::str(r)
+                    }),
+            });
+            match world.claimants.iter_mut().find(|(k, _)| k == key) {
+                Some((_, batches)) => {
+                    batches.insert(batch.clone());
+                }
+                None => world
+                    .claimants
+                    .push((key.clone(), BTreeSet::from([batch.clone()]))),
+            }
+            true
+        }
+        ClaimChange::Remove { key, batch } => {
+            if let Some(claims) = world.claims.get_mut(key) {
+                claims.retain(|c| c.batch_id != batch.as_str());
+            }
+            world
+                .claimants
+                .iter_mut()
+                .find(|(k, batches)| k == key && batches.contains(batch))
+                .is_some_and(|(_, batches)| batches.remove(batch))
+        }
+    }
+}
+
+/// Main's answers to a storage request's asks: the site's turn at once,
+/// the vault's Bee wallet, the node over the case's world, each chain read
 /// from the reads the reference made, in order, held to them (chain 100,
-/// the contract, the call data).
-fn describe(
+/// the contract, the call data), the live facts from the world, and each
+/// claim write on the world.
+fn play(
     world: &mut TestWorld,
     node: &Node,
-    call: &Call,
+    request: Request,
+    key: &JsString,
     chain: &[fc_json::index::Value<'_, '_>],
-) -> (Outcome, Vec<Logged>, usize) {
-    use fc_swarm_provider::machine::{ChainAnswer, Effect, Event, Need, Request};
-    let mut request = Request::describe(call, world);
+) -> Played {
+    play_with(world, node, request, key, chain, &Answers::default())
+}
+
+/// Main's answers a test gives in place of the world's.
+#[derive(Default)]
+struct Answers {
+    /// Ant's connect.
+    connect: Option<fc_swarm_provider::machine::Event>,
+    /// The first claim write's, which then changes nothing.
+    claim: Option<fc_swarm_provider::machine::Event>,
+}
+
+/// [`play`], with `answers` in place of the world's.
+fn play_with(
+    world: &mut TestWorld,
+    node: &Node,
+    mut request: Request,
+    key: &JsString,
+    chain: &[fc_json::index::Value<'_, '_>],
+    answers: &Answers,
+) -> Played {
+    let connect = answers.connect.as_ref();
+    let mut claim_answer = answers.claim.clone();
+    use fc_swarm_provider::machine::{ChainAnswer, Effect, Event, Need, StoreWrite};
     let mut queue: std::collections::VecDeque<Effect> = request.take_effects().into();
     let mut calls = Vec::new();
+    let mut claims = Vec::new();
     let mut reads = 0usize;
     while request.outcome().is_none() {
         let Some(Effect::Ask(ask)) = queue.pop_front() else {
@@ -229,6 +317,28 @@ fn describe(
             Need::Owner(fc_swarm_provider::machine::SignKey::BeeWallet) => {
                 Event::Owner(Ok(world.bee_wallet))
             }
+            Need::Live => Event::Live(world.live()),
+            Need::Write(StoreWrite::StorageClaim(change)) => {
+                assert_eq!(ask.charge, 0);
+                if let Some(given) = claim_answer.take() {
+                    claims.push((change, false));
+                    given
+                } else {
+                    let answer = claim(world, &change);
+                    claims.push((change, answer));
+                    Event::Claimed(Ok(answer))
+                }
+            }
+            Need::Node(node_call)
+                if node_call.form == Form::StorageConnect && connect.is_some() =>
+            {
+                calls.push(Logged {
+                    call: node_call,
+                    charge: ask.charge,
+                    body: None,
+                });
+                connect.cloned().unwrap()
+            }
             Need::Node(node_call) => {
                 assert_eq!(
                     ask.charge,
@@ -237,7 +347,7 @@ fn describe(
                 let (_, mut events) = main_answer(node, &node_call);
                 if let Some(rule) = node.matching(node_call.method(), &node_call.path) {
                     for (what, value) in rule.world.clone() {
-                        world.apply(&call.key, &what, &value);
+                        world.apply(key, &what, &value);
                     }
                 }
                 calls.push(Logged {
@@ -279,19 +389,46 @@ fn describe(
                     }
                 }
             }
-            other => panic!("an ask a description doesn't make: {other:?}"),
+            other => panic!("an ask a storage request doesn't make: {other:?}"),
         };
         request.answer(world, ask.id, event);
         queue.extend(request.take_effects());
     }
-    (request.outcome().unwrap().clone(), calls, reads)
+    Played {
+        outcome: request.outcome().unwrap().clone(),
+        calls,
+        reads,
+        claims,
+    }
+}
+
+/// A step's events, and where its hand-off to the service is (the add's
+/// own events come after it; its description's before).
+fn split_events<'i, 't>(
+    step: fc_json::index::Value<'i, 't>,
+) -> (
+    Vec<fc_json::index::Value<'i, 't>>,
+    Vec<fc_json::index::Value<'i, 't>>,
+) {
+    let events: Vec<_> = step
+        .get("events")
+        .map(|e| e.children().collect())
+        .unwrap_or_default();
+    let at = events
+        .iter()
+        .position(|e| e.get("service").is_some())
+        .unwrap_or(events.len());
+    let after = events[at..].to_vec();
+    let mut before = events;
+    before.truncate(at);
+    (before, after)
 }
 
 /// `swarm.describe` (#1416's `describeAddBatch`) against every add's
 /// description: its answer as main's renderer read it (the step's error
 /// where a deviation changes it), its node calls against the honest
-/// scenario and the row, and every chain read the reference made, in
-/// order.
+/// scenario and the row, and every chain read the reference made before
+/// the hand-off, in order.
 #[test]
 fn describes() {
     let text = text_of("swarm.json");
@@ -314,10 +451,7 @@ fn describes() {
         world.bee_wallet = (!get(case, "vault").is_str("locked")).then_some(bee);
         let node = Node::of(case, &keys);
         for step in get(case, "steps").children() {
-            let events: Vec<_> = step
-                .get("events")
-                .map(|e| e.children().collect())
-                .unwrap_or_default();
+            let (events, _) = split_events(step);
             // The grant main writes after its prompt, before the description.
             for event in &events {
                 if let Some(g) = event.get("grant")
@@ -337,26 +471,31 @@ fn describes() {
                 key: js(get(mark, "key")),
                 approval: None,
             };
-            let (outcome, calls, reads) = describe(&mut world, &node, &call, &chain);
+            let request = Request::describe(&call, &mut world);
+            let played = play(&mut world, &node, request, &call.key, &chain);
+            assert!(
+                played.claims.is_empty(),
+                "{id}: a description claims nothing"
+            );
             assert_eq!(
-                reads,
+                played.reads,
                 chain.len(),
                 "{id}: every chain read the reference made"
             );
-            chain_reads += reads;
+            chain_reads += played.reads;
             described += 1;
             match case.get("deviation") {
                 Some(deviation) => {
                     assert!(deviation.is_str("chain-reply-text"), "{id}");
-                    check_answer(&id, get(case, "core"), &outcome);
+                    check_answer(&id, get(case, "core"), &played.outcome);
                     deviated += 1;
                 }
-                None => check_answer(&id, get(mark, "outcome"), &outcome),
+                None => check_answer(&id, get(mark, "outcome"), &played.outcome),
             }
             let ran = Ran {
-                outcome,
+                outcome: played.outcome,
                 ready: Vec::new(),
-                calls,
+                calls: played.calls,
                 cancels_after_outcome: 0,
                 most_open: 1,
             };
@@ -371,5 +510,327 @@ fn describes() {
             }
         }
     }
-    assert_eq!((described, chain_reads, deviated), (96, 200, 5));
+    assert_eq!((described, chain_reads, deviated), (DESCRIBED, 302, 5));
+}
+
+/// Descriptions the reference made: C7a's 96, and the 34 adds'.
+const DESCRIBED: usize = 130;
+
+/// `swarm_addBatch` (#1416's `handleAddBatch` and `addBatchLocked`) against
+/// every add main handed the service: its answer, its node calls against
+/// the honest scenario and the row (the connect's body the reference's,
+/// byte for byte), the chain reads the reference made after the hand-off,
+/// in order, and each claim write the reference made, in order, with its
+/// answer. The case's description is played first, on the same world, as
+/// main made it.
+#[test]
+fn adds() {
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let grammar_text = text_of("swarm-grammar.json");
+    let grammar_index = Index::new(&grammar_text).unwrap();
+    let grammar = grammar_index.root();
+    let keys_text = text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = keys(&keys_index);
+    let bee = fc_evm::address_of(keys.of("bee"));
+    let scenarios = scenarios(grammar);
+    let (mut added, mut connects, mut writes) = (0usize, 0usize, 0usize);
+    let mut used = BTreeSet::new();
+    for case in get(index.root(), "methods").children() {
+        let id = string(get(case, "id"));
+        if !id.starts_with("add-batch-") {
+            continue;
+        }
+        let mut world = TestWorld::of(case);
+        world.bee_wallet = (!get(case, "vault").is_str("locked")).then_some(bee);
+        let node = Node::of(case, &keys);
+        let origin = js(get(case, "origin"));
+        for step in get(case, "steps").children() {
+            let (before, after) = split_events(step);
+            if after.is_empty() {
+                continue;
+            }
+            // The description main made before its prompt, on this world.
+            let mark = before.iter().find_map(|e| e.get("describe")).unwrap();
+            let chain: Vec<_> = before.iter().filter_map(|e| e.get("chain")).collect();
+            for event in &before {
+                if let Some(g) = event.get("grant")
+                    && get(get(g, "change"), "op").is_str("storage")
+                {
+                    world.storage.insert(origin.clone());
+                }
+            }
+            let described = Call {
+                method: fc_swarm_provider::value::Value::str("swarm_addBatch"),
+                params: typed(get(step, "params")),
+                key: js(get(mark, "key")),
+                approval: None,
+            };
+            let request = Request::describe(&described, &mut world);
+            let description = play(&mut world, &node, request, &described.key, &chain);
+            let [_, to] =
+                [0, 1].map(|k| number(get(mark, "requests").children().nth(k).unwrap()) as usize);
+            assert_eq!(description.calls.len(), to, "{id}: the description's calls");
+            // The hand-off: main's grant writes, then the world as the
+            // request reaches the service.
+            let handoff = handoff(step, &origin, &mut world).unwrap();
+            if let Some(change) = case.get("at_execute") {
+                world.change(&handoff.key, change);
+            }
+            let service = after[0].get("service").unwrap();
+            let approval = match service.get("approval").map(string).as_deref() {
+                Some("user") => Some(Approval::User),
+                Some("auto") => Some(Approval::Auto),
+                other => panic!("{id}: an add handed over as {other:?}"),
+            };
+            let call = Call {
+                method: handoff.method.clone(),
+                params: handoff.params.clone(),
+                key: handoff.key.clone(),
+                approval,
+            };
+            let chain: Vec<_> = after.iter().filter_map(|e| e.get("chain")).collect();
+            let request = Request::start(&call, &mut world).unwrap();
+            let played = play(&mut world, &node, request, &call.key, &chain);
+            added += 1;
+            assert_eq!(
+                played.reads,
+                chain.len(),
+                "{id}: every chain read the reference made"
+            );
+            check_answer(&id, step, &played.outcome);
+            // Each claim write the reference made, in order, with its answer.
+            let wants: Vec<_> = after
+                .iter()
+                .filter(|e| e.get("claim").is_some() || e.get("unclaim").is_some())
+                .collect();
+            assert_eq!(played.claims.len(), wants.len(), "{id}: the claim writes");
+            for ((change, answer), want) in played.claims.iter().zip(&wants) {
+                writes += 1;
+                match (change, want.get("claim"), want.get("unclaim")) {
+                    (
+                        ClaimChange::Record {
+                            key,
+                            batch,
+                            relay,
+                            added_at,
+                        },
+                        Some(w),
+                        None,
+                    ) => {
+                        assert_eq!(*key, js(get(w, "key")), "{id}");
+                        assert!(get(w, "batch").is_str(batch), "{id}");
+                        match relay {
+                            Some(relay) => assert!(get(w, "relay").is_str(relay), "{id}"),
+                            None => assert_eq!(get(w, "relay").kind(), Kind::Null, "{id}"),
+                        }
+                        assert_eq!(*added_at, world.now, "{id}: Date.now()");
+                        assert_eq!(*answer, get(w, "recorded").kind() == Kind::True, "{id}");
+                    }
+                    (ClaimChange::Remove { key, batch }, None, Some(w)) => {
+                        assert_eq!(*key, js(get(w, "key")), "{id}");
+                        assert!(get(w, "batch").is_str(batch), "{id}");
+                        assert_eq!(*answer, get(w, "removed").kind() == Kind::True, "{id}");
+                    }
+                    _ => panic!("{id}: {change:?} where the reference made {}", want.raw()),
+                }
+            }
+            // The add's own calls: past the description's in the step.
+            let recorded: Vec<_> = get(step, "requests").children().skip(to).collect();
+            for logged in &played.calls {
+                if logged.call.form != Form::StorageConnect {
+                    assert!(logged.call.body.is_none(), "{id}");
+                    continue;
+                }
+                connects += 1;
+                let sent = recorded
+                    .iter()
+                    .find(|r| get(**r, "path").is_str("/v0/storage/connect"))
+                    .unwrap();
+                let Some(fc_swarm_provider::machine::Body::Base64(body)) = &logged.call.body else {
+                    panic!("{id}: a connect with no inline body");
+                };
+                assert_eq!(
+                    fc_swarm_provider::value::encode_base64(body),
+                    string(get(get(*sent, "body"), "base64")),
+                    "{id}: the connect's body"
+                );
+            }
+            let ran = Ran {
+                outcome: played.outcome,
+                ready: Vec::new(),
+                calls: played.calls,
+                cancels_after_outcome: 0,
+                most_open: 1,
+            };
+            check_row_shape(&id, grammar, "addBatch", &ran);
+            match scenarios.get(&id) {
+                Some(scenario) => {
+                    assert!(get(*scenario, "row").is_str("addBatch"), "{id}");
+                    check_scenario(&id, *scenario, &ran, false);
+                    used.insert(id.clone());
+                }
+                None => assert!(ran.calls.is_empty(), "{id}: calls, and no honest scenario"),
+            }
+        }
+    }
+    // Every honest scenario of the add's row is one an add played.
+    for (sid, scenario) in &scenarios {
+        if get(*scenario, "row").is_str("addBatch") {
+            assert!(
+                used.contains(sid),
+                "{sid}: an honest scenario no add played"
+            );
+        }
+    }
+    assert_eq!((added, connects, writes), (34, 27, 46));
+}
+
+/// Ant's connect failing before any answer, by the core's failure class
+/// (deviation `connect-uncertain`): `stopped` (main had no node to dial)
+/// and `busy` (main's pool full) were never sent, so the claim goes;
+/// `unreachable` (main can't tell a refused connection from one lost after
+/// sending), `error`, `aborted` and `too_large` may have reached the node,
+/// so it stays. A grammar refusal of the connect is main breaking the
+/// protocol: -32603, the claim kept.
+#[test]
+fn the_connect_fails_by_class() {
+    use fc_swarm_provider::machine::{Event, Failed, Failure, Rule};
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let keys_text = text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = keys(&keys_index);
+    let bee = fc_evm::address_of(keys.of("bee"));
+    let case = get(index.root(), "methods")
+        .children()
+        .find(|c| get(*c, "id").is_str("add-batch-connect-hangs-up"))
+        .unwrap();
+    let step = get(case, "steps").children().next().unwrap();
+    let (_, after) = split_events(step);
+    let chain: Vec<_> = after.iter().filter_map(|e| e.get("chain")).collect();
+    let unclaimed = |failure: Failure| (failure, true);
+    let kept = |failure: Failure| (failure, false);
+    let not_answered = || Failure {
+        code: 4900,
+        message: JsString::from("The node did not answer"),
+        data: Some(fc_swarm_provider::value::Value::object([(
+            "reason",
+            fc_swarm_provider::value::Value::str("node-not-ready"),
+        )])),
+    };
+    let cases = [
+        (
+            Event::Failed(Failed::Stopped),
+            unclaimed(Failure {
+                code: -32603,
+                message: JsString::from("The node could not adopt the batch"),
+                data: Some(fc_swarm_provider::value::Value::object([(
+                    "reason",
+                    fc_swarm_provider::value::Value::str("internal_error"),
+                )])),
+            }),
+        ),
+        (Event::Failed(Failed::Busy), unclaimed(Failure::busy())),
+        (Event::Failed(Failed::Unreachable), kept(not_answered())),
+        (Event::Failed(Failed::Error), kept(not_answered())),
+        (Event::Failed(Failed::Aborted), kept(not_answered())),
+        (Event::Failed(Failed::TooLarge), kept(not_answered())),
+        (Event::Refused(Rule::Body), kept(Failure::internal_error())),
+    ];
+    for (event, (failure, removed)) in cases {
+        let mut world = TestWorld::of(case);
+        world.bee_wallet = Some(bee);
+        let node = Node::of(case, &keys);
+        let origin = js(get(case, "origin"));
+        let call = Call {
+            method: fc_swarm_provider::value::Value::str("swarm_addBatch"),
+            params: typed(get(step, "params")),
+            key: origin.clone(),
+            approval: Some(Approval::User),
+        };
+        let request = Request::start(&call, &mut world).unwrap();
+        let answers = Answers {
+            connect: Some(event.clone()),
+            claim: None,
+        };
+        let played = play_with(&mut world, &node, request, &origin, &chain, &answers);
+        assert_eq!(played.outcome, Outcome::Error(failure), "{event:?}");
+        let kinds: Vec<_> = played
+            .claims
+            .iter()
+            .map(|(change, answer)| (matches!(change, ClaimChange::Record { .. }), *answer))
+            .collect();
+        let want = if removed {
+            vec![(true, true), (false, true)]
+        } else {
+            vec![(true, true)]
+        };
+        assert_eq!(kinds, want, "{event:?}");
+        // What the site holds after: the claim, unless it went.
+        use fc_swarm_provider::machine::World;
+        let held = world
+            .storage_batch_origin(&"a7".repeat(32))
+            .is_some_and(|k| k == origin);
+        assert_eq!(held, !removed, "{event:?}");
+    }
+}
+
+/// The claim before the connect: a claim the store didn't record (main's
+/// `!recordStorageBatch(…)`: the grant gone, a batch map the file can't
+/// keep, another site's claim) is 4100 `storage_not_granted`, and a write
+/// that failed is its text; either way the node isn't asked.
+#[test]
+fn an_unrecorded_claim_asks_the_node_nothing() {
+    use fc_swarm_provider::machine::{Event, Failure};
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let keys_text = text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = keys(&keys_index);
+    let bee = fc_evm::address_of(keys.of("bee"));
+    let case = get(index.root(), "methods")
+        .children()
+        .find(|c| get(*c, "id").is_str("add-batch-added"))
+        .unwrap();
+    let step = get(case, "steps").children().next().unwrap();
+    let (_, after) = split_events(step);
+    let chain: Vec<_> = after.iter().filter_map(|e| e.get("chain")).collect();
+    for (answer, want) in [
+        (
+            Event::Claimed(Ok(false)),
+            Failure::not_authorized("storage_not_granted"),
+        ),
+        (
+            Event::Claimed(Err(JsString::from("The Swarm grants could not be written"))),
+            Failure::internal("The Swarm grants could not be written"),
+        ),
+    ] {
+        let mut world = TestWorld::of(case);
+        world.bee_wallet = Some(bee);
+        let node = Node::of(case, &keys);
+        let origin = js(get(case, "origin"));
+        let call = Call {
+            method: fc_swarm_provider::value::Value::str("swarm_addBatch"),
+            params: typed(get(step, "params")),
+            key: origin.clone(),
+            approval: Some(Approval::User),
+        };
+        let request = Request::start(&call, &mut world).unwrap();
+        let answers = Answers {
+            connect: None,
+            claim: Some(answer.clone()),
+        };
+        let played = play_with(&mut world, &node, request, &origin, &chain, &answers);
+        assert_eq!(played.outcome, Outcome::Error(want), "{answer:?}");
+        assert_eq!(played.claims.len(), 1, "{answer:?}");
+        assert!(
+            played
+                .calls
+                .iter()
+                .all(|c| c.call.form != Form::StorageConnect),
+            "{answer:?}: no connect"
+        );
+    }
 }
