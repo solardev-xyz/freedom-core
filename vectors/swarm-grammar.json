@@ -4,6 +4,7 @@
     "nodeVersion": "v24.15.0",
     "generator": "vectors/generator/generate.js",
     "patches": {
+      "992-chain-bridge-redaction.diff": "3db3311adab82663b9d34d896ad1dbbdcd6ad32ea251ffbd996ee0359cfad638",
       "1056-empty-feed-write.diff": "21b73b2af8318402ca4e47e4a5a8d5679a9806aa052df0044233a2016aff1fd7",
       "1181-signed-soc.diff": "94316d67c19b669b46f4a7e56b60a055402fd91267bd3a404514c44ece12be6d",
       "1187-open-act.diff": "1d041f729bc92baf504a8769186529e01892fec78ba4ee082e4403fa9cff3baf",
@@ -1441,7 +1442,7 @@
       "form act_bzz": 2
     },
     "getStorageOwner": {
-      "form addresses": 25
+      "form addresses": 27
     },
     "getStorageStatus": {
       "form stamps": 16,
@@ -1449,10 +1450,10 @@
       "form addresses": 11
     },
     "addBatch": {
-      "form addresses": 147,
-      "form health": 105,
-      "form stamps": 107,
-      "form storage_connect": 27,
+      "form addresses": 153,
+      "form health": 110,
+      "form stamps": 111,
+      "form storage_connect": 29,
       "deviation stamps-one-read": 10
     }
   },
@@ -41499,6 +41500,64 @@
       ]
     },
     {
+      "id": "storage-owner-node-500-chain-capability",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-500-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "storage-owner-node-502-chain-capabilities",
+      "row": "getStorageOwner",
+      "from": "methods/storage-owner-node-502-chain-capabilities",
+      "key": "https://app.example",
+      "params": {
+        "undefined": true
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 502
+          }
+        }
+      ]
+    },
+    {
       "id": "storage-owner-node-500-no-message",
       "row": "getStorageOwner",
       "from": "methods/storage-owner-node-500-no-message",
@@ -43857,6 +43916,42 @@
       ]
     },
     {
+      "id": "add-batch-owner-chain-capability/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-owner-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 500
+          }
+        }
+      ]
+    },
+    {
       "id": "add-batch-verified/describe",
       "row": "swarm.describe",
       "from": "methods/add-batch-verified",
@@ -45874,6 +45969,60 @@
           ],
           "reply": {
             "status": 500
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-health-chain-capability/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-health-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 503
           }
         }
       ]
@@ -51642,6 +51791,370 @@
           },
           "reply": {
             "status": null
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-connect-400-relay-chain-capability/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-connect-400-relay-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-connect-400-relay-chain-capability",
+      "row": "addBatch",
+      "from": "methods/add-batch-connect-400-relay-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "storage_connect",
+          "method": "POST",
+          "path": "/v0/storage/connect",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "bytes": 122,
+            "base64": "eyJiYXRjaElkIjoiYTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhNyIsInJlbGF5Ijoid3NzOi8vcmVsYXkuZXhhbXBsZS9jaHVua3Mvc3RyZWFtIn0="
+          },
+          "reply": {
+            "status": 400
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-connect-504-chain-capability/describe",
+      "row": "swarm.describe",
+      "from": "methods/add-batch-connect-504-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        }
+      ]
+    },
+    {
+      "id": "add-batch-connect-504-chain-capability",
+      "row": "addBatch",
+      "from": "methods/add-batch-connect-504-chain-capability",
+      "key": "https://app.example",
+      "params": {
+        "object": [
+          [
+            "batchId",
+            {
+              "string": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7"
+            }
+          ],
+          [
+            "relay",
+            {
+              "string": "wss://relay.example/chunks/stream"
+            }
+          ]
+        ]
+      },
+      "calls": [
+        {
+          "form": "addresses",
+          "method": "GET",
+          "path": "/addresses",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "health",
+          "method": "GET",
+          "path": "/health",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "stamps",
+          "method": "GET",
+          "path": "/stamps",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ]
+          ],
+          "reply": {
+            "status": 200
+          }
+        },
+        {
+          "form": "storage_connect",
+          "method": "POST",
+          "path": "/v0/storage/connect",
+          "headers": [
+            [
+              "accept",
+              "application/json, text/plain, */*"
+            ],
+            [
+              "accept-encoding",
+              "identity"
+            ],
+            [
+              "content-type",
+              "application/json"
+            ]
+          ],
+          "body": {
+            "bytes": 122,
+            "base64": "eyJiYXRjaElkIjoiYTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhN2E3YTdhNyIsInJlbGF5Ijoid3NzOi8vcmVsYXkuZXhhbXBsZS9jaHVua3Mvc3RyZWFtIn0="
+          },
+          "reply": {
+            "status": 504
           }
         }
       ]

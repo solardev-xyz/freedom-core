@@ -162,8 +162,8 @@ fn storage_reads() {
             );
         }
     }
-    assert_eq!((played, main_answered, stopped), (47, 6, 2));
-    assert_eq!(scenarios_used.len(), 41);
+    assert_eq!((played, main_answered, stopped), (49, 6, 2));
+    assert_eq!(scenarios_used.len(), 43);
 }
 
 /// The status's two reads, in the order the reference's answer comes in:
@@ -510,11 +510,11 @@ fn describes() {
             }
         }
     }
-    assert_eq!((described, chain_reads, deviated), (DESCRIBED, 302, 5));
+    assert_eq!((described, chain_reads, deviated), (DESCRIBED, 311, 5));
 }
 
-/// Descriptions the reference made: C7a's 96, and the 34 adds'.
-const DESCRIBED: usize = 130;
+/// Descriptions the reference made: C7a's 98, and the 36 adds'.
+const DESCRIBED: usize = 134;
 
 /// `swarm_addBatch` (#1416's `handleAddBatch` and `addBatchLocked`) against
 /// every add main handed the service: its answer, its node calls against
@@ -684,7 +684,7 @@ fn adds() {
             );
         }
     }
-    assert_eq!((added, connects, writes), (34, 27, 46));
+    assert_eq!((added, connects, writes), (36, 29, 49));
 }
 
 /// Ant's connect failing before any answer, by the core's failure class

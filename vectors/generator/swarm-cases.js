@@ -1516,6 +1516,8 @@ function methodCases(env) {
   const storageGrant = (batches = {}, over = {}) => connected(ORIGIN, { storage: { grantedAt: T0 - 30000, batches }, ...over });
   const nodeAddresses = (ethereum = NODE_WALLET) => ({ ...addresses, ethereum });
   const ownerRule = (reply) => ({ addresses: nodeAddresses(), rules: [{ match: { path: '/addresses' }, reply }] });
+  // The chain bridge's per-start capability, as antd quotes it in an error.
+  const CHAIN_CAPABILITY = `${'c0ffee'.repeat(10)}c0de`;
   const so = (id, over = {}) => add({ id: `storage-owner-${id}`, method: 'swarm_getStorageOwner', params: () => undefined,
     grants: storageGrant(), node: { addresses: nodeAddresses() }, ...over });
   so('granted');
@@ -1537,6 +1539,13 @@ function methodCases(env) {
   so('repeated-key-last', { node: ownerRule({ status: 200, body_utf8: `{"ethereum":"${env.otherBee.address}","ethereum":"${NODE_WALLET}"}` }) });
   so('escaped', { node: ownerRule({ status: 200, body_utf8: `﻿{"ethereum":"\\u0030x${NODE_WALLET.slice(2)}"}` }) });
   so('node-500', { node: ownerRule({ status: 500, json: { code: 500, message: 'boom' } }) });
+  // main's #992: antRequest redacts the chain bridge's capability from
+  // every Ant answer's message, here an RPC error antd quotes; the path and
+  // the digits in either case, every one, exactly 64 digits.
+  so('node-500-chain-capability', { node: ownerRule({ status: 500, json: { code: 500,
+    message: `http: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY}): connection closed` } }) });
+  so('node-502-chain-capabilities', { node: ownerRule({ status: 502, json: { code: 502,
+    message: `/ANT-Chain/${CHAIN_CAPABILITY.toUpperCase()} /ant-chain/${CHAIN_CAPABILITY}f /ant-chain/${CHAIN_CAPABILITY.slice(1)}` } }) });
   so('node-500-no-message', { node: ownerRule({ status: 500, body_utf8: '' }) });
   so('node-404-empty-message', { node: ownerRule({ status: 404, json: { code: 404, message: '' } }) });
   so('node-503-message-number', { node: ownerRule({ status: 503, json: { message: 503 } }) });
@@ -1692,6 +1701,8 @@ function methodCases(env) {
   ab('locked', p(), { vault: 'locked' });
   ab('owner-mismatch', p(), { node: addNode({ addresses: nodeAddresses(env.otherBee.address) }) });
   ab('owner-500', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500, json: { code: 500, message: 'boom' } } }] }) });
+  ab('owner-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/addresses' }, reply: { status: 500,
+    json: { code: 500, message: `/ant-chain/${CHAIN_CAPABILITY} unreachable` } } }] }) });
   // The batch on chain.
   ab('verified', p({ relay: RELAY }));
   ab('not-on-chain', p(), { chain: { batches: {}, lastPrice: String(PRICE) } });
@@ -1743,6 +1754,10 @@ function methodCases(env) {
   ab('scan-missing-bee', p(), { node: scan({ walletScan: undefined, version: '2.6.0-bee' }) });
   ab('scan-missing-no-version', p(), { node: scan({ walletScan: undefined, version: undefined }) });
   ab('health-500', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 500, json: { message: 'starting' } } }] }) });
+  // main's #992: the chain bridge's capability redacted from /health's
+  // message, as from every Ant answer antRequest reads.
+  ab('health-chain-capability', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 503,
+    json: { message: `rpc: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY.toUpperCase()})` } } }] }) });
   ab('health-404', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 404, body_utf8: 'Not Found' } }] }) });
   ab('health-hangs-up', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { hangUp: true } }] }) });
   ab('health-not-json', p(), { node: addNode({ rules: [{ match: { path: '/health' }, reply: { status: 200, body_utf8: 'ok' } }] }) });
@@ -1820,6 +1835,11 @@ function methodCases(env) {
     ['connect-500', { status: 500, body_utf8: '' }],
     ['connect-500-message', { status: 500, json: { message: 'boom' } }],
     ['connect-hangs-up', { hangUp: true }],
+    // The chain bridge's capability in the node's message: redacted, as
+    // main's antRequest redacts every Ant message (#992).
+    ['connect-400-relay-chain-capability', { status: 400, json: { code: 400,
+      message: `relay check failed: error sending request for url (http://127.0.0.1:43210/ant-chain/${CHAIN_CAPABILITY})` } }],
+    ['connect-504-chain-capability', { status: 504, json: { message: `/ANT-Chain/${CHAIN_CAPABILITY.toUpperCase()} timed out` } }],
   ];
   for (const [id, reply] of connectAnswers) added(id, p({ relay: RELAY }), { node: connect(reply) });
   // A re-add the node refuses keeps the claim the site had.

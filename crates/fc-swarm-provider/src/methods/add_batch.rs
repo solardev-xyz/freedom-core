@@ -358,7 +358,8 @@ fn nearest_f64(limbs: &[u64; 5]) -> f64 {
 
 // --- Ant's answers -------------------------------------------------------------
 
-/// What main's `antRequest` keeps of `/health`: `data.message`,
+/// What main's `antRequest` keeps of `/health`: `data.message`, the chain
+/// bridge's capability redacted from it ([`storage::ant_message`]),
 /// `data.walletScan` (whether an object that isn't an array, and its
 /// `state` where a string) and `data.version` where a string.
 #[derive(Debug, Default)]
@@ -370,7 +371,9 @@ struct Health {
 }
 
 fn read_health(body: &[u8]) -> Health {
-    health_members(crate::js::strip_bom(body)).unwrap_or_default()
+    let mut health = health_members(crate::js::strip_bom(body)).unwrap_or_default();
+    health.message = health.message.map(|text| storage::ant_message(&text));
+    health
 }
 
 fn health_members(text: &[u8]) -> Result<Health, ReplyError> {
@@ -1466,6 +1469,29 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+
+    /// `/health`'s message as main's `antRequest` hands it on (#992): the
+    /// chain bridge's capability redacted, the rest of the answer read as
+    /// it came.
+    #[test]
+    fn healths_message_has_the_chain_bridges_capability_redacted() {
+        let hex = "c0ffee".repeat(10) + "c0de";
+        let body = format!(
+            r#"{{"message":"error sending request for url (http://127.0.0.1:1/ant-chain/{hex})","version":"antd/0.5.81"}}"#
+        );
+        let health = read_health(body.as_bytes());
+        assert_eq!(
+            health.message,
+            Some(JsString::from(
+                "error sending request for url (http://127.0.0.1:1/ant-chain/[redacted])"
+            ))
+        );
+        assert_eq!(health.version, Some(JsString::from("antd/0.5.81")));
+        assert_eq!(
+            read_health(br#"{"message":"starting"}"#).message,
+            Some(JsString::from("starting"))
+        );
+    }
 
     #[test]
     fn the_selectors_are_the_abis() {
