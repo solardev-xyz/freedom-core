@@ -168,7 +168,8 @@ pub(crate) fn node_owner(
 }
 
 /// What main's `antRequest` keeps of a JSON answer it reads (`data =
-/// text ? JSON.parse(text) : null`): `data.message` where a string, and
+/// text ? JSON.parse(text) : null`): `data.message` where a string, the
+/// chain bridge's capability redacted from it ([`ant_message`]), and
 /// `data.ethereum` where a string. A text `JSON.parse` refuses, or nested
 /// past the reader's bound (deviation `reply-bounds`), gives neither.
 #[derive(Debug, Default)]
@@ -178,7 +179,65 @@ pub(crate) struct AntJson {
 }
 
 pub(crate) fn read_ant_json(body: &[u8]) -> AntJson {
-    read_members(crate::js::strip_bom(body)).unwrap_or_default()
+    let mut data = read_members(crate::js::strip_bom(body)).unwrap_or_default();
+    data.message = data.message.map(|text| ant_message(&text));
+    data
+}
+
+/// `CHAIN_BRIDGE_CAPABILITY`'s path, as the regex spells it.
+const CHAIN_BRIDGE_PATH: &[u8] = b"/ant-chain/";
+
+/// The capability's hex digits after the path.
+const CHAIN_BRIDGE_HEX: usize = 64;
+
+/// What each capability becomes.
+const CHAIN_BRIDGE_REDACTED: &str = "/ant-chain/[redacted]";
+
+/// The `message` of an Ant answer as main's `antRequest` hands it on (main's
+/// #992, ant-storage-api.js's `redactChainBridgeCapability`): every
+/// `/\/ant-chain\/[0-9a-f]{64}/gi` becomes `/ant-chain/[redacted]`. antd's
+/// chain errors quote the RPC URL a request failed on ("error sending
+/// request for url (…)"), and the URL Freedom gives antd is the chain
+/// bridge's per-start capability, `/ant-chain/<64 hex>`. Without the `u`
+/// flag, `i` folds ASCII letters only, so the match is all ASCII: the path in
+/// either case and 64 hex digits in either case, each match taken from
+/// where the last ended, as `replace` with `g` takes them. Every other unit,
+/// a lone surrogate included, stays as it is.
+pub(crate) fn ant_message(text: &JsString) -> JsString {
+    let units: Vec<u16> = text.units().collect();
+    let ascii = |at: usize| {
+        units
+            .get(at)
+            .and_then(|&unit| u8::try_from(unit).ok())
+            .filter(u8::is_ascii)
+    };
+    let capability = |at: usize| {
+        CHAIN_BRIDGE_PATH
+            .iter()
+            .enumerate()
+            .all(|(k, b)| ascii(at + k).is_some_and(|c| c.eq_ignore_ascii_case(b)))
+            && (0..CHAIN_BRIDGE_HEX).all(|k| {
+                ascii(at + CHAIN_BRIDGE_PATH.len() + k).is_some_and(|c| c.is_ascii_hexdigit())
+            })
+    };
+    let mut out = Vec::with_capacity(units.len());
+    let mut redacted = false;
+    let mut at = 0;
+    while let Some(&unit) = units.get(at) {
+        if capability(at) {
+            out.extend(CHAIN_BRIDGE_REDACTED.encode_utf16());
+            at += CHAIN_BRIDGE_PATH.len() + CHAIN_BRIDGE_HEX;
+            redacted = true;
+        } else {
+            out.push(unit);
+            at += 1;
+        }
+    }
+    if redacted {
+        JsString::from_units(&out)
+    } else {
+        text.clone()
+    }
 }
 
 fn read_members(text: &[u8]) -> Result<AntJson, ReplyError> {
@@ -419,6 +478,23 @@ struct SignInParams {
     expiry: Option<String>,
 }
 
+impl SignInParams {
+    /// The message's parts (`buildSiweMessage`'s): the page's origin,
+    /// signed in as `address` (EIP-55), its nonce, `Issued At` `now` in
+    /// whole seconds, its expiry. Made once: the room the message needs and
+    /// the message itself are both read from them ([`sign_in::len`],
+    /// [`sign_in::build`]).
+    fn parts(self, address: String, now: u64) -> sign_in::SignIn {
+        sign_in::SignIn {
+            origin: self.origin,
+            address,
+            nonce: self.nonce,
+            issued_at: sign_in::issued_at(now),
+            expiration_time: self.expiry,
+        }
+    }
+}
+
 /// `invalid(reason, message)`: -32602 with its reason.
 fn invalid(reason: &str, message: &str) -> Failure {
     Failure::invalid_params(message, reason)
@@ -499,22 +575,28 @@ enum SignInStage {
         owner: [u8; 20],
         params: SignInParams,
     },
-    /// The live facts for the effect's guard, after the owner's wait.
+    /// The room for the message ([`Cx::sign_in_room`]), reserved before
+    /// it is built.
+    Room {
+        id: AskId,
+        parts: sign_in::SignIn,
+    },
+    /// The live facts for the effect's guard, read once the room is
+    /// granted, just before the signature.
     Guard {
         id: AskId,
-        message: String,
-        address: String,
+        parts: sign_in::SignIn,
     },
-    /// The vault's signature.
+    /// The vault's signature, the message moved into its ask.
     Sign {
         id: AskId,
-        message: String,
-        address: String,
+        parts: sign_in::SignIn,
     },
     /// The live facts, before the answer goes out.
     Live {
         id: AskId,
-        answer: Value,
+        parts: sign_in::SignIn,
+        signature: [u8; 65],
     },
     Gone,
 }
@@ -524,7 +606,7 @@ enum SignInStage {
 /// (design 0002's amendment "The Bee wallet's storage sign-in"), after
 /// main's prompt or the site's storage rule.
 pub(crate) struct StorageSignIn {
-    approval: Option<Approval>,
+    approval: Approval,
     stage: SignInStage,
 }
 
@@ -534,6 +616,12 @@ impl StorageSignIn {
         params: &Value,
         approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
+        // Main sends a sign-in only after its prompt (`user`) or the site's
+        // rule (`auto`): with neither it is main's malformed hand-off, which
+        // the daemon's reader refuses first. Never read as either.
+        let Some(approval) = approval else {
+            return Err(Failure::internal_error().into());
+        };
         granted(cx)?;
         let params = sign_in_params(params, cx.origin, cx.world.now())?;
         Ok(StorageSignIn {
@@ -567,49 +655,49 @@ impl StorageSignIn {
                     Ok(Ok(address)) => address,
                     Ok(Err(failure)) | Err(failure) => return fail(failure),
                 };
-                // `buildSiweMessage`, `Issued At` now in whole seconds.
-                let message = sign_in::build(&sign_in::SignIn {
-                    origin: params.origin,
-                    address: address.clone(),
-                    nonce: params.nonce,
-                    issued_at: sign_in::issued_at(cx.world.now()),
-                    expiration_time: params.expiry,
-                });
-                self.stage = SignInStage::Guard {
-                    id: cx.live(),
-                    message,
-                    address,
+                // The parts once, then the room for the message they make,
+                // before it is built.
+                let parts = params.parts(address, cx.world.now());
+                let room = SignInAsk::charge_for(sign_in::len(&parts));
+                self.stage = SignInStage::Room {
+                    id: cx.sign_in_room(room),
+                    parts,
                 };
                 Step::Wait
             }
-            SignInStage::Guard {
-                id: asked,
-                message,
-                address,
-            } if asked == id => {
+            SignInStage::Room { id: asked, parts } if asked == id => {
+                if event != Event::Reserved {
+                    return fail(Failure::internal_error());
+                }
+                // Custody read now, just before the effect: the room may
+                // have waited.
+                self.stage = SignInStage::Guard {
+                    id: cx.live(),
+                    parts,
+                };
+                Step::Wait
+            }
+            SignInStage::Guard { id: asked, parts } if asked == id => {
                 let Some(live) = live_of(&event) else {
                     return fail(Failure::internal_error());
                 };
                 if let Err(failure) = sign_in_guard(cx, live, self.approval) {
                     return fail(failure);
                 }
+                // Built in the room just granted and moved into the
+                // vault's ask: the machine keeps no copy.
                 let ask = SignInAsk {
-                    message: message.clone(),
-                    approval: self.approval.unwrap_or(Approval::User),
+                    message: sign_in::build(&parts),
+                    approval: self.approval,
                     agent: live.agent,
                 };
                 self.stage = SignInStage::Sign {
                     id: cx.sign_in(ask),
-                    message,
-                    address,
+                    parts,
                 };
                 Step::Wait
             }
-            SignInStage::Sign {
-                id: asked,
-                message,
-                address,
-            } if asked == id => {
+            SignInStage::Sign { id: asked, parts } if asked == id => {
                 let signature = match event {
                     Event::SignedIn(Ok(signature)) => signature,
                     // main's epoch and keys check.
@@ -623,25 +711,32 @@ impl StorageSignIn {
                     }
                     _ => return fail(Failure::internal_error()),
                 };
-                let answer = Value::object([
-                    ("message", Value::str(&message)),
-                    ("signature", Value::str(&format!("0x{}", hex(&signature)))),
-                    ("address", Value::str(&address)),
-                ]);
                 self.stage = SignInStage::Live {
                     id: cx.live(),
-                    answer,
+                    parts,
+                    signature,
                 };
                 Step::Wait
             }
-            SignInStage::Live { id: asked, answer } if asked == id => {
+            SignInStage::Live {
+                id: asked,
+                parts,
+                signature,
+            } if asked == id => {
                 // The signature goes out only while the name still binds
                 // the key (page-swarm.js, after the service's wait).
                 match live_of(&event) {
-                    Some(live) if live.holds() => done(answer),
-                    Some(_) => fail(no_address()),
-                    None => fail(Failure::internal_error()),
+                    Some(live) if live.holds() => {}
+                    Some(_) => return fail(no_address()),
+                    None => return fail(Failure::internal_error()),
                 }
+                // The message the vault signed, made again from its parts
+                // for the answer.
+                done(Value::object([
+                    ("message", Value::str(&sign_in::build(&parts))),
+                    ("signature", Value::str(&format!("0x{}", hex(&signature)))),
+                    ("address", Value::str(&parts.address)),
+                ]))
             }
             _ => fail(Failure::internal_error()),
         }
@@ -653,15 +748,11 @@ impl StorageSignIn {
 /// sign-in the site's rule answered, the agent doesn't hold the tab and the
 /// rule stands; the document is still under the key; and the storage grant
 /// still held, read in the same step as the signature's ask.
-fn sign_in_guard<W: World>(
-    cx: &Cx<'_, W>,
-    live: Live,
-    approval: Option<Approval>,
-) -> Result<(), Failure> {
+fn sign_in_guard<W: World>(cx: &Cx<'_, W>, live: Live, approval: Approval) -> Result<(), Failure> {
     if !live.name {
         return Err(no_address());
     }
-    if approval == Some(Approval::Auto) {
+    if approval == Approval::Auto {
         if live.agent {
             return Err(Failure::not_authorized("agent_custody"));
         }
@@ -948,6 +1039,80 @@ mod tests {
         assert_eq!(
             read(&format!(r#"{{"x":{deep},"ethereum":"a"}}"#)).ethereum,
             None
+        );
+    }
+
+    /// Main's `redactChainBridgeCapability` (#992), as `antRequest` applies
+    /// it to every Ant answer's `message`:
+    /// `text.replace(/\/ant-chain\/[0-9a-f]{64}/gi, '/ant-chain/[redacted]')`.
+    #[test]
+    fn the_chain_bridges_capability_is_redacted_from_ants_messages() {
+        let hex = "0123456789abcdef".repeat(4);
+        let upper = hex.to_uppercase();
+        let redact = |text: &str| ant_message(&JsString::from(text)).into_string();
+        for (text, want) in [
+            (
+                format!(
+                    "http: error sending request for url (http://127.0.0.1:43210/ant-chain/{hex})"
+                ),
+                "http: error sending request for url (http://127.0.0.1:43210/ant-chain/[redacted])"
+                    .to_owned(),
+            ),
+            // `i`: the path and the digits in either case; `g`: every one.
+            (
+                format!("/ANT-Chain/{upper} and /ant-chain/{hex}"),
+                "/ant-chain/[redacted] and /ant-chain/[redacted]".to_owned(),
+            ),
+            (
+                format!("/ant-chain/{hex}/ant-chain/{hex}"),
+                "/ant-chain/[redacted]/ant-chain/[redacted]".to_owned(),
+            ),
+            // Exactly 64 digits: a 65th stays, 63 aren't one.
+            (
+                format!("/ant-chain/{hex}f"),
+                "/ant-chain/[redacted]f".to_owned(),
+            ),
+            (
+                format!("/ant-chain/{}", &hex[1..]),
+                format!("/ant-chain/{}", &hex[1..]),
+            ),
+            (
+                format!("/ant-chain/{}g{}", &hex[..63], &hex[63..]),
+                format!("/ant-chain/{}g{}", &hex[..63], &hex[63..]),
+            ),
+            // No other path, and no slash dropped.
+            (format!("ant-chain/{hex}"), format!("ant-chain/{hex}")),
+            (format!("/ant_chain/{hex}"), format!("/ant_chain/{hex}")),
+            (
+                format!("//ant-chain/{hex}"),
+                "//ant-chain/[redacted]".to_owned(),
+            ),
+            // A letter that folds to an ASCII one only with `u` stays.
+            (format!("/ant-chaın/{hex}"), format!("/ant-chaın/{hex}")),
+            ("no".to_owned(), "no".to_owned()),
+            (String::new(), String::new()),
+        ] {
+            assert_eq!(redact(&text), want, "{text}");
+        }
+        // A lone surrogate around it stays as it is.
+        let mut units = vec![0xd800];
+        units.extend(format!("/ant-chain/{hex}").encode_utf16());
+        units.push(0xdc00);
+        let redacted = ant_message(&JsString::from_units(&units));
+        let mut want = vec![0xd800];
+        want.extend("/ant-chain/[redacted]".encode_utf16());
+        want.push(0xdc00);
+        assert_eq!(redacted.units().collect::<Vec<_>>(), want);
+        // And through the reader: the message only.
+        let body = format!(r#"{{"message":"x /ant-chain/{hex}","ethereum":"/ant-chain/{hex}"}}"#);
+        let data = read_ant_json(body.as_bytes());
+        assert_eq!(
+            data.message,
+            Some(JsString::from("x /ant-chain/[redacted]"))
+        );
+        assert_eq!(
+            data.ethereum,
+            Some(JsString::from(format!("/ant-chain/{hex}")))
         );
     }
 }

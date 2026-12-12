@@ -220,9 +220,8 @@ pub struct SignIn {
     pub expiration_time: Option<String>,
 }
 
-/// The message, as main's `buildSiweMessage` lays it out for the storage
-/// sign-in.
-pub fn build(sign_in: &SignIn) -> String {
+/// The message's lines, as [`build`] joins them.
+fn lines(sign_in: &SignIn) -> Vec<String> {
     let mut lines = vec![
         format!("{}{HEADER_TAIL}", sign_in.origin.lead()),
         sign_in.address.clone(),
@@ -240,7 +239,30 @@ pub fn build(sign_in: &SignIn) -> String {
     }
     lines.push("Resources:".to_owned());
     lines.push(format!("- {RESOURCE}"));
-    lines.join("\n")
+    lines
+}
+
+/// The message's length in bytes, as [`build`] will write it, and the
+/// capacity it will have: what a sign-in reserves for it before building it
+/// (the machine's `Cx::sign_in_room`).
+pub fn len(sign_in: &SignIn) -> usize {
+    let lines = lines(sign_in);
+    lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1)
+}
+
+/// The message, as main's `buildSiweMessage` lays it out for the storage
+/// sign-in, in a string of exactly [`len`]'s capacity.
+pub fn build(sign_in: &SignIn) -> String {
+    let lines = lines(sign_in);
+    let len = lines.iter().map(String::len).sum::<usize>() + lines.len().saturating_sub(1);
+    let mut message = String::with_capacity(len);
+    for (k, line) in lines.iter().enumerate() {
+        if k > 0 {
+            message.push('\n');
+        }
+        message.push_str(line);
+    }
+    message
 }
 
 /// The message read back, only if it is exactly a storage sign-in: every
@@ -331,6 +353,22 @@ mod tests {
     #[test]
     fn the_swip_message_is_built_and_read_back() {
         assert_eq!(build(&swip()), SWIP);
+        // Built in a string of exactly its length: what a sign-in reserves
+        // before building it.
+        for sign_in in [
+            swip(),
+            SignIn {
+                nonce: "a".repeat(1 << 20),
+                expiration_time: Some("2026-11-29T13:05:00.5+01:00".to_owned()),
+                ..swip()
+            },
+        ] {
+            let message = build(&sign_in);
+            assert_eq!(
+                (message.len(), message.capacity()),
+                (len(&sign_in), len(&sign_in))
+            );
+        }
         assert_eq!(read(SWIP), Some(swip()));
         // 2026-11-29T12:00:00Z.
         assert_eq!(issued_at(1_795_953_600_999), "2026-11-29T12:00:00Z");
@@ -430,7 +468,7 @@ mod tests {
     #[test]
     fn only_a_storage_sign_in_reads() {
         let with_expiry = SignIn {
-            expiration_time: Some("2026-11-29T12:05:00.5+01:00".to_owned()),
+            expiration_time: Some("2026-11-29T13:05:00.5+01:00".to_owned()),
             ..swip()
         };
         assert_eq!(read(&build(&with_expiry)), Some(with_expiry.clone()));

@@ -1477,6 +1477,299 @@ fn a_batch_claim_is_written_through_the_grants() {
     assert_eq!(holder(), None);
 }
 
+/// A whole JSON reply of `status`.
+fn json_reply(status: u16, body: &[u8]) -> String {
+    serde_json::json!({
+        "status": status,
+        "status_text": if status < 300 { "OK" } else { "Error" },
+        "headers": [["content-type", "application/json"]],
+        "body_base64": fc_swarm_provider::value::encode_base64(body),
+    })
+    .to_string()
+}
+
+/// The Swarm grants' writer as the swarm thread's: `swarm-permissions.json`
+/// and the claims file written to disk (`grants::write_swarm`).
+struct FileWriter(crate::grants::SwarmFile);
+
+impl GrantsWriter for FileWriter {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        match crate::grants::write_swarm(grants, &self.0, |store| change(store)) {
+            Ok(written) => GrantWritten {
+                effect: written.effect,
+                error: None,
+            },
+            Err(_) => GrantWritten {
+                effect: GrantEffect::Unchanged,
+                error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
+            },
+        }
+    }
+}
+
+/// The add's stages a cancel lands at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddStop {
+    /// The guard's live facts out: nothing claimed yet.
+    BeforeClaim,
+    /// Claimed, the connect waiting at the gate: never sent.
+    ClaimedNotSent,
+    /// The connect out at the node.
+    Connecting,
+    /// The connect out at the node, and no cancel.
+    AtConnect,
+    /// Adopted and claimed again, the status's vault read out.
+    Adopted,
+    /// No cancel: the add answers.
+    Done,
+}
+
+const ADD_BATCH: &str = "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7";
+const ADD_RELAY: &str = "wss://relay.example/chunks/stream";
+const ADD_OWNER: [u8; 20] = [0x11; 20];
+
+/// A 32-byte ABI word.
+fn word(low: &[u8]) -> String {
+    format!(
+        "{}{}",
+        "00".repeat(32 - low.len()),
+        fc_swarm_provider::chunks::hex(low)
+    )
+}
+
+/// SITE's add of [`ADD_BATCH`] through the engine, every ask answered as
+/// main, the vault and the chain answer it, up to `stop`, where the request
+/// is cancelled. The grants are on disk in `dir`: what the claims left
+/// there is the file's.
+fn add_until(dir: &std::path::Path, stop: AddStop) -> (Fake, Engine) {
+    let mut grants = crate::grants::Grants::new();
+    grants.configure(
+        dir.to_path_buf(),
+        vec![fc_approval::stores::StoreKind::Swarm],
+        0,
+    );
+    grants
+        .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+        .unwrap();
+    grants
+        .write::<SwarmStore, _>(|s| s.grant_storage(SITE, 1))
+        .unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.grants_writer = Some(Box::new(FileWriter(grants.swarm_file().unwrap())));
+    let mut core = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let add = Params {
+        method: Value::str("swarm_addBatch"),
+        params: Value::object([
+            ("batchId", Value::str(ADD_BATCH)),
+            ("relay", Value::str(ADD_RELAY)),
+        ]),
+        approval: Some(fc_swarm_provider::machine::Approval::User),
+        deadline_ms: None,
+        describe: false,
+    };
+    core.request(&mut io, 0, 1, Ok(add), Some(page(None)))
+        .unwrap();
+    let owner = |core: &mut Engine, io: &mut Fake| {
+        let (tag, ask) = io.vaults.last().cloned().unwrap();
+        assert_eq!(ask, VaultAsk::Owner(SignKey::BeeWallet));
+        core.vaulted(
+            io,
+            0,
+            tag,
+            VaultAnswer::Event(Event::Owner(Ok(Some(ADD_OWNER)))),
+        )
+        .unwrap();
+    };
+    let node = |core: &mut Engine, io: &mut Fake, form: &str, body: &str| {
+        let (call, method, params) = io.last();
+        assert_eq!(
+            (method, params["form"].as_str()),
+            ("shell.swarm_api", Some(form))
+        );
+        core.response(io, 0, call, Ok(&json_reply(200, body.as_bytes())))
+            .unwrap();
+    };
+    let addresses = format!(r#"{{"ethereum":"0x{}"}}"#, "11".repeat(20));
+    // The description again: the owner, the batch on chain, Ant's health
+    // and batches.
+    owner(&mut core, &mut io);
+    node(&mut core, &mut io, "addresses", &addresses);
+    let batch = format!(
+        "0x{}{}{}{}{}{}",
+        word(&ADD_OWNER),
+        word(&[22]),
+        word(&[16]),
+        word(&[1]),
+        word(&[]),
+        word(&[])
+    );
+    for result in [
+        batch,
+        format!("0x{}", word(&[0x0f, 0x42, 0x40])),
+        format!("0x{}", word(&[0x5d, 0xc0])),
+    ] {
+        let read = io.chain_reads.last().unwrap().tag;
+        let payload = serde_json::json!({ "result": { "result": result, "verified": true } });
+        core.chain_read(&mut io, 0, read, payload.to_string().as_bytes(), false)
+            .unwrap();
+    }
+    node(
+        &mut core,
+        &mut io,
+        "health",
+        r#"{"walletScan":{"state":"done"}}"#,
+    );
+    node(&mut core, &mut io, "stamps", r#"{"stamps":[]}"#);
+    // The effect's guard: main's recheck of the document.
+    let (recheck, method, _) = io.last();
+    assert_eq!(method, "approval.recheck");
+    if stop == AddStop::BeforeClaim {
+        core.cancel(&mut io, 0, 1).unwrap();
+        return (io, core);
+    }
+    if stop == AddStop::ClaimedNotSent {
+        io.full = true;
+    }
+    core.response(&mut io, 0, recheck, Ok(r#"{"live":true,"agent":false}"#))
+        .unwrap();
+    if stop == AddStop::ClaimedNotSent {
+        assert_ne!(io.last().2["form"], "storage_connect");
+        core.cancel(&mut io, 0, 1).unwrap();
+        io.full = false;
+        core.drive(&mut io, 0).unwrap();
+        return (io, core);
+    }
+    let (connect, _, params) = io.last();
+    assert_eq!(params["form"], "storage_connect");
+    if stop == AddStop::Connecting {
+        core.cancel(&mut io, 0, 1).unwrap();
+        return (io, core);
+    }
+    if stop == AddStop::AtConnect {
+        return (io, core);
+    }
+    core.response(
+        &mut io,
+        0,
+        connect,
+        Ok(&json_reply(201, ADD_BATCH.as_bytes())),
+    )
+    .unwrap();
+    // The status: the vault's address, then the node's batches and owner.
+    if stop == AddStop::Adopted {
+        core.cancel(&mut io, 0, 1).unwrap();
+        return (io, core);
+    }
+    owner(&mut core, &mut io);
+    node(&mut core, &mut io, "stamps", r#"{"stamps":[]}"#);
+    node(&mut core, &mut io, "addresses", &addresses);
+    let (recheck, method, _) = io.last();
+    assert_eq!(method, "approval.recheck");
+    core.response(&mut io, 0, recheck, Ok(r#"{"live":true,"agent":false}"#))
+        .unwrap();
+    (io, core)
+}
+
+/// `swarm_addBatch` cancelled at each of its own stages (#1416; Codex's
+/// review of core #683): what the claims left in `swarm-permissions.json`
+/// on disk. Before the claim, nothing; once claimed (the connect not yet
+/// sent, out at the node, or answered), the claim stays, the site's, with
+/// its relay, as an uncertain connect leaves it; the node never asked
+/// after a cancel. Uncancelled, the add answers with the claim in place.
+#[test]
+fn an_add_cancelled_at_each_stage_leaves_its_claim_as_it_stood() {
+    for stop in [
+        AddStop::BeforeClaim,
+        AddStop::ClaimedNotSent,
+        AddStop::Connecting,
+        AddStop::Adopted,
+        AddStop::Done,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut io, _core) = add_until(dir.path(), stop);
+        let answer = io.answer_of(1);
+        if stop == AddStop::Done {
+            let Answer::Result(text) = answer else {
+                panic!("{stop:?}: {answer:?}")
+            };
+            assert!(text.contains(r#"["added",{"boolean":true}]"#), "{text}");
+        } else {
+            assert_eq!(answer, cancelled(), "{stop:?}");
+        }
+        let file = std::fs::read_to_string(dir.path().join("swarm-permissions.json")).unwrap();
+        let store = SwarmStore::load(file.as_bytes()).unwrap();
+        let claimed = store
+            .storage_batch_origin(ADD_BATCH)
+            .map(|k| k.as_str().to_owned());
+        let connects = io
+            .sent
+            .iter()
+            .filter(|(_, _, params, _)| params["form"] == "storage_connect")
+            .count();
+        match stop {
+            AddStop::BeforeClaim => {
+                assert_eq!(claimed, None, "{stop:?}");
+                assert_eq!(connects, 0, "{stop:?}");
+            }
+            AddStop::ClaimedNotSent => {
+                assert_eq!(claimed.as_deref(), Some(SITE), "{stop:?}");
+                assert_eq!(connects, 0, "{stop:?}: no connect after the cancel");
+            }
+            AddStop::Connecting | AddStop::AtConnect | AddStop::Adopted | AddStop::Done => {
+                assert_eq!(claimed.as_deref(), Some(SITE), "{stop:?}");
+                assert_eq!(connects, 1, "{stop:?}");
+            }
+        }
+        if claimed.is_some() {
+            let batches = store.storage_batches(SITE).unwrap();
+            assert_eq!(batches.len(), 1, "{stop:?}");
+            assert_eq!(
+                batches[0].relay,
+                fc_json::JsValue::string(ADD_RELAY),
+                "{stop:?}"
+            );
+        }
+    }
+}
+
+/// Ant's connect has main's own two minutes (`CONNECT_TIMEOUT_MS`; Codex's
+/// review of core #683), under a page request's 300 s: past them the call
+/// is cancelled at main and the add reads it as main reads its timeout,
+/// uncertain, 4900 `The node did not answer`, the claim kept.
+#[test]
+fn the_connect_ends_at_main_s_two_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut io, mut core) = add_until(dir.path(), AddStop::AtConnect);
+    let (connect, _, params) = io.last();
+    assert_eq!(params["form"], "storage_connect");
+    let bound = fc_swarm_provider::methods::add_batch::CONNECT_MS;
+    core.tick(&mut io, bound - 1).unwrap();
+    assert!(!io.cancels.contains(&connect), "not before its bound");
+    assert!(io.answers.is_empty());
+    core.tick(&mut io, bound).unwrap();
+    assert!(io.cancels.contains(&connect), "cancelled at its bound");
+    let answer = io.answer_of(1);
+    let Answer::Result(text) = answer else {
+        panic!("{answer:?}")
+    };
+    assert!(text.contains("The node did not answer"), "{text}");
+    let file = std::fs::read_to_string(dir.path().join("swarm-permissions.json")).unwrap();
+    let store = SwarmStore::load(file.as_bytes()).unwrap();
+    assert_eq!(
+        store
+            .storage_batch_origin(ADD_BATCH)
+            .map(|k| k.as_str().to_owned())
+            .as_deref(),
+        Some(SITE),
+        "the claim kept"
+    );
+}
+
 /// A request's own reservation (`swarm.publish`'s list, design 0015's "A
 /// folder's list"): it takes room in the own budget
 /// ([`memory::OWN_BUDGET`]), first in, first out; once granted, it is the
@@ -1992,9 +2285,47 @@ fn a_chain_reads_reply_is_its_data_or_its_errors_text() {
     }
 }
 
-/// A storage sign-in (`Need::SignIn`): a page's goes to the vault with the
-/// page's origin, the machine's message, approval and custody, and the
-/// request's cancellation, and waits there.
+/// Request `id`, a `readChunk` main cancelled at once, its readiness check
+/// still out: its machine has its answer and drops what the engine hands it
+/// after, so the asks a test makes on its slot run in the engine alone, as
+/// a sign-in's machine would make them (no method makes one yet).
+fn answered_request(core: &mut Engine, io: &mut Fake, id: u64) {
+    let (_, reference) = chunk();
+    core.request(io, 0, id, read_chunk(&reference, None), Some(page(None)))
+        .unwrap();
+    core.cancel(io, 0, id).unwrap();
+    assert_eq!(io.answer_of(id), cancelled());
+}
+
+/// The bytes of the storage sign-in messages the engine and the vault hold:
+/// each ask's own (none, once moved to the vault) and each the vault hasn't
+/// answered.
+fn messages_held(core: &Engine, io: &Fake) -> usize {
+    let asks: usize = core
+        .slots
+        .values()
+        .flat_map(|slot| slot.asks.values())
+        .map(|ask| match &ask.need {
+            Need::SignIn(sign_in) => sign_in.message.capacity(),
+            _ => 0,
+        })
+        .sum();
+    let vault: usize = io
+        .vaults
+        .iter()
+        .map(|(_, ask)| match ask {
+            VaultAsk::SignIn(ask) => ask.ask.message.capacity(),
+            _ => 0,
+        })
+        .sum();
+    asks + vault
+}
+
+/// A storage sign-in (`Need::SignIn`): a page's goes to the vault at once, in
+/// the room its request reserved for the message (`Need::SignInRoom`), with
+/// the page's origin, the machine's message, approval and custody, and the
+/// request's cancellation, and waits there. The message moves to the vault:
+/// the engine keeps no copy of it.
 #[test]
 fn a_sign_in_goes_to_the_vault_with_its_page() {
     use fc_swarm_provider::machine::{Approval, SignInAsk};
@@ -2003,9 +2334,16 @@ fn a_sign_in_goes_to_the_vault_with_its_page() {
         approval: Approval::Auto,
         agent: false,
     };
+    let room = sign_in.charge();
     let mut core = engine(Bounds::default());
     let mut io = Fake::default();
-    to_node_call(&mut core, &mut io, 1, Some(100_000));
+    answered_request(&mut core, &mut io, 1);
+    core.ask(&mut io, 0, 1, AskId(79), Need::SignInRoom, room);
+    core.drive(&mut io, 0).unwrap();
+    assert_eq!(
+        (core.slots[&1].sign_in_room, core.memory_used()),
+        (room, BASE + room)
+    );
     core.ask(&mut io, 0, 1, AskId(80), Need::SignIn(sign_in.clone()), 0);
     let (tag, ask) = io.vaults.pop().unwrap();
     let VaultAsk::SignIn(ask) = ask else {
@@ -2013,4 +2351,215 @@ fn a_sign_in_goes_to_the_vault_with_its_page() {
     };
     assert_eq!((ask.key.as_str(), &ask.ask), (SITE, &sign_in));
     assert!(stages(&core, 1).contains(&format!("Vault({tag})")));
+    // The ask holds the room now, and no copy of the message.
+    assert_eq!(
+        (core.slots[&1].sign_in_room, core.memory_used()),
+        (0, BASE + room)
+    );
+    assert_eq!(messages_held(&core, &io), 0);
+}
+
+/// `swarm_signIn` (#1416) through the engine: the owner's read, then the
+/// room for its message, reserved before the message is built
+/// (`Cx::sign_in_room`). The page's nonce is bounded only by the request's
+/// frame, as main's, so 64 running sign-ins with nonces near 1 MiB would
+/// need more room than the pool: those whose room fits go on to their
+/// effect's guard (main's recheck), the rest wait for theirs, and the pool
+/// never passes its bound.
+#[test]
+fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
+    use fc_protocol::frame::MAX_PAYLOAD;
+    let mut store = SwarmStore::new();
+    let _ = store.connect(SITE, 1);
+    let _ = store.grant_storage(SITE, 1);
+    let shared = Shared::new(Arc::new(Mutex::new(store)), Bindings::default());
+    let mut core = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake::default();
+    let nonce = "a".repeat(MAX_PAYLOAD - 4096);
+    let running = RUNNING_REQUESTS;
+    // Uncharged, the messages alone would pass the pool.
+    assert!(running * (BASE + nonce.len()) > memory::POOL);
+    for id in 1..=running as u64 {
+        let sign_in = Params {
+            method: Value::str("swarm_signIn"),
+            params: Value::object([("nonce", Value::str(&nonce))]),
+            approval: Some(fc_swarm_provider::machine::Approval::User),
+            deadline_ms: Some(100_000),
+            describe: false,
+        };
+        core.request(&mut io, 0, id, Ok(sign_in), Some(page(None)))
+            .unwrap();
+    }
+    // The vault's Bee wallet, then the node's address, for each.
+    let owner = [0x11; 20];
+    for (tag, ask) in std::mem::take(&mut io.vaults) {
+        assert_eq!(ask, VaultAsk::Owner(SignKey::BeeWallet));
+        core.vaulted(
+            &mut io,
+            0,
+            tag,
+            VaultAnswer::Event(Event::Owner(Ok(Some(owner)))),
+        )
+        .unwrap();
+    }
+    let addresses = format!(r#"{{"ethereum":"0x{}"}}"#, "11".repeat(20));
+    let mut replied = std::collections::BTreeSet::new();
+    loop {
+        let calls: Vec<u64> = io
+            .sent
+            .iter()
+            .filter(|(_, method, params, _)| {
+                *method == "shell.swarm_api" && params["form"] == "addresses"
+            })
+            .map(|(core_id, _, _, _)| *core_id)
+            .filter(|core_id| !replied.contains(core_id))
+            .collect();
+        if calls.is_empty() {
+            break;
+        }
+        for call in calls {
+            replied.insert(call);
+            core.response(&mut io, 0, call, Ok(&json_reply(200, addresses.as_bytes())))
+                .unwrap();
+        }
+    }
+    // Those whose room fit asked main's recheck for their guard; the rest
+    // wait for their room, and nothing of them went.
+    let rechecks = io
+        .sent
+        .iter()
+        .filter(|(_, method, _, _)| *method == "approval.recheck")
+        .count();
+    assert!(rechecks >= 1 && rechecks < running, "{rechecks}");
+    let used = core.memory_used();
+    assert!(used <= memory::POOL, "{used}");
+    assert!(used >= running * BASE + rechecks * nonce.len(), "{used}");
+    let waiting = (1..=running as u64)
+        .filter(|id| stages(&core, *id).contains("Memory"))
+        .count();
+    assert_eq!(rechecks + waiting, running);
+    assert!(core.memory.most() <= memory::POOL);
+}
+
+/// A storage sign-in reserves its message's room before the message exists,
+/// and keeps it until the vault answers (design 0015, "The swarm thread's
+/// memory"). The page's nonce has no bound but the request's 1 MiB frame, as
+/// main's, so a sign-in can be nearly 1 MiB: 64 running requests with one
+/// each never take the pool past its 64 MiB, and at every step the messages
+/// the engine and the vault hold are within what the pool counts. Rooms
+/// that don't fit wait, first in, first out, as any charge does, with no
+/// message built; one cancelled at the vault keeps its room until the vault
+/// has answered; and a sign-in that comes without its room (what an engine
+/// that let a message wait for its charge would keep) is refused, and
+/// nothing of it is kept.
+#[test]
+fn sixty_four_sign_ins_near_a_frame_never_pass_the_pool() {
+    use fc_protocol::frame::MAX_PAYLOAD;
+    use fc_swarm_provider::machine::{Approval, SignInAsk, SignInRefusal};
+    use fc_swarm_provider::sign_in::{SignIn, WebOrigin, build, len, read};
+    let parts = SignIn {
+        origin: WebOrigin::of(SITE).unwrap(),
+        address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266".to_owned(),
+        nonce: "a".repeat(MAX_PAYLOAD - 1024),
+        issued_at: "2026-11-29T12:00:00Z".to_owned(),
+        expiration_time: None,
+    };
+    assert!(read(&build(&parts)).is_some());
+    let room = SignInAsk::charge_for(len(&parts));
+    assert!(room > MAX_PAYLOAD - 1024, "{room}");
+    let sign_in = || SignInAsk {
+        message: build(&parts),
+        approval: Approval::User,
+        agent: false,
+    };
+    let running = RUNNING_REQUESTS;
+    // Uncharged, they would hold more than the pool.
+    assert!(running * (BASE + room) > memory::POOL);
+    let mut core = engine(Bounds::default());
+    let mut io = Fake::default();
+    let ids = 1..=running as u64;
+    for id in ids.clone() {
+        answered_request(&mut core, &mut io, id);
+    }
+    assert_eq!(core.memory_used(), running * BASE);
+    // What the pool counts beside the bases holds every message there is.
+    let within = |core: &Engine, io: &Fake| {
+        let held = messages_held(core, io);
+        let charged = core.memory_used() - running * BASE;
+        assert!(
+            held <= charged,
+            "{held} bytes of messages, {charged} charged"
+        );
+    };
+    let granted = |core: &Engine| -> Vec<u64> {
+        core.slots
+            .iter()
+            .filter(|(_, slot)| slot.sign_in_room > 0)
+            .map(|(id, _)| *id)
+            .collect()
+    };
+    // Each reserves its room first: those that fit beside every base are
+    // granted, in order; the rest wait, and no message exists for them.
+    for id in ids.clone() {
+        core.ask(&mut io, 0, id, AskId(79), Need::SignInRoom, room);
+    }
+    core.drive(&mut io, 0).unwrap();
+    let fit = (memory::POOL - running * BASE) / room;
+    assert!(fit < running, "{fit}");
+    assert_eq!(granted(&core), (1..=fit as u64).collect::<Vec<_>>());
+    for id in fit as u64 + 1..=running as u64 {
+        assert!(stages(&core, id).contains("Memory"), "{id}");
+    }
+    // Once its room is granted, the machine builds the message and asks the
+    // sign-in, which goes to the vault at once.
+    let sign = |core: &mut Engine, io: &mut Fake, id: u64| {
+        core.ask(io, 0, id, AskId(80), Need::SignIn(sign_in()), 0);
+        core.drive(io, 0).unwrap();
+    };
+    for id in 1..=fit as u64 {
+        sign(&mut core, &mut io, id);
+        within(&core, &io);
+    }
+    assert_eq!(io.vaults.len(), fit);
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
+    assert!(messages_held(&core, &io) >= fit * (MAX_PAYLOAD - 1024));
+    // The vault answers the first: its room goes, and the next is granted.
+    let (tag, _) = io.vaults.remove(0);
+    let signed = Event::SignedIn(Ok([1; 65]));
+    core.vaulted(&mut io, 0, tag, VaultAnswer::Event(signed))
+        .unwrap();
+    assert!(granted(&core).contains(&(fit as u64 + 1)));
+    sign(&mut core, &mut io, fit as u64 + 1);
+    within(&core, &io);
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
+    // Cancelled at the vault, the second keeps its room: the vault still
+    // holds its message, and nothing more is granted.
+    let (tag, _) = io.vaults[0];
+    core.cancel_ask(&mut io, 0, 2, AskId(80));
+    core.drive(&mut io, 0).unwrap();
+    assert!(!granted(&core).contains(&(fit as u64 + 2)));
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
+    within(&core, &io);
+    // The vault answers it: the answer is dropped, the room goes, and the
+    // next is granted in its place.
+    io.vaults.remove(0);
+    let refused = Event::SignedIn(Err(SignInRefusal::Refused(JsString::from("Cancelled"))));
+    core.vaulted(&mut io, 0, tag, VaultAnswer::Event(refused))
+        .unwrap();
+    assert!(granted(&core).contains(&(fit as u64 + 2)));
+    sign(&mut core, &mut io, fit as u64 + 2);
+    within(&core, &io);
+    // A sign-in without its room, whose room still waits: refused at once,
+    // nothing sent to the vault, and nothing of its message kept.
+    let out = io.vaults.len();
+    for id in fit as u64 + 3..=running as u64 {
+        assert!(stages(&core, id).contains("Memory"), "{id}");
+        core.ask(&mut io, 0, id, AskId(81), Need::SignIn(sign_in()), 0);
+        core.drive(&mut io, 0).unwrap();
+        within(&core, &io);
+        assert!(!core.slots[&id].asks.contains_key(&AskId(81)), "{id}");
+    }
+    assert_eq!(io.vaults.len(), out);
+    assert_eq!(core.memory_used(), running * BASE + fit * room);
+    assert!(core.memory.most() <= memory::POOL);
 }

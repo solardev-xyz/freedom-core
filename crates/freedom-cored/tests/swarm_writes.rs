@@ -472,6 +472,7 @@ fn set_up(
         naming: None,
         parts: BTreeMap::new(),
         write_node: feeds.then(|| WriteNode::of(case, keys)),
+        chain: None,
     };
     let mut world = json!({
         "reset": true,
