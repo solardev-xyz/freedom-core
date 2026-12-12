@@ -49,7 +49,10 @@
 //!   projection back), and the site's ops that come after it wait for it
 //!   ([`OpPhase::Blocked`]). While SW-1's hold would defer a feed-store
 //!   change it makes (a disconnect's revoke of a held site's feed grant),
-//!   it waits for the hold's end, as a manifest op does.
+//!   it waits for the hold's end, as a manifest op does. Its grant writes
+//!   leave alone a site the loop connected after the change (a page's
+//!   connect that came next), as the reference's detach, run inside the
+//!   change, comes before it ([`crate::grants::LoopConnects`]).
 
 use super::*;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
@@ -127,6 +130,9 @@ pub(super) struct Detach {
     seq: u64,
     key: JsString,
     projection: Projection,
+    /// The number of the event loop's last Swarm connect when the change
+    /// stood: a site the loop connected after it is left alone.
+    since: u64,
     /// The user's change took access away: made sure of once the
     /// transaction has run or failed ([`ops::close`]).
     narrowed: bool,
@@ -308,7 +314,7 @@ impl Engine {
         }
         op.phase = OpPhase::Running;
         let OpSlot { op, changed, .. } = op;
-        let step = with_stores(shared, io, changed, |stores| op.start(stores));
+        let step = with_stores(shared, io, changed, None, |stores| op.start(stores));
         self.op_step(io, now, id, step);
         Ok(())
     }
@@ -329,7 +335,7 @@ impl Engine {
             return Ok(());
         }
         let OpSlot { op, changed, .. } = op;
-        let step = with_stores(shared, io, changed, |stores| match input {
+        let step = with_stores(shared, io, changed, None, |stores| match input {
             OpInput::Changed(answer) => op.changed(answer, stores),
             OpInput::Retry => op.retry(stores),
         });
@@ -575,7 +581,7 @@ impl Engine {
             return;
         }
         let OpSlot { op, changed, .. } = op;
-        let step = with_stores(shared, io, changed, |stores| {
+        let step = with_stores(shared, io, changed, None, |stores| {
             op.answer(ask_id, event, stores)
         });
         self.op_step(io, now, id, step);
@@ -766,7 +772,7 @@ impl Engine {
                     return Ok(());
                 };
                 let OpSlot { op, changed, .. } = op;
-                let step = with_stores(shared, io, changed, |stores| op.through_hold(stores));
+                let step = with_stores(shared, io, changed, None, |stores| op.through_hold(stores));
                 self.op_step(io, now, id, step);
             }
             _ => self.op_cancel(io, id, protocol_busy()),
@@ -826,14 +832,18 @@ impl Engine {
     /// grant (a revoke, a rule, the messaging grant), and the manifest
     /// store detaches `projection` from the site's record once the site's
     /// `swarm.manifest` ops that came before it have answered and SW-1's
-    /// hold defers nothing it makes ([module docs](self)). Nothing is
-    /// answered. Before the stores move, main holds the manifest store.
+    /// hold defers nothing it makes ([module docs](self)). Its grant
+    /// writes leave alone a site the loop connected after its connect
+    /// numbered `since`, as the reference's detach, run inside the user's
+    /// change, comes before that connect. Nothing is answered. Before the
+    /// stores move, main holds the manifest store.
     pub fn grant_changed(
         &mut self,
         io: &mut impl Io,
         now: Ms,
         key: &str,
         projection: Projection,
+        since: u64,
         narrowed: bool,
     ) -> Result<(), Fault> {
         self.deadlines(io, now)?;
@@ -841,13 +851,14 @@ impl Engine {
             let key = JsString::from(key);
             // One pending detach per site and projection: a later change of
             // the same projection is folded into it, the latest change's
-            // direction kept, so repeated changes while it waits can't grow
-            // the queue.
+            // number and direction kept, so repeated changes while it waits
+            // can't grow the queue.
             if let Some(pending) = self
                 .detaches
                 .iter_mut()
                 .find(|d| d.key == key && d.projection == projection)
             {
+                pending.since = since;
                 pending.narrowed = narrowed;
             } else {
                 self.next_ticket += 1;
@@ -855,6 +866,7 @@ impl Engine {
                     seq: self.next_ticket,
                     key,
                     projection,
+                    since,
                     narrowed,
                 });
             }
@@ -905,9 +917,13 @@ impl Engine {
                 break;
             }
             let mut changed = Vec::new();
-            let detached = with_stores(&mut self.shared, io, &mut changed, |stores| {
-                ops::detach(stores, &detach.key, detach.projection)
-            });
+            let detached = with_stores(
+                &mut self.shared,
+                io,
+                &mut changed,
+                Some(detach.since),
+                |stores| ops::detach(stores, &detach.key, detach.projection),
+            );
             if detached == ops::Detached::Held {
                 // SW-1's hold defers its feed-store change: tried again at
                 // the hold's end.
@@ -930,9 +946,16 @@ impl Engine {
             // its write succeeded or not; a file left behind is the thread's
             // settlement to finish ([`Engine::settle_files`]).
             if detach.narrowed {
-                with_stores(&mut self.shared, io, &mut changed, |stores| {
-                    ops::close(stores, &detach.key, detach.projection)
-                });
+                // Under the detach's number, as its transaction: a
+                // connection the loop made after the user's change is left
+                // alone (#686), its feed grant aside.
+                with_stores(
+                    &mut self.shared,
+                    io,
+                    &mut changed,
+                    Some(detach.since),
+                    |stores| ops::close(stores, &detach.key, detach.projection),
+                );
             }
             // A narrowing that took a grant (one an older decision gave
             // again) tells main, as a projection does.
@@ -1028,11 +1051,13 @@ fn thrown_value(thrown: &fc_swarm_provider::stores::Thrown) -> Value {
 
 /// Runs `f` with the swarm thread's stores, at the wall clock; the sites
 /// whose Swarm grant a projection widened or narrowed are noted in
-/// `changed`.
+/// `changed`. `detach`: a user's change's detach, with the number of the
+/// loop's last connect when the change stood (D17).
 fn with_stores<R>(
     shared: &mut Shared,
     io: &mut impl Io,
     changed: &mut Vec<JsString>,
+    detach: Option<u64>,
     f: impl FnOnce(&mut ops::Stores<'_>) -> R,
 ) -> R {
     let now_ms = io.wall_ms();
@@ -1041,6 +1066,8 @@ fn with_stores<R>(
         writer: shared.grants_writer.as_deref_mut(),
         changed,
         now_ms,
+        connects: &shared.connects,
+        detach,
     };
     let mut files = OpIo { io };
     let mut stores = ops::Stores {
@@ -1060,7 +1087,7 @@ pub(super) fn settle_with(
     io: &mut impl Io,
     changed: &mut Vec<JsString>,
 ) -> bool {
-    with_stores(shared, io, changed, ops::settle)
+    with_stores(shared, io, changed, None, ops::settle)
 }
 
 /// The Swarm grants as a manifest's projections read and write them (D2).
@@ -1069,6 +1096,12 @@ struct GrantsWorld<'a> {
     writer: Option<&'a mut (dyn GrantsWriter + 'static)>,
     changed: &'a mut Vec<JsString>,
     now_ms: u64,
+    /// The loop's numbered connects (D17): a disconnect here forgets the
+    /// site's number with its entry.
+    connects: &'a crate::grants::LoopConnects,
+    /// In a user's change's detach (D17): the number of the loop's last
+    /// connect when the change stood.
+    detach: Option<u64>,
 }
 
 impl GrantsWorld<'_> {
@@ -1106,11 +1139,38 @@ impl ops::Grants for GrantsWorld<'_> {
         };
         let site = key.as_str();
         let now = self.now_ms;
+        let (connects, detach) = (self.connects, self.detach);
         let mut change = |store: &mut SwarmStore| -> Applied<()> {
+            // D17: the reference's detach runs inside the user's change, so
+            // a site the loop connected after it (a page's connect that
+            // came next) is left as the loop wrote it: not disconnected,
+            // nothing widened on it. Read under the store's lock, as the
+            // loop sets it. A rule turned off, or the messaging grant
+            // revoked, still goes: the loop's connect starts with neither,
+            // so the reference's order (the detach, then the connect) leaves
+            // them off too, and one an older decision turned on since is
+            // what the user's narrowing takes back (#689).
+            let narrows_on_it = matches!(
+                effect,
+                Projected::Flag { enabled: false, .. } | Projected::Messaging(false)
+            );
+            if !narrows_on_it && detach.is_some_and(|since| connects.after(site, since)) {
+                return Applied {
+                    value: (),
+                    effect: GrantEffect::Unchanged,
+                };
+            }
             let effect = match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
                 Projected::Connect => store.connect(site, now).effect,
-                Projected::Disconnect => store.revoke(site).effect,
+                // The site's number goes with its entry.
+                Projected::Disconnect => {
+                    let applied = store.revoke(site);
+                    if applied.value {
+                        connects.forget(site);
+                    }
+                    applied.effect
+                }
                 Projected::Flag {
                     capability,
                     enabled,

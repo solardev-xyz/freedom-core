@@ -212,10 +212,13 @@ pub enum In {
     },
     /// The event loop wrote a user's change of site `key`'s Swarm grant
     /// (design 0015, D17): the manifest store detaches `projection`, in
-    /// order with its other changes.
+    /// order with its other changes, leaving alone a site the loop
+    /// connected after its connect numbered `since`
+    /// ([`crate::grants::LoopConnects`]).
     GrantChanged {
         key: String,
         projection: fc_swarm_provider::stores::manifests::Projection,
+        since: u64,
         /// It took access away.
         narrowed: bool,
     },
@@ -360,6 +363,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             };
             let mut shared = Shared::new(grants, bindings);
             if let Some(file) = grants_file {
+                shared.connects = file.connects.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
@@ -692,10 +696,11 @@ impl Thread {
             In::GrantChanged {
                 key,
                 projection,
+                since,
                 narrowed,
             } => self
                 .engine
-                .grant_changed(&mut self.wire, now, &key, projection, narrowed),
+                .grant_changed(&mut self.wire, now, &key, projection, since, narrowed),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]
