@@ -740,6 +740,11 @@ pub enum Narrowed {
 pub struct SwarmChange {
     pub key: String,
     pub projection: Projection,
+    /// The number of the loop's last Swarm connect when the change stood:
+    /// its detach leaves alone a site the loop connected after it, as the
+    /// reference's, run inside the change, comes before any such connect
+    /// (D17, [`crate::grants::LoopConnects`]).
+    pub since: u64,
 }
 
 /// A Swarm rule's projection (`autoApprove.<rule>`).
@@ -2226,10 +2231,27 @@ impl Approvals {
                     this.swarm_changes.push(SwarmChange {
                         key: key.to_owned(),
                         projection,
+                        since: this.grants.swarm_connected(),
                     });
                 }
             },
         )
+    }
+
+    /// Site `key`'s connect in the Swarm store, written as [`Self::write`]
+    /// writes, and numbered the loop's, so the detach of a user's change
+    /// that came before it leaves it (D17, [`Grants::connect_swarm`]). A
+    /// connect is a widening: one whose write failed isn't in memory, and
+    /// tells nothing.
+    fn connect_swarm(&mut self, key: &str, now: u64) -> Result<Written<JsValue>, ErrorBody> {
+        let written = self
+            .grants
+            .connect_swarm(key, now)
+            .map_err(|failure| write_error(StoreKind::Swarm, failure))?;
+        if matches!(written.effect, Effect::Widening | Effect::Narrowing) {
+            self.changed(StoreKind::Swarm, key);
+        }
+        Ok(written)
     }
 
     /// `approval.check { request, chain_id?, paused? }`: whether a site's
@@ -2605,14 +2627,8 @@ impl Approvals {
             }
             (StoreKind::Swarm, "connect") => {
                 object(&fields["change"], &with(&[]), keyed)?;
-                let written = self.write::<SwarmStore, _>(&key, |store| {
-                    let applied = store.connect(&key, now);
-                    Applied {
-                        value: true,
-                        effect: applied.effect,
-                    }
-                })?;
-                (written.value, written.durable)
+                let written = self.connect_swarm(&key, now)?;
+                (true, written.durable)
             }
             // A page's is the user's own decision (D17: it detaches what a
             // manifest managed of it); main's is a manifest's projection.
@@ -2754,7 +2770,16 @@ impl Approvals {
             // `shell`, a manifest's projection.
             (StoreKind::Swarm, Some("grant")) => {
                 let report = user.then_some(Projection::Connection);
-                self.write_swarm(&key, report, |store| store.revoke(&key))?
+                // The site's number goes with its entry, under the store's
+                // lock (D17, [`crate::grants::LoopConnects`]).
+                let connects = self.grants.swarm_connects().clone();
+                self.write_swarm(&key, report, |store| {
+                    let applied = store.revoke(&key);
+                    if applied.value {
+                        connects.forget(&key);
+                    }
+                    applied
+                })?
             }
             (StoreKind::Swarm, Some("messaging")) => {
                 let report = user.then_some(Projection::MessagingGrant);
@@ -3430,7 +3455,8 @@ mod tests {
     /// rule off and messaging revoke, each for a site that had its entry
     /// (the messaging revoke, its grant). A connect, main's own writes
     /// (`shell`: a manifest's projection) and a change that found nothing
-    /// report nothing.
+    /// report nothing. Each carries the number of the loop's last connect
+    /// (a page's, or main's), which its detach looks past.
     #[test]
     fn a_users_swarm_grant_change_is_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -3458,10 +3484,11 @@ mod tests {
                 .unwrap();
             approvals.take_swarm_changes()
         };
-        let change = |projection| {
+        let change = |projection, since| {
             vec![SwarmChange {
                 key: site.to_owned(),
                 projection,
+                since,
             }]
         };
         let grant = |change: Value| json!({ "store": "swarm", "change": change });
@@ -3492,11 +3519,11 @@ mod tests {
                 grant(json!({ "op": "flag", "flag": "publish" })),
                 &page
             ),
-            change(publish)
+            change(publish, 1)
         );
         assert_eq!(
             run("approval.grant", grant(json!({ "op": "messaging" })), &page),
-            change(Projection::MessagingGrant)
+            change(Projection::MessagingGrant, 1)
         );
         // Main's own writes are a manifest's projections.
         let keyed = |mut change: Value| {
@@ -3526,7 +3553,7 @@ mod tests {
                 revoke(json!({ "flag": "publish" })),
                 &Context::chrome()
             ),
-            change(publish)
+            change(publish, 1)
         );
         assert_eq!(
             run(
@@ -3534,7 +3561,7 @@ mod tests {
                 revoke(json!("messaging")),
                 &Context::chrome()
             ),
-            change(Projection::MessagingGrant)
+            change(Projection::MessagingGrant, 1)
         );
         // The messaging grant gone, its revoke finds nothing.
         assert!(
@@ -3547,7 +3574,7 @@ mod tests {
         );
         assert_eq!(
             run("approval.revoke", revoke(json!("grant")), &page),
-            change(Projection::Connection)
+            change(Projection::Connection, 1)
         );
         // Main's revoke of a connection is a manifest's projection.
         run("approval.grant", grant(json!({ "op": "connect" })), &page);
@@ -3580,7 +3607,10 @@ mod tests {
         let gone = json!({ "store": "swarm", "key": site, "what": "grant" });
         assert_eq!(
             failing(&mut approvals, "approval.revoke", gone, &Context::chrome()),
-            (json!(true), change(Projection::Connection))
+            (json!(true), change(Projection::Connection, 3))
         );
+        // Each revoke took the site's number with its entry, the one whose
+        // write failed too: it stands in memory.
+        assert_eq!(approvals.grants.swarm_connects().len(), 0);
     }
 }
