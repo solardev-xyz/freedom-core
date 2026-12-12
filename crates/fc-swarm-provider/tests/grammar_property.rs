@@ -2029,7 +2029,9 @@ impl Main<'_> {
                     (0, _) => Ok(None),
                     (1, _) => Err(JsString::from("The identity core failed")),
                     (_, None) => Ok(Some(Encryption::Public([0x02; 33]))),
-                    (_, Some(keys)) => Ok(Some(Encryption::Secrets(vec![[0x11; 32]; keys.len()]))),
+                    (_, Some(keys)) => Ok(Some(Encryption::Secrets(shared_secrets(
+                        std::iter::repeat_n([0x11; 32], keys.len()),
+                    )))),
                 };
                 self.give(request, checker, id, Event::Encryption(answer));
             }
@@ -2472,7 +2474,7 @@ fn every_call_matches_its_row() {
                 let row = checker.row;
                 *rows_called.entry(row).or_default() += checker.calls.len();
                 let kind = match request.outcome() {
-                    Some(Outcome::Result(_)) => "result",
+                    Some(Outcome::Result(_) | Outcome::Secrets(_)) => "result",
                     Some(Outcome::Error(_)) => "error",
                     Some(Outcome::Cancelled) => "cancelled",
                     Some(Outcome::Protocol(_)) => "protocol",

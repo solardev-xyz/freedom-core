@@ -694,7 +694,7 @@ fn facts(name: bool, live: bool, agent: bool) -> Live {
 /// The page's error's `data.reason`, or what else the request answered.
 fn answered(outcome: &Outcome) -> String {
     match outcome {
-        Outcome::Result(_) => "result".to_owned(),
+        Outcome::Result(_) | Outcome::Secrets(_) => "result".to_owned(),
         Outcome::Error(failure) => failure
             .data
             .as_ref()
