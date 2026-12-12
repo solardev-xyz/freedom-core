@@ -954,7 +954,7 @@ impl Running {
         match self {
             Running::Publish(m) => m.on(cx, id, event),
             Running::Feed(m) => m.on(cx, id, event),
-            Running::Stamps(m) => m.on(id, event),
+            Running::Stamps(m) => m.on(cx, id, event),
             Running::Status(m) => m.on(id, event),
         }
     }

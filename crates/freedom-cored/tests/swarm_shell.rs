@@ -2796,7 +2796,7 @@ fn every_shell_case_through_the_pipe() {
             ("swarm.identities", 21),
             ("swarm.manifest", 27),
             ("swarm.publish", 21),
-            ("swarm.stamps", 8),
+            ("swarm.stamps", 9),
             ("swarm.upload_status", 4),
         ]
     );
@@ -2837,6 +2837,14 @@ fn play_shell_node(main: &mut Main, case: &JsValue, grammar: V<'_, '_>) {
         Some(other) => panic!("{id}: deviation {other}"),
     }
     main.world(json!({ "reset": true, "clock": clock }));
+    if str_of(field(case, "method")) == "swarm.stamps" {
+        // The batch claims `fundedBy` reads (#1445), and none where the
+        // case has none.
+        main.world(json!({
+            "grants": world.get("grants").map_or_else(|| json!({}), json_of),
+            "claims": world.get("parked").map_or_else(|| json!({}), json_of),
+        }));
+    }
     let locked = str_of(field(world, "vault")) == "locked";
     if locked {
         main.set_vault(false);

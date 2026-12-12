@@ -907,6 +907,8 @@ fn check_scenario_result(id: &str, result: &Value, played: &Played) {
             ("duration", Value::int(864_000)),
             ("exists", Value::Bool(true)),
             ("batchTTL", Value::int(864_000)),
+            // No site added it (#1445).
+            ("fundedBy", Value::Null),
         ])]),
         // normalizeTag: 5 of 10 sent, every chunk synced.
         "swarm.upload_status" => Value::object([
@@ -1351,6 +1353,8 @@ fn mapped_with_raw(case: V<'_, '_>) -> Value {
             Value::Number(number(chunks)),
         ));
     }
+    // No site added it (#1445).
+    members.push((JsString::from("fundedBy"), Value::Null));
     Value::Object(members)
 }
 
@@ -3378,6 +3382,10 @@ fn every_shell_case_through_the_machines() {
         };
         let mut main = Main::new(&keys, replay_node(&wants));
         main.world.now = number(get(get(case, "world"), "clock")) as u64;
+        // The batch claims `swarm.stamps`' `fundedBy` reads (#1445).
+        let world_spec = get(case, "world");
+        main.world.claimants =
+            common::claimants_of(world_spec.get("grants"), world_spec.get("parked"));
         if let Some(parts) = step.get("parts") {
             for (k, part) in parts.children().enumerate() {
                 main.parts
@@ -3472,7 +3480,7 @@ fn every_shell_case_through_the_machines() {
         .collect();
     named.sort();
     assert_eq!(left_out, named, "every left-out case is in the vectors");
-    assert_eq!(played, 52, "cases played");
+    assert_eq!(played, 53, "cases played");
 }
 
 // ---------------------------------------------------------------------------

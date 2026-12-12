@@ -14,7 +14,8 @@
       "1162-pss-history.diff": "903b560c1a1a8249b3d097a885e9c84d8bce7d78a027c77580355e92e559b4a6",
       "1164-site-publisher-keys.diff": "dc4161aa23e1d4b3c94b8e89b04c4b49392df349f897c0132fbaa3de0488ec89",
       "1416-storage-extension.diff": "9de7571d28f689b3096c9c4eafd88a5edd1edd62341e79c478c844e55e66e3bc",
-      "1444-stored-bytes.diff": "7faccab363e8ee25ce4ed963146e07e3097baf417037a58a0790bfef697da9b0"
+      "1444-stored-bytes.diff": "7faccab363e8ee25ce4ed963146e07e3097baf417037a58a0790bfef697da9b0",
+      "1445-storage-view.diff": "162c00afd60cdcd80c96c65c14eaedab6ad250ef4eb0b83c032600fbfe2b2706"
     },
     "packages": {
       "@ethersphere/bee-js": "13.2.0",

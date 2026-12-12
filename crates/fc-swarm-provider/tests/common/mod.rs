@@ -466,25 +466,7 @@ impl TestWorld {
             .members()
             .map(|(k, g)| (js(k), claims_of(g)))
             .collect();
-        fn claimed(record: V<'_, '_>) -> BTreeSet<String> {
-            record
-                .get("storage")
-                .and_then(|s| s.get("batches"))
-                .filter(|b| b.kind() == Kind::Object)
-                .or_else(|| record.get("batches").filter(|b| b.kind() == Kind::Object))
-                .map(|b| b.members().map(|(k, _)| string(k)).collect())
-                .unwrap_or_default()
-        }
-        let claimants = get(case, "grants")
-            .members()
-            .chain(
-                case.get("parked")
-                    .map(|p| p.members())
-                    .into_iter()
-                    .flatten(),
-            )
-            .map(|(k, record)| (js(k), claimed(record)))
-            .collect();
+        let claimants = claimants_of(Some(get(case, "grants")), case.get("parked"));
         TestWorld {
             rules,
             messaging,
@@ -501,6 +483,30 @@ impl TestWorld {
             ..TestWorld::new(number(get(case, "clock")) as u64)
         }
     }
+}
+
+/// Every site's batch claims as `findStorageBatchOrigin` reads them: the
+/// grants' entries in the file's order (`storage?.batches || batches`),
+/// then the parked claims.
+pub fn claimants_of(
+    grants: Option<V<'_, '_>>,
+    parked: Option<V<'_, '_>>,
+) -> Vec<(JsString, BTreeSet<String>)> {
+    fn claimed(record: V<'_, '_>) -> BTreeSet<String> {
+        record
+            .get("storage")
+            .and_then(|s| s.get("batches"))
+            .filter(|b| b.kind() == Kind::Object)
+            .or_else(|| record.get("batches").filter(|b| b.kind() == Kind::Object))
+            .map(|b| b.members().map(|(k, _)| string(k)).collect())
+            .unwrap_or_default()
+    }
+    grants
+        .into_iter()
+        .chain(parked)
+        .flat_map(|records| records.members())
+        .map(|(k, record)| (js(k), claimed(record)))
+        .collect()
 }
 
 /// A grant's batch claims as #1416's `getStorageBatches` reads them:
