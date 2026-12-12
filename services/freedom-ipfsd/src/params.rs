@@ -195,8 +195,10 @@ pub fn start(params: Option<&RawValue>, network: NetworkPolicy) -> Result<Start,
         return Err("gateway.request_queue_timeout_ms must be between 1 and 60000");
     }
     match network {
-        // `direct` has no route to an onion (0007, "The onion route").
-        NetworkPolicy::Direct
+        // `direct` has no route to an onion (0007, "The onion route"), and
+        // `none` no route at all: its network, `direct`'s shape, can't hold
+        // one either (`network.rs`).
+        NetworkPolicy::Direct | NetworkPolicy::None
             if wire
                 .routing
                 .delegated_routers
@@ -214,7 +216,14 @@ pub fn start(params: Option<&RawValue>, network: NetworkPolicy) -> Result<Start,
         {
             return Err("network mode socks5 takes routing mode delegated or offline");
         }
-        NetworkPolicy::Direct | NetworkPolicy::Socks5 { .. } => {}
+        // Nothing is reached under `none`, so only the routing that asks
+        // no router, DHT or DoH endpoint (0007, "Modes", `none`). Offline
+        // routing still tries the providers the store remembers, which the
+        // revoked network refuses.
+        NetworkPolicy::None if mode != RoutingMode::Offline => {
+            return Err("network mode none takes routing mode offline");
+        }
+        NetworkPolicy::Direct | NetworkPolicy::Socks5 { .. } | NetworkPolicy::None => {}
     }
     Ok(Start {
         instance: wire.instance,
@@ -464,6 +473,56 @@ mod tests {
                 Err("network mode socks5 takes routing mode delegated or offline")
             );
         }
+    }
+
+    /// In a `none` process, offline routing alone (0007, "Modes", `none`),
+    /// with the endpoints checked as ever: as under `direct`, an onion
+    /// among them is refused.
+    #[test]
+    fn none_takes_offline_routing_alone() {
+        let none = |mode: &str| {
+            let mut params = todays();
+            params["routing"]["mode"] = mode.into();
+            parse_under(&params, NetworkPolicy::None)
+        };
+        let start = none("offline").unwrap();
+        assert_eq!(start.routing.mode, RoutingMode::Offline);
+        assert_eq!(start.network, NetworkPolicy::None);
+        for mode in ["auto", "delegated", "light_dht"] {
+            assert_eq!(
+                none(mode),
+                Err("network mode none takes routing mode offline"),
+                "{mode}"
+            );
+        }
+        // What freedom-browser's cache-only node sends (#1476): no router,
+        // and a DoH endpoint that names nothing.
+        let mut cache_only = todays();
+        cache_only["routing"]["mode"] = json!("offline");
+        cache_only["routing"]["delegated_routers"] = json!([]);
+        cache_only["routing"]["doh_endpoint"] = json!("https://cache-only.invalid/dns-query");
+        assert!(parse_under(&cache_only, NetworkPolicy::None).is_ok());
+        for (member, onion) in [
+            (
+                "delegated_routers",
+                json!(["https://router.onion/routing/v1"]),
+            ),
+            ("doh_endpoint", json!("https://dns.onion/dns-query")),
+        ] {
+            let mut params = todays();
+            params["routing"]["mode"] = json!("offline");
+            params["routing"][member] = onion;
+            assert_eq!(
+                parse_under(&params, NetworkPolicy::None),
+                Err("an onion router or DoH endpoint needs network mode socks5"),
+                "{member}"
+            );
+        }
+        // An invalid endpoint is refused first, as in every mode.
+        let mut params = todays();
+        params["routing"]["mode"] = json!("offline");
+        params["routing"]["doh_endpoint"] = json!("ftp://x");
+        assert!(parse_under(&params, NetworkPolicy::None).is_err());
     }
 
     fn request_params() -> Value {

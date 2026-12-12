@@ -81,10 +81,10 @@ pub mod codes {
         "SWARM_PUBLISHER_IDENTITY_WALLET_IN_USE";
 }
 
-const MNEMONIC: &str = "mnemonic";
-const LEDGER: &str = "ledger";
-const REMOTE: &str = "remote";
-const SAFE: &str = "safe";
+pub(crate) const MNEMONIC: &str = "mnemonic";
+pub(crate) const LEDGER: &str = "ledger";
+pub(crate) const REMOTE: &str = "remote";
+pub(crate) const SAFE: &str = "safe";
 const MATCHED: &str = "matched";
 const MISMATCHED: &str = "mismatched";
 const UNCHECKED: &str = "unchecked";
@@ -140,14 +140,14 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Refusal {
             message: message.into(),
             code: None,
         }
     }
 
-    fn coded(message: impl Into<String>, code: &'static str) -> Self {
+    pub(crate) fn coded(message: impl Into<String>, code: &'static str) -> Self {
         Refusal {
             message: message.into(),
             code: Some(code),
@@ -155,9 +155,24 @@ impl Refusal {
     }
 }
 
-const NO_VAULT: &str = "No vault found";
+pub(crate) const NO_VAULT: &str = "No vault found";
 const MUST_UNLOCK: &str = "Vault must be unlocked to create a new wallet";
-const NO_INDEX_LEFT: &str = "No free account index is left for a new wallet";
+pub(crate) const NO_INDEX_LEFT: &str = "No free account index is left for a new wallet";
+
+/// The largest index handed out: `Number.MAX_SAFE_INTEGER`, past which a
+/// double no longer tells one index from the next, so two records could
+/// share one.
+const MAX_INDEX: f64 = 9_007_199_254_740_991.0;
+
+/// `index`, a hardware index about to be handed out, or the refusal of one
+/// past [`MAX_INDEX`] (a counter edited by hand: no writer reaches it).
+pub(crate) fn usable_index(index: f64) -> Result<f64, Refusal> {
+    if index <= MAX_INDEX {
+        Ok(index)
+    } else {
+        Err(Refusal::new(NO_INDEX_LEFT))
+    }
+}
 
 /// An operation that asks the identity core through the caller's closure:
 /// its refusal, or the closure's own error.
@@ -254,7 +269,7 @@ fn object() -> JsValue {
     JsValue::Object(Vec::new())
 }
 
-fn string(text: &str) -> JsValue {
+pub(crate) fn string(text: &str) -> JsValue {
     JsValue::string(text)
 }
 
@@ -270,7 +285,7 @@ fn or(value: Option<&JsValue>, fallback: JsValue) -> JsValue {
     }
 }
 
-fn is_hardware_index(index: Option<&JsValue>) -> bool {
+pub(crate) fn is_hardware_index(index: Option<&JsValue>) -> bool {
     js::is_integer(index) && matches!(index, Some(JsValue::Number(n)) if *n >= HARDWARE_INDEX_BASE)
 }
 
@@ -343,7 +358,7 @@ pub fn listed_at<'a>(listed: &'a [JsValue], address: &str) -> Option<&'a JsValue
 
 /// A record's `type`, with the mnemonic default (`record.type ||
 /// 'mnemonic'`).
-fn type_of(record: &JsValue) -> JsValue {
+pub(crate) fn type_of(record: &JsValue) -> JsValue {
     or(record.get("type"), string(MNEMONIC))
 }
 
@@ -455,7 +470,7 @@ impl VaultMeta {
     }
 
     /// `saveVaultMeta(meta)`.
-    fn save(&mut self, meta: JsValue) {
+    pub(crate) fn save(&mut self, meta: JsValue) {
         self.meta = Some(meta);
     }
 
@@ -628,7 +643,9 @@ impl VaultMeta {
     /// `createDerivedWallet(name)`: a mnemonic account at the next index
     /// past the mnemonic ones (hardware indices aside), skipping a taken
     /// one, and one whose address is already in the list, added by its path
-    /// (#1095). `unlocked` is the vault's lock state; `derive` answers an
+    /// (#1095). It never gives a hardware index, where an account with no
+    /// path has no key (#1121): past the last one below, the first free one
+    /// is next. `unlocked` is the vault's lock state; `derive` answers an
     /// index's address, or none while the vault is locked.
     pub fn add_mnemonic<E>(
         &mut self,
@@ -649,6 +666,9 @@ impl VaultMeta {
         // Each index has its own address, so past one for each record this
         // ends.
         for _ in 0..=wallets.len() {
+            if is_hardware_index(Some(&JsValue::Number(index))) {
+                break;
+            }
             let address = derive(index)
                 .map_err(Failed::Derive)?
                 .ok_or_else(|| Failed::Refused(Refusal::new(MUST_UNLOCK)))?;
@@ -695,7 +715,7 @@ impl VaultMeta {
             return Err(already_listed(duplicate)?);
         }
         let mut wallets = wallet_list(meta);
-        let index = next_hardware_index(meta, &wallets);
+        let index = usable_index(next_hardware_index(meta, &wallets))?;
         let name = trimmed(name)?.unwrap_or_else(|| format!("Wallet {}", wallets.len() + 1).into());
         let mut wallet = object();
         wallet.set("index", JsValue::Number(index));
@@ -759,7 +779,7 @@ impl VaultMeta {
             return Err(Refusal::new(NO_VAULT));
         };
         let mut wallets = wallet_list(meta);
-        let index = next_hardware_index(meta, &wallets);
+        let index = usable_index(next_hardware_index(meta, &wallets))?;
         let same_type = wallets
             .iter()
             .filter(|wallet| js::equals_str(wallet.get("type"), kind.type_name()))
@@ -1188,7 +1208,7 @@ fn default_wallet(meta: &JsValue) -> JsValue {
 
 /// `getWalletList(meta)`: the stored list, or the default one when none
 /// was written.
-fn wallet_list(meta: &JsValue) -> Vec<JsValue> {
+pub(crate) fn wallet_list(meta: &JsValue) -> Vec<JsValue> {
     match meta.get("derivedWallets") {
         Some(wallets) if wallets.truthy() => wallets
             .as_array()
@@ -1228,7 +1248,7 @@ fn wallet_record(meta: &JsValue, index: f64) -> Option<JsValue> {
 /// `nextHardwareWalletIndex(meta, wallets)`: the larger of the stored
 /// counter and one past the highest hardware index, never below
 /// [`HARDWARE_INDEX_BASE`].
-fn next_hardware_index(meta: &JsValue, wallets: &[JsValue]) -> f64 {
+pub(crate) fn next_hardware_index(meta: &JsValue, wallets: &[JsValue]) -> f64 {
     let stored = meta.get("nextHardwareWalletIndex");
     let counter = match stored {
         Some(JsValue::Number(n)) if js::is_integer(stored) => *n,
@@ -1244,7 +1264,8 @@ fn next_hardware_index(meta: &JsValue, wallets: &[JsValue]) -> f64 {
 }
 
 /// `createDerivedWallet`'s index: one past the highest mnemonic-range
-/// index (hardware indices aside), then past any taken index.
+/// index (hardware indices aside), or 0 where that is a hardware one, then
+/// past any taken index.
 fn next_mnemonic_index(wallets: &[JsValue]) -> f64 {
     let highest = wallets
         .iter()
@@ -1252,7 +1273,9 @@ fn next_mnemonic_index(wallets: &[JsValue]) -> f64 {
             Some(JsValue::Number(n)) if !is_hardware_index(wallet.get("index")) => max.max(*n),
             _ => max,
         });
-    free_index(wallets, highest + 1.0)
+    let next = highest + 1.0;
+    let hardware = is_hardware_index(Some(&JsValue::Number(next)));
+    free_index(wallets, if hardware { 0.0 } else { next })
 }
 
 /// The first index from `index` up that no record has.

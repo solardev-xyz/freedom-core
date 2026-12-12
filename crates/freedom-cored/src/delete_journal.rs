@@ -237,7 +237,8 @@ fn journal_durable(dir: &Path) -> std::io::Result<()> {
 /// The journaled delete (see the module documentation). `secrets` is the
 /// secrets file as the delete leaves it, which `check` must accept when
 /// read back; `vault` is the digest of the vault file the password opened;
-/// `claim` is the vault's commit claim. The caller holds the secrets file's
+/// `claim` is the vault's commit claim, asked again before each retry of
+/// the journal's rename ([`fsx::rename_while`]). The caller holds the secrets file's
 /// lock, and has settled any earlier journal (reading the file does).
 ///
 /// `Ok`: committed, and the reply is success. A journal whose name can't be
@@ -270,7 +271,7 @@ pub fn delete(
     let text = serde_json::to_vec(&plan.journal())
         .map_err(|_| Error::Io(std::io::Error::other("the journal doesn't serialize")))?;
     let claimed = Cell::new(false);
-    let written = fsx::replace(
+    let written = fsx::replace_while(
         &dir.join(JOURNAL),
         &text,
         |file| match fsx::read_at_most(file, MAX_JOURNAL) {
@@ -285,6 +286,10 @@ pub fn delete(
             }
             // As if the journal's rename failed, after the claim.
             claimed.get() && !crate::testhooks::secrets_fails("delete-journal")
+        },
+        || {
+            claimed.set(claim());
+            claimed.get()
         },
         &JournalHooks,
     );
@@ -405,7 +410,7 @@ fn install(dir: &Path, plan: &Plan) -> std::io::Result<Installed> {
             ));
         }
         drop(file);
-        std::fs::rename(&staged, &target)?;
+        fsx::rename(&staged, &target)?;
         fsx::sync_rename(dir, &target)?;
     }
     crate::testhooks::secrets_step("after-delete-secrets");

@@ -31,6 +31,8 @@
     { "name": "accounts.add_mnemonic", "callers": ["chrome", "shell"], "mutates": true, "deadline_ms": 30000 },
     { "name": "accounts.preview_path", "callers": ["chrome", "shell"], "mutates": false, "deadline_ms": 30000 },
     { "name": "accounts.add_at_path", "callers": ["chrome", "shell"], "mutates": true, "deadline_ms": 30000 },
+    { "name": "accounts.preview_import", "callers": ["shell"], "mutates": false, "deadline_ms": 30000 },
+    { "name": "accounts.import", "callers": ["shell"], "mutates": true, "deadline_ms": 30000 },
     { "name": "accounts.add_ledger", "callers": ["shell"], "mutates": true, "deadline_ms": 30000 },
     { "name": "accounts.add_remote", "callers": ["shell"], "mutates": true, "deadline_ms": 30000 },
     { "name": "accounts.record_address_check", "callers": ["shell"], "mutates": true, "deadline_ms": 30000 },

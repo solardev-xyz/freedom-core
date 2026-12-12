@@ -332,7 +332,13 @@ fn an_earlier_copy_is_kept() {
     let name = "safe-pending.json";
     for n in 1..=11 {
         std::fs::write(dir.path().join(name), n.to_string()).unwrap();
-        assert_eq!(set_aside(dir.path(), name).unwrap(), Done::Durable);
+        // The name it went to, which the core tells main (#1086).
+        let to = match n {
+            1 => format!("{name}.unreadable"),
+            2..=8 => format!("{name}.unreadable-{n}"),
+            _ => format!("{name}.unreadable-9"),
+        };
+        assert_eq!(set_aside_as(dir.path(), name).unwrap(), (Done::Durable, to));
         assert!(!dir.path().join(name).exists());
     }
     let read = |suffix: &str| {

@@ -52,7 +52,13 @@ fn mnemonic_index_skips_hardware_and_taken_indices() {
         next_mnemonic_index(&wallets(
             r#"{"derivedWallets": [{"index": 999999}, {"index": 1000000}, {"index": 1000001}]}"#
         )),
-        1_000_002.0
+        0.0
+    );
+    assert_eq!(
+        next_mnemonic_index(&wallets(
+            r#"{"derivedWallets": [{"index": 0}, {"index": 999999}, {"index": 1}]}"#
+        )),
+        2.0
     );
     assert_eq!(
         next_mnemonic_index(&wallets(r#"{"derivedWallets": [{"index": -4}]}"#)),

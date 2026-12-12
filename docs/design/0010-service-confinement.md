@@ -75,7 +75,7 @@ On Windows, the first step (a job object and mitigation policies) refuses the se
 
 | | Read and write | Read only | Network |
 |---|---|---|---|
-| `freedom-ipfsd`, persistent | its data directory: the SQLite file, its `-wal` and `-shm`, its journal | `/etc/resolv.conf` and `/etc/hosts`, which its own resolver reads ([Name resolution](#name-resolution-through-glibc)), on Linux with `/run/systemd/resolve/resolv.conf` and what the files link to, on macOS through their links ([macOS](#macos)). No TLS roots: the TLS stack has them built in (`webpki-roots`) | `direct`: outbound TCP and UDP (QUIC), including port 53 to resolvers on loopback and private addresses. `socks5`: TCP to the proxy's endpoint only, the IP literal and port of `--network`, on loopback or the LAN (0007) |
+| `freedom-ipfsd`, persistent | its data directory: the SQLite file, its `-wal` and `-shm`, its journal | `/etc/resolv.conf` and `/etc/hosts`, which its own resolver reads ([Name resolution](#name-resolution-through-glibc)), on Linux with `/run/systemd/resolve/resolv.conf` and what the files link to, on macOS through their links ([macOS](#macos)); under `none`, none of them. No TLS roots: the TLS stack has them built in (`webpki-roots`) | `direct`: outbound TCP and UDP (QUIC), including port 53 to resolvers on loopback and private addresses. `socks5`: TCP to the proxy's endpoint only, the IP literal and port of `--network`, on loopback or the LAN (0007). `none`: nothing, no socket of any family ([2026-12-11](#2026-12-11---network-none)) |
 | `freedom-ipfsd`, ephemeral | nothing | the same | the same |
 | `freedom-radicled` | its Radicle home, and the empty `HOME` directory it owns (0008), with renames and links across their directories | on Linux, glibc's resolver configuration and the C library's own directory ([Name resolution](#name-resolution-through-glibc)), and what the files link to. No TLS roots, as above | `direct`: outbound TCP, and port 53 as above. `socks5`: TCP to the proxy's endpoint only |
 
@@ -279,7 +279,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
   - Apple may change it.
   - **What the profile must allow:** name resolution through mDNSResponder, a Mach service and a UNIX socket; read access to system libraries and frameworks; for NAT64 discovery, `com.apple.SystemConfiguration.configd`, and in `direct` mode port 53 to loopback and private addresses.
     - mDNSResponder and `configd` are the `ipc` property's authorized channels on macOS, besides main's stdio, and the profile allows them by name. If qualification finds another system service the services need, it joins this list by name, with a change to this design. The profile allows nothing else.
-    - **By name, in `direct` mode only:** the Mach services `com.apple.SystemConfiguration.configd` (NAT64 discovery's dynamic store) and `com.apple.SystemConfiguration.DNSConfiguration` (the resolver's servers, which `getaddrinfo` reads), and mDNSResponder's socket, `/private/var/run/mDNSResponder` (name resolution). In `socks5` and offline modes neither runs, so the profile allows none, and stdio is the only channel.
+    - **By name, in `direct` mode only:** the Mach services `com.apple.SystemConfiguration.configd` (NAT64 discovery's dynamic store) and `com.apple.SystemConfiguration.DNSConfiguration` (the resolver's servers, which `getaddrinfo` reads), and mDNSResponder's socket, `/private/var/run/mDNSResponder` (name resolution). In `socks5`, `none` and offline modes neither runs, so the profile allows none, and stdio is the only channel.
     - **Each addition names its caller:** a service joins only with CI's evidence, naming the call that needed it.
   - **What else the profile allows:**
     - **Files:** the system's libraries, frameworks and dyld's shared cache, read-only. Metadata is readable only on each grant's ancestors, so other files' names and modes stay hidden.
@@ -293,7 +293,8 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
       - **The release gate checks** whether the signed app's hardened runtime keeps main's environment from being read this way.
     - **Network:**
       - in `direct` mode, any outbound address, a UDP bind, and inbound UDP to the service's own sockets. Seatbelt checks a datagram that reaches an unconnected socket as inbound. Without that rule, no reply reaches hickory's DNS queries or QUIC: CI's harness shows a connected socket's reply arriving and an unconnected one's dropped. No TCP listens: there is no TCP bind or inbound rule;
-      - in `socks5` mode, TCP alone: no UDP and no bind.
+      - in `socks5` mode, TCP alone: no UDP and no bind;
+      - under `none`, no network rule at all.
   - **Mach rights held before `confine` stay usable, and no descriptor check can see them.** Seatbelt filters lookups, not rights already held, and libSystem's initializers may take some before `main`. This is a macOS limitation without a Linux counterpart. The services' setup before `confine` makes no lookup of its own. The confinement test lists the task's port names at the confinement point on CI, for the record.
 - **A qualification gate:** Linux tests can't show what a profile must allow. Before a release ships, its signed build runs the contract suite confined on every supported macOS version: DNS, TLS, the file operations in the data directory, NAT64 discovery, and `socks5` mode through Arti on loopback and through a SOCKS proxy on the LAN.
 
@@ -433,12 +434,12 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
        - **For a service's own resolver:** `resolv.conf` and `/etc/hosts` alone.
        - **A resolver file's grant** names the directory that holds it after its symlinks are followed (`/run/systemd/resolve/` with systemd-resolved), so a replaced file stays readable. A file that sits in `/etc` itself is granted alone. Once replaced, it is unreadable until the next process: NAT64 discovery then reports `unknown` and fails closed, as 0007 says for a failed resolver, and `freedom-ipfsd` keeps the DNS configuration it has, logged once ([Name resolution](#name-resolution-through-glibc));
      - no execute right anywhere.
-     - From ABI 4: TCP `connect` to any port in `direct` mode, and only the proxy's port in `socks5` mode, on any address, since Landlock's rules name ports only; no TCP `bind`.
+     - From ABI 4: TCP `connect` to any port in `direct` mode, only the proxy's port in `socks5` mode, on any address, since Landlock's rules name ports only, and none under `none`; no TCP `bind`.
      - From ABI 6: both scopes. From ABI 9: `resolve_unix`, with no rule.
      - **Minimum ABIs:** `freedom-ipfsd` uses ABI 1 and up. `freedom-radicled` needs ABI 2: below it, it applies no Landlock rules and reports `files` as `unavailable`, with the reason.
    - The seccomp denylist above, answering `EPERM` (`ENOSYS` for `clone3`), behind the ABI guard.
 3. **macOS:** a Seatbelt profile with the same paths and rules, self-applied through FFI (D3), so all three OSes work the same way. It passes the qualification gate before each release. No memory cap: macOS has no reliable per-process one ([The memory cap](#the-memory-cap)).
-4. **Windows:** the job object, with its memory limit ([The memory cap](#the-memory-cap)), and the mitigation policies, self-applied, each detected on its own ([Windows](#windows)). `files` and `ipc` are `unavailable`, and so is `network` in `socks5` mode: nothing in this step names a port. File confinement follows with a restricted token, once its spike qualifies (D4). **Amended 2026-12-03:** the spike qualified the token ([Amendments](#amendments)). It is built as steps of its own, WSB-3–8: the ACL walk, the relaunch, and each process opting in ([as built](#2026-12-04-as-built-wsb-38)). A process that doesn't opt in (T13), or that falls back, gets this step.
+4. **Windows:** the job object, with its memory limit ([The memory cap](#the-memory-cap)), and the mitigation policies, self-applied, each detected on its own ([Windows](#windows)). `files` and `ipc` are `unavailable`, and so is `network` in `socks5` and `none` mode: nothing in this step names a port, or denies the network. File confinement follows with a restricted token, once its spike qualifies (D4). **Amended 2026-12-03:** the spike qualified the token ([Amendments](#amendments)). It is built as steps of its own, WSB-3–8: the ACL walk, the relaunch, and each process opting in ([as built](#2026-12-04-as-built-wsb-38)). A process that doesn't opt in (T13), or that falls back, gets this step.
 5. **Reporting:** `ipfs.hello` and `rad.hello` gain `confinement`, one status per property:
 
    ```jsonc
@@ -457,7 +458,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
      - `files`: outside the grant, no file can be read or written; outside the read-write grant, none can be truncated; and no file, granted or not, can have its mode, owner, xattrs, flags or times changed;
      - `exec`: no program runs, and no process is created;
      - `ipc`: no local IPC reaches another process beyond the authorized channels ([Goals](#goals-and-non-goals)): main's connection on stdio, and on macOS mDNSResponder and `configd`. No other local socket connects, no signal is sent to another process, and no other process's arguments or environment are read. `enforced` means exactly this, and `partial` names what is left open (`gaps`): on macOS, `process_args` ([macOS](#macos));
-     - `network`: in `socks5` mode, TCP reaches only the proxy's port (on macOS, at the proxy's loopback host where it is one).
+     - `network`: in `socks5` mode, TCP reaches only the proxy's port (on macOS, at the proxy's loopback host where it is one); under `none`, nothing does: on Linux no socket of any family can be made, on macOS the profile has no network rule.
    - **The statuses:** `enforced`, `partial`, `unavailable` or `blocked` (step 6), or, for `network` in `direct` mode, `none`.
    - **`memory_cap`:** the [memory cap](#the-memory-cap) in bytes, as read back, or null with its reason under `reasons.memory_cap`. A process whose policy has no cap, `freedom-cored` and its subcommands ([0017](0017-core-confinement.md)), leaves the field out, so its report is unchanged.
    - **Derived, not assumed:** each status comes from what was installed: the ABI the kernel reports and the rights handled at it, the `landlock` crate's `RestrictionStatus`, each mitigation read back. A best-effort call that returned success is not evidence: the crate drops unsupported rights silently.
@@ -533,7 +534,7 @@ The rest of this section is about glibc's resolver, `confine::Resolver::System`.
 ## The network policy and the lifecycle
 
 - **The conflict:** Landlock and Seatbelt fix their network rules when they are applied, before `hello`. But 0007 sent the policy later, in `ipfs.start`, and changed it by restarting instances inside the process. A rule fixed to Arti's port P can't later allow port Q or `direct` mode. A rule left open for later would break `socks5` mode's promise.
-- **The policy comes with the spawn:** main passes it as an argument, `--network direct` or `--network socks5:<ip>:<port>` with an IP literal, to both IPFS processes and to `freedom-radicled`.
+- **The policy comes with the spawn:** main passes it as an argument, `--network direct` or `--network socks5:<ip>:<port>` with an IP literal, to both IPFS processes and to `freedom-radicled`; `freedom-ipfsd` also takes `--network none` ([2026-12-11](#2026-12-11---network-none)).
   - It is trusted configuration, like `--data-dir`. `confine` applies it before `hello`, and `hello` reports it back.
   - `ipfs.start` and `rad.start` no longer carry it. With the proxy setting on, main spawns a service only once `tor-manager` reports Arti's endpoint.
 - **A change is a new process:** a switch between `direct` and `socks5`, or a new Arti endpoint, ends each service process and starts a new generation with the new policy:
@@ -635,6 +636,7 @@ Through the binary, in CI's job for each OS:
 - **Local IPC,** by `ipc`'s definition: a listener on a pathname socket and one on an abstract socket, outside every grant: connecting to either fails (seccomp; and from ABI 9, Landlock). Main's connection on stdio, as a socket pair, still works, and so does tokio's socket pair inside the process. On macOS, the qualification gate shows mDNSResponder and `configd` answering, and a listener outside them refused.
 - **Network:**
   - in `socks5` mode, a TCP connection to any port but the proxy's is refused by the kernel, on Linux from ABI 4 and on macOS;
+  - under `none`, `freedom-ipfsd`'s report says `network` `enforced` on Linux and macOS and `unavailable` on Windows, and an offline instance whose store remembers providers reaches none of them, nor a SOCKS proxy listening beside them, on every OS ([0007](0007-ipfs-service.md#modes), `tests/network_none.rs`);
   - **a LAN proxy:** `--network socks5:<a private address>:<port>`, with a SOCKS proxy listening there: the service reaches it, and on macOS its profile has the port-only rule;
   - **name resolution, on Linux:**
     - **Through glibc** (`freedom-radicled`):
@@ -740,6 +742,17 @@ Each is decided (the user, 2026-10-23), as recommended. The options weighed stay
 Radicle key custody, with the AGENTS.md rules around it, is 0008's, decided there (open questions 2 and 3, #98).
 
 ## Amendments
+
+### 2026-12-11, `--network none`
+
+**Why:** freedom-browser's cache-only node (#1476) serves the profile's saved IPFS pages while IPFS is off, from a `freedom-ipfsd` process whose one instance routes offline. Offline routing still dials the providers the store remembers, so the browser spawned it under `socks5:127.0.0.1:1`, a proxy nobody should listen on. Codex's review of #1476: that denies only while nothing listens there, since the gate and this design's rules permit the proxy's endpoint, and on Windows an unprivileged process can bind port 1.
+
+**Built:** `freedom-ipfsd`'s `--network none` ([0007, Modes](0007-ipfs-service.md#modes)). The service enforces it itself, with each instance's network revoked as it is built; confinement adds what each OS can express, with the policy `freedom-radicled`'s import process and `freedom-colibrid` already use (`fc-service`'s `Network::Offline`):
+- **Linux:** seccomp refuses `socket` for every family, and from ABI 4 Landlock handles TCP `connect` and `bind` with no rule. `network` is `enforced` wherever the seccomp filter is installed. No resolver file is granted (`Resolver::None`), and no `resolution` is reported.
+- **macOS:** the profile has no network rule and none of `direct`'s Mach services; no resolver file is granted. `network` is `enforced`.
+- **Windows:** the restricted token and the job express no network rule (no AppContainer, D4), so `network` is `unavailable`, with the reason the job gives. The service's revoked network is the only enforcement there, and `tests/network_none.rs` shows it on Windows CI with nothing else in the way. The relaunch keeps the S1 set ipfsd uses; S0, which offline processes use, would fit `none` and is left for a change of its own.
+
+**What changed in the text:** *What each service needs*, step 2's Landlock rules, *macOS*, step 4, the report's `network`, *The network policy and the lifecycle*, and *Tests*.
 
 ### 2026-12-06, a lookup dropped after its servers stayed silent (#629)
 

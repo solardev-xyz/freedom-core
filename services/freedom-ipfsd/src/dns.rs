@@ -3,7 +3,8 @@
 //! read confined, before `ipfs.hello`, and every instance's network asks
 //! it: the gate's HTTP resolver, libp2p's DNS layer and `/dnsaddr`
 //! expansion alike. The `resolution` the report gives is that first read.
-//! `socks5` reads none: its names go to the proxy.
+//! `socks5` reads none: its names go to the proxy. Neither does `none`,
+//! which resolves no name.
 //!
 //! On Unix it is `/etc/resolv.conf` as freedom-ipfs parses it (its first
 //! three nameservers, every name looked up as written), or, where that
@@ -93,8 +94,8 @@ fn observe(event: &DnsEvent) {
 
 /// `ipfs.stats`'s `network.dns`: the configuration's `generation` (0 until
 /// it changes), and `changed_at_ms`, when it last changed, in milliseconds
-/// since the Unix epoch (`null` until it does). `null` in `socks5` mode,
-/// which has none.
+/// since the Unix epoch (`null` until it does). `null` in `socks5` and
+/// `none` mode, which have none.
 pub fn stats(dns: Option<&Dns>) -> Value {
     let Some(dns) = dns else {
         return Value::Null;
@@ -164,9 +165,10 @@ mod tests {
     }
 
     #[test]
-    fn socks5_reads_no_configuration() {
+    fn socks5_and_none_read_no_configuration() {
         let proxy = NetworkPolicy::parse("socks5:127.0.0.1:9050").unwrap();
         assert!(read(&proxy).is_none());
+        assert!(read(&NetworkPolicy::None).is_none());
         let mut report = empty();
         super::report(&mut report, None);
         assert_eq!(report.resolution, None);

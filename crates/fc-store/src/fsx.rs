@@ -95,6 +95,32 @@ pub fn replace(
     replace_as(target, &format!(".{name}"), contents, check, commit, hooks)
 }
 
+/// [`replace`], asking `still` again before each further try at a rename
+/// Windows refused ([`rename_while`]): its no is [`WriteError::Abandoned`],
+/// as `commit`'s is.
+pub fn replace_while(
+    target: &Path,
+    contents: &[u8],
+    check: impl FnOnce(&File) -> Result<(), String>,
+    commit: impl FnOnce() -> bool,
+    still: impl FnMut() -> bool,
+    hooks: &dyn Hooks,
+) -> Result<Done, WriteError> {
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    write_over(
+        target,
+        &format!(".{name}"),
+        contents,
+        check,
+        commit,
+        still,
+        hooks,
+    )
+}
+
 /// [`replace`], with temp files named `<stem>.<pid>.<n>.tmp`: the profile
 /// catalog's keep its name as their prefix, which every build's delete of
 /// the packaged default profile spares (design 0013, 5.1).
@@ -104,6 +130,18 @@ pub fn replace_as(
     contents: &[u8],
     check: impl FnOnce(&File) -> Result<(), String>,
     commit: impl FnOnce() -> bool,
+    hooks: &dyn Hooks,
+) -> Result<Done, WriteError> {
+    write_over(target, stem, contents, check, commit, || true, hooks)
+}
+
+fn write_over(
+    target: &Path,
+    stem: &str,
+    contents: &[u8],
+    check: impl FnOnce(&File) -> Result<(), String>,
+    commit: impl FnOnce() -> bool,
+    still: impl FnMut() -> bool,
     hooks: &dyn Hooks,
 ) -> Result<Done, WriteError> {
     use std::io::Seek;
@@ -143,7 +181,9 @@ pub fn replace_as(
             )));
         }
         drop(temp);
-        std::fs::rename(&temp_path, target)?;
+        if !rename_while(&temp_path, target, still)? {
+            return Err(WriteError::Abandoned);
+        }
         Ok(())
     })();
     if let Err(error) = staged {
@@ -156,6 +196,48 @@ pub fn replace_as(
         ))));
     }
     Ok(flushed(sync_rename(dir, target)))
+}
+
+/// How long a rename Windows refuses is tried again: 385 ms in all, since
+/// the event loop makes some of them.
+const HELD_RETRIES_MS: [u64; 5] = [10, 25, 50, 100, 200];
+
+/// `std::fs::rename`, over `to` if it exists. On Windows another program's
+/// handle on either file (an antivirus scan's, the search indexer's) makes
+/// it fail for a moment, so it is tried again for a while there, as main
+/// does (freedom-browser#939). Elsewhere a failure is final.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_while(from, to, || true).map(|_| ())
+}
+
+/// [`rename`], asking `still` before each try after the first: what the
+/// caller checked of `to` may have changed during the wait, such as the
+/// vault a backup was just restored over. `Ok(false)`: it said no, and
+/// nothing was renamed.
+pub fn rename_while(from: &Path, to: &Path, still: impl FnMut() -> bool) -> std::io::Result<bool> {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+    let held = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33));
+    tried_again(|| std::fs::rename(from, to), held, still)
+}
+
+/// `rename` until it ends in something other than an error `held` names,
+/// [`HELD_RETRIES_MS`] apart.
+fn tried_again(
+    mut rename: impl FnMut() -> std::io::Result<()>,
+    held: impl Fn(&std::io::Error) -> bool,
+    mut still: impl FnMut() -> bool,
+) -> std::io::Result<bool> {
+    for wait in HELD_RETRIES_MS {
+        match rename() {
+            Err(e) if held(&e) => {}
+            done => return done.map(|()| true),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        if !still() {
+            return Ok(false);
+        }
+    }
+    rename().map(|()| true)
 }
 
 /// Makes a rename of `target` in `dir` durable, as far as the OS allows
@@ -445,7 +527,9 @@ pub fn read_secret_at_most(file: &File, max: u64) -> std::io::Result<Option<Zero
 }
 
 /// Removes the temp files [`replace`] left in `dir` for its target `name`
-/// (`.<name>.<pid>.<n>.tmp`), then flushes the directory if it removed any.
+/// (`.<name>.<pid>.<n>.tmp`), and those the JS vault's writes left
+/// (`<name>.<pid>.<12 hex>.tmp`, freedom-browser's `vault.js`), then flushes
+/// the directory if it removed any.
 /// Only call it while nothing can be writing `name`: under the gate, with
 /// no job running. Returns how many it removed.
 pub fn remove_temps(dir: &Path, name: &str) -> std::io::Result<usize> {
@@ -477,19 +561,32 @@ pub fn remove_temps(dir: &Path, name: &str) -> std::io::Result<usize> {
     Ok(removed)
 }
 
-/// Whether `file_name` is a temp file [`create_temp`] makes for `name`:
-/// `.<name>.<digits>.<digits>.tmp`, exactly.
+/// Whether `file_name` is a temp file [`create_temp`] makes for `name`,
+/// `.<name>.<digits>.<digits>.tmp` exactly, or the JS vault's,
+/// `<name>.<digits>.<12 hex digits>.tmp`.
 fn is_temp_of(file_name: &str, name: &str) -> bool {
-    let Some(rest) = file_name
-        .strip_prefix('.')
-        .and_then(|r| r.strip_prefix(name))
+    let (own, rest) = match file_name.strip_prefix('.') {
+        Some(rest) => (true, rest),
+        None => (false, file_name),
+    };
+    let Some(rest) = rest
+        .strip_prefix(name)
         .and_then(|r| r.strip_prefix('.'))
         .and_then(|r| r.strip_suffix(".tmp"))
     else {
         return false;
     };
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    matches!(rest.split_once('.'), Some((pid, n)) if digits(pid) && digits(n))
+    let hex = |part: &str| {
+        part.len() == 12
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    match rest.split_once('.') {
+        Some((pid, n)) => digits(pid) && if own { digits(n) } else { hex(n) },
+        None => false,
+    }
 }
 
 /// Creates `<target>.<pid>.<n>.tmp` exclusively in `dir`.
@@ -640,6 +737,104 @@ mod tests {
         assert_eq!(remove(&target, || true).unwrap(), Some(Done::Durable));
     }
 
+    /// What was checked before a rename is checked again before each retry:
+    /// the wait is long enough for a restore to put another file there.
+    #[test]
+    fn a_retried_rename_asks_again_first() {
+        let held = || std::io::Error::from_raw_os_error(32);
+        let is_held = |e: &std::io::Error| e.raw_os_error() == Some(32);
+        // Refused once, then a no: not tried a second time.
+        let mut tries = 0;
+        let mut asked = 0;
+        let done = tried_again(
+            || {
+                tries += 1;
+                Err(held())
+            },
+            is_held,
+            || {
+                asked += 1;
+                false
+            },
+        );
+        assert!(matches!(done, Ok(false)));
+        assert_eq!((tries, asked), (1, 1));
+        // Refused twice: asked before the second try and the third.
+        let (mut tries, mut asked) = (0, 0);
+        let done = tried_again(
+            || {
+                tries += 1;
+                if tries < 3 { Err(held()) } else { Ok(()) }
+            },
+            is_held,
+            || {
+                asked += 1;
+                true
+            },
+        );
+        assert!(matches!(done, Ok(true)));
+        assert_eq!((tries, asked), (3, 2));
+        // Another error is final, and the first try isn't asked about.
+        let done = tried_again(
+            || Err(std::io::Error::from_raw_os_error(2)),
+            is_held,
+            || panic!("asked"),
+        );
+        assert!(matches!(done, Err(e) if e.raw_os_error() == Some(2)));
+    }
+
+    /// The same of a whole write: a no at the retry leaves the target, and
+    /// no temp file.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_write_called_off_leaves_the_target_untouched() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("identity-vault.json");
+        std::fs::write(&target, b"old").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&target)
+            .unwrap();
+        let write = replace_while(&target, b"new", |_| Ok(()), || true, || false, &NoHooks);
+        drop(held);
+        assert!(matches!(write, Err(WriteError::Abandoned)));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(temp_files(dir.path()), Vec::<String>::new());
+    }
+
+    /// #939: a program that holds the target for a moment only delays a
+    /// write; one that keeps it fails the write, the target as it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_over_a_held_file_is_tried_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("identity-vault.json");
+        std::fs::write(&target, b"old").unwrap();
+        // Read and write shared, not delete: what a scanner's handle does.
+        let hold = || {
+            OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .open(&target)
+                .unwrap()
+        };
+        let write = || replace(&target, b"new", |_| Ok(()), || true, &NoHooks);
+        let held = hold();
+        assert!(matches!(write(), Err(WriteError::Io(_))));
+        assert_eq!(std::fs::read(&target).unwrap(), b"old");
+        assert_eq!(temp_files(dir.path()), Vec::<String>::new());
+        let letting_go = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            drop(held);
+        });
+        assert!(write().is_ok());
+        letting_go.join().unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+    }
+
     #[test]
     fn leftover_temps_are_removed_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
@@ -650,6 +845,9 @@ mod tests {
         drop(file);
         std::fs::write(&left, b"an encrypted copy").unwrap();
         std::fs::write(dir.path().join(".identity-vault.json.1.2.tmp"), b"x").unwrap();
+        // What freedom-browser's JS vault left.
+        let js = dir.path().join("identity-vault.json.812.0a1b2c3d4e5f.tmp");
+        std::fs::write(&js, b"an encrypted copy").unwrap();
         // Not ours: another target's, other shapes, a directory.
         let keep = [
             ".node-identity-journal.json.1.0.tmp",
@@ -657,14 +855,18 @@ mod tests {
             ".identity-vault.json.a.0.tmp",
             ".identity-vault.json.1.0.tmp.bak",
             "identity-vault.json.1.0.tmp",
+            "identity-vault.json.1.0a1b2c3d4e5.tmp",
+            "identity-vault.json.1.0A1B2C3D4E5F.tmp",
+            "identity-vault.json.x.0a1b2c3d4e5f.tmp",
+            ".identity-vault.json.1.0a1b2c3d4e5f.tmp",
             ".identity-vault.json..0.tmp",
         ];
         for name in keep {
             std::fs::write(dir.path().join(name), b"x").unwrap();
         }
         std::fs::create_dir(dir.path().join(".identity-vault.json.3.0.tmp")).unwrap();
-        assert_eq!(remove_temps(dir.path(), "identity-vault.json").unwrap(), 2);
-        assert!(!left.exists());
+        assert_eq!(remove_temps(dir.path(), "identity-vault.json").unwrap(), 3);
+        assert!(!left.exists() && !js.exists());
         assert_eq!(std::fs::read(&target).unwrap(), b"vault");
         for name in keep {
             assert!(dir.path().join(name).exists(), "{name}");
