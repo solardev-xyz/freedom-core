@@ -3,8 +3,9 @@
 //! `getStorageOwner` and `getStorageStatus`, each case's steps as main's
 //! dispatcher handed them to the service, and the dispatcher's own answers
 //! for them (no storage grant and a rejected prompt, not connected, a
-//! keyless page), which never reach the core; and `swarm_addBatch`, its
-//! description (`swarm.describe`) and the add itself, with its claims.
+//! keyless page), which never reach the core; `swarm_addBatch`, its
+//! description (`swarm.describe`) and the add itself, with its claims; and
+//! `swarm_signIn`, with the vault's signature.
 //!
 //! **The world:** the case's grants (the storage grant, and each site's
 //! batch claims as `getStorageBatches` reads them), main's grant writes
@@ -216,6 +217,8 @@ struct Played {
     calls: Vec<Logged>,
     reads: usize,
     claims: Vec<(ClaimChange, bool)>,
+    /// The storage sign-ins asked of the vault.
+    signed_in: Vec<fc_swarm_provider::machine::SignInAsk>,
 }
 
 /// A claim write ([`StoreWrite::StorageClaim`]) on the test world, as the
@@ -290,6 +293,44 @@ struct Answers {
     connect: Option<fc_swarm_provider::machine::Event>,
     /// The first claim write's, which then changes nothing.
     claim: Option<fc_swarm_provider::machine::Event>,
+    /// The Bee wallet's key, which signs a storage sign-in as the vault
+    /// does (design 0002's amendment).
+    signer: Option<k256::ecdsa::SigningKey>,
+}
+
+/// The vault's storage sign-in (design 0002's amendment), over the test
+/// world: the grant (for `auto`, the rule and no custody), the message read
+/// back as a sign-in for the page's own origin, the Bee wallet's address
+/// the message's; then the Bee wallet's EIP-191 signature.
+fn vault_sign_in(
+    world: &TestWorld,
+    key: &JsString,
+    signer: &k256::ecdsa::SigningKey,
+    ask: &fc_swarm_provider::machine::SignInAsk,
+) -> Result<[u8; 65], fc_swarm_provider::machine::SignInRefusal> {
+    use fc_swarm_provider::machine::{Reads, SignInRefusal};
+    use fc_swarm_provider::stores::manifests::Capability;
+    let refused = |text: &str| SignInRefusal::Refused(JsString::from(text));
+    let covered = world.storage(key)
+        && (ask.approval == Approval::User
+            || (world.auto_approve(key, Capability::Storage) && !ask.agent));
+    if !covered {
+        return Err(refused("the page's Swarm grant doesn't cover this sign-in"));
+    }
+    let Some(sign_in) = fc_swarm_provider::sign_in::read(&ask.message)
+        .filter(|sign_in| sign_in.origin.uri() == key.as_str())
+    else {
+        return Err(refused(
+            "the Bee wallet signs only a storage sign-in for the page's own origin",
+        ));
+    };
+    if world.bee_wallet.is_none() {
+        return Err(SignInRefusal::Locked);
+    }
+    if fc_evm::checksum_address(&fc_evm::address_of(signer)) != sign_in.address {
+        return Err(SignInRefusal::OtherKey);
+    }
+    Ok(fc_evm::sign_message(signer, ask.message.as_bytes()).unwrap())
 }
 
 /// [`play`], with `answers` in place of the world's.
@@ -303,6 +344,7 @@ fn play_with(
 ) -> Played {
     let connect = answers.connect.as_ref();
     let mut claim_answer = answers.claim.clone();
+    let mut signed_in = Vec::new();
     use fc_swarm_provider::machine::{ChainAnswer, Effect, Event, Need, StoreWrite};
     let mut queue: std::collections::VecDeque<Effect> = request.take_effects().into();
     let mut calls = Vec::new();
@@ -318,6 +360,12 @@ fn play_with(
                 Event::Owner(Ok(world.bee_wallet))
             }
             Need::Live => Event::Live(world.live()),
+            Need::SignIn(sign_in) => {
+                let signer = answers.signer.as_ref().expect("a sign-in's signer");
+                let answer = vault_sign_in(world, key, signer, &sign_in);
+                signed_in.push(sign_in);
+                Event::SignedIn(answer)
+            }
             Need::Write(StoreWrite::StorageClaim(change)) => {
                 assert_eq!(ask.charge, 0);
                 if let Some(given) = claim_answer.take() {
@@ -399,6 +447,7 @@ fn play_with(
         calls,
         reads,
         claims,
+        signed_in,
     }
 }
 
@@ -753,7 +802,7 @@ fn the_connect_fails_by_class() {
         let request = Request::start(&call, &mut world).unwrap();
         let answers = Answers {
             connect: Some(event.clone()),
-            claim: None,
+            ..Answers::default()
         };
         let played = play_with(&mut world, &node, request, &origin, &chain, &answers);
         assert_eq!(played.outcome, Outcome::Error(failure), "{event:?}");
@@ -819,8 +868,8 @@ fn an_unrecorded_claim_asks_the_node_nothing() {
         };
         let request = Request::start(&call, &mut world).unwrap();
         let answers = Answers {
-            connect: None,
             claim: Some(answer.clone()),
+            ..Answers::default()
         };
         let played = play_with(&mut world, &node, request, &origin, &chain, &answers);
         assert_eq!(played.outcome, Outcome::Error(want), "{answer:?}");
@@ -833,4 +882,168 @@ fn an_unrecorded_claim_asks_the_node_nothing() {
             "{answer:?}: no connect"
         );
     }
+}
+
+/// `swarm_signIn` (#1416's `handleSignIn` and `signIn`) against every
+/// sign-in main handed the service: its answer (the case's `core` where a
+/// deviation changes it), its node calls against the honest scenario and
+/// the `signIn` row, and the message the vault was asked to sign, which is
+/// the reference's byte for byte; the vault's floor and signature as the
+/// core's vault makes them, the Bee wallet keys.json's.
+#[test]
+fn sign_ins() {
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let grammar_text = text_of("swarm-grammar.json");
+    let grammar_index = Index::new(&grammar_text).unwrap();
+    let grammar = grammar_index.root();
+    let keys_text = text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = keys(&keys_index);
+    let bee = fc_evm::address_of(keys.of("bee"));
+    let scenarios = scenarios(grammar);
+    let (mut played, mut main_answered, mut signed, mut deviated) = (0usize, 0, 0, 0);
+    let mut used = BTreeSet::new();
+    for case in get(index.root(), "methods").children() {
+        let id = string(get(case, "id"));
+        if !id.starts_with("sign-in-") {
+            continue;
+        }
+        let mut world = TestWorld::of(case);
+        world.bee_wallet = (!get(case, "vault").is_str("locked")).then_some(bee);
+        let node = Node::of(case, &keys);
+        let origin = js(get(case, "origin"));
+        let step = get(case, "steps").children().next().unwrap();
+        let Some(handoff) = handoff(step, &origin, &mut world) else {
+            assert_eq!(get(step, "requests").children().count(), 0, "{id}");
+            main_answered += 1;
+            continue;
+        };
+        if let Some(change) = case.get("at_execute") {
+            world.change(&handoff.key, change);
+        }
+        let (_, after) = split_events(step);
+        let service = after[0].get("service").unwrap();
+        let approval = match service.get("approval").map(string).as_deref() {
+            Some("user") => Some(Approval::User),
+            Some("auto") => Some(Approval::Auto),
+            other => panic!("{id}: a sign-in handed over as {other:?}"),
+        };
+        let call = Call {
+            method: handoff.method.clone(),
+            params: handoff.params.clone(),
+            key: handoff.key.clone(),
+            approval,
+        };
+        let request = Request::start(&call, &mut world).unwrap();
+        let answers = Answers {
+            signer: Some(keys.of("bee").clone()),
+            ..Answers::default()
+        };
+        let played_ = play_with(&mut world, &node, request, &call.key, &[], &answers);
+        played += 1;
+        match case.get("deviation") {
+            Some(deviation) => {
+                assert!(deviation.is_str("sign-in-expiry"), "{id}");
+                check_answer(&id, get(case, "core"), &played_.outcome);
+                assert!(
+                    played_.calls.is_empty() && played_.signed_in.is_empty(),
+                    "{id}"
+                );
+                deviated += 1;
+                continue;
+            }
+            None => check_answer(&id, step, &played_.outcome),
+        }
+        // The message the vault was asked to sign: the reference's.
+        let wants: Vec<_> = after.iter().filter_map(|e| e.get("sign_in")).collect();
+        assert_eq!(played_.signed_in.len(), wants.len(), "{id}: the sign-ins");
+        for (ask, want) in played_.signed_in.iter().zip(&wants) {
+            assert!(get(*want, "message").is_str(&ask.message), "{id}");
+            assert!(get(*want, "approval").is_str(match ask.approval {
+                Approval::User => "user",
+                Approval::Auto => "auto",
+            }));
+            signed += 1;
+        }
+        let ran = Ran {
+            outcome: played_.outcome,
+            ready: Vec::new(),
+            calls: played_.calls,
+            cancels_after_outcome: 0,
+            most_open: 1,
+        };
+        check_row_shape(&id, grammar, "signIn", &ran);
+        if node.stopped {
+            // No node to dial: the call main is asked fails `stopped`, and
+            // the reference made none.
+            assert_eq!(get(step, "requests").children().count(), 0, "{id}");
+            assert!(!scenarios.contains_key(&id), "{id}");
+            continue;
+        }
+        match scenarios.get(&id) {
+            Some(scenario) => {
+                assert!(get(*scenario, "row").is_str("signIn"), "{id}");
+                check_scenario(&id, *scenario, &ran, false);
+                used.insert(id.clone());
+            }
+            None => assert!(ran.calls.is_empty(), "{id}: calls, and no honest scenario"),
+        }
+    }
+    for (sid, scenario) in &scenarios {
+        if get(*scenario, "row").is_str("signIn") {
+            assert!(
+                used.contains(sid),
+                "{sid}: an honest scenario no sign-in played"
+            );
+        }
+    }
+    assert_eq!((played, main_answered, signed, deviated), (39, 4, 13, 1));
+}
+
+/// A vault whose Bee wallet isn't the address the message states (another
+/// identity unlocked since the owner's read): main's key mismatch, 4900
+/// `node-not-ready`, and nothing goes out.
+#[test]
+fn a_sign_in_under_another_key_is_the_key_mismatch() {
+    use fc_swarm_provider::machine::Failure;
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let keys_text = text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = keys(&keys_index);
+    let bee = fc_evm::address_of(keys.of("bee"));
+    let case = get(index.root(), "methods")
+        .children()
+        .find(|c| get(*c, "id").is_str("sign-in-signed"))
+        .unwrap();
+    let step = get(case, "steps").children().next().unwrap();
+    let mut world = TestWorld::of(case);
+    world.bee_wallet = Some(bee);
+    let node = Node::of(case, &keys);
+    let origin = js(get(case, "origin"));
+    let call = Call {
+        method: fc_swarm_provider::value::Value::str("swarm_signIn"),
+        params: typed(get(step, "params")),
+        key: origin.clone(),
+        approval: Some(Approval::User),
+    };
+    let request = Request::start(&call, &mut world).unwrap();
+    let answers = Answers {
+        signer: Some(keys.of("publisher:0").clone()),
+        ..Answers::default()
+    };
+    let played = play_with(&mut world, &node, request, &origin, &[], &answers);
+    assert_eq!(played.signed_in.len(), 1);
+    assert_eq!(
+        played.outcome,
+        Outcome::Error(Failure {
+            code: 4900,
+            message: JsString::from(fc_swarm_provider::methods::storage::NODE_KEY_MISMATCH_MESSAGE),
+            data: Some(fc_swarm_provider::value::Value::object([(
+                "reason",
+                fc_swarm_provider::value::Value::str("node-not-ready"),
+            )])),
+        })
+    );
 }

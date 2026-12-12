@@ -151,6 +151,10 @@ const ROWS = {
     { forms: ['stamps'], count: [0, 1], when: 'the node adopted the batch', binds: '' },
     { forms: ['addresses'], count: [0, 1], when: 'the node adopted the batch and the vault is unlocked', binds: '' },
   ] },
+  // swarm_signIn (#1416): the node's address, once the params are valid,
+  // the page is a web origin and the vault gave the Bee wallet's.
+  signIn: { ready: null, calls: [{ forms: ['addresses'], count: [0, 1], when: 'the params are valid, the page is a web origin and the vault is unlocked',
+    binds: '' }] },
   // swarm_addBatch's description before its prompt (main's describeAddBatch,
   // the core's swarm.describe): the owner, then the claim check's health and
   // batches, each only once the one before allows it.
@@ -222,6 +226,7 @@ const DEVIATION_REQUESTS = {
   'feed-wrap-root': 'GET /chunks/<root> after a feed entry\'s POST /bytes (the core wraps its own root)',
   'read-data-verified': 'readData\'s whole, unranged GET /bytes/<reference> (the core walks the tree and streams the leaves ranged)',
   'signed-soc-low-s': 'publishSingleOwnerChunk\'s GET /stamps and POST /soc for a signature whose s is high (the core refuses it before the node)',
+  'sign-in-expiry': 'swarm_signIn\'s GET /addresses for an expirationTime Date.parse reads as NaN (the core refuses it before the node)',
 };
 
 // secp256k1's order: a signature's s past half of it is high.
@@ -466,6 +471,18 @@ function checkStep(ctx, requests) {
         assertForm(ctx, peek(), 'addresses');
         checkHeaders(ctx, peek(), []);
         take({ form: 'addresses' });
+      }
+      break;
+    }
+    case 'signIn': {
+      // An expiry main's pattern takes and Date.parse doesn't: the core
+      // refuses it before the node.
+      const expiry = params && typeof params === 'object' ? params.expirationTime : undefined;
+      const nan = typeof expiry === 'string' && Number.isNaN(Date.parse(expiry));
+      if (peek()) {
+        assertForm(ctx, peek(), 'addresses');
+        checkHeaders(ctx, peek(), []);
+        take(nan ? { deviation: 'sign-in-expiry' } : { form: 'addresses' });
       }
       break;
     }
