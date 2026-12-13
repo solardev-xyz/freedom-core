@@ -537,7 +537,7 @@ The rules this design relies on, as 0007 specifies them:
 - **Reads (`rad.read`, `rad.blob`):**
   - **To the head:** the 60 s deadline runs from admission, and includes the queue and any wait for an output reservation. It ends when the head is written.
   - A read still queued at its deadline is removed before work starts, and answered `deadline`. A running read past it is cancelled, and answered `deadline` if its head hasn't been written.
-  - **After the head there is no service deadline.** A stalled or paused body is main's to judge: 0006's pull-driven idle timer cancels a body that leaves a pull unanswered for 60 s, and a paused reader is never timed out. The service ends a stream early only with `abort`: `cancelled`, `stopped` or `internal`. Its caps are checked before the head (a JSON read's JSON is complete before it, and a blob's size comes from its header), so `too_large` is always a reply, never an abort.
+  - **After the head there is no service deadline.** A stalled or paused body is main's to judge: 0006's pull-driven idle timer cancels a body that leaves a pull unanswered for 60 s. A paused reader is never timed out, except a `rad:` page's: main cancels its body once it has gone 60 s without a pull, since a paused body keeps its read thread ([Main's side](#mains-side); the 2026-12-13 [amendment](#amendments)). The service ends a stream early only with `abort`: `cancelled`, `stopped` or `internal`. Its caps are checked before the head (a JSON read's JSON is complete before it, and a blob's size comes from its header), so `too_large` is always a reply, never an abort.
 - **Network operations:** `timeout_ms` + 30 s, from admission. A network operation past it gets `deadline`, but keeps its slot until libradicle returns, and its token is flipped. A clone's progress stops with that answer.
   - **A clone's budget ends with its deadline.** libradicle's budget (`FetchPolicy::from_timeout`) starts with its call, after the pool's queue. So the service passes the shorter of `timeout_ms` and what is left of the deadline at the clone's start: a clone queued more than 30 s no longer runs on past its `deadline`, up to its queue time longer. With less than 50 ms left (libradicle's `CANCEL_SLICE`), the clone answers `deadline` and doesn't start.
   - **Main's `timeout_ms` for a clone** (freedom-browser #1450, for #1448):
@@ -625,6 +625,7 @@ Exit codes:
 All bounds are process-wide. The service hosts one node.
 
 - **The read pool:** 4 threads, with **320 queued requests**: main's dweb admission of 256, plus 64 for other callers ([Main's side](#mains-side)). Beyond that, `busy`.
+  - A read keeps its thread until its body is over: after the head, it waits on that thread for main's credit as long as main takes. So main divides the threads between pages: `rad:` reads take per-tab shares of at most 3 at once ([Main's side](#mains-side)).
   - Reads run concurrently, under a shared lock on the node; there is no process-wide mutex.
   - Two methods take `&mut self` and take that lock exclusively: `unseed_repo` (`lr:847`) and `import_repo` (`lr:1012`). `unseed_repo` is on the write queue. `seeders` took `&mut self` too, until libradicle #40 (freedom-core #363) made it `&self`: it is now a read under the shared lock. `import_repo` runs only in the import process, which has no running node ([Writes](#writes)).
   - A thread holds that lock at most once at a time. A new shared hold waits behind an exclusive one that waits, so a read that took the lock again under its own hold would wait behind `unseed_repo` waiting for that first hold, and neither would go on (freedom-core #338). Each step of a read takes the lock and lets go of it before the next; the service's test build panics on a second hold.
@@ -976,7 +977,13 @@ Main sees the recipient, `enc` and the ciphertext, and never the key.
   - `rad:` and `radapi:` requests take main's dweb admission (256 active, 512 waiting), the same one IPFS uses;
   - the request's abort signal sends `cancel`;
   - the blob and JSON bodies are 0007's pull-driven streams, with idle bounds;
-  - main holds one 128 KiB ring per stream.
+  - main holds one 128 KiB ring per stream;
+  - **`rad:` reads take shares of the read pool** first, before their dweb admission (freedom-browser's `rad-read-shares.js`, the port of main's round-robin admission). Each read holds a read thread until its body is over, and the dweb admission, shared with IPFS and Swarm, doesn't divide the 4 threads between pages:
+    - at most 3 `rad:` reads run at once, across every window, so the browser's own reads (`radapi:`, the manager) always have a thread;
+    - a requester runs at most 2 at once. A requester is its tab in its session; without a tab, its initiator's origin; failing that, its referrer's origin, else one bucket for the session;
+    - a read without a tab (a worker's, whose fetch no webRequest handler sees) can't be told apart from its page's own. So such reads run 1 at a time in all, and while one runs it counts against every tab's 2; one starts only while no tab runs 2. A page and its workers together run at most 2;
+    - requesters take free slots in turn, each waiting in its own queue: at most 8 waiting per requester and 32 in all, each for at most 15 s, past which the read is refused 503;
+  - **a `rad:` page's body is cancelled once it has gone 60 s without a pull,** so a page can't keep a thread by leaving a body unread. A `radapi:` body, the user's own downloads and media in the viewer, has no such bound.
 - **Other callers:**
   - The manager, `cob-service.js`, the provider and the GitHub bridge aren't dweb-admitted. They share a limit of 64 outstanding service requests, with 64 more waiting in main. Beyond that a call fails `busy`.
   - Their reads use the same 60 s deadline to the head. Their parsed results take the routes in [JSON results](#json-results), and so the collection budget, with no whole-body parsing outside it.
@@ -1337,6 +1344,7 @@ The source research for this design found four ways the node gives away more tha
     - `HEAD` with and without a range;
     - the inert-type headers;
   - cancel mid-body, a paused reader, and admission's 503;
+  - `rad:`'s shares: a tab past its share waits while another tab's read runs; turns; a page's worker kept within its tab's share; a refused share's 503; a `rad:` body paused 60 s cancelled, a `radapi:` one kept;
   - the service exiting mid-body;
   - private partitions refused for writes, sync, and seeds while Allow seeding from private windows is off; with it on (its later step), an explicit seed from a private window works as a normal window's and stays after the window closes, while sync, other clones, COB writes and `importRepo` stay refused.
 - **Composed outputs:** `readme_at`, `repo_meta`, `repos_meta`, `issues_page` and `patches_page` (with each `status` and page bound), `node_info`, and the re-serialized `issue`, `patch`, `remotes` and `repo_stats`, each recorded from main's code at the reference and matched byte for byte.
@@ -1534,7 +1542,7 @@ Measured against the add-on on linux-x64, macOS arm64 and win-x64:
 | `import-in-process` | `git push` from the working copy, which gains a `rad` remote | a libgit2 fetch; the working copy is untouched | no child process, and no git configuration from outside the service |
 | `blob-api` | text as lossy JSON; binary dropped | `/raw/` with raw bytes, Range, length, ETag and inert types; `/blob/` unchanged | images and downloads work; the JSON endpoint is the same |
 | `size-caps` | no limit | blobs ≤ 64 MiB (`rad.blob`), ≤ 16 MiB as JSON (`blob`, `blob_at`), JSON ≤ 32 MiB, built data ≤ 64 MiB per read; every JSON read's walk at the add-on's 16 MiB of items and 16 MiB of loads, but `repo_meta`'s `repo_info` at 8 MiB | 413 beyond |
-| `rad-admission` | no admission or abort for `rad:` and `radapi:` | dweb admission; aborts cancel | 503 under extreme load; aborted reads stop |
+| `rad-admission` | no admission or abort for `rad:` and `radapi:` | dweb admission; aborts cancel; `rad:` reads in per-tab shares of the read pool, and a `rad:` body cancelled after 60 s without a pull | 503 under extreme load; aborted reads stop; one page can't hold every read thread |
 | `read-deadline` | none | 60 s to the head | a read stuck before its head gets 504 |
 | `read-concurrency` | reads serialized by one mutex | 4 concurrent | reads don't queue behind each other |
 | `outcome-unknown` | a write that failed after starting reports its error | any started write that isn't proven is `outcome_unknown`, never retried | pages check before writing again |
@@ -1637,6 +1645,17 @@ What the service doesn't close, by name:
   - a commit the store fails to read, a read that fails while actions apply, an object missing that a change's parents reach, and a history past its limits still quarantine. After Codex's review of heartwood #35, an object the store doesn't hold counts as the history's only when it is the one whose read failed, and the change names it past its parents ([Reconciliation](#reconciliation));
   - out of memory still ends the process with exit 71 ([0010](0010-service-confinement.md#the-memory-cap)).
 - **Where:** solardev-xyz/heartwood#35, through solardev-xyz/libradicle#47.
+
+**2026-12-13, `rad:` reads share the read pool** (freedom-browser #948's port; freedom-browser [#1488](https://github.com/solardev-xyz/freedom-browser/pull/1488)):
+- **What was wrong:** a read keeps its read thread until its body is over, since after the head the service waits on that thread for main's credit, with no deadline ([Deadlines](#deadlines)). A paused body asks for no credit, and was never timed out. Main's dweb admission has 256 slots, shared with IPFS and Swarm, and doesn't divide the 4 threads between pages. So one page that fetched four large files and read none of them held every thread, and every other Radicle read, the viewer's and the browser's own included, waited past its 60 s deadline, as long as the page stayed open. Main's add-on path had bounded this since #948 (R-3): two reads at once, round-robin between tabs, each read at most 30 s.
+- **The rule now ([Main's side](#mains-side)):** `rad:` reads take per-tab shares of the pool before their dweb admission, 3 at once in all and 2 per tab, in turns. Reads without a tab, a worker's, run 1 at a time and count against every tab's share, so a page's workers can't add to its tab's (Codex's review of #1488). And main cancels a `rad:` page's body once it has gone 60 s without a pull, which frees its thread at once.
+- **Why in main, not the service:** this document makes a stalled or paused body main's to judge, and main's cancel already ends the service's wait for credit. A bound in the service would end the stream with a new abort code, which 0007's service streams don't carry.
+- **What it leaves:**
+  - a page reading one chunk a minute keeps its share as long as it likes, but only its share;
+  - a page with several tabs or windows gets a share in each;
+  - a worker's read waits while any tab runs 2, and refuses at 15 s like any other;
+  - the viewer's `radapi:` bodies aren't cut off: a user who pauses a download in the viewer still holds a thread while it is paused;
+  - a media element paused for over a minute loses its body, and has to ask again with a range.
 
 ## Open questions
 
