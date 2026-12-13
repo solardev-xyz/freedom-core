@@ -981,6 +981,7 @@ Main sees the recipient, `enc` and the ciphertext, and never the key.
   - **`rad:` reads take shares of the read pool** first, before their dweb admission (freedom-browser's `rad-read-shares.js`, the port of main's round-robin admission). Each read holds a read thread until its body is over, and the dweb admission, shared with IPFS and Swarm, doesn't divide the 4 threads between pages:
     - at most 3 `rad:` reads run at once, across every window, so the browser's own reads (`radapi:`, the manager) always have a thread;
     - a requester runs at most 2 at once. A requester is its tab in its session; without a tab, its initiator's origin; failing that, its referrer's origin, else one bucket for the session;
+    - a read without a tab (a worker's, whose fetch no webRequest handler sees) can't be told apart from its page's own. So such reads run 1 at a time in all, and while one runs it counts against every tab's 2; one starts only while no tab runs 2. A page and its workers together run at most 2;
     - requesters take free slots in turn, each waiting in its own queue: at most 8 waiting per requester and 32 in all, each for at most 15 s, past which the read is refused 503;
   - **a `rad:` page's body is cancelled once it has gone 60 s without a pull,** so a page can't keep a thread by leaving a body unread. A `radapi:` body, the user's own downloads and media in the viewer, has no such bound.
 - **Other callers:**
@@ -1343,7 +1344,7 @@ The source research for this design found four ways the node gives away more tha
     - `HEAD` with and without a range;
     - the inert-type headers;
   - cancel mid-body, a paused reader, and admission's 503;
-  - `rad:`'s shares: a tab past its share waits while another tab's read runs; turns; a refused share's 503; a `rad:` body paused 60 s cancelled, a `radapi:` one kept;
+  - `rad:`'s shares: a tab past its share waits while another tab's read runs; turns; a page's worker kept within its tab's share; a refused share's 503; a `rad:` body paused 60 s cancelled, a `radapi:` one kept;
   - the service exiting mid-body;
   - private partitions refused for writes, sync, and seeds while Allow seeding from private windows is off; with it on (its later step), an explicit seed from a private window works as a normal window's and stays after the window closes, while sync, other clones, COB writes and `importRepo` stay refused.
 - **Composed outputs:** `readme_at`, `repo_meta`, `repos_meta`, `issues_page` and `patches_page` (with each `status` and page bound), `node_info`, and the re-serialized `issue`, `patch`, `remotes` and `repo_stats`, each recorded from main's code at the reference and matched byte for byte.
@@ -1647,11 +1648,12 @@ What the service doesn't close, by name:
 
 **2026-12-13, `rad:` reads share the read pool** (freedom-browser #948's port; freedom-browser [#1488](https://github.com/solardev-xyz/freedom-browser/pull/1488)):
 - **What was wrong:** a read keeps its read thread until its body is over, since after the head the service waits on that thread for main's credit, with no deadline ([Deadlines](#deadlines)). A paused body asks for no credit, and was never timed out. Main's dweb admission has 256 slots, shared with IPFS and Swarm, and doesn't divide the 4 threads between pages. So one page that fetched four large files and read none of them held every thread, and every other Radicle read, the viewer's and the browser's own included, waited past its 60 s deadline, as long as the page stayed open. Main's add-on path had bounded this since #948 (R-3): two reads at once, round-robin between tabs, each read at most 30 s.
-- **The rule now ([Main's side](#mains-side)):** `rad:` reads take per-tab shares of the pool before their dweb admission, 3 at once in all and 2 per tab, in turns; and main cancels a `rad:` page's body once it has gone 60 s without a pull, which frees its thread at once.
+- **The rule now ([Main's side](#mains-side)):** `rad:` reads take per-tab shares of the pool before their dweb admission, 3 at once in all and 2 per tab, in turns. Reads without a tab, a worker's, run 1 at a time and count against every tab's share, so a page's workers can't add to its tab's (Codex's review of #1488). And main cancels a `rad:` page's body once it has gone 60 s without a pull, which frees its thread at once.
 - **Why in main, not the service:** this document makes a stalled or paused body main's to judge, and main's cancel already ends the service's wait for credit. A bound in the service would end the stream with a new abort code, which 0007's service streams don't carry.
 - **What it leaves:**
   - a page reading one chunk a minute keeps its share as long as it likes, but only its share;
   - a page with several tabs or windows gets a share in each;
+  - a worker's read waits while any tab runs 2, and refuses at 15 s like any other;
   - the viewer's `radapi:` bodies aren't cut off: a user who pauses a download in the viewer still holds a thread while it is paused;
   - a media element paused for over a minute loses its body, and has to ask again with a range.
 
