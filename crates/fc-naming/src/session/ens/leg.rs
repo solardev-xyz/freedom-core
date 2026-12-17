@@ -223,6 +223,17 @@ impl Failure {
 /// and digits in it can be anything: calldata or an address it echoes, a
 /// gas figure, a reason. Matched as text, "429" or "503" there would turn
 /// an honest node's answer into a provider failure and quarantine it.
+///
+/// A node that refuses the request before any call runs fails too
+/// (freedom-browser#1543): JSON-RPC's invalid-params (−32602), one that
+/// can't parse the 0x-prefixed hex it was sent, and one that can't find the
+/// pinned block by hash. As observed on 2026-12-17, cloudflare-eth.com
+/// answers every block-hash-pinned `eth_call` so: "invalid argument 0: hex
+/// string without 0x prefix" for the hash tag the legs send, and "block
+/// <hash> not found" for the EIP-1898 object (calls pinned by number
+/// work). Read as `NO_CONTENTHASH`, that refusal conflicted with every real
+/// answer, so a wave of one answer, Cloudflare and one rate-limited
+/// endpoint blocked the name.
 pub(crate) fn node_failure(node: &rpc::NodeError) -> bool {
     let code = node.code();
     let message = node.message();
@@ -237,15 +248,18 @@ pub(crate) fn node_failure(node: &rpc::NodeError) -> bool {
     {
         return false;
     }
-    const CODES: [f64; 6] = [-32001.0, -32002.0, -32005.0, -32007.0, -32008.0, 429.0];
+    const CODES: [f64; 7] = [
+        -32001.0, -32002.0, -32005.0, -32007.0, -32008.0, -32602.0, 429.0,
+    ];
     if code.is_some_and(|c| CODES.contains(&c)) {
         return true;
     }
-    const PATTERNS: [&str; 15] = [
+    const PATTERNS: [&str; 16] = [
         "header not found",
         "missing trie node",
         "unknown block",
         "block not found",
+        "hex string without 0x prefix",
         "historical state",
         "state not available",
         "state is not available",
@@ -258,7 +272,23 @@ pub(crate) fn node_failure(node: &rpc::NodeError) -> bool {
         "no response",
         "timeout",
     ];
-    PATTERNS.iter().any(|p| lower.contains(p)) || rate_limit(&lower)
+    PATTERNS.iter().any(|p| lower.contains(p)) || rate_limit(&lower) || block_not_found(&lower)
+}
+
+/// #1543's `/block (?:0x)?[0-9a-f]+ not found/i` on an ASCII-lowercased
+/// message: `block `, an optional `0x`, at least one hex digit, then
+/// ` not found`. The digits run up to the first character that isn't one,
+/// so there is nothing to backtrack: `block 0x not found` and
+/// `block 0xg1 not found` don't match.
+fn block_not_found(lower: &str) -> bool {
+    let hex_then = |run: &str| {
+        let digits = run.bytes().take_while(u8::is_ascii_hexdigit).count();
+        digits > 0 && run[digits..].starts_with(" not found")
+    };
+    lower.match_indices("block ").any(|(at, _)| {
+        let rest = &lower[at + "block ".len()..];
+        hex_then(rest) || rest.strip_prefix("0x").is_some_and(hex_then)
+    })
 }
 
 /// #656's `/rate.?limit/i` on an ASCII-lowercased message: `rate`, then at
