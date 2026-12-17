@@ -459,7 +459,7 @@ How a failed exchange is classified. The core's rules are ordered, and the first
 | 4 | Body not UTF-8 or not JSON, no response for the request's id, or an `error` member that isn't an object: **yes** † | no (`UNSUPPORTED_OPERATION`, `BAD_DATA`), unless the composed message matches the text rule below |
 | 5 | A node error with code −32603, with or without revert data: **yes** | yes |
 | 5a | A call exception with revert data ethers extracted (`spelunkData`): **no** | no, unless the composed message matches the text rule |
-| 6 | A node error with revert evidence (code 3 or −32015; `data` as even-length hex or `Reverted 0x…`; a message mentioning a revert): **no** † | yes when its message matches `/no response/` (and #656 keeps that) |
+| 6 | A node error with revert evidence (code 3 or −32015; `data` as even-length hex or `Reverted 0x…`, its `0x` in either case as `isRevertData` reads it; a message mentioning a revert): **no** † | yes when its message matches `/no response/` (and #656 keeps that) |
 | 7 | A node error whose code is one of #656's node-failure codes or freedom-browser#1543's −32602, or whose message matches #656's patterns (as its regex reads them: `rate.?limit` takes any one UTF-16 unit but a line terminator between its words, so `rate_limit`), #1543's (`block <hex> not found`, `hex string without 0x prefix`: a node refusing the block-hash pin before any call runs), `/no response/` or `timeout`: **yes**. A status's digits (`502`, `503`, `504`, `429`) in the message are not matched: statuses are rule 3 | the pin: only `/no response/` and the text rule; #656: its codes and patterns too; #1543: −32602 and its two patterns too |
 | 8 | Any other node error (`out of gas`, `invalid opcode`, …): **no** | no, unless the composed message matches the text rule |
 | 9 | A result ethers' formatting refuses (not hex, missing, a malformed block): **yes** † | the text rule decides, so `"timeout"` or `"0x429"` counts and `"junk"` doesn't |
@@ -468,6 +468,7 @@ How a failed exchange is classified. The core's rules are ordered, and the first
 **The reference's text rule:** the pattern `502`, `503`, `504`, `429`, `timeout`, `ECONNREFUSED`, `ENOTFOUND` or `ETIMEDOUT` (case-insensitive) against ethers' composed message, which embeds the request and the offending value but not the node's own message. Main's 46b3d891, after #656, matches the four statuses only digit-bounded, with hex runs removed first, so a name whose calldata contains `429` no longer reads as a provider failure there.
 
 **The core matches text only in rule 7:** the node's own message, when nothing says the call reverted. It never matches a status's digits there.
+- **The message is read as `String(message || '')`:** a refusal inside an array still counts, joined as `String` joins it. One `String` can't convert (an object with its own `toString` key) is a failure †: the reference's classifier throws there, and its leg casts no vote. The code and the data are checked for revert evidence first, as `hasRevertEvidence` does, before the message is converted.
 - **A status is a field:** a non-2xx answer is rule 3, and a JSON-RPC code 429 is one of #656's codes.
 - **The message is the node's free text:** calldata or an address it echoes, a gas figure or a reason can contain `429` or `503`. Read as a status, it would quarantine an honest endpoint.
 

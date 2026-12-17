@@ -234,18 +234,30 @@ impl Failure {
 /// work). Read as `NO_CONTENTHASH`, that refusal conflicted with every real
 /// answer, so a wave of one answer, Cloudflare and one rate-limited
 /// endpoint blocked the name.
+///
+/// The text checks read the message as the reference's
+/// `String(rpcError.message || '')` does, so a refusal inside an array
+/// still counts. A message `String` can't convert (an object with its own
+/// `toString` key) is a failure: there the reference's classifier throws,
+/// and its leg casts no vote.
 pub(crate) fn node_failure(node: &rpc::NodeError) -> bool {
     let code = node.code();
-    let message = node.message();
-    let lower = message.to_ascii_lowercase();
-    let revert_shaped = node.data_string().is_some_and(|d| {
-        let hex = d.strip_prefix("Reverted ").unwrap_or(d);
-        hex.len() % 2 == 0 && rpc::hex_string(hex).is_some()
-    });
+    // `hasRevertEvidence`, in its order: the code and the data before the
+    // message is ever converted.
     if matches!(code, Some(c) if c == 3.0 || c == -32015.0)
-        || revert_shaped
-        || lower.contains("revert")
+        || node.data_string().is_some_and(revert_data)
     {
+        return false;
+    }
+    let message = match node.value.get("message") {
+        Some(value) if value.truthy() => match value.js_string() {
+            Ok(text) => text,
+            Err(_) => return true,
+        },
+        _ => String::new(),
+    };
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("revert") {
         return false;
     }
     const CODES: [f64; 7] = [
@@ -273,6 +285,19 @@ pub(crate) fn node_failure(node: &rpc::NodeError) -> bool {
         "timeout",
     ];
     PATTERNS.iter().any(|p| lower.contains(p)) || rate_limit(&lower) || block_not_found(&lower)
+}
+
+/// The reference's `isRevertData` for a string: even-length hex after an
+/// optional `Reverted `, its `0x` in either case (`/^0x[0-9a-f]*$/i`).
+/// Only revert evidence reads hex this loosely; results and `spelunkData`
+/// keep ethers' lowercase `0x` ([`rpc::hex_string`]).
+fn revert_data(data: &str) -> bool {
+    let hex = data.strip_prefix("Reverted ").unwrap_or(data);
+    hex.len().is_multiple_of(2)
+        && hex.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("0x"))
+        && hex
+            .get(2..)
+            .is_some_and(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// #1543's `/block (?:0x)?[0-9a-f]+ not found/i` on an ASCII-lowercased

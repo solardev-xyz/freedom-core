@@ -791,6 +791,80 @@ mod tests {
         }
     }
 
+    /// The reference's `isRevertData` takes `0x` in either case, and its
+    /// text checks read `String(rpcError.message || '')` (Codex, #693).
+    #[test]
+    fn revert_evidence_and_the_message_read_as_the_reference_reads_them() {
+        let call = Method::Call {
+            to: [0; 20],
+            data: Vec::new(),
+            block: format!("0x{}", "86".repeat(32)),
+        };
+        let classify = |error: serde_json::Value| {
+            let body = serde_json::json!({ "id": 1, "error": error }).to_string();
+            match rpc::answer(1, &call, 200, body.as_bytes()) {
+                Err(error) => CallError::Rpc(error).provider_failure(),
+                Ok(_) => unreachable!(),
+            }
+        };
+        let refusals = [
+            (-32602, "invalid params"),
+            (-32000, "invalid argument 0: hex string without 0x prefix"),
+            (-32000, "block 862109d350b0a15b not found"),
+        ];
+        // Revert data beats the refusal, whatever the case of its `0x`.
+        for (code, message) in refusals {
+            assert!(classify(
+                serde_json::json!({ "code": code, "message": message })
+            ));
+            for data in [
+                "0x08c379a0",
+                "0X08c379a0",
+                "0X08C379A0",
+                "Reverted 0x08c379a0",
+                "Reverted 0X08c379a0",
+                "0X",
+            ] {
+                let error = serde_json::json!({ "code": code, "message": message, "data": data });
+                assert!(!classify(error), "{code} {message:?} {data:?}");
+            }
+            // Not revert data: odd length, no prefix, a non-hex digit.
+            for data in ["0X08c379a", "08c379a0", "0X08c379ag", "reverted 0X08c379a0"] {
+                let error = serde_json::json!({ "code": code, "message": message, "data": data });
+                assert!(classify(error), "{code} {message:?} {data:?}");
+            }
+        }
+        // A message that isn't a string, as `String` reads it.
+        let message = |message: serde_json::Value| {
+            classify(serde_json::json!({ "code": -32000, "message": message }))
+        };
+        assert!(message(serde_json::json!(["block a not found"])));
+        assert!(message(serde_json::json!([["header not found"], null])));
+        assert!(message(serde_json::json!(["hex string without 0x prefix"])));
+        assert!(!message(serde_json::json!([
+            "execution reverted",
+            "block a not found"
+        ])));
+        assert!(!message(serde_json::json!({ "text": "block a not found" })));
+        assert!(!message(serde_json::json!(0)));
+        assert!(!message(serde_json::json!(false)));
+        assert!(!message(serde_json::json!(null)));
+        // A message `String` can't convert: the reference's classifier
+        // throws, and its leg casts no vote.
+        assert!(message(
+            serde_json::json!({ "toString": "block a not found" })
+        ));
+        assert!(message(serde_json::json!([{ "toString": 1 }])));
+        // Revert evidence comes before the message is converted.
+        let unconvertible = serde_json::json!({ "toString": 1 });
+        assert!(!classify(
+            serde_json::json!({ "code": 3, "message": unconvertible })
+        ));
+        assert!(!classify(
+            serde_json::json!({ "code": -32000, "message": unconvertible, "data": "0X08c379a0" })
+        ));
+    }
+
     #[test]
     fn caches_keep_map_order_and_evict_expired_first() {
         let mut cache = Cache::default();

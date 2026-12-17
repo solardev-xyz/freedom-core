@@ -70,9 +70,27 @@ fn content_answer() -> String {
     format!("0x{}", hex::encode(outer))
 }
 
+/// How an endpoint answers the Universal Resolver's call. An endpoint the
+/// script doesn't name answers with the content.
+enum Call {
+    /// A JSON-RPC `error` member.
+    Error(serde_json::Value),
+    /// HTTP 403: an endpoint that forbids `eth_call`.
+    Forbidden,
+}
+
+/// cloudflare-eth.com's refusal of the pin from b, and c forbidding
+/// `eth_call`: #1543's first wave.
+fn refused_by_b(error: serde_json::Value) -> Vec<(&'static str, Call)> {
+    vec![
+        ("https://b.rpc.example", Call::Error(error)),
+        ("https://c.rpc.example", Call::Forbidden),
+    ]
+}
+
 /// An endpoint's answer to `body`: heads and blocks alike everywhere; the
-/// Universal Resolver's call answered, refused (b) or forbidden (c).
-fn answer(endpoint: &str, body: &str, refusal: &str) -> (u16, String) {
+/// Universal Resolver's call as `script` says.
+fn answer(endpoint: &str, body: &str, script: &[(&str, Call)]) -> (u16, String) {
     let request: serde_json::Value = serde_json::from_str(body).unwrap();
     let id = request["id"].clone();
     let reply = |result: serde_json::Value| {
@@ -93,27 +111,21 @@ fn answer(endpoint: &str, body: &str, refusal: &str) -> (u16, String) {
                 })),
             )
         }
-        "eth_call" => match endpoint {
-            // cloudflare-eth.com's refusal of the pin.
-            "https://b.rpc.example" => (
+        "eth_call" => match script.iter().find(|(e, _)| *e == endpoint) {
+            Some((_, Call::Error(error))) => (
                 200,
-                serde_json::json!({
-                    "jsonrpc": "2.0", "id": id,
-                    "error": { "code": -32000, "message": refusal },
-                })
-                .to_string(),
+                serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string(),
             ),
-            // An endpoint that forbids eth_call.
-            "https://c.rpc.example" => (403, "Forbidden".to_owned()),
-            _ => (200, reply(serde_json::json!(content_answer()))),
+            Some((_, Call::Forbidden)) => (403, "Forbidden".to_owned()),
+            None => (200, reply(serde_json::json!(content_answer()))),
         },
         other => panic!("unscripted {other}"),
     }
 }
 
-/// Looks `name` up with b refusing the pin with `refusal`: the outcome and
-/// the endpoints whose `eth_call` was asked, in order.
-fn lookup(name: &str, refusal: &str) -> (Result<JsValue, Thrown>, Vec<String>) {
+/// Looks `name` up with the endpoints answering as `script` says: the
+/// outcome and the endpoints whose `eth_call` was asked, in order.
+fn lookup(name: &str, script: &[(&str, Call)]) -> (Result<JsValue, Thrown>, Vec<String>) {
     let mut machine = machine();
     let caller = machine.resolve_content(name);
     let mut called = Vec::new();
@@ -131,7 +143,7 @@ fn lookup(name: &str, refusal: &str) -> (Result<JsValue, Thrown>, Vec<String>) {
             if body.contains("eth_call") {
                 called.push(endpoint.clone());
             }
-            let (status, body) = answer(&endpoint, &body, refusal);
+            let (status, body) = answer(&endpoint, &body, script);
             machine.complete(
                 id,
                 Answer::Rpc {
@@ -156,6 +168,45 @@ fn field<'a>(value: &'a JsValue, path: &[&str]) -> Option<&'a JsValue> {
     path.iter().try_fold(value, |v, key| v.get(key))
 }
 
+/// The content, verified by the second wave alone (d and e), after the
+/// first wave asked a, b and c.
+fn assert_verified_by_the_second_wave(
+    label: &str,
+    outcome: Result<JsValue, Thrown>,
+    called: &[String],
+) {
+    let result = outcome.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+    for (path, expected) in [
+        (&["type"][..], "ok"),
+        (
+            &["uri"][..],
+            "ipfs://QmW81r84Aihiqqi2Jw6nM1LnpeMfRCenRxtjwHNkXVkZYa",
+        ),
+        (&["trust", "level"][..], "verified"),
+    ] {
+        assert_eq!(
+            field(&result, path).and_then(JsValue::as_str),
+            Some(expected),
+            "{label}: {}",
+            result.stringify()
+        );
+    }
+    // The second wave verifies on its own, so it replaces the first.
+    let queried: Vec<&str> = field(&result, &["trust", "queried"])
+        .and_then(JsValue::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|e| e.get("ref").and_then(JsValue::as_str))
+        .collect();
+    assert_eq!(
+        queried,
+        ["https://d.rpc.example", "https://e.rpc.example"],
+        "{label}"
+    );
+    // The first wave, then the escalation to the two left.
+    assert_eq!(called, ENDPOINTS, "{label}");
+}
+
 #[test]
 fn one_answer_a_refused_pin_and_an_error_escalate_to_verified() {
     for refusal in [
@@ -164,39 +215,47 @@ fn one_answer_a_refused_pin_and_an_error_escalate_to_verified() {
         // An EIP-1898 block hash.
         "block 862109d350b0a15b1ada6420dc414a271e8af62e8ce00935e756ed30dafb77a1 not found",
     ] {
-        let (outcome, called) = lookup("refused-pin.eth", refusal);
-        let result = outcome.unwrap_or_else(|e| panic!("{refusal}: {e:?}"));
-        assert_eq!(
-            field(&result, &["type"]).and_then(JsValue::as_str),
-            Some("ok"),
-            "{refusal}: {}",
-            result.stringify()
-        );
-        assert_eq!(
-            field(&result, &["uri"]).and_then(JsValue::as_str),
-            Some("ipfs://QmW81r84Aihiqqi2Jw6nM1LnpeMfRCenRxtjwHNkXVkZYa"),
-            "{refusal}: {}",
-            result.stringify()
-        );
-        assert_eq!(
-            field(&result, &["trust", "level"]).and_then(JsValue::as_str),
-            Some("verified"),
-            "{refusal}: {}",
-            result.stringify()
-        );
-        // The second wave verifies on its own, so it replaces the first.
-        let queried: Vec<&str> = field(&result, &["trust", "queried"])
-            .and_then(JsValue::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .filter_map(|e| e.get("ref").and_then(JsValue::as_str))
-            .collect();
-        assert_eq!(
-            queried,
-            ["https://d.rpc.example", "https://e.rpc.example"],
-            "{refusal}"
-        );
-        // The first wave, then the escalation to the two left.
-        assert_eq!(called, ENDPOINTS, "{refusal}");
+        let error = serde_json::json!({ "code": -32000, "message": refusal });
+        let (outcome, called) = lookup("refused-pin.eth", &refused_by_b(error));
+        assert_verified_by_the_second_wave(refusal, outcome, &called);
+    }
+}
+
+/// The message is read as `String(rpcError.message || '')` reads it: two
+/// refusals inside arrays are no agreed not-found (Codex, #693).
+#[test]
+fn two_refusals_in_array_messages_cast_no_vote() {
+    let refusal = serde_json::json!({ "code": -32000, "message": ["block a not found"] });
+    let script = [
+        ("https://a.rpc.example", Call::Error(refusal.clone())),
+        ("https://b.rpc.example", Call::Error(refusal)),
+        ("https://c.rpc.example", Call::Forbidden),
+    ];
+    let (outcome, called) = lookup("refused-pin.eth", &script);
+    assert_verified_by_the_second_wave("array messages", outcome, &called);
+}
+
+/// Revert data with `0X` keeps the endpoint's dissent, as with `0x`: the
+/// wave is a conflict and doesn't escalate (Codex, #693).
+#[test]
+fn a_revert_with_either_prefix_keeps_its_dissent() {
+    for (code, message) in [
+        (-32602, "invalid params"),
+        (-32000, "invalid argument 0: hex string without 0x prefix"),
+        (-32000, "block 862109d350b0a15b not found"),
+    ] {
+        for data in ["0x08c379a0", "0X08c379a0", "Reverted 0X08c379a0"] {
+            let label = format!("{code} {message:?} {data:?}");
+            let error = serde_json::json!({ "code": code, "message": message, "data": data });
+            let (outcome, called) = lookup("refused-pin.eth", &refused_by_b(error));
+            let result = outcome.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_eq!(
+                field(&result, &["type"]).and_then(JsValue::as_str),
+                Some("conflict"),
+                "{label}: {}",
+                result.stringify()
+            );
+            assert_eq!(called, &ENDPOINTS[..3], "{label}");
+        }
     }
 }
