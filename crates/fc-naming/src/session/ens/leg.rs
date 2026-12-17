@@ -238,8 +238,11 @@ impl Failure {
 /// The text checks read the message as the reference's
 /// `String(rpcError.message || '')` does, so a refusal inside an array
 /// still counts. A message `String` can't convert (an object with its own
-/// `toString` key) is a failure: there the reference's classifier throws,
-/// and its leg casts no vote.
+/// `toString` key) is a failure, in either direction. The reference's
+/// classifier throws there: a forward leg rejects and casts no vote, but a
+/// reverse leg (`universalResolverReverseCall` classifies inside its own
+/// catch) votes `NO_CONTENTHASH` with its provider marked healthy
+/// (design 0004, deviation `classification`).
 pub(crate) fn node_failure(node: &rpc::NodeError) -> bool {
     let code = node.code();
     // `hasRevertEvidence`, in its order: the code and the data before the

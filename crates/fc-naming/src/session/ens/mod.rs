@@ -849,8 +849,10 @@ mod tests {
         assert!(!message(serde_json::json!(0)));
         assert!(!message(serde_json::json!(false)));
         assert!(!message(serde_json::json!(null)));
-        // A message `String` can't convert: the reference's classifier
-        // throws, and its leg casts no vote.
+        // A message `String` can't convert is a failure, in either
+        // direction. The reference's classifier throws: a forward leg casts
+        // no vote, a reverse one votes NO_CONTENTHASH (deviation
+        // `classification`).
         assert!(message(
             serde_json::json!({ "toString": "block a not found" })
         ));
