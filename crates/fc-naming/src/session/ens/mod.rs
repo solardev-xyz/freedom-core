@@ -732,6 +732,142 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_block_pin_is_a_provider_failure() {
+        let call = Method::Call {
+            to: [0; 20],
+            data: Vec::new(),
+            block: format!("0x{}", "86".repeat(32)),
+        };
+        let classify = |body: &str| match rpc::answer(1, &call, 200, body.as_bytes()) {
+            Err(error) => CallError::Rpc(error).provider_failure(),
+            Ok(_) => unreachable!(),
+        };
+        let node = |code: i32, message: &str, data: Option<&str>| {
+            let mut error = serde_json::json!({ "code": code, "message": message });
+            if let Some(data) = data {
+                error["data"] = data.into();
+            }
+            serde_json::json!({ "id": 1, "error": error }).to_string()
+        };
+        // cloudflare-eth.com's answers to a block-hash-pinned eth_call,
+        // captured on 2026-12-17 (freedom-browser#1543): the hash tag, and
+        // the EIP-1898 object.
+        let hash_tag = "invalid argument 0: hex string without 0x prefix";
+        let block_hash =
+            "block 862109d350b0a15b1ada6420dc414a271e8af62e8ce00935e756ed30dafb77a1 not found";
+        for message in [
+            hash_tag,
+            block_hash,
+            "Block 0x862109D350B0A15B not found",
+            "block 0 not found",
+            "HEX STRING WITHOUT 0X PREFIX",
+        ] {
+            assert!(classify(&node(-32000, message, None)), "{message:?}");
+            // Revert evidence still comes first.
+            assert!(!classify(&node(3, message, None)), "{message:?}");
+            assert!(
+                !classify(&node(-32000, message, Some("0x08c379a0"))),
+                "{message:?}"
+            );
+            let reverted = format!("execution reverted: {message}");
+            assert!(!classify(&node(-32000, &reverted, None)), "{reverted:?}");
+        }
+        // JSON-RPC's invalid-params, by code alone.
+        assert!(classify(&node(-32602, "invalid params", None)));
+        assert!(!classify(&node(3, "invalid params", None)));
+        // The hex run needs a digit and ends at the first non-digit.
+        for message in [
+            "block 0x not found",
+            "block 0xg1 not found",
+            "block  1 not found",
+            "block 1not found",
+            "block 1 notfound",
+            "blockhash 1 not found here",
+            "unblock nothing",
+            "hex string with 0x prefix",
+            "invalid params",
+        ] {
+            assert!(!classify(&node(-32000, message, None)), "{message:?}");
+        }
+    }
+
+    /// The reference's `isRevertData` takes `0x` in either case, and its
+    /// text checks read `String(rpcError.message || '')` (Codex, #693).
+    #[test]
+    fn revert_evidence_and_the_message_read_as_the_reference_reads_them() {
+        let call = Method::Call {
+            to: [0; 20],
+            data: Vec::new(),
+            block: format!("0x{}", "86".repeat(32)),
+        };
+        let classify = |error: serde_json::Value| {
+            let body = serde_json::json!({ "id": 1, "error": error }).to_string();
+            match rpc::answer(1, &call, 200, body.as_bytes()) {
+                Err(error) => CallError::Rpc(error).provider_failure(),
+                Ok(_) => unreachable!(),
+            }
+        };
+        let refusals = [
+            (-32602, "invalid params"),
+            (-32000, "invalid argument 0: hex string without 0x prefix"),
+            (-32000, "block 862109d350b0a15b not found"),
+        ];
+        // Revert data beats the refusal, whatever the case of its `0x`.
+        for (code, message) in refusals {
+            assert!(classify(
+                serde_json::json!({ "code": code, "message": message })
+            ));
+            for data in [
+                "0x08c379a0",
+                "0X08c379a0",
+                "0X08C379A0",
+                "Reverted 0x08c379a0",
+                "Reverted 0X08c379a0",
+                "0X",
+            ] {
+                let error = serde_json::json!({ "code": code, "message": message, "data": data });
+                assert!(!classify(error), "{code} {message:?} {data:?}");
+            }
+            // Not revert data: odd length, no prefix, a non-hex digit.
+            for data in ["0X08c379a", "08c379a0", "0X08c379ag", "reverted 0X08c379a0"] {
+                let error = serde_json::json!({ "code": code, "message": message, "data": data });
+                assert!(classify(error), "{code} {message:?} {data:?}");
+            }
+        }
+        // A message that isn't a string, as `String` reads it.
+        let message = |message: serde_json::Value| {
+            classify(serde_json::json!({ "code": -32000, "message": message }))
+        };
+        assert!(message(serde_json::json!(["block a not found"])));
+        assert!(message(serde_json::json!([["header not found"], null])));
+        assert!(message(serde_json::json!(["hex string without 0x prefix"])));
+        assert!(!message(serde_json::json!([
+            "execution reverted",
+            "block a not found"
+        ])));
+        assert!(!message(serde_json::json!({ "text": "block a not found" })));
+        assert!(!message(serde_json::json!(0)));
+        assert!(!message(serde_json::json!(false)));
+        assert!(!message(serde_json::json!(null)));
+        // A message `String` can't convert is a failure, in either
+        // direction. The reference's classifier throws: a forward leg casts
+        // no vote, a reverse one votes NO_CONTENTHASH (deviation
+        // `classification`).
+        assert!(message(
+            serde_json::json!({ "toString": "block a not found" })
+        ));
+        assert!(message(serde_json::json!([{ "toString": 1 }])));
+        // Revert evidence comes before the message is converted.
+        let unconvertible = serde_json::json!({ "toString": 1 });
+        assert!(!classify(
+            serde_json::json!({ "code": 3, "message": unconvertible })
+        ));
+        assert!(!classify(
+            serde_json::json!({ "code": -32000, "message": unconvertible, "data": "0X08c379a0" })
+        ));
+    }
+
+    #[test]
     fn caches_keep_map_order_and_evict_expired_first() {
         let mut cache = Cache::default();
         cache.set("a", JsValue::Null, 10.0, 0, usize::MAX);
