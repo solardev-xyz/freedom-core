@@ -8,7 +8,7 @@
 // operation allows, and every variant must be reached by some case.
 // colibri-contract.test.js holds its direct cases, refusals at every bound.
 
-const CLIENT_VERSION = 196611;
+const CLIENT_VERSION = 197125;
 // "A payload is at most 64 KiB": JSON.stringify of its parse, as main sends it.
 const MAX_PAYLOAD = 64 * 1024;
 // Gnosis chains get a 2 s tx-cache age, others 6 s (`verify_pap_tx.c:49-51`).
@@ -119,7 +119,7 @@ function proverPost(request, zk, method, params) {
 const proverGet = (request) => request.type === 'prover' && request.method === 'get' && request.encoding === 'ssz' && !has(request, 'payload');
 
 // The cached GET of a transaction lookup's block:
-// `proof/<m>/0x<n>/196611/<std|zk>/0x<client state>`. Its block is a number,
+// `proof/<m>/0x<n>/<CLIENT_VERSION>/<std|zk>/0x<client state>`. Its block is a number,
 // whose max_age is none (`c4_eth_block_ttl_s`); `zk` only on a ZK client.
 function cachedGet(request, zk, method) {
   if (!proverGet(request) || !ttlIs(request, 0)) return false;

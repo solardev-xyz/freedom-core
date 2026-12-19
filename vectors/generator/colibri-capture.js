@@ -9,8 +9,11 @@
 // any redirect the server gave) with its answer (status, content type, and
 // the body, stored by its SHA-256), and so is each case's clock. A session
 // answers a request it has seen again from its capture, so its cases share
-// one world. Run it only to replace the fixtures, from a clean colibri
-// reference, and review the diff:
+// one world. The checkpoint cases' worlds (`checkpoints/<network>/`) are
+// captured as capture.cjs captures them: the reference's verifyCheckpoint
+// over the live prover and checkpoint servers, its proof, every other
+// answer by URL, and the checkpoint it verified. Run it only to replace the
+// fixtures, from a clean colibri reference, and review the diff:
 //
 //   node vectors/generator/colibri-capture.js --colibri-browser <checkout> [--session <id>...]
 //
@@ -105,8 +108,11 @@ async function main() {
     }
     fixtures.sessions[id] = { chain: cases[0].chain, captured_at: new Date(realNow()).toISOString(), params: live.params, clocks: live.clocks, exchanges };
   }
-  // The checkpoint cases' proofs, freedom-browser's own captures, copied so a
-  // replay outside the browser has them; the generator checks the copies.
+  if (only.size === 0) {
+    for (const [network, chain] of [['mainnet', 1], ['gnosis', 100]]) await captureCheckpoint(reference, network, chain);
+  }
+  // The checkpoint cases' proofs, copied into bodies/ so a replay outside
+  // this harness has them by digest; the generator checks the copies.
   const proofs = new Set();
   for (const kase of CASES.filter((candidate) => candidate.kind === 'checkpoint')) {
     for (const proof of kase.capture(reference).proofs) {
@@ -130,6 +136,40 @@ async function main() {
     }
   }
   fs.writeFileSync(path.join(dir, 'sessions.json'), JSON.stringify(fixtures, null, 2) + '\n');
+}
+
+/** One checkpoint world: the reference's verifyCheckpoint, live, recorded as capture.cjs records it. */
+async function captureCheckpoint(reference, network, chain) {
+  const { verifyCheckpoint } = reference.require(path.join(reference.checkout, 'src/main/myotis/checkpoint-verifier-worker.js'));
+  const { networkFor } = reference.require(path.join(reference.checkout, 'src/main/myotis/checkpoint-verifier.js'));
+  const config = networkFor(chain);
+  const responses = {};
+  let proof;
+  let proofRequest;
+  const checkpoint = await verifyCheckpoint(chain, {
+    fetch: async (url, options) => {
+      const response = await realFetch(url, { ...options, signal: AbortSignal.timeout(60000) });
+      if (url === config.prover) {
+        assert.equal(response.status, 200, `${network}: the prover answered ${response.status}`);
+        proof = Buffer.from(await response.clone().arrayBuffer());
+        proofRequest = JSON.parse(options.body);
+      } else {
+        responses[url] = { status: response.status, body: await response.clone().text() };
+      }
+      return response;
+    },
+  });
+  const out = path.join(colibri.CHECKPOINTS, network);
+  fs.mkdirSync(out, { recursive: true });
+  fs.writeFileSync(path.join(out, 'proof.ssz'), proof);
+  fs.writeFileSync(path.join(out, 'responses.json'), JSON.stringify(responses, null, 2) + '\n');
+  fs.writeFileSync(path.join(out, 'verified-checkpoint.json'), JSON.stringify({
+    ...checkpoint,
+    colibriVersion: colibri.COLIBRI_VERSION,
+    proofRequest,
+    proofSha256: colibri.sha256(proof),
+  }, null, 2) + '\n');
+  console.log(`checkpoint ${network}: slot ${checkpoint.slot}, ${proof.length} bytes`);
 }
 
 main().catch((error) => {

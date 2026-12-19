@@ -379,9 +379,10 @@ jobs:
           persist-credentials: false
       # The Colibri vectors' own reference (generate.js,
       # COLIBRI_REFERENCE_COMMIT): integration/rust-core with #1081. Its
-      # generator reads @corpus-core/colibri-stateless 3.0.3 and ethers
-      # 6.17.0, which the Radicle reference's lockfile pins at the same
-      # versions and integrity, so it links that install (below).
+      # generator reads @corpus-core/colibri-stateless built from the code of
+      # the coming 3.2.5, which no registry has yet, and ethers 6.17.0, which
+      # the Radicle reference's lockfile pins; both go into its node_modules
+      # (below).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: solardev-xyz/freedom-browser
@@ -438,8 +439,14 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Link the Colibri reference to the Radicle reference's install
-        run: ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules" colibri-reference/node_modules
+      # scripts/colibri-reference-package.sh builds the package
+      # reproducibly, in a pinned Emscripten image; the generator checks its
+      # c4w.wasm by digest.
+      - name: Build the Colibri reference's package, beside the Radicle reference's ethers
+        run: |
+          mkdir -p colibri-reference/node_modules
+          scripts/colibri-reference-package.sh "$GITHUB_WORKSPACE/colibri-reference/node_modules"
+          ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules/ethers" colibri-reference/node_modules/ethers
       - name: Link the swarm reference to the Radicle reference's install
         run: ln -s "$GITHUB_WORKSPACE/radicle-reference/node_modules" swarm-reference/node_modules
       - name: Link the Safe phone reference to the Radicle reference's install
