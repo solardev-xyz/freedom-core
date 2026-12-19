@@ -22,7 +22,7 @@ const SLOT = `0x${'00'.repeat(32)}`;
 const op = (method, params, { chain = 1, zk = false } = {}) => ({ method, params, chain, zk });
 const CHECKPOINT = { checkpoint: true, chain: 1 };
 const base = (fields) => ({ req_ptr: 0, chain_id: 1, exclude_mask: '0', ...fields });
-const post = (payload, fields = {}) => base({ encoding: 'ssz', method: 'post', url: '', payload: { version: 196611, ...payload }, type: 'prover', ...fields });
+const post = (payload, fields = {}) => base({ encoding: 'ssz', method: 'post', url: '', payload: { version: 197125, ...payload }, type: 'prover', ...fields });
 const get = (url, fields = {}) => base({ encoding: 'ssz', method: 'get', url, type: 'prover', ...fields });
 const sync = {
   lc_updates: base({ encoding: 'ssz', method: 'get', url: 'eth/v1/beacon/light_client/updates?start_period=1917&count=2', type: 'beacon_api' }),
@@ -52,8 +52,8 @@ const ADMITTED = [
   ['tx_cache', get('tx_cache?max_blocks=256', { ttl: 2, chain_id: 100 }), op('eth_getTransactionReceipt', [H], { chain: 100 })],
   ['tx_cache_incremental', get('tx_cache?from_block=26472643&max_blocks=256', { ttl: 6 }), TX],
   ['tx_fallback', post({ method: 'eth_getTransactionByHash', params: [H] }), TX],
-  ['tx_receipts', get('proof/eth_getBlockReceipts/0x193f4c3/196611/std/0x'), RECEIPT],
-  ['tx_block', get('proof/eth_getBlockByNumber/0x193f4c3/196611/zk/0x017e070000'), op('eth_getTransactionByHash', [H], { zk: true })],
+  ['tx_receipts', get('proof/eth_getBlockReceipts/0x193f4c3/197125/std/0x'), RECEIPT],
+  ['tx_block', get('proof/eth_getBlockByNumber/0x193f4c3/197125/zk/0x017e070000'), op('eth_getTransactionByHash', [H], { zk: true })],
   ['checkpoint_root', sync.block_root, CHECKPOINT],
 ];
 
@@ -76,7 +76,7 @@ test('a payload is at most 64 KiB', () => {
   // A block read's params are passed as sent, so its payload can be padded to any length.
   const sized = (bytes) => {
     const padded = (pad) => ['latest', false, pad];
-    const empty = Buffer.byteLength(JSON.stringify({ method: 'eth_getBlockByNumber', params: padded(''), version: 196611 }));
+    const empty = Buffer.byteLength(JSON.stringify({ method: 'eth_getBlockByNumber', params: padded(''), version: 197125 }));
     const params = padded('x'.repeat(bytes - empty));
     const request = post({ method: 'eth_getBlockByNumber', params });
     assert.equal(Buffer.byteLength(JSON.stringify(request.payload)), bytes);
@@ -108,18 +108,18 @@ const EDGES = [
   ['the props: version, c4 of at most 41 bytes, last_block_hash of 32, no other key', BALANCE, (extra) => balanceProof(extra),
     [[{ c4: `0x${'ab'.repeat(41)}` }], [{ c4: '0x' }], [{ last_block_hash: H }]],
     [[{ c4: `0x${'ab'.repeat(42)}` }], [{ c4: '0xabc' }], [{ c4: 'ab' }], [{ c4: 7 }], [{ last_block_hash: H.slice(0, -2) }],
-      [{ version: 196610 }], [{ version: '196611' }], [{ include_code: true }], [{ logs_completeness: true }], [{ signers: [] }],
+      [{ version: 197124 }], [{ version: '197125' }], [{ include_code: true }], [{ logs_completeness: true }], [{ signers: [] }],
       [{ rpc: 'x' }], [{ beacon: 'x' }]]],
   ['zk_proof only on a ZK client, and only true', null, (zk, value) => ({ request: balanceProof(value === undefined ? {} : { zk_proof: value }), operation: op('eth_getBalance', [A, 'latest'], { zk }) }),
     [[true, true], [true, undefined], [false, undefined]], [[false, true], [true, false], [true, 'true']]],
   ['a cached GET: its block a number, version, std or zk, a client state of at most 41 bytes, no query, no age', null, (url, zk, ttl) =>
     ({ request: get(url, ttl === undefined ? {} : { ttl }), operation: op('eth_getTransactionReceipt', [H], { zk }) }),
-    [[`proof/eth_getBlockReceipts/0x0/196611/std/0x${'ab'.repeat(41)}`, false], ['proof/eth_getBlockReceipts/0xffffffffffffffff/196611/zk/0x', true]],
-    [[`proof/eth_getBlockReceipts/0x0/196611/std/0x${'ab'.repeat(42)}`, false], ['proof/eth_getBlockReceipts/0x1/196611/zk/0x', false],
-      ['proof/eth_getBlockReceipts/0x1/196610/std/0x', false], ['proof/eth_getBlockReceipts/0x01/196611/std/0x', false],
-      ['proof/eth_getBlockReceipts/0x10000000000000000/196611/std/0x', false], ['proof/eth_getBlockReceipts/latest/196611/std/0x', false],
-      ['proof/eth_getBlockReceipts/0x1/196611/std/0x?signers=1', false], ['proof/eth_getBlockReceipts/0x1/196611/std/0x', false, 6],
-      ['proof/eth_getBlockByNumber/0x1/196611/std/0x', false]]],
+    [[`proof/eth_getBlockReceipts/0x0/197125/std/0x${'ab'.repeat(41)}`, false], ['proof/eth_getBlockReceipts/0xffffffffffffffff/197125/zk/0x', true]],
+    [[`proof/eth_getBlockReceipts/0x0/197125/std/0x${'ab'.repeat(42)}`, false], ['proof/eth_getBlockReceipts/0x1/197125/zk/0x', false],
+      ['proof/eth_getBlockReceipts/0x1/197124/std/0x', false], ['proof/eth_getBlockReceipts/0x01/197125/std/0x', false],
+      ['proof/eth_getBlockReceipts/0x10000000000000000/197125/std/0x', false], ['proof/eth_getBlockReceipts/latest/197125/std/0x', false],
+      ['proof/eth_getBlockReceipts/0x1/197125/std/0x?signers=1', false], ['proof/eth_getBlockReceipts/0x1/197125/std/0x', false, 6],
+      ['proof/eth_getBlockByNumber/0x1/197125/std/0x', false]]],
   ['exclude_mask: a decimal whose bits are within the type\'s list', null, (type, mask) =>
     ({ request: type === 'prover' ? { ...balanceProof(), exclude_mask: mask } : { ...sync.lc_bootstrap, exclude_mask: mask }, operation: BALANCE }),
     [['prover', '0'], ['prover', '1'], ['beacon_api', '8'], ['beacon_api', '15']], [['prover', '2'], ['beacon_api', '16'], ['beacon_api', '0x1'], ['beacon_api', '-1'], ['beacon_api', 1]]],

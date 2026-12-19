@@ -19,13 +19,14 @@ pub mod store;
 pub mod testhooks;
 pub mod verifier;
 
-/// The Colibri release the C core is built from.
-pub const COLIBRI_VERSION: &str = "3.0.3";
+/// The Colibri the C core is built from: upstream `dev` at 717b724d8, the
+/// code of the coming 3.2.5 release, before its tag.
+pub const COLIBRI_VERSION: &str = "3.2.5-dev.717b724";
 
 /// The version number of [`COLIBRI_VERSION`] (`major << 16 | minor << 8 |
 /// patch`), which the C core sends to provers and main pins (0014, "The
 /// protocol").
-pub const CLIENT_VERSION: u32 = 196_611;
+pub const CLIENT_VERSION: u32 = 197_125;
 
 /// The version number the linked C core reports.
 pub fn client_version() -> u32 {
@@ -39,6 +40,6 @@ mod tests {
     #[test]
     fn the_linked_core_is_the_pinned_version() {
         assert_eq!(client_version(), CLIENT_VERSION);
-        assert_eq!(CLIENT_VERSION, 3 << 16 | 3);
+        assert_eq!(CLIENT_VERSION, 3 << 16 | 2 << 8 | 5);
     }
 }

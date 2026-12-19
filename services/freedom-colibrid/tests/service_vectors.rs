@@ -648,13 +648,15 @@ fn run_checkpoint_case(case: &Value) -> Result<(), String> {
         .unwrap_or(1);
     // What the recording's C core decoded, and how its verification ended.
     let decode = ops.iter().find(|op| op["op"] == "decode");
-    let decoded_digest = if case["deviation"] == "checked-decode" {
-        None
-    } else {
-        decode
-            .and_then(|op| op.get("result"))
-            .filter(|r| !r.is_null())
-    };
+    // A proof the decoder refused is recorded with its reason (`error`),
+    // which the service's reply carries.
+    let decoded_digest = decode
+        .and_then(|op| op.get("result"))
+        .filter(|r| !r.is_null() && r.get("error").is_none());
+    let decode_refusal = decode
+        .and_then(|op| op.get("result"))
+        .and_then(|r| r.get("error"))
+        .and_then(Value::as_str);
     let last_verify: Option<Value> = ops
         .iter()
         .filter(|op| op["op"] == "verify")
@@ -780,6 +782,13 @@ fn run_checkpoint_case(case: &Value) -> Result<(), String> {
         (None, _) => {
             if result["status"] != "error" || result["stage"] != "decode" {
                 return Err(format!("{id}: expected a decode failure: {result}"));
+            }
+            if let Some(reason) = decode_refusal
+                && result["error"] != reason
+            {
+                return Err(format!(
+                    "{id}: the decode failure's reason isn't the recording's {reason:?}: {result}"
+                ));
             }
         }
         (Some(digest), Some(status)) if status["status"] == "success" => {

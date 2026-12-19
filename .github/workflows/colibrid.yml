@@ -295,6 +295,14 @@ jobs:
       - name: Lockfile, format and lints
         working-directory: services/freedom-colibrid/fuzz
         run: |
+          # The targets fuzz the service's own pin of colibri-stateless: both
+          # manifests' full revisions, read as TOML, equal.
+          python3 - <<'PY'
+          import re, tomllib
+          revs = [tomllib.load(open(p, "rb"))["dependencies"]["colibri-stateless"]["rev"] for p in ("Cargo.toml", "../Cargo.toml")]
+          assert all(re.fullmatch(r"[0-9a-f]{40}", rev) for rev in revs), revs
+          assert revs[0] == revs[1], f"the fuzz targets pin {revs[0]}, the service {revs[1]}"
+          PY
           cargo fetch --locked
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings

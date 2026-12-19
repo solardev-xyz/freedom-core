@@ -17,27 +17,27 @@ const CHAINS = {
   1: {
     account: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045',
     token: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
-    // Mined about four days before the capture (block 26443674): still in
+    // Mined about four days before the capture (block 26636119): still in
     // the prover's transaction index.
-    oldTx: '0x1a81d62142d40021d6d043b5f80d731b1389e23bffc8d97215903baf29325994',
+    oldTx: '0x9f797ea8978e273833ce7448f9688e4b9faed48733bd2c886b9bf9483c44e1d9',
     // Mined in June 2024 (block 20000000): not in the index, so the lookup
     // falls back to the prover, which has no proof for it.
     unindexedTx: '0xbb4b3fc2b746877dce70862850602f1d19bd890ab4db47e6b7ee1da1fe578a0d',
     // A finalized epoch-boundary block of the sync period before the
-    // capture's (slot 15711968, epoch 490999): the lagging checkpoint
+    // capture's (slot 15900640, epoch 496895): the lagging checkpoint
     // server's answer.
-    lagging: { epoch: '490999', root: '0xa404598b23ba05e6b384e252841f5a0bca578db3a6d821d8107d1b5ac4cccfb0' },
+    lagging: { epoch: '496895', root: '0x2f5f0ab324b0f6430a5a50678dab3bcc7c4ab83365a26e47d2e78151da8d2ee0' },
     wait: 14000,
   },
   100: {
     account: '0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d',
     token: '0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d',
-    // About six days before the capture (block 49317830).
-    oldTx: '0x223088df7e4184d46c7420e632c5118943ceffc06985c0efd142c6b1c44ba6ae',
+    // About six days before the capture (block 49766946).
+    oldTx: '0x948f45098f50b7f7362010d94e2a0da52475ead4932a1fc895cbe4b5baf4a001',
     // Block 35000000, 2024.
     unindexedTx: '0xcedbf7f06f9ea9d0f5bfa326c075f95385d16726e173784ae699c8f1c00fbe1d',
-    // Slot 31276800, epoch 1954800.
-    lagging: { epoch: '1954800', root: '0x4e18a33128b2907cac682f15c995cff97201721f19204b73dfb090a94863c277' },
+    // Slot 31735552, epoch 1983472.
+    lagging: { epoch: '1983472', root: '0x75ec8f11d2cec4ec3dd4ea81c8e1c38e7793a156a881c6fb9750d14655ee9c9c' },
     wait: 13000,
   },
 };
@@ -291,12 +291,15 @@ function cutCases() {
   ];
 }
 
-// The Myotis checkpoint check over freedom-browser's own captures
-// (docs/audits/evidence/colibri-v3-2026-09/captures), its v2 proofs from
+// The Myotis checkpoint check over the checkpoint worlds in
+// fixtures/colibri/checkpoints/ (colibri-capture.js captures them as
+// freedom-browser's docs/audits/evidence/colibri-v3-2026-09/capture.cjs
+// captured its own), its v2 proofs from the reference's
 // myotis-recovery-spike-2026-09 as the legacy control.
+const CHECKPOINTS = path.resolve(__dirname, '../fixtures/colibri/checkpoints');
 function checkpointCases() {
   const evidence = (reference, network) => {
-    const dir = path.join(reference.checkout, 'docs/audits/evidence/colibri-v3-2026-09/captures', network);
+    const dir = path.join(CHECKPOINTS, network);
     const original = JSON.parse(fs.readFileSync(path.join(dir, 'verified-checkpoint.json'), 'utf8'));
     const responses = JSON.parse(fs.readFileSync(path.join(dir, 'responses.json'), 'utf8'));
     const proof = fs.readFileSync(path.join(dir, 'proof.ssz'));
@@ -305,11 +308,10 @@ function checkpointCases() {
   };
   const make = (id, network, chain, { transform = (proof) => proof, legacy = false, clockOffset = 0 } = {}) => ({
     id, kind: 'checkpoint', chain,
-    // The legacy proof isn't a valid object of its type: the service's
-    // decode (c4_decode_proof) refuses it, where the reference walks the
-    // unchecked bytes into a partial object (#443) and refuses that.
-    ...(legacy ? { deviation: 'checked-decode' } : {}),
-    files: [`docs/audits/evidence/colibri-v3-2026-09/captures/${network}/{proof.ssz,responses.json,verified-checkpoint.json}`,
+    // The legacy proof isn't a valid object of its type: since 3.2.5 the
+    // reference's decode (c4_decode_proof) checks it first and refuses it,
+    // as the service's does, so 3.0.3's deviation `checked-decode` is gone.
+    files: [`vectors/fixtures/colibri/checkpoints/${network}/{proof.ssz,responses.json,verified-checkpoint.json}`,
       ...(legacy ? [`docs/audits/evidence/myotis-recovery-spike-2026-09/captures/${network}-finalized/proof.ssz`] : [])],
     capture: (reference) => {
       const { original, responses, proof, legacy: v2 } = evidence(reference, network);
@@ -345,4 +347,4 @@ function privateCases() {
 
 const CASES = [...chainCases(1), ...cutCases(), ...privateCases(), ...chainCases(100), ...checkpointCases()];
 
-module.exports = { CASES, CHAINS, UR_CALL, SCRIPTED_CODE, UNKNOWN_TX };
+module.exports = { CASES, CHAINS, UR_CALL, SCRIPTED_CODE, UNKNOWN_TX, CHECKPOINTS };

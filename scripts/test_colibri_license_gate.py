@@ -98,6 +98,18 @@ class Gate(unittest.TestCase):
         self.assertIn("src/prover/prover.c", errors)
         self.assertIn("src/chains/eth/prover/eth_prover.c", errors)
 
+    def test_the_prover_flags_header_may_be_included_never_compiled(self):
+        self.write("src/prover/prover_flags.h", MIT)
+        self.source("src/api/colibri_common.c", ["src/api/colibri.h", "src/prover/prover_flags.h"])
+        self.assertEqual(self.errors(), [])
+        self.source("src/prover/prover_flags.h", [])
+        self.assertTrue(any("src/prover/prover_flags.h: the prover" in e and "compiled" in e for e in self.errors()))
+
+    def test_another_prover_header_fails_even_included(self):
+        self.write("src/prover/prover.h", MIT)
+        self.source("src/api/colibri_common.c", ["src/api/colibri.h", "src/prover/prover.h"])
+        self.assertTrue(any("src/prover/prover.h: the prover" in e for e in self.errors()))
+
     def test_an_unlisted_spdx_identifier_fails(self):
         self.source("src/util/x.c", [], "// SPDX-License-Identifier: GPL-2.0-only\n")
         self.assertIn("GPL-2.0-only isn't one the notices give colibri", "\n".join(self.errors()))

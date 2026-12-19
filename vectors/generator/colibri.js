@@ -15,6 +15,12 @@
 // captures in `vectors/fixtures/colibri/` (`generator/colibri-capture.js`
 // made them once from the live servers), and the clock is each case's
 // captured instant, so the freshness bound is fixed too.
+//
+// The reference is unchanged but for its named patches (REFERENCE_PATCHES),
+// applied in memory as freedom-browser's chain-replay patches are. Each
+// makes the reference do what freedom-colibrid is designed to do, never
+// changes what is verified, accepted or refused, and generation checks that
+// it takes effect.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -30,11 +36,76 @@ const contract = require('./colibri-contract');
 // a case loads the reference's modules through Node's alone.
 const NODE_LOAD = Module._load;
 
-const COLIBRI_VERSION = '3.0.3';
-// c4w.wasm of @corpus-core/colibri-stateless 3.0.3 (freedom-browser's
-// docs/audits/evidence/colibri-v3-2026-09/README.md, "3.0.3 re-validation").
-const C4W_SHA256 = '3244888b2582b0a6e2d627f358c8d6283c6d65509583a0a644e789a3e7fd4f56';
+// The package the reference installs: @corpus-core/colibri-stateless built
+// from upstream's `dev` at 717b724d8 with freedom-colibrid's fork commits
+// (solardev-xyz/colibri-stateless, branch freedom/colibri-3.2.5-dev-717b724
+// at dcb0a1e0, freedom-colibrid's pin), the code of the coming 3.2.5 release before its tag
+// (freedom-browser #1541: the provers send the ZK sync proof only to 3.2.5
+// clients). Built as upstream's bindings-emscripten.yml builds it, with
+// Emscripten 4.0.3, `C4_VERSION=3.2.5-dev.717b724` and no native addon, its
+// package.json's version set to 3.2.5 (`scripts/colibri-reference-package.sh`).
+// It moves to the published v3.2.5 once that exists.
+const COLIBRI_VERSION = '3.2.5';
+const C4W_SHA256 = 'bf3ca83967a2299a328e8a7e97aa909b0a31d25a16634044f360405c806beb56';
 const FIXTURES = path.resolve(__dirname, '../fixtures/colibri');
+// The checkpoint cases' worlds, captured by colibri-capture.js as
+// freedom-browser's docs/audits/evidence/colibri-v3-2026-09/capture.cjs
+// captured its own (3.0.3's no longer verify: their ZK sync proofs are the
+// retired guest's).
+const CHECKPOINTS = path.join(FIXTURES, 'checkpoints');
+
+// Reference patches: the reference made to do what freedom-colibrid does by
+// design, in memory, each edit's text found exactly once.
+// `skip-fork-schedule`: Colibri 3.2.5's RPC context first refreshes its fork
+// table from a beacon API's `eth/v1/config/fork_schedule` (upstream
+// 3a0960f1), a fetch design 0014's closed contract has no variant for.
+// freedom-colibrid sets VERIFY_FLAG_SKIP_FORK_SCHEDULE, so the C core keeps
+// its built-in fork table, as 3.0.3 did; the reference's client, written for
+// 3.0.3, gets the package's option for it. Proofs are then checked against
+// the same fork table as freedom-colibrid's, the build's own, where without
+// it a beacon API's answer would overlay that table. Generation runs a
+// control case without it and fails unless the control fetches the schedule
+// and no patched case does.
+const REFERENCE_PATCHES = {
+  'skip-fork-schedule': {
+    file: 'src/main/ens/colibri-worker.js',
+    edits: [[
+      '        max_latest_age_seconds: MAX_LATEST_AGE_SECONDS,\n      });\n',
+      '        max_latest_age_seconds: MAX_LATEST_AGE_SECONDS,\n        skip_fork_schedule: true,\n      });\n',
+    ]],
+  },
+};
+const PATCH_NAMES = Object.keys(REFERENCE_PATCHES);
+
+// The cases whose lookup recurses until the stack runs out (#750,
+// corpus-core/colibri-stateless#435): an unknown hash on both chains, and
+// Gnosis' 2024 transaction. Where the WASM build runs out depends on the
+// host's stack and tiering, not on the C core, and it ends one of two ways:
+// - `RangeError: Maximum call stack size exceeded`, then the context's free,
+//   and the adapter's -32603 with that text;
+// - a trap, `RuntimeError: memory access out of bounds`, then nothing (the
+//   runtime is retired), the adapter's -32603 with that text, and the trap
+//   posted.
+// Either comes after a different number of reads of the chain's pending
+// list, each a miss. So these cases record the exhaustion itself
+// (`stackExhausted`), once the raw run is one of those two shapes and the
+// step before the end read nothing but that miss, at least
+// MIN_RECURSION_READS times: the trap step's text is `stack exhausted`, its
+// one read, nothing after it, and the request's outcome
+// `{ ok: false, stack_exhausted: true }`. The native replay compares such a
+// step's reads by distinct key and value and its writes in order
+// (freedom-colibrid's tests/replay.rs, check_trap_store). A trap in any
+// other case, or any other shape here, fails generation.
+const STACK_EXHAUSTION_CASES = new Set(['1-receipt-unknown', '100-tx-unindexed', '100-receipt-unknown']);
+const STACK_ENDS = {
+  'RangeError: Maximum call stack size exceeded': { text: 'Maximum call stack size exceeded', tail: 'free', traps: null },
+  'RuntimeError: memory access out of bounds': { text: 'memory access out of bounds', tail: null,
+    traps: ['memory access out of bounds'] },
+};
+// Far below any recursion seen (1,151 to 1,826 reads), far above a lookup's
+// own few.
+const MIN_RECURSION_READS = 256;
+const FORK_SCHEDULE = /\/eth\/v1\/config\/fork_schedule$/;
 // Results longer than this are recorded as a digest: the step's status text,
 // recorded whole, carries them.
 const INLINE_RESULT = 4096;
@@ -57,8 +128,8 @@ function loadColibriReference(checkout) {
   const cjs = path.dirname(require.resolve('@corpus-core/colibri-stateless'));
   const root = path.dirname(cjs);
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.version, COLIBRI_VERSION, 'The colibri reference must install @corpus-core/colibri-stateless 3.0.3');
-  assert.equal(sha256(fs.readFileSync(path.join(root, 'c4w.wasm'))), C4W_SHA256, 'c4w.wasm differs from 3.0.3\'s');
+  assert.equal(pkg.version, COLIBRI_VERSION, `The colibri reference must install @corpus-core/colibri-stateless ${COLIBRI_VERSION}`);
+  assert.equal(sha256(fs.readFileSync(path.join(root, 'c4w.wasm'))), C4W_SHA256, `c4w.wasm differs from the pinned ${COLIBRI_VERSION} build's`);
   const { default_config: defaults } = require(path.join(cjs, 'chains.generated.js'));
   const provers = JSON.parse(fs.readFileSync(path.join(checkout, 'src/shared/endpoint-sources.json'), 'utf8'))['colibri-corpus'].coverage;
   // Main's server table under the default-host answer (design 0014, Open
@@ -208,11 +279,13 @@ function instrumentModule(c4w, recorder, state) {
     record({ op: 'free', ctx: recorder.ctxIndex(ctx) });
     return fn(ctx);
   });
+  // Since 3.2.5 the decoder answers `{"result": <proof>}` or
+  // `{"error": "<why>"}` (colibri_common.c, c4i_decode_proof): the proof's
+  // JSON text as the C core wrote it, or its reason.
   wrap('_c4w_decode_proof', (fn, proof, length) => {
     const sha = sha256(bytesAt(proof, length));
     const result = fn(proof, length);
-    const decoded = text(result);
-    record({ op: 'decode', bytes: length, sha256: sha, result: decoded === null ? null : { chars: decoded.length, sha256: sha256(decoded) } });
+    record({ op: 'decode', bytes: length, sha256: sha, result: decodeRecord(text(result)) });
     return result;
   });
   wrap('_c4w_create_verify_ctx', (fn, proof, length, method, args, chain, checkpoint, witnessKeys, flags, minTs) => {
@@ -235,7 +308,8 @@ function instrumentModule(c4w, recorder, state) {
   });
   // Not reached by the paths recorded here; any call is recorded.
   for (const name of ['_c4w_set_checkpoint', '_c4w_reset_caches', '_c4w_rpc_ctx_set_proxy_urls',
-    '_c4w_rpc_ctx_set_witness_keys', '_c4w_get_current_version_number']) {
+    '_c4w_rpc_ctx_set_witness_keys', '_c4w_get_current_version_number', '_c4w_configure_chain',
+    '_c4w_get_l1_chain_id_for_l2', '_c4w_req_free']) {
     wrap(name, (fn, ...args) => {
       record({ op: name.replace('_c4w_', ''), args: args.map(String) });
       return fn(...args);
@@ -271,6 +345,76 @@ function instrumentModule(c4w, recorder, state) {
       };
     },
   });
+}
+
+/** A stack-exhaustion case's run, recorded as STACK_EXHAUSTION_CASES says. */
+function stackExhausted(kase, run) {
+  const events = run.recorder.events;
+  const traps = events.map((event, index) => ('trap' in event ? index : -1)).filter((index) => index >= 0);
+  assert.equal(traps.length, 1, `${kase.id}: one trapped step`);
+  const [at] = traps;
+  const end = STACK_ENDS[events[at].trap];
+  assert.ok(end, `${kase.id}: the trap is the stack's: ${events[at].trap}`);
+  // The step before the end read only the chain's pending list, a miss each
+  // time, as a recursion does.
+  let first = at;
+  while (first > 0 && events[first - 1].op.startsWith('store_')) first -= 1;
+  const ops = events.slice(first, at);
+  const miss = { op: 'store_get', key: `tx_pending_${kase.chain}`, found: false };
+  assert.ok(ops.length >= MIN_RECURSION_READS, `${kase.id}: ${ops.length} reads before the end, not a recursion`);
+  for (const op of ops) assert.deepEqual(op, miss, `${kase.id}: the recursion reads its pending list, a miss each time`);
+  // Nothing after it but the shape's own end.
+  const tail = events.slice(at + 1);
+  if (end.tail === 'free') {
+    assert.deepEqual(tail, [{ op: 'free', ctx: events[at].ctx }], `${kase.id}: after a RangeError, the context's free alone`);
+  } else {
+    assert.deepEqual(tail, [], `${kase.id}: after a trap, nothing`);
+  }
+  // The trapped request is the case's last, and its outcome the shape's.
+  const last = run.outcome.outcomes.length - 1;
+  const trapped = events.slice(0, at).filter((event) => event.op === 'request').length - 1;
+  assert.equal(trapped, last, `${kase.id}: the trapped request is the case's last`);
+  const { method, params } = run.outcome.requests[last];
+  assert.deepEqual(run.outcome.outcomes[last], {
+    ok: false,
+    error: { name: 'ProviderRpcError', message: `Error in rpc call ${method}${JSON.stringify(params)} : ${end.text}`, code: -32603 },
+    ...(end.traps ? { traps: end.traps } : {}),
+  }, `${kase.id}: the adapter's outcome for this end`);
+  run.recorder.events = [...events.slice(0, first), miss, { ...events[at], trap: 'stack exhausted' }];
+  run.outcome.outcomes[last] = { ok: false, stack_exhausted: true };
+}
+
+/** The decoder's answer as recorded: its proof's text by length and digest, or its reason. */
+function decodeRecord(answer) {
+  if (answer === null) return null;
+  const prefix = '{"result": ';
+  if (answer.startsWith(prefix) && answer.endsWith('}')) {
+    const decoded = answer.slice(prefix.length, -1);
+    return { chars: decoded.length, sha256: sha256(decoded) };
+  }
+  const { error } = JSON.parse(answer);
+  assert.equal(typeof error, 'string', `The decoder answered neither a result nor an error: ${answer.slice(0, 200)}`);
+  return { error };
+}
+
+/** A reference module compiled with these patches' edits for it, into the require cache. */
+function requirePatched(reference, file, patches) {
+  const filename = path.join(reference.checkout, file);
+  const edits = patches.flatMap((name) => (REFERENCE_PATCHES[name].file === file ? REFERENCE_PATCHES[name].edits : []));
+  if (edits.length === 0) return reference.require(filename);
+  let source = fs.readFileSync(filename, 'utf8');
+  for (const [find, replace] of edits) {
+    const count = source.split(find).length - 1;
+    assert.equal(count, 1, `patch for ${file}: ${count} matches for ${JSON.stringify(find)}`);
+    source = source.replace(find, () => replace);
+  }
+  const mod = new Module(filename, null);
+  mod.filename = filename;
+  mod.paths = Module._nodeModulePaths(path.dirname(filename));
+  require.cache[filename] = mod;
+  mod._compile(source, filename);
+  mod.loaded = true;
+  return mod.exports;
 }
 
 /**
@@ -411,7 +555,7 @@ function clockOf(kase, index, { live, session }) {
  * Runs one case. `live` (capture only) fetches what the session lacks from
  * the network and records it; otherwise anything unscripted fails the case.
  */
-async function runCase(reference, kase, { session, stores, live = null, dir = FIXTURES }) {
+async function runCase(reference, kase, { session, stores, live = null, dir = FIXTURES, patches = PATCH_NAMES }) {
   const pool = live ? live.pool : sessionPool(session, dir);
   const params = live ? live.params : session?.params ?? {};
   const recorder = new Recorder();
@@ -474,7 +618,7 @@ async function runCase(reference, kase, { session, stores, live = null, dir = FI
     globalThis.fetch = fetchStub;
     if (kase.kind === 'checkpoint') return runCheckpoint(reference, kase, recorder, state, clock);
     const runtime = loadRuntime(reference, recorder, state);
-    const { createColibriService } = reference.require(path.join(reference.checkout, 'src/main/ens/colibri-worker.js'));
+    const { createColibriService } = requirePatched(reference, 'src/main/ens/colibri-worker.js', patches);
     let storageDir = null;
     if (!kase.private) {
       storageDir = path.join(scratch, 'colibri');
@@ -594,10 +738,18 @@ async function build(checkout, meta, { partial = false }) {
   const used = new Map(Object.keys(fixtures.sessions).map((id) => [id, new Set()]));
   const reached = new Map(contract.VARIANTS.map((variant) => [variant, { cases: [], chains: new Set(), largest_body: 0 }]));
   const cases = [];
+  // The patches take effect: a control case without them fetches the fork
+  // schedule (answered as a transport failure, which the C core survives
+  // with its built-in table); no patched case does (below).
+  if (!partial) await checkPatchControl(reference, CASES, fixtures);
   for (const kase of CASES) {
     const session = kase.kind === 'checkpoint' ? null : fixtures.sessions[kase.session];
     if (kase.kind !== 'checkpoint') assert.ok(session, `${kase.id}: session ${kase.session} was never captured`);
     const run = await runCase(reference, kase, { session, stores });
+    const scheduled = run.recorder.events.filter((event) => event.op === 'fetch' && FORK_SCHEDULE.test(event.url));
+    assert.equal(scheduled.length, 0, `${kase.id}: the patched reference fetched the fork schedule`);
+    if (STACK_EXHAUSTION_CASES.has(kase.id)) stackExhausted(kase, run);
+    else assert.ok(!run.recorder.events.some((event) => 'trap' in event), `${kase.id}: a step trapped`);
     if (run.outcome.store) stores.set(kase.id, run.outcome.store);
     if (kase.kind !== 'checkpoint') for (const key of run.state.used) used.get(kase.session).add(key);
     if (kase.kind === 'checkpoint') {
@@ -606,7 +758,7 @@ async function build(checkout, meta, { partial = false }) {
     // The fetch contract, from the request side.
     const contractRows = [];
     // Deviations that change no request keep the contract's checks.
-    const contractApplies = !kase.deviation || ['fetch-error-text', 'checked-decode'].includes(kase.deviation);
+    const contractApplies = !kase.deviation || kase.deviation === 'fetch-error-text';
     for (const entry of run.recorder.requests) {
       const variant = contract.classify(entry.request, entry.operation, reference.servers[kase.chain]);
       contractRows.push({ req: entry.index, variant });
@@ -651,10 +803,7 @@ async function build(checkout, meta, { partial = false }) {
       outcomes: run.outcome.outcomes,
       ...(kase.kind === 'checkpoint' ? {} : { store_after: digests(run.outcome.store) }),
     };
-    if (kase.deviation === 'checked-decode') {
-      // The decode refuses the proof (null); the check's outcome is the same.
-      record.design = { decode: null, outcomes: run.outcome.outcomes };
-    } else if (kase.design) {
+    if (kase.design) {
       // Refused before any context: no step, no fetch, and main's adapter error.
       const [{ method, params }] = run.outcome.requests;
       const text = typeof kase.design === 'function' ? kase.design(session.params) : kase.design;
@@ -692,12 +841,27 @@ async function build(checkout, meta, { partial = false }) {
       client_version: contract.CLIENT_VERSION,
       c4w_wasm_sha256: C4W_SHA256,
       files: REFERENCE_FILES,
+      patches: PATCH_NAMES.map((name) => ({ name, ...REFERENCE_PATCHES[name] })),
       captures: fixtures.meta,
     },
     servers: reference.servers,
     variants,
     cases,
   };
+}
+
+/** The first request case's first request, unpatched: it must fetch the fork schedule. */
+async function checkPatchControl(reference, cases, fixtures) {
+  const first = cases.find((kase) => kase.kind === 'request' && !kase.store && !kase.rules?.length && !kase.deviation);
+  const control = {
+    ...first, id: `${first.id}-unpatched-control`, requests: first.requests.slice(0, 1),
+    rules: [{ name: 'control:fork-schedule', match: (request) => FORK_SCHEDULE.test(request.url), answer: { transport: 'control' } }],
+  };
+  const session = fixtures.sessions[first.session];
+  const run = await runCase(reference, control, { session: { ...session, clocks: { [control.id]: session.clocks[first.id].slice(0, 1) } },
+    stores: new Map(), patches: [] });
+  const scheduled = run.recorder.events.filter((event) => event.op === 'fetch' && FORK_SCHEDULE.test(event.url));
+  assert.ok(scheduled.length > 0, `The control ${control.id} fetched no fork schedule: skip-fork-schedule would change nothing`);
 }
 
 /** The UR call is ENS's: rebuilt with the reference's ethers through a BrowserProvider. */
@@ -711,6 +875,7 @@ function checkUrCall(reference, call) {
 }
 
 module.exports = {
-  COLIBRI_VERSION, C4W_SHA256, FIXTURES, REFERENCE_FILES,
+  COLIBRI_VERSION, C4W_SHA256, FIXTURES, CHECKPOINTS, REFERENCE_FILES, REFERENCE_PATCHES,
   loadColibriReference, loadFixtures, bodyBytes, runCase, buildColibri, sha256, keyOf, poolEntry,
+  stackExhausted, MIN_RECURSION_READS,
 };

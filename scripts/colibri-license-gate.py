@@ -8,7 +8,8 @@ its compile_commands.json, and every header the compiler's dependency files
 - anything under Colibri's src/server/ is compiled or included;
 - anything under src/chains/eth/server/ is compiled or included;
 - any prover source is (src/prover/, src/chains/*/prover/): the build is
-  verifier-only;
+  verifier-only. The one exception is src/prover/prover_flags.h, included
+  and never compiled (PROVER_HEADERS);
 - a tree in the build (Colibri's own, its generated headers, each libs/* and
   _deps/*-src) isn't in the notices
   (services/freedom-colibrid/notices/c-sources.json);
@@ -49,6 +50,13 @@ FORBIDDEN = [
     ("src/prover/", "the prover (the build is verifier-only)"),
 ]
 PROVER_CHAIN = re.compile(r"^src/chains/[^/]+/prover/")
+# Prover headers a verifier-only build may include, never compile: since
+# Colibri 3.2.5 the prover flags have one definition for both builds, and the
+# verifier's request builder (src/api/colibri_common.h) includes it. It holds
+# an enum and a typedef, no code.
+PROVER_HEADERS = {
+    "src/prover/prover_flags.h": "the prover flags' enum, which the verifier's request builder includes",
+}
 # What a whole-tree license file must say, by SPDX identifier.
 LICENSE_MARKERS = {
     "Apache-2.0": ["Apache License", "Version 2.0"],
@@ -150,6 +158,8 @@ def check(out_dir, notices_path=NOTICES):
                 continue
             if tree in ("colibri", "generated"):
                 for prefix, why in FORBIDDEN:
+                    if rel in PROVER_HEADERS and path not in compiled:
+                        continue
                     if rel.startswith(prefix):
                         errors.append(f"{rel}: {why} is in the build ({'compiled' if path in compiled else 'included'})")
                 if PROVER_CHAIN.match(rel):

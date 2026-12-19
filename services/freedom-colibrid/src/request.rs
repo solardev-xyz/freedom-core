@@ -47,6 +47,21 @@ use crate::shared::Shared;
 const ZK_FLAG: u32 = 1 << 7;
 /// The verify flags `colibri-worker.js` pins: verified-only.
 pub const VERIFY_FLAGS: u32 = 2;
+/// `VERIFY_FLAG_ACCEPT_ZK_PROOF` (Colibri 3.2.5, `verify.h`): the verifier
+/// takes a ZK sync section only with it, and is given it exactly when the
+/// request asked the prover for one (`zk_proof`), as the C core requires.
+pub const ACCEPT_ZK_PROOF: u32 = 1 << 12;
+/// `VERIFY_FLAG_SKIP_FORK_SCHEDULE` (Colibri 3.2.5, `verify.h`): no Beacon
+/// API `config/fork_schedule` refresh before a request. The C core keeps its
+/// built-in fork table, as 3.0.3 did, so a request fetches nothing 0014's
+/// fetch contract doesn't admit.
+pub const SKIP_FORK_SCHEDULE: u32 = 1 << 13;
+
+/// The verify flags of a request: [`VERIFY_FLAGS`], the fork table kept,
+/// and ZK sync data accepted when the request asks for it.
+pub fn request_verify_flags(zk: bool) -> u32 {
+    VERIFY_FLAGS | SKIP_FORK_SCHEDULE | if zk { ACCEPT_ZK_PROOF } else { 0 }
+}
 /// How long a marker may take to be written (0014, "The step marker").
 const MARKER_WAIT: Duration = Duration::from_secs(1);
 /// What the client's ZK fallback looks for in an error (`index.js:261`).
@@ -580,7 +595,7 @@ impl Attempt<'_> {
                     self.params,
                     env.shared.chain_id,
                     prover_flags,
-                    VERIFY_FLAGS,
+                    request_verify_flags(self.zk),
                     ProverMode::Remote,
                 )
             })

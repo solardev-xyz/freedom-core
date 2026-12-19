@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 2,
+  "chainId": 100,
+  "network": "gnosis",
+  "root": "0x14efb43a60f17f24732e1f56d48834947c5cd4b1cc20cd45b33cf05490dd48ce",
+  "slot": 31739200,
+  "verifiedAt": 1797689533604,
+  "sources": [
+    "https://checkpoint.gnosischain.com",
+    "https://checkpoint-sync-gnosis.dappnode.net",
+    "https://gnosis-beacon-api.publicnode.com"
+  ],
+  "finalizedEpoch": 1983700,
+  "colibriVersion": "3.2.5",
+  "proofRequest": {
+    "method": "eth_getBlockByNumber",
+    "params": [
+      "latest",
+      false
+    ],
+    "version": 197125,
+    "zk_proof": true
+  },
+  "proofSha256": "122d5ec5c922735d034cda5350c08535f4e93e4c78a49a687fa17d872b7d356c"
+}

@@ -237,7 +237,7 @@ class Bundled(unittest.TestCase):
         self.assertEqual(len(colibri), 5)
         for entry in colibri:
             self.assertEqual(entry.bundled_by,
-                             f"colibri-stateless 3.0.3 git:{notices.COLIBRI_PIN}")
+                             f"colibri-stateless 3.2.5-dev.717b724 git:{notices.COLIBRI_PIN}")
 
     def test_a_missing_text_or_bundler_fails(self):
         with self.assertRaisesRegex(notices.NoticeError, "is missing"):
