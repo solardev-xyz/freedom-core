@@ -26,7 +26,8 @@ IMAGE=emscripten/emsdk:4.0.3@sha256:8dd584d0b33bfae94f57cc000adf02d94621aaf94b84
 
 out=${1:?usage: colibri-reference-package.sh <node_modules dir>}
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The container builds as root; the trap removes what it left whatever its modes.
+trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work" 2>/dev/null || true' EXIT
 
 git init -q "$work/src"
 git -C "$work/src" fetch -q --depth 1 "$FORK" "$COMMIT"
@@ -38,7 +39,7 @@ docker run --rm --platform linux/amd64 -v "$work/src:/src" -w /src -e C4_VERSION
   emcmake cmake -B build -DWASM=true -DWASM_EMBED=OFF -DCLI=false -DTEST=false -DCURL=false \
     -DCHAIN_OP=ON -DCMAKE_BUILD_TYPE=MINSIZREL -S . > /tmp/configure.log 2>&1 || { tail -50 /tmp/configure.log; exit 1; }
   cmake --build build > /tmp/build.log 2>&1 || { tail -80 /tmp/build.log; exit 1; }
-  chmod -R a+rwX build'
+  chmod -R a+rwX /src'
 
 package="$out/@corpus-core/colibri-stateless"
 rm -rf "$package"
