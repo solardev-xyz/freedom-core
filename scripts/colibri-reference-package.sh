@@ -38,7 +38,9 @@ test "$(git -C "$work/src" rev-parse HEAD)" = "$COMMIT"
 
 docker run --rm --platform linux/amd64 -v "$work/src:/src" -w /src -e C4_VERSION="$C4_VERSION" "$IMAGE" bash -c '
   set -euo pipefail
-  trap "chmod -R a+rwX /src" EXIT
+  # What the build writes, opened to the host whatever the outcome (the
+  # checkout itself belongs to the host already); never a reason to fail.
+  trap "chmod -R a+rwX /src/build /src/bindings/emscripten 2>/dev/null || true" EXIT
   emcmake cmake -B build -DWASM=true -DWASM_EMBED=OFF -DCLI=false -DTEST=false -DCURL=false \
     -DCHAIN_OP=ON -DCMAKE_BUILD_TYPE=MINSIZREL -S . > /tmp/configure.log 2>&1 || { tail -50 /tmp/configure.log; exit 1; }
   cmake --build build > /tmp/build.log 2>&1 || { tail -80 /tmp/build.log; exit 1; }'
