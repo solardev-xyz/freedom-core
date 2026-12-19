@@ -152,7 +152,7 @@ def zig_glibc_runtime(startup_notice):
 
 # The solardev-xyz/colibri-stateless commit freedom-colibrid's notices were
 # checked at (services/freedom-colibrid/Cargo.toml's pin).
-COLIBRI_PIN = "24d095198005e74bf3ed0a97d12d8fc7645aa93a"
+COLIBRI_PIN = "e478152fe99fdd9635515f3a032bab333a000f5f"
 
 # The solardev-xyz/git2-rs commit freedom-radicled builds libgit2-sys from
 # (services/freedom-radicled/Cargo.toml's [patch.crates-io]), and the
@@ -288,39 +288,39 @@ NATIVE = {
         # the reviewed pin (COLIBRI_PIN), as c-sources.json does: a new pin,
         # even of the same version, fails until both are re-checked.
         Native(
-            "Colibri 3.0.3's C core (C library), built from colibri-stateless "
-            "3.0.3's source",
+            "Colibri 3.2.5's C core before its tag (C library), built from "
+            "colibri-stateless 3.2.5-dev.717b724's source",
             "MIT",
-            "services/freedom-colibrid/notices/colibri-3.0.3-LICENSE",
-            f"colibri-stateless 3.0.3 git:{COLIBRI_PIN}",
+            "services/freedom-colibrid/notices/colibri-LICENSE",
+            f"colibri-stateless 3.2.5-dev.717b724 git:{COLIBRI_PIN}",
         ),
         Native(
             "trezor-crypto and Mbed TLS's RIPEMD-160 (C library), Colibri "
-            "3.0.3's libs/crypto",
+            "3.2.5's libs/crypto",
             "MIT AND Apache-2.0",
             "services/freedom-colibrid/notices/colibri-libs-crypto-NOTICE",
-            f"colibri-stateless 3.0.3 git:{COLIBRI_PIN}",
+            f"colibri-stateless 3.2.5-dev.717b724 git:{COLIBRI_PIN}",
         ),
         Native(
-            "blst 0.3.13 (C library), as colibri-stateless 3.0.3's CMake "
+            "blst 0.3.13 (C library), as colibri-stateless 3.2.5's CMake "
             "fetches it",
             "Apache-2.0",
             "services/freedom-colibrid/notices/blst-0.3.13-LICENSE",
-            f"colibri-stateless 3.0.3 git:{COLIBRI_PIN}",
+            f"colibri-stateless 3.2.5-dev.717b724 git:{COLIBRI_PIN}",
         ),
         Native(
             "evmone 0.23.0 with EVMC (C++ library), as colibri-stateless "
-            "3.0.3's CMake fetches it",
+            "3.2.5's CMake fetches it",
             "Apache-2.0",
             "services/freedom-colibrid/notices/evmone-0.23.0-LICENSE",
-            f"colibri-stateless 3.0.3 git:{COLIBRI_PIN}",
+            f"colibri-stateless 3.2.5-dev.717b724 git:{COLIBRI_PIN}",
         ),
         Native(
-            "intx 0.15.0 (C++ library), as colibri-stateless 3.0.3's CMake "
+            "intx 0.15.0 (C++ library), as colibri-stateless 3.2.5's CMake "
             "fetches it",
             "Apache-2.0",
             "services/freedom-colibrid/notices/intx-0.15.0-LICENSE",
-            f"colibri-stateless 3.0.3 git:{COLIBRI_PIN}",
+            f"colibri-stateless 3.2.5-dev.717b724 git:{COLIBRI_PIN}",
         ),
     ],
 }

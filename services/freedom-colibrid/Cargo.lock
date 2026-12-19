@@ -59,13 +59,14 @@ dependencies = [
 
 [[package]]
 name = "colibri-stateless"
-version = "3.0.3"
-source = "git+https://github.com/solardev-xyz/colibri-stateless?rev=24d095198005e74bf3ed0a97d12d8fc7645aa93a#24d095198005e74bf3ed0a97d12d8fc7645aa93a"
+version = "3.2.5-dev.717b724"
+source = "git+https://github.com/solardev-xyz/colibri-stateless?rev=e478152fe99fdd9635515f3a032bab333a000f5f#e478152fe99fdd9635515f3a032bab333a000f5f"
 dependencies = [
  "cmake",
  "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
 ]
 
@@ -225,7 +226,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "freedom-colibrid"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "colibri-stateless",
  "fc-colibri",

@@ -15,7 +15,7 @@
 [package]
 name = "freedom-colibrid"
 description = "The Colibri service process: Colibri's verifier as a native, confined process (design 0014)"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -27,25 +27,24 @@ resolver = "3"
 
 [dependencies]
 # Colibri's C core and its safe Rust API, pinned to a commit of the
-# solardev-xyz fork until upstream releases the changes 0014 needs
-# (Option A): branch freedom/pinned-3.0.3, tag v3.0.3 with the four
-# upstream PRs (corpus-core/colibri-stateless #439 http feature, #440
-# offline pinned build, #441 safe answers, #442 verifier-only build)
-# backported, plus a fixed clock for replays, a step's status text with
-# the step, a proof decoder through the C API, the fix for the leaked
-# results of nested calls (#444) with its regression test, and the fixes
-# the fuzz targets led to: upstream's bounds on ssz_is_valid's nesting
-# depth and on a dynamic container's length (both from dev); the error a
-# failed c4_verify_create_ctx leaked (corpus-core/colibri-stateless #450);
-# responses zero-terminated, as json_parse needs (#451); and the
-# checkpointz validation error freed (#452). On MSVC its build script
-# builds the C core with the static runtime when Rust links it statically
-# (the release's +crt-static), and it passes COLIBRI_BLST_CFLAGS to blst's
-# own build script (the release's hardening). The crate version is 3.0.3,
-# so the C core reports 196611, the version the COL-1 traces were recorded
-# with. No default features: no HTTP client (tokio, reqwest), no download
-# of a prebuilt archive, no prover (PROVER=OFF), no OP-Stack.
-colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "24d095198005e74bf3ed0a97d12d8fc7645aa93a", default-features = false }
+# solardev-xyz fork: branch freedom/colibri-3.2.5-dev-717b724, upstream's
+# `dev` at 717b724d8 (the code of the coming 3.2.5 release, before its tag;
+# the provers send the ZK sync proof only to 3.2.5 clients, freedom-browser
+# #1541) with the fork's commits upstream doesn't have: a fixed clock for
+# replays (three commits), the checkpointz validation error freed
+# (corpus-core/colibri-stateless #452), the static MSVC runtime when Rust
+# links the C core statically (#445), COLIBRI_BLST_CFLAGS for blst's own
+# build script, regression tests for #450, #451 and ssz_is_valid's nesting
+# bound (upstream fixed those three itself), the crate version 3.2.5-dev.717b724
+# (so the C core reports 197125, the version vectors/colibri.json was
+# recorded with), decode_proof_text (the decoder's output as the C core
+# wrote it), and `arb` and `eez` features, so this Ethereum-only build
+# compiles neither the Arbitrum nor the EEZ verifier, nor zstd. Everything
+# else the 3.0.3 branch carried is upstream now. It
+# moves to the v3.2.5 tag once that is published. No default features: no
+# HTTP client (tokio, reqwest), no download of a prebuilt archive, no prover
+# (PROVER=OFF), no OP-Stack.
+colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "e478152fe99fdd9635515f3a032bab333a000f5f", default-features = false }
 
 # The service's skeleton and protocol, shared with the core and the other
 # services by path (0007, 0014).

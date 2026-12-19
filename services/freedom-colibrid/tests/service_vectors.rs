@@ -648,13 +648,10 @@ fn run_checkpoint_case(case: &Value) -> Result<(), String> {
         .unwrap_or(1);
     // What the recording's C core decoded, and how its verification ended.
     let decode = ops.iter().find(|op| op["op"] == "decode");
-    let decoded_digest = if case["deviation"] == "checked-decode" {
-        None
-    } else {
-        decode
-            .and_then(|op| op.get("result"))
-            .filter(|r| !r.is_null())
-    };
+    // A proof the decoder refused is recorded with its reason (`error`).
+    let decoded_digest = decode
+        .and_then(|op| op.get("result"))
+        .filter(|r| !r.is_null() && r.get("error").is_none());
     let last_verify: Option<Value> = ops
         .iter()
         .filter(|op| op["op"] == "verify")

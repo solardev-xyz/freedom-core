@@ -30,8 +30,9 @@ use serde_json::json;
 use serde_json::value::RawValue;
 
 use crate::request::{
-    Env, FetchBudget, Fetched, PendingStatus, RawRequest, Reply, Stop, SuccessStatus, TaskState,
-    VERIFY_FLAGS, all_unless_cancelled, cancelled, cut_error, fetch, send_reply,
+    ACCEPT_ZK_PROOF, Env, FetchBudget, Fetched, PendingStatus, RawRequest, Reply, Stop,
+    SuccessStatus, TaskState, VERIFY_FLAGS, all_unless_cancelled, cancelled, cut_error, fetch,
+    send_reply,
 };
 
 /// The proof: the fetch contract's `checkpoint_proof`, 4 MiB at most.
@@ -41,6 +42,10 @@ const MAX_OTHER: u64 = 64 << 10;
 /// What the verifier is asked, as the worker asks it.
 const METHOD: &str = "eth_getBlockByNumber";
 const ARGS: &str = r#"["latest",false]"#;
+/// The verifier's flags: [`VERIFY_FLAGS`], and ZK sync data accepted, since
+/// the proof is asked for with `zk_proof` (the fetch contract's
+/// `checkpoint_proof` payload).
+const CHECKPOINT_VERIFY_FLAGS: u32 = VERIFY_FLAGS | ACCEPT_ZK_PROOF;
 /// The decoder's refusal, as the WASM binding throws it.
 const UNKNOWN_PROOF: &str = "Unknown proof format";
 
@@ -141,7 +146,7 @@ async fn check(env: &Rc<Env>, id: u64, p: &Params, state: &Rc<TaskState>) -> Rep
     }
     let decoded = match env
         .call(id, state, "decode", || {
-            colibri_stateless::decode_proof(&proof)
+            colibri_stateless::decode_proof_text(&proof)
         })
         .await
     {
@@ -155,7 +160,7 @@ async fn check(env: &Rc<Env>, id: u64, p: &Params, state: &Rc<TaskState>) -> Rep
     if env.shared.over_resident() {
         return failed("decode", OVER_RESIDENT);
     }
-    let Some(decoded) = decoded else {
+    let Ok(decoded) = decoded else {
         return failed("decode", UNKNOWN_PROOF);
     };
     if RawValue::from_string(decoded.clone()).is_err() {
@@ -165,7 +170,7 @@ async fn check(env: &Rc<Env>, id: u64, p: &Params, state: &Rc<TaskState>) -> Rep
     let created = match env
         .call(id, state, "create", || {
             crate::testhooks::in_create();
-            Verifier::new(&proof, METHOD, ARGS, chain, None, VERIFY_FLAGS)
+            Verifier::new(&proof, METHOD, ARGS, chain, None, CHECKPOINT_VERIFY_FLAGS)
         })
         .await
     {

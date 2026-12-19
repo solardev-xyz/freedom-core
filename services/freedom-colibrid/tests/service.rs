@@ -66,8 +66,8 @@ fn hello_reports_the_build_and_a_private_process_writes_nothing() {
     let hello = colibrid.hello();
     assert_eq!(hello["protocol"], 1);
     assert_eq!(hello["service_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(hello["colibri_version"], "3.0.3");
-    assert_eq!(hello["client_version"], 196_611);
+    assert_eq!(hello["colibri_version"], "3.2.5-dev.717b724");
+    assert_eq!(hello["client_version"], 197_125);
     assert_eq!(hello["chain_id"], 1);
     assert_eq!(hello["network"], "offline");
     assert_eq!(hello["build"]["prover"], false);

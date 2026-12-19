@@ -926,7 +926,7 @@ publish job that runs no repository code.
    `(cd services/freedom-colibrid && cargo fetch --locked) && python3 scripts/third-party-notices.py --binary freedom-colibrid`.
    CI (`colibrid.yml`'s deny job) and the release workflow's first job fail
    when it is stale. Besides the crates and the runtime, it lists the C code
-   `colibri-stateless` 3.0.3 builds in, each entry tied to that version and
+   `colibri-stateless` builds in (3.2.5's code, before its tag), each entry tied to that version and
    to the reviewed commit (`COLIBRI_PIN` in the script), so a new pin, even
    of the same version, fails until its entries (`NATIVE`) are re-checked.
    The license gate holds `notices/c-sources.json` to the same commit (its
@@ -947,7 +947,7 @@ publish job that runs no repository code.
    (MPL-2.0) beside THIRD-PARTY-NOTICES.
 1. **Bump the version** in a PR: `version` in
    `services/freedom-colibrid/Cargo.toml`, and its own `Cargo.lock`. The
-   C core's version (196611, `colibri.hello`'s `client_version`) is the
+   C core's version (197125, `colibri.hello`'s `client_version`) is the
    pin's, independent of the service's.
 2. **Tag the merged commit on `main`** once the bump PR records a result
    for every item in step 5a (below) and its CI is green, as for the core

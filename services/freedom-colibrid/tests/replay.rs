@@ -2,7 +2,8 @@
 //! verifier-only C core.
 //!
 //! `vectors/colibri.json` records each call the reference made into the
-//! WASM build of the C core (3.0.3, version 196611): method support,
+//! WASM build of the C core (3.2.5 code before its tag, version 197125, the
+//! build `vectors/generator/colibri.js` pins by digest): method support,
 //! context creation, the freshness bound, each step's status text
 //! verbatim, every answer and error, frees, decodes, verifications, and the
 //! store's gets, sets and deletes. This test makes the same calls, with the
@@ -24,8 +25,9 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use colibri_stateless::{
-    PendingRequest, ProverMode, RpcCtx, Step, Storage, Verifier, decode_proof,
-    get_current_version_number, get_method_support, register_storage, set_fixed_time,
+    ColibriError, PendingRequest, ProofError, ProverMode, RpcCtx, Step, Storage, Verifier,
+    decode_proof_text, get_current_version_number, get_method_support, register_storage,
+    set_fixed_time,
 };
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -37,8 +39,8 @@ use std::time::{Duration, Instant};
 
 const CASE_ENV: &str = "FREEDOM_COLIBRID_REPLAY_CASE";
 const STORES_ENV: &str = "FREEDOM_COLIBRID_REPLAY_STORES";
-/// The version number the traces were recorded with (3.0.3).
-const CLIENT_VERSION: u32 = 196_611;
+/// The version number the traces were recorded with (3.2.5).
+const CLIENT_VERSION: u32 = 197_125;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -776,17 +778,18 @@ fn run_case(id: &str) -> Result<()> {
                 let proof = bodies
                     .get(text(op, "sha256").map_err(at)?, len)
                     .map_err(at)?;
-                let native = decode_proof(&proof)
-                    .map(|s| serde_json::json!({ "chars": s.encode_utf16().count(), "sha256": sha256_hex(s.as_bytes()) }))
-                    .unwrap_or(Value::Null);
-                // Deviation `checked-decode`: the service's decode checks the
-                // proof first, so the design's result, not the reference's.
-                let recorded =
-                    if case.get("deviation").and_then(Value::as_str) == Some("checked-decode") {
-                        field(field(case, "design").map_err(at)?, "decode").map_err(at)?
-                    } else {
-                        field(op, "result").map_err(at)?
-                    };
+                // The decoder's answer, as the recording keeps it: the proof's
+                // text by length and digest, or the reason it was refused.
+                let native = match decode_proof_text(&proof) {
+                    Ok(s) => {
+                        serde_json::json!({ "chars": s.encode_utf16().count(), "sha256": sha256_hex(s.as_bytes()) })
+                    }
+                    Err(ColibriError::Proof(ProofError::InvalidData(reason))) => {
+                        serde_json::json!({ "error": reason })
+                    }
+                    Err(e) => return Err(at(format!("decode: {e}"))),
+                };
+                let recorded = field(op, "result").map_err(at)?;
                 if &native != recorded {
                     return Err(at(format!("decoded {native}, the reference {recorded}")));
                 }
