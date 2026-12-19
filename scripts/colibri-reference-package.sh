@@ -26,8 +26,10 @@ IMAGE=emscripten/emsdk:4.0.3@sha256:8dd584d0b33bfae94f57cc000adf02d94621aaf94b84
 
 out=${1:?usage: colibri-reference-package.sh <node_modules dir>}
 work=$(mktemp -d)
-# The container builds as root; the trap removes what it left whatever its modes.
-trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work" 2>/dev/null || true' EXIT
+# The container builds as root and opens the tree's modes when it exits,
+# whatever the build's outcome, so the host can remove it; the trap keeps
+# the script's own exit status.
+trap 'status=$?; rm -rf "$work" 2>/dev/null || true; exit $status' EXIT
 
 git init -q "$work/src"
 git -C "$work/src" fetch -q --depth 1 "$FORK" "$COMMIT"
@@ -36,10 +38,10 @@ test "$(git -C "$work/src" rev-parse HEAD)" = "$COMMIT"
 
 docker run --rm --platform linux/amd64 -v "$work/src:/src" -w /src -e C4_VERSION="$C4_VERSION" "$IMAGE" bash -c '
   set -euo pipefail
+  trap "chmod -R a+rwX /src" EXIT
   emcmake cmake -B build -DWASM=true -DWASM_EMBED=OFF -DCLI=false -DTEST=false -DCURL=false \
     -DCHAIN_OP=ON -DCMAKE_BUILD_TYPE=MINSIZREL -S . > /tmp/configure.log 2>&1 || { tail -50 /tmp/configure.log; exit 1; }
-  cmake --build build > /tmp/build.log 2>&1 || { tail -80 /tmp/build.log; exit 1; }
-  chmod -R a+rwX /src'
+  cmake --build build > /tmp/build.log 2>&1 || { tail -80 /tmp/build.log; exit 1; }'
 
 package="$out/@corpus-core/colibri-stateless"
 rm -rf "$package"

@@ -477,6 +477,7 @@ jobs:
             --safe-phone-browser "$FREEDOM_BROWSER_SAFE_PHONE_CHECKOUT"
           node --test vectors/generator/check.test.js
           node --test vectors/generator/colibri-contract.test.js
+          node --test vectors/generator/colibri-stack.test.js
       # fc-swarm's write-side answers (design 0015, SWM-2) from bee-js 13.2.0
       # and core-sdk 0.2.2, the versions and integrity the Radicle
       # reference's lockfile pins; the generator refuses any other version.

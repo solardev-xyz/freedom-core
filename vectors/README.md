@@ -161,11 +161,13 @@ Like the Radicle reference, it moves on its own. Its worlds come from `fixtures/
   build dies at that step), and a 2024 transaction, which the mainnet prover refuses with an
   HTTP error and on Gnosis recurses the same way. Where the WASM build runs out depends on
   the host's stack and tiering (a `RangeError` after one number of reads, or a `memory
-  access out of bounds` trap after another), so these three cases record the exhaustion
-  itself (`STACK_EXHAUSTION_CASES` in `colibri.js`): the step's trap as `stack exhausted`,
-  its reads by distinct key and value and its writes in order, nothing after it, and the
-  outcome `{ ok: false, stack_exhausted: true }`. The native replay compares such a step
-  the same way. A trap in any other case fails generation. A ZK-off client now reads a days-old receipt
+  access out of bounds` trap after another, each with its own end), so these three cases
+  record the exhaustion itself (`STACK_EXHAUSTION_CASES` in `colibri.js`), once the raw run
+  is one of those two shapes exactly and the step read nothing but its chain's pending list,
+  a miss each time, at least 256 times: the step's trap as `stack exhausted`, that one read,
+  nothing after it, and the outcome `{ ok: false, stack_exhausted: true }`. The native
+  replay compares such a step by distinct reads and ordered writes. Any other shape, or a
+  trap in any other case, fails generation (`generator/colibri-stack.test.js`). A ZK-off client now reads a days-old receipt
   (`100-std-receipt`).
 - **F-1's `earliest`** is sent unproved to the package's first RPC host, like `pending`,
   `eth_gasPrice` and `eth_feeHistory`, but that host answers with its own error, which the
