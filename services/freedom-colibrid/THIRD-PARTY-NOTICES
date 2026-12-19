@@ -13,7 +13,7 @@ Crates:
 - bitflags 2.13.2: MIT OR Apache-2.0
 - block-buffer 0.12.1: MIT OR Apache-2.0
 - cfg-if 1.0.5: MIT OR Apache-2.0
-- colibri-stateless 3.0.3: MIT
+- colibri-stateless 3.2.5-dev.717b724: MIT
 - cpufeatures 0.3.1: MIT OR Apache-2.0
 - crypto-common 0.2.2: MIT OR Apache-2.0
 - digest 0.11.3: MIT OR Apache-2.0
@@ -43,11 +43,11 @@ Crates:
 - zmij 1.0.23: MIT
 
 C libraries that crates above bundle, built into the binary:
-- Colibri 3.0.3's C core (C library), built from colibri-stateless 3.0.3's source: MIT
-- trezor-crypto and Mbed TLS's RIPEMD-160 (C library), Colibri 3.0.3's libs/crypto: MIT AND Apache-2.0
-- blst 0.3.13 (C library), as colibri-stateless 3.0.3's CMake fetches it: Apache-2.0
-- evmone 0.23.0 with EVMC (C++ library), as colibri-stateless 3.0.3's CMake fetches it: Apache-2.0
-- intx 0.15.0 (C++ library), as colibri-stateless 3.0.3's CMake fetches it: Apache-2.0
+- Colibri 3.2.5's C core before its tag (C library), built from colibri-stateless 3.2.5-dev.717b724's source: MIT
+- trezor-crypto and Mbed TLS's RIPEMD-160 (C library), Colibri 3.2.5's libs/crypto: MIT AND Apache-2.0
+- blst 0.3.13 (C library), as colibri-stateless 3.2.5's CMake fetches it: Apache-2.0
+- evmone 0.23.0 with EVMC (C++ library), as colibri-stateless 3.2.5's CMake fetches it: Apache-2.0
+- intx 0.15.0 (C++ library), as colibri-stateless 3.2.5's CMake fetches it: Apache-2.0
 
 Rust 1.99 toolchain runtime:
 - addr2line 0.27.1 (Rust standard library): Apache-2.0 OR MIT
@@ -1837,7 +1837,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: colibri-stateless 3.0.3 (LICENSE), Colibri 3.0.3's C core (C library), built from colibri-stateless 3.0.3's source (colibri-3.0.3-LICENSE)
+Used by: colibri-stateless 3.2.5-dev.717b724 (LICENSE), Colibri 3.2.5's C core before its tag (C library), built from colibri-stateless 3.2.5-dev.717b724's source (colibri-LICENSE)
 ------------------------------------------------------------------------
 The MIT License (MIT)
 
@@ -3644,7 +3644,7 @@ is licensed under:
 at your option.
 
 ========================================================================
-Used by: seccompiler 0.5.0 (LICENSE-APACHE), zeroize 1.9.2 (LICENSE-APACHE), blst 0.3.13 (C library), as colibri-stateless 3.0.3's CMake fetches it (blst-0.3.13-LICENSE), evmone 0.23.0 with EVMC (C++ library), as colibri-stateless 3.0.3's CMake fetches it (evmone-0.23.0-LICENSE), intx 0.15.0 (C++ library), as colibri-stateless 3.0.3's CMake fetches it (intx-0.15.0-LICENSE)
+Used by: seccompiler 0.5.0 (LICENSE-APACHE), zeroize 1.9.2 (LICENSE-APACHE), blst 0.3.13 (C library), as colibri-stateless 3.2.5's CMake fetches it (blst-0.3.13-LICENSE), evmone 0.23.0 with EVMC (C++ library), as colibri-stateless 3.2.5's CMake fetches it (evmone-0.23.0-LICENSE), intx 0.15.0 (C++ library), as colibri-stateless 3.2.5's CMake fetches it (intx-0.15.0-LICENSE)
 ------------------------------------------------------------------------
 Apache License
                            Version 2.0, January 2004
@@ -3911,7 +3911,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: trezor-crypto and Mbed TLS's RIPEMD-160 (C library), Colibri 3.0.3's libs/crypto (colibri-libs-crypto-NOTICE)
+Used by: trezor-crypto and Mbed TLS's RIPEMD-160 (C library), Colibri 3.2.5's libs/crypto (colibri-libs-crypto-NOTICE)
 ------------------------------------------------------------------------
 The MIT License (MIT)
 

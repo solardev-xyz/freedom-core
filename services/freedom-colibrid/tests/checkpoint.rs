@@ -28,10 +28,8 @@ const WAIT: Duration = Duration::from_secs(30);
 
 /// COL-1's `checkpoint-mainnet` proof, as the prover served it.
 fn mainnet_proof() -> Vec<u8> {
-    std::fs::read(repo_root().join(
-        "vectors/fixtures/colibri/bodies/d522993401e852dc0b0a73971ca818a5b44a6da8f996b36d1037f7ef00d54431.bin",
-    ))
-    .unwrap()
+    std::fs::read(repo_root().join("vectors/fixtures/colibri/checkpoints/mainnet/proof.ssz"))
+        .unwrap()
 }
 
 fn spawned(chain: u64, env: &[(&str, &str)]) -> Colibrid {

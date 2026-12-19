@@ -51,7 +51,9 @@ FILES.push('sqlite.json', 'generator/sqlite.js', 'generator/sqlite-payments.js')
 FILES.push('bee-seal.json', 'generator/bee-seal.js');
 FILES.push('colibri.json', 'generator/colibri.js', 'generator/colibri-cases.js', 'generator/colibri-contract.js',
   'generator/colibri-capture.js', 'fixtures/colibri/sessions.json',
-  ...fs.readdirSync(path.join(SOURCE, 'fixtures/colibri/bodies')).map((name) => `fixtures/colibri/bodies/${name}`));
+  ...fs.readdirSync(path.join(SOURCE, 'fixtures/colibri/bodies')).map((name) => `fixtures/colibri/bodies/${name}`),
+  ...['mainnet', 'gnosis'].flatMap((network) => ['proof.ssz', 'responses.json', 'verified-checkpoint.json']
+    .map((name) => `fixtures/colibri/checkpoints/${network}/${name}`)));
 
 // Every module of the swarm generator (`swarm.js` and each `swarm-*.js`, its
 // workers and helpers included), read from the directory so a new one can't

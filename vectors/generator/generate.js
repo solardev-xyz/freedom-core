@@ -80,9 +80,11 @@ const STORES_REFERENCE_COMMIT = '9d4ea62516034731dea082c6d81765e355f1182f';
 // integration/rust-core, with #1081 (no local proving), #1071 (the private
 // store) and #1083 (no ENS through Colibri). Its generator (colibri.js) loads
 // colibri-runtime.js, colibri-worker.js and checkpoint-verifier-worker.js
-// whole, over the checkout's installed @corpus-core/colibri-stateless 3.0.3
-// (c4w.wasm checked by digest) and its ethers. Like the Radicle reference, it
-// moves on its own.
+// whole, with its named reference patches (colibri.js, REFERENCE_PATCHES),
+// over the @corpus-core/colibri-stateless installed beside it, which
+// scripts/colibri-reference-package.sh builds from the code of the coming
+// 3.2.5 (c4w.wasm checked by digest), and ethers. Like the Radicle reference,
+// it moves on its own.
 const COLIBRI_REFERENCE_COMMIT = '7cf6a0c299b50b64944d5d246a911bdb25dc5c82';
 // The window.swarm vectors' reference (design 0015, SWM-1): freedom-browser's
 // integration/rust-core, with #1057 (the metered feed reads, feedEntryExists,
