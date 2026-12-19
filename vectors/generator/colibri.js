@@ -39,7 +39,7 @@ const NODE_LOAD = Module._load;
 // The package the reference installs: @corpus-core/colibri-stateless built
 // from upstream's `dev` at 717b724d8 with freedom-colibrid's fork commits
 // (solardev-xyz/colibri-stateless, branch freedom/colibri-3.2.5-dev-717b724
-// at 0aab59ff), the code of the coming 3.2.5 release before its tag
+// at e478152f, freedom-colibrid's pin), the code of the coming 3.2.5 release before its tag
 // (freedom-browser #1541: the provers send the ZK sync proof only to 3.2.5
 // clients). Built as upstream's bindings-emscripten.yml builds it, with
 // Emscripten 4.0.3, `C4_VERSION=3.2.5-dev.717b724` and no native addon, its
@@ -76,6 +76,23 @@ const REFERENCE_PATCHES = {
   },
 };
 const PATCH_NAMES = Object.keys(REFERENCE_PATCHES);
+
+// The cases whose lookup recurses until the stack runs out (#750,
+// corpus-core/colibri-stateless#435): an unknown hash on both chains, and
+// Gnosis' 2024 transaction. Where the WASM build runs out depends on the
+// host's stack and tiering, not on the C core: it throws `RangeError:
+// Maximum call stack size exceeded` or traps with `memory access out of
+// bounds`, after a different number of reads of the same key, and the
+// runtime's own trap handling then differs. So these cases record the
+// exhaustion itself (`stackExhausted`): the trap step's text is
+// `stack exhausted`, its reads by distinct key and value (its writes as
+// they came), nothing after it, and the request's outcome
+// `{ ok: false, stack_exhausted: true }`. The native replay already
+// compares such a step's reads by distinct key and value and its writes in
+// order (freedom-colibrid's tests/replay.rs, check_trap_store). A trap in
+// any other case, or another failure here, fails generation.
+const STACK_EXHAUSTION_CASES = new Set(['1-receipt-unknown', '100-tx-unindexed', '100-receipt-unknown']);
+const STACK_EXHAUSTION = /^(?:RangeError: Maximum call stack size exceeded|RuntimeError: memory access out of bounds)$/;
 const FORK_SCHEDULE = /\/eth\/v1\/config\/fork_schedule$/;
 // Results longer than this are recorded as a digest: the step's status text,
 // recorded whole, carries them.
@@ -316,6 +333,28 @@ function instrumentModule(c4w, recorder, state) {
       };
     },
   });
+}
+
+/** A stack-exhaustion case's run, recorded as STACK_EXHAUSTION_CASES says. */
+function stackExhausted(kase, run) {
+  const events = run.recorder.events;
+  const traps = events.map((event, index) => ('trap' in event ? index : -1)).filter((index) => index >= 0);
+  assert.equal(traps.length, 1, `${kase.id}: one trapped step`);
+  const [at] = traps;
+  assert.match(events[at].trap, STACK_EXHAUSTION, `${kase.id}: the trap is the stack's`);
+  let first = at;
+  while (first > 0 && events[first - 1].op.startsWith('store_')) first -= 1;
+  const ops = events.slice(first, at);
+  const reads = [...new Map(ops.filter((op) => op.op === 'store_get').map((op) => [JSON.stringify(op), op])).entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, op]) => op);
+  const writes = ops.filter((op) => op.op !== 'store_get');
+  const step = { ...events[at], trap: 'stack exhausted' };
+  run.recorder.events = [...events.slice(0, first), ...reads, ...writes, step];
+  const last = run.outcome.outcomes.length - 1;
+  const trapped = events.slice(0, at).filter((event) => event.op === 'request').length - 1;
+  assert.equal(trapped, last, `${kase.id}: the trapped request is the case's last`);
+  assert.equal(run.outcome.outcomes[last].ok, false, `${kase.id}: a stack exhaustion ends in no result`);
+  run.outcome.outcomes[last] = { ok: false, stack_exhausted: true };
 }
 
 /** The decoder's answer as recorded: its proof's text by length and digest, or its reason. */
@@ -680,6 +719,8 @@ async function build(checkout, meta, { partial = false }) {
     const session = kase.kind === 'checkpoint' ? null : fixtures.sessions[kase.session];
     if (kase.kind !== 'checkpoint') assert.ok(session, `${kase.id}: session ${kase.session} was never captured`);
     const run = await runCase(reference, kase, { session, stores });
+    if (STACK_EXHAUSTION_CASES.has(kase.id)) stackExhausted(kase, run);
+    else assert.ok(!run.recorder.events.some((event) => 'trap' in event), `${kase.id}: a step trapped`);
     const scheduled = run.recorder.events.filter((event) => event.op === 'fetch' && FORK_SCHEDULE.test(event.url));
     assert.equal(scheduled.length, 0, `${kase.id}: the patched reference fetched the fork schedule`);
     if (run.outcome.store) stores.set(kase.id, run.outcome.store);

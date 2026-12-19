@@ -157,10 +157,15 @@ Like the Radicle reference, it moves on its own. Its worlds come from `fixtures/
   the service still refuses them before any context, where the reference asks the prover.
 - **The transaction index** (`tx_cache?max_blocks=256`) holds transactions days old, so the
   prover fallback is reached only for hashes it lacks: an unknown hash, whose lookup
-  recurses until the stack runs out (#750, corpus-core/colibri-stateless#435; 3.2.5 throws
-  `Maximum call stack size exceeded` where 3.0.3 trapped, and the native build dies at that
-  step), and a 2024 transaction, which the mainnet prover refuses with an HTTP error and on
-  Gnosis recurses the same way. A ZK-off client now reads a days-old receipt
+  recurses until the stack runs out (#750, corpus-core/colibri-stateless#435; the native
+  build dies at that step), and a 2024 transaction, which the mainnet prover refuses with an
+  HTTP error and on Gnosis recurses the same way. Where the WASM build runs out depends on
+  the host's stack and tiering (a `RangeError` after one number of reads, or a `memory
+  access out of bounds` trap after another), so these three cases record the exhaustion
+  itself (`STACK_EXHAUSTION_CASES` in `colibri.js`): the step's trap as `stack exhausted`,
+  its reads by distinct key and value and its writes in order, nothing after it, and the
+  outcome `{ ok: false, stack_exhausted: true }`. The native replay compares such a step
+  the same way. A trap in any other case fails generation. A ZK-off client now reads a days-old receipt
   (`100-std-receipt`).
 - **F-1's `earliest`** is sent unproved to the package's first RPC host, like `pending`,
   `eth_gasPrice` and `eth_feeHistory`, but that host answers with its own error, which the

@@ -1,6 +1,7 @@
 //! The verifier over any proof and any answers to its data requests, as
 //! the checkpoint process runs it (design 0014): `eth_getBlockByNumber
-//! ["latest",false]` on a memory store. The input is a proof (its length
+//! ["latest",false]` on a memory store, with its flags (verified-only, and
+//! ZK sync data accepted: `CHECKPOINT_VERIFY_FLAGS`, 4098). The input is a proof (its length
 //! first, 4 bytes, little-endian), then each answer the same way, given in
 //! order to the requests the verifier makes, for at most a few steps.
 //!
@@ -40,7 +41,7 @@ fuzz_target!(|data: &[u8]| {
         r#"["latest",false]"#,
         1,
         None,
-        2,
+        2 | (1 << 12),
     ) else {
         return;
     };

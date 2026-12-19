@@ -46,7 +46,10 @@ const ARGS: &str = r#"["latest",false]"#;
 /// the proof is asked for with `zk_proof` (the fetch contract's
 /// `checkpoint_proof` payload).
 const CHECKPOINT_VERIFY_FLAGS: u32 = VERIFY_FLAGS | ACCEPT_ZK_PROOF;
-/// The decoder's refusal, as the WASM binding throws it.
+/// The refusal when the decoder gives no reason of its own (its answer
+/// wasn't one, or the bytes passed 4 GiB). The C core's own reasons
+/// (`Unknown proof format: …`, `Invalid proof: …`) pass through, cut as
+/// every error is.
 const UNKNOWN_PROOF: &str = "Unknown proof format";
 
 /// `colibri.checkpoint`'s params.
@@ -160,8 +163,12 @@ async fn check(env: &Rc<Env>, id: u64, p: &Params, state: &Rc<TaskState>) -> Rep
     if env.shared.over_resident() {
         return failed("decode", OVER_RESIDENT);
     }
-    let Ok(decoded) = decoded else {
-        return failed("decode", UNKNOWN_PROOF);
+    let decoded = match decoded {
+        Ok(decoded) => decoded,
+        Err(colibri_stateless::ColibriError::Proof(
+            colibri_stateless::ProofError::InvalidData(reason),
+        )) => return failed("decode", &reason),
+        Err(_) => return failed("decode", UNKNOWN_PROOF),
     };
     if RawValue::from_string(decoded.clone()).is_err() {
         return failed("decode", "the decoded proof isn't JSON");

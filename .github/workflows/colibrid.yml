@@ -295,6 +295,9 @@ jobs:
       - name: Lockfile, format and lints
         working-directory: services/freedom-colibrid/fuzz
         run: |
+          # The targets fuzz the service's own pin of colibri-stateless.
+          test "$(grep -o 'colibri-stateless = .*rev = "[0-9a-f]*"' Cargo.toml | grep -o '[0-9a-f]\{40\}')" = \
+            "$(grep -o 'colibri-stateless = .*rev = "[0-9a-f]*"' ../Cargo.toml | grep -o '[0-9a-f]\{40\}')"
           cargo fetch --locked
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
