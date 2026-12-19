@@ -24,7 +24,7 @@ cargo-fuzz = true
 
 [dependencies]
 # The service's pin, exactly.
-colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "e478152fe99fdd9635515f3a032bab333a000f5f", default-features = false }
+colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "dcb0a1e06562759a2ba4a9bffc731cf275ec086e", default-features = false }
 libfuzzer-sys = "0.4.13"
 # A decoded proof must be JSON.
 serde_json = "1"

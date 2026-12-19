@@ -19,7 +19,7 @@
 set -euo pipefail
 
 FORK=https://github.com/solardev-xyz/colibri-stateless
-COMMIT=e478152fe99fdd9635515f3a032bab333a000f5f
+COMMIT=dcb0a1e06562759a2ba4a9bffc731cf275ec086e
 C4_VERSION=3.2.5-dev.717b724
 PACKAGE_VERSION=3.2.5
 IMAGE=emscripten/emsdk:4.0.3@sha256:8dd584d0b33bfae94f57cc000adf02d94621aaf94b848371d98a24b891b84ee5

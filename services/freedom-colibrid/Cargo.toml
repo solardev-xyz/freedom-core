@@ -39,12 +39,14 @@ resolver = "3"
 # (so the C core reports 197125, the version vectors/colibri.json was
 # recorded with), decode_proof_text (the decoder's output as the C core
 # wrote it), and `arb` and `eez` features, so this Ethereum-only build
-# compiles neither the Arbitrum nor the EEZ verifier, nor zstd. Everything
+# compiles neither the Arbitrum nor the EEZ verifier, nor zstd, with the
+# build directory's configuration in one short segment (Windows' path
+# limit). Everything
 # else the 3.0.3 branch carried is upstream now. It
 # moves to the v3.2.5 tag once that is published. No default features: no
 # HTTP client (tokio, reqwest), no download of a prebuilt archive, no prover
 # (PROVER=OFF), no OP-Stack.
-colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "e478152fe99fdd9635515f3a032bab333a000f5f", default-features = false }
+colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "dcb0a1e06562759a2ba4a9bffc731cf275ec086e", default-features = false }
 
 # The service's skeleton and protocol, shared with the core and the other
 # services by path (0007, 0014).

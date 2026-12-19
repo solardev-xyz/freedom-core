@@ -39,7 +39,7 @@ const NODE_LOAD = Module._load;
 // The package the reference installs: @corpus-core/colibri-stateless built
 // from upstream's `dev` at 717b724d8 with freedom-colibrid's fork commits
 // (solardev-xyz/colibri-stateless, branch freedom/colibri-3.2.5-dev-717b724
-// at e478152f, freedom-colibrid's pin), the code of the coming 3.2.5 release before its tag
+// at dcb0a1e0, freedom-colibrid's pin), the code of the coming 3.2.5 release before its tag
 // (freedom-browser #1541: the provers send the ZK sync proof only to 3.2.5
 // clients). Built as upstream's bindings-emscripten.yml builds it, with
 // Emscripten 4.0.3, `C4_VERSION=3.2.5-dev.717b724` and no native addon, its

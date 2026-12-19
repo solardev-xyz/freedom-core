@@ -152,7 +152,7 @@ def zig_glibc_runtime(startup_notice):
 
 # The solardev-xyz/colibri-stateless commit freedom-colibrid's notices were
 # checked at (services/freedom-colibrid/Cargo.toml's pin).
-COLIBRI_PIN = "e478152fe99fdd9635515f3a032bab333a000f5f"
+COLIBRI_PIN = "dcb0a1e06562759a2ba4a9bffc731cf275ec086e"
 
 # The solardev-xyz/git2-rs commit freedom-radicled builds libgit2-sys from
 # (services/freedom-radicled/Cargo.toml's [patch.crates-io]), and the
