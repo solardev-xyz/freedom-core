@@ -349,6 +349,23 @@ fn number(params: &JsValue, key: &str) -> Result<f64, ErrorBody> {
     }
 }
 
+/// Each of `keys` present in the request spelled as a non-negative integer
+/// (`1`, not `1.0` or `-0`), as `sign.*` reads an index (`as_u64`): a
+/// question about who signs asks about an index signing would take.
+fn integer_spelled(raw: Option<&str>, keys: &[&str]) -> Result<(), ErrorBody> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw.unwrap_or("{}")).map_err(|_| invalid())?;
+    if keys
+        .iter()
+        .filter_map(|key| value.get(key))
+        .all(serde_json::Value::is_u64)
+    {
+        Ok(())
+    } else {
+        Err(invalid())
+    }
+}
+
 /// `swarm_references`: the references main's feed store found, each an
 /// object with its `origin`.
 fn origins(params: &JsValue) -> Result<Vec<String>, ErrorBody> {
@@ -569,6 +586,7 @@ impl Store {
             }
             "accounts.resolve" => {
                 let p = members(raw, &["index", "address", "prefer_index"])?;
+                integer_spelled(raw, &["index", "prefer_index"])?;
                 Op::Resolve {
                     query: Query::of(&p)?,
                 }
@@ -706,6 +724,16 @@ impl Store {
             }
             Op::Resolve { query } => {
                 answer = resolve(&meta, state, &query);
+                // A vault reply is one frame: a list past it would end the
+                // daemon, so it is refused instead (the file's 1 MiB bound
+                // doesn't bound the list's answer).
+                if answer.stringify().len() > RESOLVE_REPLY_BOUND {
+                    return Err(ErrorBody::new(
+                        ErrorCode::TooLarge,
+                        "The account list is too large to answer",
+                    )
+                    .with_data(json!({ "reason": "list_too_large" })));
+                }
                 answer.set(
                     "metadata",
                     JsValue::string(self.metadata(&meta, set_aside_now)),
@@ -1464,6 +1492,10 @@ impl account_list::Vault for Importer<'_> {
     }
 }
 
+/// The largest `accounts.resolve` answer: a frame's payload, less room for
+/// the response around it.
+const RESOLVE_REPLY_BOUND: usize = fc_protocol::frame::MAX_PAYLOAD - 4096;
+
 /// `accounts.resolve`'s question (freedom-browser #1566): one account by
 /// its index, the account that signs for an address, or every record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1762,10 +1794,11 @@ fn resolve_all(meta: &VaultMeta, state: &VaultState) -> Vec<(Resolved, bool, boo
                     address: stored_address(Some(record)),
                     recorded_address: stored_address(Some(record)),
                     recorded: true,
-                    signs: Err(if index.is_none() {
-                        Unsigned::Index
-                    } else {
-                        Unsigned::Shadowed
+                    // Past the limit, or no account number: `index` first,
+                    // as for every record.
+                    signs: Err(match index {
+                        Some(index) if index <= fc_approval::MAX_ACCOUNT => Unsigned::Shadowed,
+                        _ => Unsigned::Index,
                     }),
                 },
             };

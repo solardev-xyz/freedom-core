@@ -375,6 +375,10 @@ fn a_question_is_one_of_three() {
         json!({ "prefer_index": 0 }),
         json!({ "index": -1 }),
         json!({ "index": 1.5 }),
+        // Spelled as no integer, though equal to one: sign.* refuses it.
+        json!({ "index": 1.0 }),
+        json!({ "index": -0.0 }),
+        json!({ "address": MAIN, "prefer_index": 0.0 }),
         json!({ "index": 4_294_967_296_u64 }),
         json!({ "index": "0" }),
         json!({ "address": "0x12" }),
@@ -575,8 +579,37 @@ fn a_set_aside_is_seen_whatever_is_kept() {
         let target = root.path().join("elsewhere.json");
         std::fs::write(&target, b"{}").unwrap();
         std::os::unix::fs::symlink(&target, meta_path(root.path())).unwrap();
-        let linked = resolve(&mut core, &mut id, json!({ "index": 0 }));
-        assert_eq!(linked["metadata"], "set_aside", "{linked}");
+        let reply = call(
+            &mut core,
+            &mut id,
+            "accounts.resolve",
+            json!({ "index": 0 }),
+        );
+        if cfg!(target_os = "linux") {
+            // Linux refuses the link's open as the OS's failure, not a
+            // damaged file: it stays, and the read answers `storage`, as
+            // every store's does there (tests/phone.rs).
+            assert_eq!(reply["error"]["code"], "storage", "{reply}");
+            assert!(
+                meta_path(root.path())
+                    .symlink_metadata()
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert!(
+                dir.join("vault-meta.json.unreadable")
+                    .symlink_metadata()
+                    .is_err()
+            );
+        } else {
+            assert_eq!(result(&reply)["metadata"], "set_aside", "{reply}");
+            assert!(
+                dir.join("vault-meta.json.unreadable")
+                    .symlink_metadata()
+                    .is_ok()
+            );
+        }
     }
 }
 
@@ -793,4 +826,73 @@ fn a_preferred_record_holding_another_address_waits_for_the_vault() {
     );
     assert_eq!(locked["status"], "unavailable", "{locked}");
     assert!(locked["account"].is_null(), "{locked}");
+}
+
+/// A lone record holding the address at a shared index that never signs
+/// (a shadowed one): `ok` with its reason, which authorizes nothing; and
+/// two records past the limit at one index both answer `index`.
+#[test]
+fn a_shadowed_holder_says_so_and_the_limit_comes_first() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    write_wallets(
+        root.path(),
+        json!([
+            { "index": 0, "name": "Main Wallet", "address": MAIN },
+            { "index": 3, "name": "First at 3", "address": SAFE, "type": "remote" },
+            { "index": 3, "name": "Second at 3", "address": PHONE, "type": "remote" },
+            { "index": 2_147_483_648_u64, "name": "High one", "address": DEVICE, "type": "remote" },
+            { "index": 2_147_483_648_u64, "name": "High two", "address": DEVICE, "type": "remote" },
+        ]),
+    );
+    let shadowed = resolve(&mut core, &mut id, json!({ "address": PHONE }));
+    assert_eq!(shadowed["status"], "ok", "{shadowed}");
+    assert_eq!(shadowed["account"]["name"], "Second at 3", "{shadowed}");
+    assert_eq!(shadowed["account"]["can_sign"], false, "{shadowed}");
+    assert_eq!(shadowed["account"]["reason"], "shadowed", "{shadowed}");
+    // The first at 3 may sign and shares its index: ambiguous.
+    let first = resolve(&mut core, &mut id, json!({ "address": SAFE }));
+    assert_eq!(first["status"], "ambiguous", "{first}");
+    let all = resolve(&mut core, &mut id, json!({}));
+    let reasons: Vec<Value> = all["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["index"] == 2_147_483_648_u64)
+        .map(|row| row["reason"].clone())
+        .collect();
+    assert_eq!(reasons, vec![json!("index"), json!("index")], "{all}");
+    // Neither signs, so the address has no signer: both are held, so
+    // ambiguous rather than either.
+    let high = resolve(&mut core, &mut id, json!({ "address": DEVICE }));
+    assert_eq!(high["status"], "ambiguous", "{high}");
+}
+
+/// A list whose answer won't fit one frame is refused, and the daemon
+/// answers the next request: a vault reply past it would end the daemon.
+#[test]
+fn a_list_too_large_to_send_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    call(&mut core, &mut id, "vault.lock", json!({}));
+    // Small records, a large answer: each record answers a dozen fields.
+    let wallets: Vec<Value> = (0..30_000)
+        .map(|n| json!({ "index": n, "name": "n" }))
+        .collect();
+    let path = meta_path(root.path());
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["derivedWallets"] = Value::Array(wallets);
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+    let reply = call(&mut core, &mut id, "accounts.resolve", json!({}));
+    assert_eq!(
+        reply["error"]["code"],
+        "too_large",
+        "{}",
+        &reply.to_string()[..200]
+    );
+    assert_eq!(reply["error"]["data"]["reason"], "list_too_large");
+    // One account still answers, and the daemon is there.
+    let one = resolve(&mut core, &mut id, json!({ "index": 7 }));
+    assert_eq!(one["account"]["reason"], "locked", "{one}");
 }
