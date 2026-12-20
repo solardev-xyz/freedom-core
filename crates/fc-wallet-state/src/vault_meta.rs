@@ -77,6 +77,9 @@ pub const HARDWARE_INDEX_BASE: f64 = 1_000_000.0;
 pub mod codes {
     pub const LEDGER_ACCOUNT_UNCHECKED: &str = "LEDGER_ACCOUNT_UNCHECKED";
     pub const REMOTE_ACCOUNT_UNCHECKED: &str = "REMOTE_ACCOUNT_UNCHECKED";
+    /// `accounts-remove-duplicate-index`: more than one record names the
+    /// index, so none is removed.
+    pub const ACCOUNT_INDEX_SHARED: &str = "ACCOUNT_INDEX_SHARED";
     pub const SWARM_PUBLISHER_IDENTITY_WALLET_IN_USE: &str =
         "SWARM_PUBLISHER_IDENTITY_WALLET_IN_USE";
 }
@@ -538,6 +541,20 @@ impl VaultMeta {
         self.meta
             .as_ref()
             .and_then(|meta| wallet_record(meta, index))
+    }
+
+    /// `getWalletList(meta)`: every record as stored, in the list's order
+    /// (the default one where no list was written), or none without a
+    /// file. Each is the raw record: [`VaultMeta::record`] normalizes the
+    /// first at an index, which is the one the core signs as.
+    pub fn records(&self) -> Vec<JsValue> {
+        self.meta.as_ref().map(wallet_list).unwrap_or_default()
+    }
+
+    /// A raw record's `type`, the mnemonic default applied (`record.type ||
+    /// 'mnemonic'`), if it is a string.
+    pub fn record_type(record: &JsValue) -> Option<String> {
+        type_of(record).as_str().map(str::to_owned)
     }
 
     /// `findWalletRecordByAddress(address)`: the record stored with the
@@ -1051,6 +1068,23 @@ impl VaultMeta {
             .iter()
             .find(|wallet| js::equals_number(wallet.get("index"), index))
             .ok_or_else(|| missing(index))?;
+        // More than one record at the index (a damaged or hand-edited file):
+        // the reference removes them all, though the user confirmed one.
+        // The core removes none (design 0013, `accounts-remove-duplicate-index`).
+        if wallets
+            .iter()
+            .filter(|wallet| js::equals_number(wallet.get("index"), index))
+            .count()
+            > 1
+        {
+            return Err(Refusal::coded(
+                format!(
+                    "More than one account has index {}; none is deleted",
+                    js::number(index)
+                ),
+                codes::ACCOUNT_INDEX_SHARED,
+            ));
+        }
         if !swarm_origins.is_empty() {
             let shown = swarm_origins
                 .iter()

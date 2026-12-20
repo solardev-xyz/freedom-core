@@ -100,6 +100,7 @@ fn every_method() -> Vec<(&'static str, Value, bool)> {
             json!({ "index": 1, "swarm_references": [] }),
             true,
         ),
+        ("accounts.resolve", json!({ "index": 0 }), true),
     ]
 }
 
@@ -471,6 +472,9 @@ fn every_vault_meta_vector_through_the_daemon() {
         "accounts.add_at_path",
         "accounts.preview_import",
         "accounts.import",
+        // freedom-browser #1566's question, which the reference never asks
+        // (tests/accounts_resolve.rs).
+        "accounts.resolve",
     ];
     for method in every_method().iter().map(|(m, _, _)| *m) {
         if !without.contains(&method) {
@@ -557,6 +561,7 @@ fn callers_and_not_moved() {
                 "accounts.active",
                 "accounts.preview_path",
                 "accounts.preview_import",
+                "accounts.resolve",
             ]
             .contains(&method)
             {

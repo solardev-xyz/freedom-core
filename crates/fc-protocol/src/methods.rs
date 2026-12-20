@@ -282,6 +282,9 @@ pub const METHODS: &[Method] = &[
     row("accounts.set_active", CS, true, VAULT),
     row("accounts.rename", CS, true, VAULT),
     row("accounts.remove", CS, true, VAULT),
+    // freedom-browser #1566: which account the core signs as, read only,
+    // so main asks rather than reads vault-meta.json itself.
+    row("accounts.resolve", CS, false, VAULT),
     row("nodes.write_identity", CS, true, VAULT),
     row("nodes.op_status", SHELL, false, VAULT),
     // Design 0008, "The sealed release": the Radicle node key, sealed to the
@@ -734,6 +737,7 @@ mod tests {
             ("accounts.set_active", true),
             ("accounts.rename", true),
             ("accounts.remove", true),
+            ("accounts.resolve", true),
         ] {
             for (caller, allowed) in [
                 (CallerKind::Page, false),

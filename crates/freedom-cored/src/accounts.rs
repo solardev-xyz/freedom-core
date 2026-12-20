@@ -103,6 +103,7 @@ pub const METHODS: &[&str] = &[
     "accounts.set_active",
     "accounts.rename",
     "accounts.remove",
+    "accounts.resolve",
 ];
 
 /// The methods served before the store is named: reads that write nothing
@@ -113,6 +114,7 @@ const READS: &[&str] = &[
     "accounts.active",
     "accounts.preview_path",
     "accounts.preview_import",
+    "accounts.resolve",
 ];
 
 /// `previewWalletAtPath`'s refusal while the vault is locked, and
@@ -186,6 +188,11 @@ pub enum Op {
         /// The origins of the Swarm feeds main found naming the account.
         swarm_origins: Vec<String>,
     },
+    /// `accounts.resolve` (freedom-browser #1566): which account the core
+    /// signs as, read only.
+    Resolve {
+        query: Query,
+    },
     /// `ledger.accounts`' end (design 0016, D1): discovery's accounts, as
     /// answered, and each record the check read with the address the
     /// device holds at its path, for the store to keep.
@@ -209,6 +216,7 @@ impl Op {
             Op::List
                 | Op::Meta
                 | Op::Active
+                | Op::Resolve { .. }
                 | Op::PreviewPath { .. }
                 | Op::Import { preview: true, .. }
         )
@@ -560,6 +568,12 @@ impl Store {
                     swarm_origins: origins(&p)?,
                 }
             }
+            "accounts.resolve" => {
+                let p = members(raw, &["index", "address", "prefer_index"])?;
+                Op::Resolve {
+                    query: Query::of(&p)?,
+                }
+            }
             _ => return Err(crate::vault::internal()),
         })
     }
@@ -580,6 +594,23 @@ impl Store {
 
     fn path(&self) -> PathBuf {
         self.dir.join(vault_meta::FILE_NAME)
+    }
+
+    /// `accounts.resolve`'s `metadata`: `ok` with a file, `set_aside` with
+    /// none where an unreadable one was renamed aside (by this request or
+    /// an earlier one), `none` with neither.
+    fn metadata(&self, meta: &VaultMeta) -> &'static str {
+        if meta.exists() {
+            return "ok";
+        }
+        let aside = self
+            .dir
+            .join(format!("{}.unreadable", vault_meta::FILE_NAME));
+        if std::fs::symlink_metadata(aside).is_ok_and(|m| m.is_file()) {
+            "set_aside"
+        } else {
+            "none"
+        }
     }
 
     /// The file as it stands. A damaged one reads as no file; once moved it
@@ -669,6 +700,11 @@ impl Store {
             }
             Op::Active => {
                 answer.set("index", JsValue::Number(meta.active_index()));
+                false
+            }
+            Op::Resolve { query } => {
+                answer = resolve(&meta, state, &query);
+                answer.set("metadata", JsValue::string(self.metadata(&meta)));
                 false
             }
             Op::List => {
@@ -1423,6 +1459,364 @@ impl account_list::Vault for Importer<'_> {
     }
 }
 
+/// `accounts.resolve`'s question (freedom-browser #1566): one account by
+/// its index, the account that signs for an address, or every record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Query {
+    /// `{ index }`.
+    Index(u32),
+    /// `{ address, prefer_index? }`: the address as
+    /// [`fc_wallet_state::normalize_address`] gives it.
+    Address {
+        address: String,
+        prefer: Option<u32>,
+    },
+    /// `{}`.
+    All,
+}
+
+impl Query {
+    /// The request's question: `index` alone, `address` with an optional
+    /// `prefer_index`, or nothing. An index is an account number (an
+    /// integer from 0 to 2^32 − 1, as signing takes one); an address any
+    /// form a record may hold ([`fc_wallet_state::normalize_address`]).
+    fn of(params: &JsValue) -> Result<Self, ErrorBody> {
+        let index = |key| -> Result<Option<u32>, ErrorBody> {
+            match params.get(key) {
+                None => Ok(None),
+                Some(JsValue::Number(n)) => account_index(*n).map(Some).ok_or_else(invalid),
+                Some(_) => Err(invalid()),
+            }
+        };
+        let at = index("index")?;
+        let prefer = index("prefer_index")?;
+        let address = match params.get("address") {
+            None => None,
+            Some(value) => Some(
+                fc_wallet_state::value_normalize_address(value)
+                    .filter(|address| fc_wallet_state::normalized_bytes(address).is_some())
+                    .ok_or_else(invalid)?,
+            ),
+        };
+        match (at, address, prefer) {
+            (Some(index), None, None) => Ok(Query::Index(index)),
+            (None, Some(address), prefer) => Ok(Query::Address { address, prefer }),
+            (None, None, None) => Ok(Query::All),
+            _ => Err(invalid()),
+        }
+    }
+}
+
+/// Why the core doesn't sign as an account now: `accounts.resolve`'s
+/// `reason`, each the refusal signing would answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsigned {
+    /// A key of the vault's, and the vault is locked.
+    Locked,
+    /// No record at a hardware index ([`DEVICE_GONE`]).
+    DeviceGone,
+    /// A Safe has no key of its own ([`SAFE_SIGNS`]).
+    Safe,
+    /// A record the vault doesn't sign for: a mnemonic one in the hardware
+    /// range without a path, or a `type` the vault refuses ([`ON_DEVICE`]).
+    OnDevice,
+    /// A mnemonic record whose `path` the vault refuses
+    /// ([`WalletPathError`]).
+    Path,
+    /// A Ledger record whose path or address no Ledger signs with
+    /// ([`LEDGER_PATH`], [`LEDGER_ADDRESS`]).
+    LedgerRecord,
+    /// A phone record whose address names no key.
+    Address,
+    /// A record whose `type` the core doesn't know.
+    UnknownType,
+    /// A record whose index isn't an account number (negative, or past
+    /// 2^32 − 1): nothing signs at it.
+    Index,
+}
+
+impl Unsigned {
+    fn name(self) -> &'static str {
+        match self {
+            Unsigned::Locked => "locked",
+            Unsigned::DeviceGone => "device_gone",
+            Unsigned::Safe => "safe",
+            Unsigned::OnDevice => "on_device",
+            Unsigned::Path => "path",
+            Unsigned::LedgerRecord => "ledger_record",
+            Unsigned::Address => "address",
+            Unsigned::UnknownType => "unknown_type",
+            Unsigned::Index => "index",
+        }
+    }
+
+    /// [`vault_key`]'s refusal, named.
+    fn of_vault(message: &str) -> Self {
+        match message {
+            DEVICE_GONE => Unsigned::DeviceGone,
+            SAFE_SIGNS => Unsigned::Safe,
+            ON_DEVICE => Unsigned::OnDevice,
+            _ => Unsigned::Path,
+        }
+    }
+}
+
+/// One account as the core signs as it: the record signing reads at its
+/// index (the first there, [`VaultMeta::record`]), or none below the
+/// hardware range, where the vault's key at the index signs.
+#[derive(Debug, Clone, PartialEq)]
+struct Resolved {
+    index: f64,
+    kind: &'static str,
+    name: JsValue,
+    /// Checksummed: the key's while the vault derives it, else the one the
+    /// record holds (index 0's falling back to `addresses.userWallet`).
+    address: Option<String>,
+    recorded: bool,
+    signs: Result<(), Unsigned>,
+}
+
+impl Resolved {
+    fn value(&self) -> JsValue {
+        let mut out = JsValue::Object(Vec::new());
+        out.set("index", JsValue::Number(self.index));
+        out.set("kind", JsValue::string(self.kind));
+        out.set("name", self.name.clone());
+        out.set(
+            "address",
+            self.address
+                .as_deref()
+                .map_or(JsValue::Null, JsValue::string),
+        );
+        out.set("recorded", JsValue::Bool(self.recorded));
+        out.set("can_sign", JsValue::Bool(self.signs.is_ok()));
+        out.set(
+            "reason",
+            self.signs
+                .err()
+                .map_or(JsValue::Null, |reason| JsValue::string(reason.name())),
+        );
+        out
+    }
+}
+
+/// A normalized address, checksummed; none for one of 41 digits.
+fn checksummed(normalized: &str) -> Option<String> {
+    fc_wallet_state::normalized_bytes(normalized).map(|bytes| checksum_address(&bytes))
+}
+
+/// A record's stored address, checksummed.
+fn stored_address(record: Option<&JsValue>) -> Option<String> {
+    record
+        .and_then(|record| record.get("address"))
+        .and_then(fc_wallet_state::value_normalize_address)
+        .and_then(|address| checksummed(&address))
+}
+
+/// Account `index` as signing finds it: [`account_of`], [`vault_key`] and
+/// [`ledger_account`] decide, as they do for `sign.*`, `approval.issue`,
+/// `approval.check` and `x402.authorize`.
+fn resolve_index(meta: &VaultMeta, state: &VaultState, index: u32) -> Resolved {
+    let record = meta.record(f64::from(index));
+    let name = record
+        .as_ref()
+        .and_then(|record| record.get("name"))
+        .cloned()
+        .filter(|name| !matches!(name, JsValue::Undefined))
+        .unwrap_or(JsValue::Null);
+    let stored = stored_address(record.as_ref());
+    let (kind, address, signs) = match account_of(meta, index) {
+        Account::Vault => match vault_key(meta, index) {
+            Ok(key) if state.is_unlocked() => match key.derive(state) {
+                Ok(key) => (
+                    "vault",
+                    fc_wallet_state::normalize_address(&key.address().to_string())
+                        .and_then(|address| checksummed(&address)),
+                    Ok(()),
+                ),
+                // The derivation the vault refuses is the path's.
+                Err(_) => ("vault", stored, Err(Unsigned::Path)),
+            },
+            Ok(_) => ("vault", stored, Err(Unsigned::Locked)),
+            Err(message) => ("vault", stored, Err(Unsigned::of_vault(message))),
+        },
+        Account::Ledger(address) => (
+            "ledger",
+            address.as_deref().and_then(checksummed),
+            ledger_account(meta, index)
+                .map(|_| ())
+                .map_err(|_| Unsigned::LedgerRecord),
+        ),
+        Account::Phone(address) => {
+            let address = address.as_deref().and_then(checksummed);
+            let signs = if address.is_some() {
+                Ok(())
+            } else {
+                Err(Unsigned::Address)
+            };
+            ("phone", address, signs)
+        }
+        Account::Safe => ("safe", stored, Err(Unsigned::Safe)),
+        Account::Unknown if record.is_none() => ("unknown", None, Err(Unsigned::DeviceGone)),
+        Account::Unknown => ("unknown", stored, Err(Unsigned::UnknownType)),
+    };
+    Resolved {
+        index: f64::from(index),
+        kind,
+        name,
+        address,
+        recorded: record.is_some(),
+        signs,
+    }
+}
+
+/// Every record of the list, in its order: the account its index resolves
+/// to where it is the first record there; a later one at the same index is
+/// `shadowed` (signing reads the first), and every record at an index more
+/// than one names is `duplicate`. A record whose index isn't an account
+/// number resolves to nothing that signs ([`Unsigned::Index`]).
+fn resolve_all(meta: &VaultMeta, state: &VaultState) -> Vec<(Resolved, bool, bool)> {
+    let records = meta.records();
+    let index_of = |record: &JsValue| match record.get("index") {
+        Some(JsValue::Number(n)) => Some(*n),
+        _ => None,
+    };
+    let count = |at: f64| {
+        records
+            .iter()
+            .filter(|record| index_of(record) == Some(at))
+            .count()
+    };
+    let mut seen: Vec<f64> = Vec::new();
+    records
+        .iter()
+        .filter_map(|record| {
+            let at = index_of(record)?;
+            let shadowed = seen.contains(&at);
+            if !shadowed {
+                seen.push(at);
+            }
+            let duplicate = count(at) > 1;
+            let resolved = match account_index(at) {
+                Some(index) if !shadowed => resolve_index(meta, state, index),
+                _ => {
+                    let kind = match VaultMeta::record_type(record).as_deref() {
+                        Some("mnemonic") => "vault",
+                        Some("ledger") => "ledger",
+                        Some("remote") => "phone",
+                        Some("safe") => "safe",
+                        _ => "unknown",
+                    };
+                    let signs = if account_index(at).is_none() {
+                        Err(Unsigned::Index)
+                    } else {
+                        // A shadowed record: what signs at its index is
+                        // the first record's account, not this one.
+                        Err(Unsigned::OnDevice)
+                    };
+                    Resolved {
+                        index: at,
+                        kind,
+                        name: record.get("name").cloned().unwrap_or(JsValue::Null),
+                        address: stored_address(Some(record)),
+                        recorded: true,
+                        signs,
+                    }
+                }
+            };
+            Some((resolved, shadowed, duplicate))
+        })
+        .collect()
+}
+
+/// `accounts.resolve`'s answer for `query` over `meta`, against the vault
+/// state signing would use. The index's account is the first record there,
+/// as signing reads it; `status` says whether the question has one answer:
+///
+/// - **By index:** `ok`, or `ambiguous` where more than one record names
+///   the index (`account` is still the one signing would use), or `absent`
+///   for no record at a hardware index.
+/// - **By address:** the one account whose address is it. A record's
+///   address is its key's while the vault derives it, else the one it
+///   holds. `prefer_index` picks among several when it is one of them and
+///   no other record names it. More than one, or one at an index several
+///   records name, is `ambiguous`; none is `absent`, unless a vault record
+///   whose address only the vault can tell might be it while the vault is
+///   locked (a record from before addresses were stored), which is
+///   `unavailable`. A record no key signs for (its path refused, say) is
+///   never the signer, so it doesn't hold the answer back.
+fn resolve(meta: &VaultMeta, state: &VaultState, query: &Query) -> JsValue {
+    let mut answer = JsValue::Object(Vec::new());
+    answer.set("unlocked", JsValue::Bool(state.is_unlocked()));
+    let all = resolve_all(meta, state);
+    let duplicated = |index: f64| all.iter().any(|(r, _, dup)| *dup && r.index == index);
+    let (status, account) = match query {
+        Query::All => {
+            answer.set(
+                "accounts",
+                JsValue::Array(
+                    all.iter()
+                        .map(|(resolved, shadowed, duplicate)| {
+                            let mut value = resolved.value();
+                            value.set("shadowed", JsValue::Bool(*shadowed));
+                            value.set("duplicate", JsValue::Bool(*duplicate));
+                            value
+                        })
+                        .collect(),
+                ),
+            );
+            answer.set("active_index", JsValue::Number(meta.active_index()));
+            return answer;
+        }
+        Query::Index(index) => {
+            let resolved = resolve_index(meta, state, *index);
+            let status = if duplicated(f64::from(*index)) {
+                "ambiguous"
+            } else if resolved.signs == Err(Unsigned::DeviceGone) {
+                "absent"
+            } else {
+                "ok"
+            };
+            (status, Some(resolved))
+        }
+        Query::Address { address, prefer } => {
+            let wanted = checksummed(address);
+            let matching: Vec<&Resolved> = all
+                .iter()
+                .filter(|(r, _, _)| r.address.is_some() && r.address == wanted)
+                .map(|(r, _, _)| r)
+                .collect();
+            let clear = |r: &&Resolved| !duplicated(r.index);
+            let preferred = prefer.and_then(|prefer| {
+                matching
+                    .iter()
+                    .find(|r| r.index == f64::from(prefer) && clear(r))
+                    .copied()
+            });
+            // A record the vault would sign for once unlocked, whose
+            // address only the vault can tell.
+            let unknown = all.iter().any(|(r, shadowed, _)| {
+                !shadowed && r.address.is_none() && r.signs == Err(Unsigned::Locked)
+            });
+            match preferred {
+                Some(found) => ("ok", Some(found.clone())),
+                None if matching.len() == 1 && clear(&matching[0]) => {
+                    ("ok", Some(matching[0].clone()))
+                }
+                None if !matching.is_empty() => ("ambiguous", None),
+                None if unknown => ("unavailable", None),
+                None => ("absent", None),
+            }
+        }
+    };
+    answer.set("status", JsValue::string(status));
+    answer.set(
+        "account",
+        account.map_or(JsValue::Null, |resolved| resolved.value()),
+    );
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1737,5 +2131,71 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    fn resolve_locked(meta: serde_json::Value, query: Query) -> JsValue {
+        let meta = VaultMeta::load(meta.to_string().as_bytes()).unwrap();
+        resolve(&meta, &VaultState::new(), &query)
+    }
+
+    /// While the vault is locked, index 0 without an address of its own
+    /// gives `addresses.userWallet`'s, as `getWalletRecord(0)` does, and an
+    /// ICAP-held phone address resolves in its hex form.
+    #[test]
+    fn locked_the_records_say_who_signs() {
+        let user = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
+        let icap = "XE26QURMT0JTHRKRVCUYL99VJZODRSZWBMT";
+        let icap_hex = fc_wallet_state::normalize_address(icap).unwrap();
+        let meta = json!({
+            "addresses": { "userWallet": user.to_lowercase() },
+            "derivedWallets": [
+                { "index": 0, "name": "Main" },
+                { "index": 1_000_000, "name": "Phone", "type": "remote", "address": icap },
+            ],
+        });
+        let main = resolve_locked(meta.clone(), Query::Index(0));
+        assert_eq!(main.get("status").unwrap().as_str(), Some("ok"));
+        let account = main.get("account").unwrap();
+        assert_eq!(account.get("address").unwrap().as_str(), Some(user));
+        assert_eq!(account.get("reason").unwrap().as_str(), Some("locked"));
+        let phone = resolve_locked(
+            meta,
+            Query::Address {
+                address: icap_hex,
+                prefer: None,
+            },
+        );
+        assert_eq!(phone.get("status").unwrap().as_str(), Some("ok"));
+        let account = phone.get("account").unwrap();
+        assert_eq!(account.get("index").unwrap(), &JsValue::Number(1_000_000.0));
+        assert_eq!(account.get("can_sign").unwrap(), &JsValue::Bool(true));
+    }
+
+    /// A Safe and an owner at an index two records name: ambiguous, and the
+    /// Safe never signs.
+    #[test]
+    fn a_shared_safe_index_is_ambiguous() {
+        let safe = "0x1111111111111111111111111111111111111111";
+        let meta = json!({ "derivedWallets": [
+            { "index": 0, "name": "Main" },
+            { "index": 1_000_000, "name": "Safe", "type": "safe", "address": safe, "owners": [0], "threshold": 1 },
+            { "index": 1_000_000, "name": "Phone", "type": "remote", "address": safe },
+        ] });
+        let answer = resolve_locked(meta.clone(), Query::Index(1_000_000));
+        assert_eq!(answer.get("status").unwrap().as_str(), Some("ambiguous"));
+        let account = answer.get("account").unwrap();
+        assert_eq!(account.get("kind").unwrap().as_str(), Some("safe"));
+        assert_eq!(account.get("reason").unwrap().as_str(), Some("safe"));
+        let by_address = resolve_locked(
+            meta,
+            Query::Address {
+                address: safe.to_owned(),
+                prefer: Some(1_000_000),
+            },
+        );
+        assert_eq!(
+            by_address.get("status").unwrap().as_str(),
+            Some("ambiguous")
+        );
     }
 }

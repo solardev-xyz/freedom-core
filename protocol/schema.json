@@ -41,6 +41,7 @@
     { "name": "accounts.set_active", "callers": ["chrome", "shell"], "mutates": true, "deadline_ms": 30000 },
     { "name": "accounts.rename", "callers": ["chrome", "shell"], "mutates": true, "deadline_ms": 30000 },
     { "name": "accounts.remove", "callers": ["chrome", "shell"], "mutates": true, "deadline_ms": 30000 },
+    { "name": "accounts.resolve", "callers": ["chrome", "shell"], "mutates": false, "deadline_ms": 30000 },
     { "name": "nodes.write_identity", "callers": ["chrome", "shell"], "mutates": true, "deadline_ms": 30000 },
     { "name": "nodes.op_status", "callers": ["shell"], "mutates": false, "deadline_ms": 30000 },
     { "name": "nodes.seal_radicle_key", "callers": ["shell"], "mutates": false, "deadline_ms": null },
