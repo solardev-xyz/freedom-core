@@ -1578,8 +1578,9 @@ impl Unsigned {
 struct Resolved {
     index: f64,
     kind: &'static str,
-    /// The record's name if it is a string, else none.
-    name: Option<String>,
+    /// The record's name if it is a string (as stored, lone surrogates
+    /// kept), else none.
+    name: Option<JsValue>,
     /// Checksummed: the key's while the vault derives it, else the one the
     /// record holds (index 0's falling back to `addresses.userWallet`).
     address: Option<String>,
@@ -1597,7 +1598,7 @@ impl Resolved {
         let mut out = JsValue::Object(Vec::new());
         out.set("index", JsValue::Number(self.index));
         out.set("kind", JsValue::string(self.kind));
-        out.set("name", text(&self.name));
+        out.set("name", self.name.clone().unwrap_or(JsValue::Null));
         out.set("address", text(&self.address));
         out.set("recorded_address", text(&self.recorded_address));
         out.set("recorded", JsValue::Bool(self.recorded));
@@ -1632,11 +1633,11 @@ fn stored_address(record: Option<&JsValue>) -> Option<String> {
 }
 
 /// A record's name, if it is a string.
-fn name_of(record: Option<&JsValue>) -> Option<String> {
+fn name_of(record: Option<&JsValue>) -> Option<JsValue> {
     record
         .and_then(|record| record.get("name"))
-        .and_then(JsValue::as_str)
-        .map(str::to_owned)
+        .filter(|name| matches!(name, JsValue::String(_)))
+        .cloned()
 }
 
 /// Account `index` as signing finds it in `meta`: [`account_of`],
@@ -1691,8 +1692,9 @@ fn resolve_index(meta: &VaultMeta, state: &VaultState, index: u32) -> Resolved {
         ),
     };
     // Past the signing limit nothing signs, approves or pays, whatever the
-    // record: sign.*'s index check refuses it before any key is looked up.
-    let signs = if index > fc_approval::MAX_ACCOUNT && signs.is_ok() {
+    // record: sign.*'s index check refuses it before any key is looked up,
+    // the lock included. No record at all stays `device_gone` (`absent`).
+    let signs = if index > fc_approval::MAX_ACCOUNT && record.is_some() {
         Err(Unsigned::Index)
     } else {
         signs
@@ -1719,6 +1721,12 @@ fn kind_of(record: &JsValue) -> &'static str {
     }
 }
 
+/// An index as a key, `0` and `-0` one (the numeric equality
+/// [`VaultMeta::record`] reads an index by).
+fn index_key(index: f64) -> u64 {
+    if index == 0.0 { 0.0_f64 } else { index }.to_bits()
+}
+
 fn index_of(record: &JsValue) -> Option<f64> {
     match record.get("index") {
         Some(JsValue::Number(n)) => Some(*n),
@@ -1736,15 +1744,15 @@ fn resolve_all(meta: &VaultMeta, state: &VaultState) -> Vec<(Resolved, bool, boo
     let records = meta.records();
     let mut counts: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
     for at in records.iter().filter_map(index_of) {
-        *counts.entry(at.to_bits()).or_default() += 1;
+        *counts.entry(index_key(at)).or_default() += 1;
     }
     let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
     records
         .iter()
         .filter_map(|record| {
             let at = index_of(record)?;
-            let shadowed = !seen.insert(at.to_bits());
-            let duplicate = counts.get(&at.to_bits()).copied().unwrap_or(0) > 1;
+            let shadowed = !seen.insert(index_key(at));
+            let duplicate = counts.get(&index_key(at)).copied().unwrap_or(0) > 1;
             let resolved = match account_index(at) {
                 Some(index) if !shadowed => resolve_index(&meta.alone(record), state, index),
                 index => Resolved {
@@ -1829,7 +1837,12 @@ fn resolve(meta: &VaultMeta, state: &VaultState, query: &Query) -> JsValue {
         }
         Query::Address { address, prefer } => {
             let all = resolve_all(meta, state);
-            let shared = |index: f64| all.iter().any(|(r, _, dup)| *dup && r.index == index);
+            let shared_keys: std::collections::HashSet<u64> = all
+                .iter()
+                .filter(|(_, _, duplicate)| *duplicate)
+                .map(|(r, _, _)| index_key(r.index))
+                .collect();
+            let shared = |index: f64| shared_keys.contains(&index_key(index));
             let wanted = checksummed(address);
             let holding: Vec<&Resolved> = all
                 .iter()
@@ -1841,13 +1854,21 @@ fn resolve(meta: &VaultMeta, state: &VaultState, query: &Query) -> JsValue {
                 .copied()
                 .filter(|r| r.may_sign() && !shared(r.index))
                 .collect();
-            let shadowed_or_shared = holding.iter().any(|r| shared(r.index));
+            // A record holding the address at an index another record names
+            // too, which may sign: the file doesn't say which signs, so
+            // nothing does. One that never signs doesn't hold it back.
+            let blocking = holding.iter().any(|r| shared(r.index) && r.may_sign());
             // A record the vault would sign for once unlocked, whose
             // address only the vault can tell.
             let unresolved = |r: &Resolved| r.address.is_none() && r.signs == Err(Unsigned::Locked);
-            let preferred_unresolved = prefer.is_some_and(|prefer| {
+            // The preferred record, locked, whose key may be this address
+            // though it holds none or another: decided once unlocked.
+            let preferred_undecided = prefer.is_some_and(|prefer| {
                 all.iter().any(|(r, shadowed, _)| {
-                    !shadowed && r.index == f64::from(prefer) && unresolved(r)
+                    !shadowed
+                        && r.index == f64::from(prefer)
+                        && r.signs == Err(Unsigned::Locked)
+                        && r.address != wanted
                 })
             });
             let any_unresolved = all
@@ -1861,11 +1882,9 @@ fn resolve(meta: &VaultMeta, state: &VaultState, query: &Query) -> JsValue {
             });
             match preferred {
                 Some(found) => ("ok", Some(found.clone())),
-                None if preferred_unresolved => ("unavailable", None),
-                None if candidates.len() == 1 && !shadowed_or_shared => {
-                    ("ok", Some(candidates[0].clone()))
-                }
-                None if !candidates.is_empty() || shadowed_or_shared => ("ambiguous", None),
+                None if preferred_undecided => ("unavailable", None),
+                None if candidates.len() == 1 && !blocking => ("ok", Some(candidates[0].clone())),
+                None if !candidates.is_empty() || blocking => ("ambiguous", None),
                 None if holding.len() == 1 && !any_unresolved => ("ok", Some(holding[0].clone())),
                 None if holding.len() > 1 => ("ambiguous", None),
                 None if any_unresolved => ("unavailable", None),

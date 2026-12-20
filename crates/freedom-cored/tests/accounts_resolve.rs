@@ -650,3 +650,147 @@ fn the_answers_whole() {
         })
     );
 }
+
+/// The file with `raw` as its list's JSON text, the vault's addresses kept:
+/// for spellings serde can't write (`-0`).
+fn write_raw_wallets(root: &Path, raw: &str) {
+    let path = meta_path(root);
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["derivedWallets"] = json!("__WALLETS__");
+    let text = serde_json::to_string_pretty(&value)
+        .unwrap()
+        .replace("\"__WALLETS__\"", raw);
+    std::fs::write(&path, text).unwrap();
+}
+
+/// `0` and `-0` are one index, as signing reads it: the first record there
+/// signs, in either order, and every answer says the index is shared.
+#[test]
+fn zero_and_minus_zero_are_one_index() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    for (raw, signer, other) in [
+        (
+            r#"[{"index":0},{"index":-0,"path":"m/44'/60'/0'/0/2"}]"#,
+            MAIN,
+            METAMASK,
+        ),
+        (
+            r#"[{"index":-0,"path":"m/44'/60'/0'/0/2"},{"index":0}]"#,
+            METAMASK,
+            MAIN,
+        ),
+    ] {
+        write_raw_wallets(root.path(), raw);
+        let all = resolve(&mut core, &mut id, json!({}));
+        let rows = all["accounts"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{raw}: {all}");
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row["shadowed"].clone(), row["duplicate"].clone()))
+                .collect::<Vec<_>>(),
+            vec![(json!(false), json!(true)), (json!(true), json!(true))],
+            "{raw}: {all}"
+        );
+        assert_eq!(rows[0]["address"], signer, "{raw}");
+        assert_eq!(rows[1]["reason"], "shadowed", "{raw}");
+        let at = resolve(&mut core, &mut id, json!({ "index": 0 }));
+        assert_eq!(at["status"], "ambiguous", "{raw}: {at}");
+        assert_eq!(at["account"]["address"], signer, "{raw}: {at}");
+        let by = resolve(&mut core, &mut id, json!({ "address": signer }));
+        assert_eq!(by["status"], "ambiguous", "{raw}: {by}");
+        let shadowed = resolve(&mut core, &mut id, json!({ "address": other }));
+        assert_ne!(shadowed["status"], "ok", "{raw}: {shadowed}");
+        assert_eq!(signed_by(&mut core, &mut id, 0).unwrap(), signer, "{raw}");
+    }
+}
+
+/// Past the signing limit a record never signs, locked or not: it takes
+/// no preference from a signer that can, with or without an address.
+#[test]
+fn past_the_limit_a_record_never_takes_the_preference() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    for high in [
+        json!({ "index": 2_147_483_648_u64, "name": "High", "path": "m/44'/60'/0'/0/2", "address": METAMASK }),
+        json!({ "index": 2_147_483_648_u64, "name": "High, no address", "path": "m/44'/60'/0'/0/2" }),
+    ] {
+        write_wallets(
+            root.path(),
+            json!([
+                { "index": 0, "name": "Main Wallet", "address": MAIN },
+                high,
+                { "index": 1_000_001, "name": "Phone", "address": METAMASK, "type": "remote" },
+            ]),
+        );
+        for locked in [false, true] {
+            if locked {
+                call(&mut core, &mut id, "vault.lock", json!({}));
+            }
+            let at = format!("{high} locked {locked}");
+            let one = resolve(&mut core, &mut id, json!({ "index": 2_147_483_648_u64 }));
+            assert_eq!(one["account"]["reason"], "index", "{at}: {one}");
+            for params in [
+                json!({ "address": METAMASK, "prefer_index": 2_147_483_648_u64 }),
+                json!({ "address": METAMASK }),
+            ] {
+                let by = resolve(&mut core, &mut id, params.clone());
+                assert_eq!(by["status"], "ok", "{at} {params}: {by}");
+                assert_eq!(by["account"]["index"], 1_000_001, "{at} {params}: {by}");
+            }
+        }
+        call(
+            &mut core,
+            &mut id,
+            "vault.unlock",
+            json!({ "password_b64": b64(PASSWORD) }),
+        );
+    }
+    // A record past the limit is still removable.
+    let removed = call(
+        &mut core,
+        &mut id,
+        "accounts.remove",
+        json!({ "index": 2_147_483_648_u64, "swarm_references": [] }),
+    );
+    assert!(removed["result"].is_object(), "{removed}");
+}
+
+/// Locked, a preferred record whose stored address isn't the one asked
+/// for may still derive it: decided once unlocked, never another record.
+#[test]
+fn a_preferred_record_holding_another_address_waits_for_the_vault() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    write_wallets(
+        root.path(),
+        json!([
+            { "index": 0, "name": "Main Wallet", "address": MAIN },
+            // Stores A (SECOND), derives B (METAMASK).
+            { "index": 1, "name": "Moved", "address": SECOND, "path": "m/44'/60'/0'/0/2" },
+            { "index": 1_000_001, "name": "Phone", "address": METAMASK, "type": "remote" },
+            // A refused record at a shared index holding the address, and
+            // a signer elsewhere: one eligible candidate, so it.
+            { "index": 4, "name": "Odd", "type": "other", "address": THIRD },
+            { "index": 4, "name": "Odd too", "type": "other" },
+            { "index": 1_000_003, "name": "Phone three", "address": THIRD, "type": "remote" },
+        ]),
+    );
+    let unlocked = resolve(
+        &mut core,
+        &mut id,
+        json!({ "address": METAMASK, "prefer_index": 1 }),
+    );
+    assert_eq!(unlocked["account"]["index"], 1, "{unlocked}");
+    let mixed = resolve(&mut core, &mut id, json!({ "address": THIRD }));
+    assert_eq!(mixed["status"], "ok", "{mixed}");
+    assert_eq!(mixed["account"]["index"], 1_000_003, "{mixed}");
+    call(&mut core, &mut id, "vault.lock", json!({}));
+    let locked = resolve(
+        &mut core,
+        &mut id,
+        json!({ "address": METAMASK, "prefer_index": 1 }),
+    );
+    assert_eq!(locked["status"], "unavailable", "{locked}");
+    assert!(locked["account"].is_null(), "{locked}");
+}

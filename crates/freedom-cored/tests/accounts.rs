@@ -638,6 +638,7 @@ fn a_file_whose_read_fails_stays() {
         ("accounts.add_mnemonic", json!({ "name": "B" })),
         ("accounts.rename", json!({ "index": 0, "name": "B" })),
         ("accounts.set_active", json!({ "index": 0 })),
+        ("accounts.resolve", json!({ "index": 0 })),
     ] {
         let reply = call_as(&mut core, &mut id, &shell(), method, params);
         assert_eq!(code(&reply), "storage", "{method}: {reply}");
