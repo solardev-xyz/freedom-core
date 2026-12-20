@@ -47,17 +47,29 @@ fn result(reply: &Value) -> &Value {
 }
 
 fn start(root: &Path) -> (Core, u64) {
+    let (core, id, _) = start_reporting(root);
+    (core, id)
+}
+
+/// [`start`], and the hello's answer (its `confinement` report).
+fn start_reporting(root: &Path) -> (Core, u64, Value) {
     let mut core = spawn("serve", &root.join("identity"), &root.join("locks"), &[]);
     std::fs::create_dir_all(&core.grant_root).unwrap();
     core.store_moved = vec!["vault_meta"];
     core.grant_moved = vec!["dapp"];
-    core.hello();
-    (core, 1)
+    let hello = core.hello();
+    (core, 1, hello)
 }
 
 /// The `abandon` vault, unlocked.
 fn with_vault(root: &Path) -> (Core, u64) {
-    let (mut core, mut id) = start(root);
+    let (core, id, _) = with_vault_reporting(root);
+    (core, id)
+}
+
+/// [`with_vault`], and the hello's answer.
+fn with_vault_reporting(root: &Path) -> (Core, u64, Value) {
+    let (mut core, mut id, hello) = start_reporting(root);
     let imported = call(
         &mut core,
         &mut id,
@@ -65,7 +77,7 @@ fn with_vault(root: &Path) -> (Core, u64) {
         json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON), "user_knows_password": true }),
     );
     assert_eq!(result(&imported)["addresses"]["user_wallet"], MAIN);
-    (core, id)
+    (core, id, hello)
 }
 
 fn meta_path(root: &Path) -> PathBuf {
@@ -560,7 +572,10 @@ fn a_signer_for_an_address_is_one_that_can_sign() {
 #[test]
 fn a_set_aside_is_seen_whatever_is_kept() {
     let root = tempfile::tempdir().unwrap();
-    let (mut core, mut id) = with_vault(root.path());
+    let (mut core, mut id, hello) = with_vault_reporting(root.path());
+    // Landlock confining the daemon's files (tests/serve_confined.rs).
+    let files_confined =
+        cfg!(target_os = "linux") && hello["result"]["confinement"]["files"] == "enforced";
     let dir = root.path().join("identity");
     std::fs::write(meta_path(root.path()), b"[]").unwrap();
     let first = resolve(&mut core, &mut id, json!({ "index": 0 }));
@@ -585,10 +600,11 @@ fn a_set_aside_is_seen_whatever_is_kept() {
             "accounts.resolve",
             json!({ "index": 0 }),
         );
-        if cfg!(target_os = "linux") {
-            // Linux refuses the link's open as the OS's failure, not a
-            // damaged file: it stays, and the read answers `storage`, as
-            // every store's does there (tests/phone.rs).
+        if files_confined {
+            // The link is refused as unreadable (not a regular file), and
+            // Landlock blocks its rename aside: the read answers `storage`
+            // and the link stays (tests/phone.rs). Without Landlock the
+            // rename goes through, as below.
             assert_eq!(reply["error"]["code"], "storage", "{reply}");
             assert!(
                 meta_path(root.path())
@@ -895,4 +911,25 @@ fn a_list_too_large_to_send_is_refused() {
     // One account still answers, and the daemon is there.
     let one = resolve(&mut core, &mut id, json!({ "index": 7 }));
     assert_eq!(one["account"]["reason"], "locked", "{one}");
+}
+
+/// The bound is the final reply's size, not a reserve: one account whose
+/// name nearly fills the file still gets its answer.
+#[test]
+fn one_account_near_the_frame_still_answers() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    call(&mut core, &mut id, "vault.lock", json!({}));
+    let name = "n".repeat((1 << 20) - 1_000);
+    let path = meta_path(root.path());
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["derivedWallets"] = json!([{ "index": 1, "name": name }]);
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+    let one = resolve(&mut core, &mut id, json!({ "index": 1 }));
+    assert_eq!(
+        one["account"]["name"].as_str().map(str::len),
+        Some(name.len())
+    );
+    assert_eq!(one["account"]["reason"], "locked");
 }

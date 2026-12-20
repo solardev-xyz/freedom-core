@@ -724,9 +724,10 @@ impl Store {
             }
             Op::Resolve { query } => {
                 answer = resolve(&meta, state, &query);
-                // A vault reply is one frame: a list past it would end the
-                // daemon, so it is refused instead (the file's 1 MiB bound
-                // doesn't bound the list's answer).
+                // A vault reply is one frame: one past it would end the
+                // daemon, so an answer whose reply, envelope included,
+                // won't fit is refused instead (the file's 1 MiB bound
+                // doesn't bound a list's answer).
                 if answer.stringify().len() > RESOLVE_REPLY_BOUND {
                     return Err(ErrorBody::new(
                         ErrorCode::TooLarge,
@@ -1492,9 +1493,14 @@ impl account_list::Vault for Importer<'_> {
     }
 }
 
-/// The largest `accounts.resolve` answer: a frame's payload, less room for
-/// the response around it.
-const RESOLVE_REPLY_BOUND: usize = fc_protocol::frame::MAX_PAYLOAD - 4096;
+/// The response around an answer, for the largest request id: the whole
+/// reply a vault answer becomes (`message::write_result`) is this plus the
+/// answer's own text, and must fit one frame's payload.
+const RESPONSE_ENVELOPE: &str = r#"{"type":"response","id":18446744073709551615,"result":}"#;
+
+/// The largest `accounts.resolve` answer: whatever the request id, its
+/// reply fits one frame ([`fc_protocol::frame::MAX_PAYLOAD`]).
+const RESOLVE_REPLY_BOUND: usize = fc_protocol::frame::MAX_PAYLOAD - RESPONSE_ENVELOPE.len();
 
 /// `accounts.resolve`'s question (freedom-browser #1566): one account by
 /// its index, the account that signs for an address, or every record.
