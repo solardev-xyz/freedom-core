@@ -551,6 +551,25 @@ impl VaultMeta {
         self.meta.as_ref().map(wallet_list).unwrap_or_default()
     }
 
+    /// The file with `record` as its only record, everything else kept
+    /// (`addresses` for index 0's fallback): what [`VaultMeta::record`]
+    /// reads at the record's index, without copying the rest of the list.
+    pub fn alone(&self, record: &JsValue) -> VaultMeta {
+        let Some(JsValue::Object(props)) = &self.meta else {
+            return VaultMeta::none();
+        };
+        // Every member but the list, each copied once.
+        let mut next = JsValue::Object(
+            props
+                .iter()
+                .filter(|(key, _)| key != "derivedWallets")
+                .cloned()
+                .collect(),
+        );
+        next.set("derivedWallets", JsValue::Array(vec![record.clone()]));
+        VaultMeta { meta: Some(next) }
+    }
+
     /// A raw record's `type`, the mnemonic default applied (`record.type ||
     /// 'mnemonic'`), if it is a string.
     pub fn record_type(record: &JsValue) -> Option<String> {

@@ -561,7 +561,6 @@ fn callers_and_not_moved() {
                 "accounts.active",
                 "accounts.preview_path",
                 "accounts.preview_import",
-                "accounts.resolve",
             ]
             .contains(&method)
             {

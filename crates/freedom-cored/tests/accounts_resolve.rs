@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 const ABANDON: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const PASSWORD: &str = "testpass1";
+/// `m/44'/60'/0'/0/2`, MetaMask's third account of the `abandon` vault.
+const METAMASK: &str = "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A";
 /// The `abandon` vault's accounts 0, 1 and 2 at Freedom's own scheme
 /// (`m/44'/60'/{n}'/0/0`; tests/wallet_paths.rs).
 const MAIN: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
@@ -120,7 +122,14 @@ fn every_case() -> Value {
         // A stale copy of index 1's address on a phone record.
         { "index": 7, "name": "Stale", "address": SECOND, "type": "remote" },
         { "index": 8, "name": "Low path", "path": "m/2" },
+        // A name that isn't a string answers none.
+        { "index": 9, "name": { "label": "Ninth" } },
         { "index": -1, "name": "Negative" },
+        // The signing limit (fc_approval::MAX_ACCOUNT) and one past it, at
+        // a path the vault signs at.
+        { "index": 2_147_483_647_u64, "name": "At the limit", "path": "m/44'/60'/0'/0/2" },
+        { "index": 2_147_483_648_u64, "name": "Past the limit", "path": "m/44'/60'/0'/0/2" },
+        { "index": 2_147_483_649_u64, "name": "Phone past the limit", "address": PHONE, "type": "remote" },
         { "index": 4_294_967_296_u64, "name": "Too far" },
         { "index": 1_000_000, "name": "Ledger", "address": DEVICE, "type": "ledger", "path": "44'/60'/0'/0/0" },
         // A phone's address as bare hex, as an older release stored it.
@@ -157,7 +166,12 @@ fn every_index_resolves_as_signing_then_signs() {
         (5, "ok", "vault", None, Some("path")),
         (6, "ok", "unknown", None, Some("unknown_type")),
         (7, "ok", "phone", Some(SECOND), None),
+        (8, "ok", "vault", None, None),
         (9, "ok", "vault", None, None),
+        (10, "ok", "vault", None, None),
+        (2_147_483_647, "ok", "vault", Some(METAMASK), None),
+        (2_147_483_648, "ok", "vault", Some(METAMASK), Some("index")),
+        (2_147_483_649, "ok", "phone", Some(PHONE), Some("index")),
         (1_000_000, "ok", "ledger", Some(DEVICE), None),
         (1_000_001, "ok", "phone", Some(PHONE), None),
         (1_000_002, "ok", "safe", Some(SAFE), Some("safe")),
@@ -194,14 +208,14 @@ fn every_index_resolves_as_signing_then_signs() {
             match signed_by(&mut core, &mut id, index) {
                 Ok(signer) => {
                     assert_eq!(account["can_sign"], true, "{at}: signed as {signer}");
-                    if account["address"].is_string() {
-                        assert_eq!(account["address"], signer, "{at}");
-                    }
+                    assert_eq!(account["address"], signer, "{at}");
                 }
                 Err(error) => assert_eq!(account["can_sign"], false, "{at}: {error}"),
             }
         }
     }
+    let nine = resolve(&mut core, &mut id, json!({ "index": 9 }));
+    assert_eq!(nine["account"]["name"], Value::Null, "{nine}");
     // Index 4 has no record: the vault's key at 4 signs, unrecorded.
     let four = resolve(&mut core, &mut id, json!({ "index": 4 }));
     assert_eq!(four["account"]["recorded"], false, "{four}");
@@ -305,6 +319,7 @@ fn the_list_flags_what_signing_can_t_use() {
         (json!(true), json!(true))
     );
     assert_eq!(second["can_sign"], false);
+    assert_eq!(second["reason"], "shadowed");
     for name in ["Negative", "Too far"] {
         let bad = row(name);
         assert_eq!(
@@ -427,4 +442,211 @@ fn a_shared_index_is_removed_by_no_one() {
     );
     let shared = resolve(&mut core, &mut id, json!({ "index": 1_000_000 }));
     assert_eq!(shared["status"], "ambiguous", "{shared}");
+}
+
+/// Before the handoff main owns the file and pre-handoff signing reads no
+/// records, so the core doesn't answer who signs (design 0013).
+#[test]
+fn before_the_handoff_the_core_doesn_t_answer() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = spawn(
+        "serve",
+        &root.path().join("identity"),
+        &root.path().join("locks"),
+        &[],
+    );
+    std::fs::create_dir_all(&core.grant_root).unwrap();
+    core.hello();
+    let mut id = 1;
+    let reply = call(
+        &mut core,
+        &mut id,
+        "accounts.resolve",
+        json!({ "index": 0 }),
+    );
+    assert_eq!(reply["error"]["code"], "not_moved", "{reply}");
+    assert_eq!(reply["error"]["data"]["store"], "vault_meta", "{reply}");
+}
+
+/// The address a Safe knows an owner by is the record's: an unlocked
+/// vault's key at another path shows beside it.
+#[test]
+fn the_recorded_address_shows_beside_the_key() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    write_wallets(
+        root.path(),
+        json!([
+            { "index": 0, "name": "Main Wallet", "address": MAIN },
+            // Stored as A (SECOND), its path now B's (METAMASK).
+            { "index": 1, "name": "Owner", "address": SECOND, "path": "m/44'/60'/0'/0/2" },
+            { "index": 2, "name": "No address" },
+        ]),
+    );
+    let owner = resolve(&mut core, &mut id, json!({ "index": 1 }));
+    assert_eq!(owner["account"]["address"], METAMASK, "{owner}");
+    assert_eq!(owner["account"]["recorded_address"], SECOND, "{owner}");
+    assert_eq!(signed_by(&mut core, &mut id, 1).unwrap(), METAMASK);
+    let bare = resolve(&mut core, &mut id, json!({ "index": 2 }));
+    assert_eq!(bare["account"]["address"], THIRD, "{bare}");
+    assert_eq!(bare["account"]["recorded_address"], Value::Null, "{bare}");
+}
+
+/// Choosing a signer for an address: the preferred record's own answer
+/// while locked, and a record no key signs with never stands in the way.
+#[test]
+fn a_signer_for_an_address_is_one_that_can_sign() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    write_wallets(
+        root.path(),
+        json!([
+            { "index": 0, "name": "Main Wallet", "address": MAIN },
+            // A refused path still holding the sender's address, and the
+            // sender added again at a path the vault signs at.
+            { "index": 1, "name": "Broken", "address": SECOND, "path": 7 },
+            { "index": 1_000_002, "name": "Again", "path": "m/44'/60'/1'/0/0" },
+            // The legacy record, and a phone holding a stale copy of it.
+            { "index": 2, "name": "Third" },
+            { "index": 1_000_001, "name": "Stale phone", "address": THIRD, "type": "remote" },
+        ]),
+    );
+    let again = resolve(
+        &mut core,
+        &mut id,
+        json!({ "address": SECOND, "prefer_index": 1 }),
+    );
+    assert_eq!(again["status"], "ok", "{again}");
+    assert_eq!(again["account"]["index"], 1_000_002, "{again}");
+    assert_eq!(again["account"]["can_sign"], true, "{again}");
+    // The legacy record, preferred, unlocked: it.
+    let third = resolve(
+        &mut core,
+        &mut id,
+        json!({ "address": THIRD, "prefer_index": 2 }),
+    );
+    assert_eq!(third["account"]["index"], 2, "{third}");
+    let either = resolve(&mut core, &mut id, json!({ "address": THIRD }));
+    assert_eq!(either["status"], "ambiguous", "{either}");
+    // Locked, the preferred record can't be told: never the stale phone.
+    call(&mut core, &mut id, "vault.lock", json!({}));
+    let locked = resolve(
+        &mut core,
+        &mut id,
+        json!({ "address": THIRD, "prefer_index": 2 }),
+    );
+    assert_eq!(locked["status"], "unavailable", "{locked}");
+    assert!(locked["account"].is_null(), "{locked}");
+    // Only the broken record holds an address no one else does: it, with
+    // its reason.
+    write_wallets(
+        root.path(),
+        json!([
+            { "index": 0, "name": "Main Wallet", "address": MAIN },
+            { "index": 1, "name": "Broken", "address": SECOND, "path": 7 },
+        ]),
+    );
+    let broken = resolve(&mut core, &mut id, json!({ "address": SECOND }));
+    assert_eq!(broken["status"], "ok", "{broken}");
+    assert_eq!(broken["account"]["reason"], "path", "{broken}");
+}
+
+/// The set-aside is the load's own outcome: a link renamed aside counts in
+/// the very request, and a numbered copy counts once the first is gone.
+#[test]
+fn a_set_aside_is_seen_whatever_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    let dir = root.path().join("identity");
+    std::fs::write(meta_path(root.path()), b"[]").unwrap();
+    let first = resolve(&mut core, &mut id, json!({ "index": 0 }));
+    assert_eq!(first["metadata"], "set_aside", "{first}");
+    // Only a numbered copy left.
+    std::fs::rename(
+        dir.join("vault-meta.json.unreadable"),
+        dir.join("vault-meta.json.unreadable-3"),
+    )
+    .unwrap();
+    let numbered = resolve(&mut core, &mut id, json!({}));
+    assert_eq!(numbered["metadata"], "set_aside", "{numbered}");
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(dir.join("vault-meta.json.unreadable-3")).unwrap();
+        let target = root.path().join("elsewhere.json");
+        std::fs::write(&target, b"{}").unwrap();
+        std::os::unix::fs::symlink(&target, meta_path(root.path())).unwrap();
+        let linked = resolve(&mut core, &mut id, json!({ "index": 0 }));
+        assert_eq!(linked["metadata"], "set_aside", "{linked}");
+    }
+}
+
+/// The answers whole, every field and null, for a small file.
+#[test]
+fn the_answers_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    write_wallets(
+        root.path(),
+        json!([
+            { "index": 0, "name": "Main Wallet", "address": MAIN },
+            { "index": 1_000_000, "name": "Phone", "address": PHONE, "type": "remote" },
+            { "index": 1_000_000, "name": "Shadow" },
+        ]),
+    );
+    let main = json!({
+        "index": 0, "kind": "vault", "name": "Main Wallet", "address": MAIN,
+        "recorded_address": MAIN, "recorded": true, "can_sign": true, "reason": null,
+    });
+    let phone = json!({
+        "index": 1_000_000, "kind": "phone", "name": "Phone", "address": PHONE,
+        "recorded_address": PHONE, "recorded": true, "can_sign": true, "reason": null,
+    });
+    assert_eq!(
+        resolve(&mut core, &mut id, json!({ "index": 0 })),
+        json!({ "unlocked": true, "status": "ok", "account": main, "metadata": "ok" })
+    );
+    assert_eq!(
+        resolve(&mut core, &mut id, json!({ "index": 1_000_000 })),
+        json!({ "unlocked": true, "status": "ambiguous", "account": phone, "metadata": "ok" })
+    );
+    assert_eq!(
+        resolve(&mut core, &mut id, json!({ "address": MAIN })),
+        json!({ "unlocked": true, "status": "ok", "account": main, "metadata": "ok" })
+    );
+    assert_eq!(
+        resolve(&mut core, &mut id, json!({ "address": PHONE })),
+        json!({ "unlocked": true, "status": "ambiguous", "account": null, "metadata": "ok" })
+    );
+    let mut main_row = main.clone();
+    main_row["shadowed"] = json!(false);
+    main_row["duplicate"] = json!(false);
+    let mut phone_row = phone.clone();
+    phone_row["shadowed"] = json!(false);
+    phone_row["duplicate"] = json!(true);
+    let shadow = json!({
+        "index": 1_000_000, "kind": "vault", "name": "Shadow", "address": null,
+        "recorded_address": null, "recorded": true, "can_sign": false, "reason": "shadowed",
+        "shadowed": true, "duplicate": true,
+    });
+    assert_eq!(
+        resolve(&mut core, &mut id, json!({})),
+        json!({
+            "unlocked": true, "accounts": [main_row, phone_row, shadow],
+            "active_index": 0, "metadata": "ok",
+        })
+    );
+    let refused = call(
+        &mut core,
+        &mut id,
+        "accounts.remove",
+        json!({ "index": 1_000_000, "swarm_references": [] }),
+    );
+    assert_eq!(
+        refused["error"],
+        json!({
+            "code": "invalid_argument",
+            "message": "More than one account has index 1000000; none is deleted",
+            "data": { "code": "ACCOUNT_INDEX_SHARED" },
+        })
+    );
 }
