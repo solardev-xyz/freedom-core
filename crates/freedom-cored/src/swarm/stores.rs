@@ -15,7 +15,15 @@
 //!   migration written over it, or, where that write fails, kept aside again
 //!   as one that doesn't load. A file `read_file` refuses (not a regular file
 //!   the user owns, or past the bound by more) can't be copied: it is renamed
-//!   aside under that backup name instead. Each change is written by
+//!   aside under that backup name instead. A read the OS fails (no
+//!   permission, another program's hold, a disk error) says nothing about
+//!   the file, which may be whole: it is tried again for a moment
+//!   (`read_file_patiently`), and if it still fails, the file is left as it
+//!   is, never renamed, copied or written over, and the store is unread
+//!   ([`Unread`]): the methods that touch the Swarm stores answer `storage`
+//!   ([`FEEDS_UNREAD`]), each first trying the read again
+//!   ([`Files::reread_feeds`]), and the store is the file's once it reads.
+//!   Each change is written by
 //!   [`Files::write_feeds`], 0001's durable write (`write_file`) with the
 //!   test hooks' `swarm_feeds:<step>` failures, from SW-1's keeper
 //!   ([`fc_swarm_provider::machine::keeper::Keeper::change`]), which keeps
@@ -54,7 +62,7 @@
 use std::path::{Path, PathBuf};
 
 use fc_json::JsString;
-use fc_store::file::{Read, read_file, write_file};
+use fc_store::file::{Read, read_file, read_file_patiently, write_file};
 use fc_store::fsx;
 use fc_swarm_provider::stores::feeds::{self, FeedStore, LoadWrite, backup_name};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Row, Statement};
@@ -75,6 +83,8 @@ pub const HISTORY_HOOKS: &str = "swarm_history";
 
 /// What a caller reads when the feed store's write fails.
 pub const FEEDS_WRITE_FAILED: &str = "The Swarm feed store could not be written";
+/// What a caller reads while `swarm-feeds.json` can't be read ([`Unread`]).
+pub const FEEDS_UNREAD: &str = "The Swarm feed store could not be read";
 /// What a caller reads when the manifest store's write fails.
 pub const MANIFESTS_WRITE_FAILED: &str = "The Swarm manifest store could not be written";
 /// What a caller reads when the publish history can't be opened, read or
@@ -95,18 +105,26 @@ pub struct Place {
     pub history_import: Import,
 }
 
-/// The stores' files: the Freedom root, and the history's one connection.
+/// The stores' files: the Freedom root, the history's one connection, and
+/// whether `swarm-feeds.json` is unread ([`Unread`]).
 pub struct Files {
     root: PathBuf,
     history: History,
+    feeds_unread: bool,
 }
 
-/// What [`Files::load`] read.
+/// What [`Files::load`] read. `feeds` is the empty store while the file is
+/// unread ([`Files::feeds_unread`]), and is never written then.
 pub struct Loaded {
     pub feeds: FeedStore,
     pub manifests: ManifestStore,
     pub files: Files,
 }
+
+/// `swarm-feeds.json` couldn't be read: the OS failed the read, so the
+/// file may be whole. It is left as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unread;
 
 impl Files {
     /// The three stores as the swarm thread starts with them, at the wall
@@ -123,18 +141,52 @@ impl Files {
         // Opened now, as the stores load at the thread's start (D3); a
         // failure is tried again at the first statement.
         let _ = history.conn(now_ms);
+        let mut files = Files {
+            root: place.root,
+            history,
+            feeds_unread: false,
+        };
+        let feeds = files.took(feeds);
         Loaded {
             feeds,
             manifests,
-            files: Files {
-                root: place.root,
-                history,
-            },
+            files,
         }
     }
 
-    /// `swarm-feeds.json`'s durable write of `text` (the keeper's write).
+    /// Whether `swarm-feeds.json` is unread ([`Unread`]): nothing writes it,
+    /// and the methods that touch the stores answer `storage` until
+    /// [`Files::reread_feeds`] reads it.
+    pub fn feeds_unread(&self) -> bool {
+        self.feeds_unread
+    }
+
+    /// The feed store where its file was unread, read again once, without
+    /// waiting: the file's store once it reads (or the start's answer for a
+    /// file that is now missing or damaged), `None` while it is unread
+    /// still, and while it was never unread.
+    pub fn reread_feeds(&mut self, now_ms: u64) -> Option<FeedStore> {
+        if !self.feeds_unread {
+            return None;
+        }
+        let read = load_feeds_with(&self.root, now_ms, read_file);
+        let store = self.took(read);
+        (!self.feeds_unread).then_some(store)
+    }
+
+    /// A load's answer taken: the store, or, unread, the empty store that
+    /// stands in for it, which nothing writes.
+    fn took(&mut self, read: Result<FeedStore, Unread>) -> FeedStore {
+        self.feeds_unread = read.is_err();
+        read.unwrap_or_else(|Unread| FeedStore::empty())
+    }
+
+    /// `swarm-feeds.json`'s durable write of `text` (the keeper's write);
+    /// refused, the file untouched, while it is unread ([`Unread`]).
     pub fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
+        if self.feeds_unread {
+            return Err(JsString::from(FEEDS_UNREAD));
+        }
         write_file(
             &self.root.join(feeds::FILE_NAME),
             text.as_bytes(),
@@ -251,7 +303,8 @@ impl Files {
     pub fn reload(&mut self, now_ms: u64) -> (FeedStore, ManifestStore) {
         self.history.conn = None;
         let _ = self.history.conn(now_ms);
-        (load_feeds(&self.root, now_ms), load_manifests(&self.root))
+        let feeds = load_feeds(&self.root, now_ms);
+        (self.took(feeds), load_manifests(&self.root))
     }
 
     /// `swarm-feeds.json` replaced by `text`, or removed (`None`), and read
@@ -267,7 +320,8 @@ impl Files {
                 let _ = std::fs::remove_file(&path);
             }
         }
-        load_feeds(&self.root, now_ms)
+        let feeds = load_feeds(&self.root, now_ms);
+        self.took(feeds)
     }
 
     /// A new, empty publish history in place of the database (the test
@@ -451,17 +505,37 @@ fn taken(root: &Path) -> impl Fn(&str) -> bool + '_ {
     move |name| std::fs::symlink_metadata(root.join(name)).is_ok()
 }
 
-/// `loadFeeds()` over `root`'s `swarm-feeds.json` ([module docs](self)).
-pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
+/// `loadFeeds()` over `root`'s `swarm-feeds.json` ([module docs](self)), a
+/// read the OS fails tried again for a moment: [`Unread`] if it still
+/// fails, the file left as it is.
+pub fn load_feeds(root: &Path, now_ms: u64) -> Result<FeedStore, Unread> {
+    load_feeds_with(root, now_ms, read_file_patiently)
+}
+
+/// [`load_feeds`], its file read by `read`.
+fn load_feeds_with(
+    root: &Path,
+    now_ms: u64,
+    read: impl FnOnce(&Path, usize) -> Read,
+) -> Result<FeedStore, Unread> {
     let path = root.join(feeds::FILE_NAME);
     let hooks = GrantWrite(FEEDS_HOOKS);
-    let bytes = match read_file(&path, feeds::MAX_FILE_BYTES + 1) {
-        Read::Missing => return FeedStore::empty(),
+    let bytes = match read(&path, feeds::MAX_FILE_BYTES + 1) {
+        Read::Missing => return Ok(FeedStore::empty()),
         Read::Bytes(bytes) => bytes,
+        // The OS failed the read: the file may be whole, so it stays where
+        // it is, and nothing writes over it while the store is unread.
+        Read::Failed(kind) => {
+            crate::log::error(
+                "swarm: swarm-feeds.json can't be read: left as it is, the Swarm stores refuse until it reads",
+                serde_json::json!({ "kind": kind.to_string() }),
+            );
+            return Err(Unread);
+        }
         // Not a regular file the user owns, or past the bound by more than
         // a byte: it can't be copied, so it is renamed aside under the name
         // a file that doesn't parse is kept under.
-        Read::Unreadable | Read::Failed(_) => {
+        Read::Unreadable => {
             let name = backup_name("corrupt", taken(root));
             let aside = root.join(&name);
             let moved = std::fs::rename(&path, &aside)
@@ -471,7 +545,7 @@ pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
                 "swarm: swarm-feeds.json is unreadable; kept aside, the store starts empty",
                 serde_json::json!({ "moved": moved }),
             );
-            return FeedStore::empty();
+            return Ok(FeedStore::empty());
         }
     };
     let loaded = FeedStore::load(Some(&bytes), now_ms, taken(root));
@@ -501,7 +575,7 @@ pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
             }
         }
     }
-    store
+    Ok(store)
 }
 
 /// `loadStore()` over `root`'s `swarm-manifest-grants.json`, its `.bak` where

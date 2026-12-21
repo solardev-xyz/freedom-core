@@ -3798,3 +3798,79 @@ fn a_history_hint_names_the_exact_row() {
         [(A, "completed".to_owned()), (A + 1, "failed".to_owned())]
     );
 }
+
+/// A `swarm-feeds.json` the OS won't read (no permission on Unix, another
+/// program's hold on Windows) isn't an empty store. Read again as at a
+/// start (`test.swarm_world`'s `reload`), it is left as it is: never
+/// renamed, copied or written over. `swarm.identities` answers `storage`,
+/// a change as well as a read, each trying the read again first; once the
+/// file reads, the store is the file's, and the change is made on it.
+#[test]
+fn a_feed_file_the_os_wont_read_is_never_an_empty_store() {
+    const APP: &str = "https://app.example";
+    let mut main = swarm_world::main();
+    let root = main.core.grant_root.clone();
+    let file = root.join(feeds::FILE_NAME);
+    let seeded = json!({ "version": 2, "nextPublisherKeyIndex": 1, "origins": { APP: {
+        "activeIdentityId": "app-scoped:0",
+        "identities": { "app-scoped:0": {
+            "id": "app-scoped:0", "mode": "app-scoped", "publisherKeyIndex": 0,
+            "walletIndex": null, "label": "App-scoped identity 1",
+            "createdAt": 1, "lastUsedAt": null,
+        } },
+        "feedGranted": true, "grantedAt": 1, "feeds": { "blog": {
+            "topic": "2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
+            "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+            "manifestReference": "cd".repeat(32), "identityId": "app-scoped:0",
+            "createdAt": 1, "lastUpdated": null, "lastReference": null,
+        } },
+    } } });
+    main.world(json!({ "feeds": seeded.to_string() }));
+    let bytes = std::fs::read(&file).unwrap();
+    let names = || {
+        let mut names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("swarm-feeds"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(), ["swarm-feeds.json"]);
+    let Some(held) = common::Unreadable::make(&file) else {
+        return;
+    };
+    main.world(json!({ "reload": true }));
+    let ensure = json!({ "op": "ensureAntWalletIdentity", "key": { "string": APP },
+        "options": { "object": [["activate", { "boolean": true }]] } });
+    let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+    for params in [&ensure, &op_params("get-all-origins", &[])] {
+        let answer = main.play_own(&mut own, "swarm.identities", params, "shell");
+        assert_eq!(answer["error"]["code"], "storage", "{answer}");
+        assert_eq!(
+            answer["error"]["message"],
+            "The Swarm feed store could not be read"
+        );
+        assert_eq!(answer["error"]["data"], json!({ "store": "swarm_stores" }));
+    }
+    drop(held);
+    assert_eq!(names(), ["swarm-feeds.json"]);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+
+    let answer = main.play_own(&mut own, "swarm.identities", &ensure, "shell");
+    let Got::Value(entry) = got(&answer) else {
+        panic!("{answer}");
+    };
+    assert_eq!(
+        entry.get("activeIdentityId"),
+        Some(&JsValue::string("bee-wallet"))
+    );
+    let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let site = &stored["origins"][APP];
+    assert_eq!(site["activeIdentityId"], "bee-wallet", "{stored}");
+    assert_eq!(site["identities"]["app-scoped:0"]["publisherKeyIndex"], 0);
+    assert_eq!(site["feedGranted"], true);
+    assert_eq!(site["grantedAt"], 1);
+    assert_eq!(site["feeds"]["blog"]["identityId"], "app-scoped:0");
+    assert_eq!(names(), ["swarm-feeds.json"]);
+}

@@ -42,20 +42,20 @@ fn feeds_load_as_load_feeds_reads_them() {
     let root = dir.path();
     let file = root.join(feeds::FILE_NAME);
     // None: the empty store, nothing written.
-    assert_eq!(load_feeds(root, NOW), FeedStore::empty());
+    assert_eq!(load_feeds(root, NOW).unwrap(), FeedStore::empty());
     assert!(names(root).is_empty());
 
     // A v2 file, as it is.
     std::fs::write(&file, V2).unwrap();
-    let store = load_feeds(root, NOW);
+    let store = load_feeds(root, NOW).unwrap();
     assert!(store.has_feed_grant(&JsString::from("https://a.example")));
     assert_eq!(names(root), ["swarm-feeds.json"]);
 
     // A file that doesn't parse: copied aside, the first free name each
     // time, and left in place until the next change writes the empty store.
     std::fs::write(&file, "{not json").unwrap();
-    assert_eq!(load_feeds(root, NOW), FeedStore::empty());
-    assert_eq!(load_feeds(root, NOW), FeedStore::empty());
+    assert_eq!(load_feeds(root, NOW).unwrap(), FeedStore::empty());
+    assert_eq!(load_feeds(root, NOW).unwrap(), FeedStore::empty());
     assert_eq!(
         names(root),
         [
@@ -75,7 +75,7 @@ fn feeds_load_as_load_feeds_reads_them() {
     let mut big = b"{}".to_vec();
     big.resize(feeds::MAX_FILE_BYTES + 1, b' ');
     std::fs::write(&file, &big).unwrap();
-    assert_eq!(load_feeds(root, NOW), FeedStore::empty());
+    assert_eq!(load_feeds(root, NOW).unwrap(), FeedStore::empty());
     assert_eq!(
         std::fs::metadata(root.join("swarm-feeds.corrupt.json"))
             .unwrap()
@@ -89,15 +89,51 @@ fn feeds_load_as_load_feeds_reads_them() {
     let file = root.join(feeds::FILE_NAME);
     big.resize(feeds::MAX_FILE_BYTES + 2, b' ');
     std::fs::write(&file, &big).unwrap();
-    assert_eq!(load_feeds(root, NOW), FeedStore::empty());
+    assert_eq!(load_feeds(root, NOW).unwrap(), FeedStore::empty());
     assert_eq!(names(root), ["swarm-feeds.corrupt.json"]);
 
     // A directory in its place: renamed aside too.
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir(root.join(feeds::FILE_NAME)).unwrap();
-    assert_eq!(load_feeds(root, NOW), FeedStore::empty());
+    assert_eq!(load_feeds(root, NOW).unwrap(), FeedStore::empty());
     assert_eq!(names(root), ["swarm-feeds.corrupt.json"]);
+}
+
+/// A read the OS fails (no permission, another program's hold) says
+/// nothing about the file: tried again for a moment, it is then left as it
+/// is, not renamed, copied or written over; the store is unread and its
+/// writes refused; and once the file reads again, the store is the file's.
+#[test]
+fn a_feed_file_the_os_wont_read_is_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(feeds::FILE_NAME);
+    std::fs::write(&file, V2).unwrap();
+    let Some(held) = crate::unreadable::Unreadable::make(&file) else {
+        return;
+    };
+    assert_eq!(load_feeds(root, NOW), Err(Unread));
+    let Loaded {
+        feeds, mut files, ..
+    } = Files::load(place(root), NOW);
+    assert_eq!(feeds, FeedStore::empty());
+    assert!(files.feeds_unread());
+    assert_eq!(files.write_feeds("{}"), Err(JsString::from(FEEDS_UNREAD)));
+    assert_eq!(files.reread_feeds(NOW), None);
+    assert!(files.feeds_unread());
+    drop(held);
+    let left: Vec<String> = names(root)
+        .into_iter()
+        .filter(|name| !name.starts_with("publish-history"))
+        .collect();
+    assert_eq!(left, ["swarm-feeds.json"]);
+    assert_eq!(read(&file), V2);
+    let store = files.reread_feeds(NOW).unwrap();
+    assert!(store.has_feed_grant(&JsString::from("https://a.example")));
+    assert!(!files.feeds_unread());
+    assert_eq!(files.reread_feeds(NOW), None);
+    files.write_feeds(V2).unwrap();
 }
 
 #[test]
@@ -107,7 +143,7 @@ fn a_v1_file_is_kept_aside_and_migrated() {
     let file = root.join(feeds::FILE_NAME);
     let v1 = r#"{"version":1,"nextPublisherKeyIndex":0,"origins":{"https://a.example":{"identityMode":"bee-wallet","feedGranted":true,"grantedAt":5,"feeds":{"blog":{"topic":"t"}}}}}"#;
     std::fs::write(&file, v1).unwrap();
-    let store = load_feeds(root, NOW);
+    let store = load_feeds(root, NOW).unwrap();
     assert_eq!(read(&root.join("swarm-feeds.v1-backup.json")), v1);
     // The migration, written over the file as the codec gives its text.
     assert_eq!(read(&file), store.text().unwrap());

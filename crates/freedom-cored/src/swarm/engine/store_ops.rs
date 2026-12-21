@@ -4,7 +4,9 @@
 //! [`ops::Op`]s, run against the swarm thread's stores.
 //!
 //! - **At the door:** the three need the Swarm stores moved (`not_moved`,
-//!   `data.store: "swarm_stores"`, D3), and `swarm.manifest`, whose
+//!   `data.store: "swarm_stores"`, D3) and `swarm-feeds.json` read
+//!   (`storage` while the OS fails its read, tried again at each op:
+//!   [`Engine::stores_ready`]), and `swarm.manifest`, whose
 //!   projections write the Swarm grants, needs those moved too
 //!   (`data.store: "swarm"`, D2). The params are read strictly
 //!   (`invalid_argument`); an op only main makes, from the chrome, is
@@ -200,8 +202,8 @@ impl Engine {
             io.answer(id, grants_not_moved());
             return Ok(());
         }
-        if !self.shared.stores_moved {
-            io.answer(id, stores_not_moved());
+        if let Err(answer) = self.stores_ready(io) {
+            io.answer(id, answer);
             return Ok(());
         }
         let call = match params.and_then(|text| fc_json::parse(text).ok()) {
@@ -967,14 +969,21 @@ impl Engine {
                 break;
             }
             let mut changed = Vec::new();
-            let step = with_stores(
-                &mut self.shared,
-                io,
-                &mut changed,
-                &mut None,
-                Some(detach.since),
-                |stores| detach_step(stores, &detach),
-            );
+            // While `swarm-feeds.json` can't be read, nothing reaches the
+            // feed store: the detach waits as for an unread manifest store,
+            // tried again on the same schedule.
+            let step = if self.stores_ready(io).is_err() {
+                DetachStep::Unread
+            } else {
+                with_stores(
+                    &mut self.shared,
+                    io,
+                    &mut changed,
+                    &mut None,
+                    Some(detach.since),
+                    |stores| detach_step(stores, &detach),
+                )
+            };
             // A narrowing that took a grant (one an older decision gave
             // again) tells main, as a projection does; it stands in memory
             // whether written or not.
@@ -991,7 +1000,8 @@ impl Engine {
                 }
                 DetachStep::Unread => {
                     // The manifest store can't be read, or its journal
-                    // replayed: the take-back stands, and the detach waits,
+                    // replayed, or the feed store can't be: the take-back
+                    // stands where one was made, and the detach waits,
                     // tried again after 1 s, doubling to a minute (D17).
                     steps += 1;
                     if let Some(entry) = self.detaches.get_mut(at) {
@@ -1001,7 +1011,7 @@ impl Engine {
                         self.reread_tries = self.reread_tries.saturating_add(1);
                         let wait = settle_after(self.reread_tries);
                         crate::log::warn(
-                            "the Swarm manifest store can't be read or its journal replayed: a user's narrowing is taken back, and its detach waits",
+                            "the Swarm manifest or feed store can't be read, or the journal replayed: a user's narrowing is taken back where it can be, and its detach waits",
                             serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
                         );
                         self.reread = Some(now.saturating_add(wait));

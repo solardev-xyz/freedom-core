@@ -384,6 +384,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             if let Some(place) = stores {
                 let loaded = Files::load(place, wire.wall_ms());
                 shared.keeper = fc_swarm_provider::machine::keeper::Keeper::new(loaded.feeds);
+                shared.feeds_unread = loaded.files.feeds_unread();
                 shared.manifests = loaded.manifests;
                 shared.stores_moved = true;
                 wire.files = Some(loaded.files);
@@ -948,6 +949,7 @@ impl Thread {
                 }
                 None => FeedStore::empty(),
             });
+            shared.feeds_unread = self.wire.files.as_ref().is_some_and(Files::feeds_unread);
         }
         if let Some(grants) = world.grants {
             let mut store = SwarmStore::load(grants.get().as_bytes()).unwrap_or_default();
@@ -969,12 +971,14 @@ impl Thread {
                 Some(files) => files.reset_feeds(Some(&text), wall),
                 None => FeedStore::load(Some(text.as_bytes()), 0, |_| false).store,
             });
+            shared.feeds_unread = self.wire.files.as_ref().is_some_and(Files::feeds_unread);
         }
         if world.reload
             && let Some(files) = self.wire.files.as_mut()
         {
             let (feeds, manifests) = files.reload(wall);
             shared.keeper = Keeper::new(feeds);
+            shared.feeds_unread = files.feeds_unread();
             shared.manifests = manifests;
         }
         // What fell due as the clock moved, before the answer.
@@ -1540,6 +1544,11 @@ impl Io for Wire {
 
     fn read_manifests(&mut self) -> Option<Vec<u8>> {
         self.files.as_mut()?.read_manifests()
+    }
+
+    fn reread_feeds(&mut self) -> Option<fc_swarm_provider::stores::feeds::FeedStore> {
+        let now = self.wall_ms();
+        self.files.as_mut()?.reread_feeds(now)
     }
 
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {

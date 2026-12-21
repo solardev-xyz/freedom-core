@@ -437,6 +437,55 @@ fn a_feed_reads_its_owner_from_the_vault() {
     assert!(io.vaults.is_empty(), "{:?}", io.vaults);
 }
 
+/// `swarm-feeds.json` the OS failed to read (its load left it as it is):
+/// a request that touches the stores and a store op each try the read
+/// again and answer `storage` while it fails, nothing written; once it
+/// reads, the store is the file's, and it isn't read again.
+#[test]
+fn an_unread_feed_file_refuses_the_stores_until_it_reads() {
+    let mut io = Fake::default();
+    let mut engine = moved(Bounds::default());
+    engine.shared_mut().feeds_unread = true;
+    engine
+        .request(
+            &mut io,
+            0,
+            1,
+            params("swarm_listFeeds", Value::Undefined, None),
+            Some(page(None)),
+        )
+        .unwrap();
+    let all = Some(r#"{"op":"get-all-origins"}"#);
+    engine
+        .op(&mut io, 0, 2, ops::IDENTITIES, all, ops::Caller::Chrome)
+        .unwrap();
+    for id in [1, 2] {
+        let error = error_of(io.answer_of(id));
+        assert_eq!(error.code, ErrorCode::Storage, "{id}");
+        assert_eq!(error.message, crate::swarm::stores::FEEDS_UNREAD);
+        assert_eq!(
+            error.data,
+            Some(serde_json::json!({ "store": "swarm_stores" }))
+        );
+    }
+    assert_eq!(io.rereads, 2);
+    assert!(io.feed_texts.is_empty());
+    // The file reads now: its store, which the op answers.
+    let site = r#"{"version":2,"nextPublisherKeyIndex":0,"origins":{"https://a.example":{"activeIdentityId":"bee-wallet","identities":{"bee-wallet":{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null}},"feedGranted":true,"grantedAt":1,"feeds":{}}}}"#;
+    io.reread = Some(FeedStore::load(Some(site.as_bytes()), 0, |_| false).store);
+    for id in [3, 4] {
+        engine
+            .op(&mut io, 0, id, ops::IDENTITIES, all, ops::Caller::Chrome)
+            .unwrap();
+        assert!(
+            result_of(io.answer_of(id)).contains("https://a.example"),
+            "{id}"
+        );
+    }
+    assert_eq!(io.rereads, 3);
+    assert!(!engine.shared_mut().feeds_unread);
+}
+
 /// The store ops' door: the stores moved, `swarm.manifest` the grants too;
 /// an op only main makes is forbidden to the chrome.
 #[test]

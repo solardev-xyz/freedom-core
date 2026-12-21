@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::{NoHooks, Step};
@@ -391,4 +391,85 @@ fn a_failed_read_is_its_own_answer() {
         drop(held);
     }
     assert_eq!(read_file(&path, 1024), Read::Bytes(b"{}".to_vec()));
+}
+
+/// A file the OS won't let the user read: on Unix its mode `000` (unless
+/// the user is root, who reads it all the same: `None`), on Windows a
+/// handle that shares nothing. Readable again once the guard drops.
+struct Unreadable {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+impl Unreadable {
+    fn make(path: &Path) -> Option<Unreadable> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(path).is_ok() {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                return None;
+            }
+            Some(Unreadable {
+                path: path.to_path_buf(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(path)
+                .unwrap();
+            Some(Unreadable { _held: held })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+/// A store's load waits out a short hold: a read the OS fails is tried
+/// again after each of the waits, and a hold that ends meanwhile reads the
+/// file whole; one that outlasts them is the failure, after them all, and
+/// nothing else waits.
+#[test]
+fn a_patient_read_waits_out_a_short_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("swarm-feeds.json");
+    std::fs::write(&path, b"{}").unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(
+        read_file_patiently(&path, 1024),
+        Read::Bytes(b"{}".to_vec())
+    );
+    assert_eq!(
+        read_file_patiently(&dir.path().join("missing.json"), 1024),
+        Read::Missing
+    );
+    assert!(started.elapsed() < PATIENT_WAITS[0]);
+    let Some(held) = Unreadable::make(&path) else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    assert!(matches!(read_file_patiently(&path, 1024), Read::Failed(_)));
+    assert!(started.elapsed() >= PATIENT_WAITS.iter().sum());
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        drop(held);
+    });
+    assert_eq!(
+        read_file_patiently(&path, 1024),
+        Read::Bytes(b"{}".to_vec())
+    );
+    release.join().unwrap();
 }

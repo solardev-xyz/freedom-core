@@ -1186,6 +1186,12 @@ Once decided:
 - **The approval path is main's page dispatcher's** (`page-swarm.js`): the methods run through it, so Q21's prompts are pinned.
 - **The deep-tree and zero-length cases stay** in `readData`'s grammar: no honest splitter writes them inside 5 MiB, but a node's lone-reference wrappers reach any depth, and an over-full intermediate has zero-length children.
 
+**2026-12-21, a feed file the OS can't read** (main's Windows run at a9d92f3, where a test's seeded `swarm-feeds.json` was answered as an empty store). Written in place in 0013's `store-read-failed`:
+- **A read the OS fails isn't a file that doesn't parse.** That covers no permission, another program's hold on the file (a scanner's, a backup's) and a disk error. `swarm-feeds.json` may then be whole, so the swarm thread's load tries it again for 175 ms. If the read still fails, the file is left as it is: not copied aside, renamed or written over. Until then the core renamed it aside and started the store empty: the user's feeds were gone from every answer, and where the rename failed too (another program's hold refuses it as well), the next change wrote the empty store over them.
+- **While the file is unread, the store methods answer `storage`:** the methods that touch the Swarm stores (D3's door, `swarm.identities`, `swarm.manifest`, `swarm.history` and a `swarm.publish` that keeps a history row) answer `storage` with `data.store: "swarm_stores"`. Each first reads the file again, without waiting, and once it reads, the store is the file's. A user's grant change detaches its projection only once the file reads, on the schedule an unread manifest store keeps (D17).
+- **The four permission files** follow the same rule (0012, "The files").
+- **On Windows,** a file made in the Freedom root while `serve`'s ACL walk runs, in a directory the walk has listed but not yet marked, gets no entry for G. `confine::acl` names that gap, and the confined core can't open such a file. A test now writes its seeds before it starts the core.
+
 ## Options weighed
 
 - **Main keeps building uploads** in its own JS, and posts the page's bytes itself; the core validates and signs only. No bytes through the core, but no root or reference check, a feed entry's wrap still signs the node's root chunk, and the tar and chunk logic stay in JavaScript, which mobile can't use.

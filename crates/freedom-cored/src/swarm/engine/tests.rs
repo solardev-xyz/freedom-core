@@ -50,6 +50,10 @@ struct Fake {
     feed_texts: Vec<String>,
     /// Every feed store write fails while set.
     fail_feeds: bool,
+    /// `swarm-feeds.json` read again where it was unread: `None` while the
+    /// OS still fails the read; how many times it was tried.
+    reread: Option<FeedStore>,
+    rereads: usize,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
     /// The vault's asks, by tag.
@@ -193,6 +197,10 @@ impl Io for Fake {
     }
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
         self.backup.clone().map(String::into_bytes)
+    }
+    fn reread_feeds(&mut self) -> Option<FeedStore> {
+        self.rereads += 1;
+        self.reread.take()
     }
     fn random(&mut self) -> Option<[u8; 24]> {
         Some([7; 24])

@@ -2192,6 +2192,17 @@ impl Approvals {
         }
     }
 
+    /// A moved store whose file the OS failed to read, read again before a
+    /// write to it, without waiting ([`Grants::reread`]); x402's caps it
+    /// gives are the loop's from then on, as at the hello.
+    fn reread<S: StoreFile>(&mut self) {
+        let wall_s = crate::grants::wall_s();
+        if self.grants.reread::<S>(wall_s) && S::KIND == StoreKind::X402 {
+            let caps = self.grants.view::<CapStore>(wall_s).into_owned();
+            self.x402.loaded(&caps);
+        }
+    }
+
     /// Writes a moved store; one `approval.changed` for `key` when a
     /// widening or narrowing took effect, saved or not (a neutral change,
     /// a last use or a chain, sends none, whether its write failed or not).
@@ -2212,6 +2223,7 @@ impl Approvals {
         change: impl FnOnce(&mut S) -> Applied<T>,
         then: impl FnOnce(&mut Self),
     ) -> Result<Written<T>, ErrorBody> {
+        self.reread::<S>();
         let mut effect = Effect::Unchanged;
         let result = self.grants.write::<S, T>(|store| {
             let applied = change(store);
@@ -2284,6 +2296,7 @@ impl Approvals {
     /// connect is a widening: one whose write failed isn't in memory, and
     /// tells nothing.
     fn connect_swarm(&mut self, key: &str, now: u64) -> Result<Written<JsValue>, ErrorBody> {
+        self.reread::<SwarmStore>();
         let written = self
             .grants
             .connect_swarm(key, now)
@@ -3069,6 +3082,7 @@ impl Approvals {
         if !self.grants.moved(StoreKind::Dapp) {
             return Err(not_moved(StoreKind::Dapp));
         }
+        self.reread::<DappStore>();
         // The keys it revokes, known before the write: a narrowing whose
         // write fails stands in memory, and its events go all the same.
         let exposing: Vec<String> = {

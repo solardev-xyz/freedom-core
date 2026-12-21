@@ -9,6 +9,8 @@
 //!   strictly (`invalid_argument`); a method that touches the stores
 //!   answers `not_moved` (`data.store: "swarm_stores"`) until `core.hello`
 //!   names `swarm_stores` in `store_moved` ([`Shared::stores_moved`]), and
+//!   `storage` while `swarm-feeds.json` can't be read, each request trying
+//!   the read again first ([`Shared::feeds_unread`]), and
 //!   `swarm_unsubscribe` is `invalid_argument` (main answers it itself)
 //!   ([`Door`]).
 //! - **Admission** (design 0015, "Budgets"): at most
@@ -358,6 +360,10 @@ pub trait Io {
     /// `swarm-manifest-grants.json`'s bytes, `None` when there is none
     /// (a store op's load, `loadStore`).
     fn read_manifests(&mut self) -> Option<Vec<u8>>;
+    /// `swarm-feeds.json` read again where it was unread
+    /// ([`Shared::feeds_unread`]): its store once it reads, `None` while it
+    /// is still unread.
+    fn reread_feeds(&mut self) -> Option<FeedStore>;
     /// Its `.bak` copy's, read where the file can't be.
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>>;
     /// `crypto.randomBytes(24)`, for a manifest consent's token: `None`
@@ -586,6 +592,12 @@ pub struct Shared {
     /// `core.hello` named `swarm_stores` in `store_moved` (D3): the stores
     /// are loaded, and the methods that touch them pass the door.
     pub stores_moved: bool,
+    /// `swarm-feeds.json` couldn't be read (the OS failed the read, so the
+    /// file may be whole): the keeper holds the empty store, which nothing
+    /// writes ([`super::stores::Files::write_feeds`]), and the methods that
+    /// touch the stores answer `storage` until a read again gives the
+    /// file's store ([`Engine::stores_ready`]).
+    pub feeds_unread: bool,
     pub budgets: ReadBudgets,
     pub tags: TagOwners,
     /// The Swarm grants' writer for a manifest's projections, once they
@@ -607,6 +619,7 @@ impl Shared {
             keeper: Keeper::new(FeedStore::empty()),
             manifests: ManifestStore::new(),
             stores_moved: false,
+            feeds_unread: false,
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),
             grants_writer: None,
@@ -1335,10 +1348,11 @@ impl Engine {
         };
         match Door::of(&params.method) {
             Door::Run => {}
-            Door::NotMoved if self.shared.stores_moved => {}
             Door::NotMoved => {
-                io.answer(id, stores_not_moved());
-                return Ok(());
+                if let Err(answer) = self.stores_ready(io) {
+                    io.answer(id, answer);
+                    return Ok(());
+                }
             }
             Door::Unsubscribe => {
                 io.answer(
@@ -1448,9 +1462,9 @@ impl Engine {
             }
         };
         if matches!(&call, ShellCall::Publish(publish) if publish.history.is_some())
-            && !self.shared.stores_moved
+            && let Err(answer) = self.stores_ready(io)
         {
-            io.answer(id, stores_not_moved());
+            io.answer(id, answer);
             return Ok(());
         }
         if self.running >= self.bounds.running && self.admission.len() >= self.bounds.waiting {
@@ -3220,6 +3234,40 @@ fn chain_event(payload: &[u8]) -> Event {
         // it (deviation `chain-reply-text`).
         None => failed(fc_swarm_provider::methods::add_batch::UNDECODED_TEXT),
     }
+}
+
+impl Engine {
+    /// Whether a method that touches the Swarm stores can run: they have
+    /// moved (`not_moved` otherwise, D3), and `swarm-feeds.json` has been
+    /// read, where it was unread tried again now (`storage` while it still
+    /// can't be: the file left as it is). The keeper is new once it reads:
+    /// nothing reached it while it was unread, so no hold or deferred
+    /// change stands in it.
+    pub(crate) fn stores_ready(&mut self, io: &mut impl Io) -> Result<(), Answer> {
+        if !self.shared.stores_moved {
+            return Err(stores_not_moved());
+        }
+        if self.shared.feeds_unread {
+            let Some(store) = io.reread_feeds() else {
+                return Err(stores_unread());
+            };
+            self.shared.keeper = Keeper::new(store);
+            self.shared.feeds_unread = false;
+            crate::log::info(
+                "swarm: swarm-feeds.json read again: the Swarm stores are back",
+                serde_json::json!({}),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// `storage` while `swarm-feeds.json` can't be read ([`Shared::feeds_unread`]).
+fn stores_unread() -> Answer {
+    Answer::Error(
+        ErrorBody::new(ErrorCode::Storage, super::stores::FEEDS_UNREAD)
+            .with_data(serde_json::json!({ "store": "swarm_stores" })),
+    )
 }
 
 /// `core.hello` names `swarm_stores` in `store_moved` (D3).
