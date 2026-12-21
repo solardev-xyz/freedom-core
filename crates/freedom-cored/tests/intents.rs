@@ -803,8 +803,10 @@ fn a_damaged_file_is_set_aside() {
 /// fourth view holds six copies of it. The fourth is committed and
 /// answered with a bounded success naming the intent and its new hash,
 /// never `too_large`: the journal's last line is its commit, the read of
-/// the whole view is refused as a read is, and a core opened again (which
-/// prunes the earlier bytes) shows the new hash as the latest.
+/// the whole view is refused as a read is, an outcome the journal ignores
+/// answers the same view `committed: false` with the journal unchanged,
+/// and a core opened again (which prunes the earlier bytes) shows the new
+/// hash as the latest.
 #[test]
 fn a_replacement_too_large_to_answer_is_answered_bounded() {
     let key = k256::ecdsa::SigningKey::from_slice(&[0x11; 32]).unwrap();
@@ -878,6 +880,28 @@ fn a_replacement_too_large_to_answer_is_answered_bounded() {
         &json!({ "intent_id": intent_id }).to_string(),
     );
     assert_eq!(whole["error"]["data"]["reason"], "reply_too_large");
+    // An outcome for a handoff the intent never had: the journal owes it
+    // nothing and writes nothing, and the same oversized view goes as
+    // `committed: false`, naming what was asked.
+    let before = main.bytes();
+    let ignored = main.call(
+        "intents.outcome",
+        &json!({
+            "run": run, "intent_id": intent_id, "handoff_id": "missing-697",
+            "outcome": "sent",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        ignored["result"],
+        json!({
+            "committed": false, "reply_too_large": true,
+            "intent_id": intent_id, "handoff_id": "missing-697",
+        }),
+        "{}",
+        &ignored.to_string()[..ignored.to_string().len().min(400)]
+    );
+    assert_eq!(main.bytes(), before, "nothing written");
     // Retried, it is already committed: the bounded success was the truth.
     let (_, again) = replace(&mut main, 4_000_000_000);
     assert_eq!(code(&again), "invalid_argument", "{again}");

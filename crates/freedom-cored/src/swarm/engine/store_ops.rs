@@ -103,6 +103,9 @@ pub(super) struct OpSlot {
     pub(super) base: usize,
     pub(super) answered: bool,
     pub(super) written: bool,
+    /// It wrote a store: a history row inserted or changed, the feeds or
+    /// the manifest grants saved (#697).
+    applied: bool,
     asks: BTreeMap<AskId, OpAsk>,
     waiting: Option<Waiting>,
     /// The sites whose Swarm grant a projection widened or narrowed, for
@@ -254,6 +257,7 @@ impl Engine {
                 base: 0,
                 answered: false,
                 written: false,
+                applied: false,
                 asks: BTreeMap::new(),
                 waiting: None,
                 changed: Vec::new(),
@@ -320,8 +324,15 @@ impl Engine {
             return Ok(());
         }
         op.phase = OpPhase::Running;
-        let OpSlot { op, changed, .. } = op;
-        let step = with_stores(shared, io, changed, None, |stores| op.start(stores));
+        let OpSlot {
+            op,
+            changed,
+            applied,
+            ..
+        } = op;
+        let step = with_stores(shared, io, changed, applied, None, |stores| {
+            op.start(stores)
+        });
         self.op_step(io, now, id, step);
         Ok(())
     }
@@ -341,8 +352,13 @@ impl Engine {
         if op.phase != OpPhase::Running {
             return Ok(());
         }
-        let OpSlot { op, changed, .. } = op;
-        let step = with_stores(shared, io, changed, None, |stores| match input {
+        let OpSlot {
+            op,
+            changed,
+            applied,
+            ..
+        } = op;
+        let step = with_stores(shared, io, changed, applied, None, |stores| match input {
             OpInput::Changed(answer) => op.changed(answer, stores),
             OpInput::Retry => op.retry(stores),
         });
@@ -587,8 +603,13 @@ impl Engine {
         if op.phase != OpPhase::Running {
             return;
         }
-        let OpSlot { op, changed, .. } = op;
-        let step = with_stores(shared, io, changed, None, |stores| {
+        let OpSlot {
+            op,
+            changed,
+            applied,
+            ..
+        } = op;
+        let step = with_stores(shared, io, changed, applied, None, |stores| {
             op.answer(ask_id, event, stores)
         });
         self.op_step(io, now, id, step);
@@ -630,6 +651,9 @@ impl Engine {
         op.phase = OpPhase::Ended;
         // A detach may have waited for it (D17).
         self.detach_due |= !self.detaches.is_empty();
+        if op.applied {
+            io.applied(id);
+        }
         io.answer(id, answer);
         for key in std::mem::take(&mut op.changed) {
             io.changed(key.as_str());
@@ -778,8 +802,15 @@ impl Engine {
                 let Some(op) = ops.get_mut(&id) else {
                     return Ok(());
                 };
-                let OpSlot { op, changed, .. } = op;
-                let step = with_stores(shared, io, changed, None, |stores| op.through_hold(stores));
+                let OpSlot {
+                    op,
+                    changed,
+                    applied,
+                    ..
+                } = op;
+                let step = with_stores(shared, io, changed, applied, None, |stores| {
+                    op.through_hold(stores)
+                });
                 self.op_step(io, now, id, step);
             }
             _ => self.op_cancel(io, id, protocol_busy()),
@@ -936,6 +967,7 @@ impl Engine {
                 &mut self.shared,
                 io,
                 &mut changed,
+                &mut false,
                 Some(detach.since),
                 |stores| detach_step(stores, &detach),
             );
@@ -1099,12 +1131,15 @@ fn thrown_value(thrown: &fc_swarm_provider::stores::Thrown) -> Value {
 
 /// Runs `f` with the swarm thread's stores, at the wall clock; the sites
 /// whose Swarm grant a projection widened or narrowed are noted in
-/// `changed`. `detach`: a user's change's detach, with the number of the
-/// loop's last connect when the change stood (D17).
+/// `changed`, and `applied` is set once a store's write stands (a history
+/// row inserted or changed, the feeds or the manifest grants saved).
+/// `detach`: a user's change's detach, with the number of the loop's last
+/// connect when the change stood (D17).
 fn with_stores<R>(
     shared: &mut Shared,
     io: &mut impl Io,
     changed: &mut Vec<JsString>,
+    applied: &mut bool,
     detach: Option<u64>,
     f: impl FnOnce(&mut ops::Stores<'_>) -> R,
 ) -> R {
@@ -1117,7 +1152,7 @@ fn with_stores<R>(
         connects: &shared.connects,
         detach,
     };
-    let mut files = OpIo { io };
+    let mut files = OpIo { io, applied };
     let mut stores = ops::Stores {
         now_ms,
         keeper: &mut shared.keeper,
@@ -1192,7 +1227,7 @@ pub(super) fn settle_with(
     io: &mut impl Io,
     changed: &mut Vec<JsString>,
 ) -> bool {
-    with_stores(shared, io, changed, None, ops::settle)
+    with_stores(shared, io, changed, &mut false, None, ops::settle)
 }
 
 /// The Swarm grants as a manifest's projections read and write them (D2).
@@ -1346,14 +1381,18 @@ fn flag_of(capability: fc_swarm_provider::stores::manifests::Capability) -> Swar
     }
 }
 
-/// The stores' files and the history's database, through the engine's Io.
+/// The stores' files and the history's database, through the engine's Io;
+/// `applied` set once a write stands.
 struct OpIo<'a, I: Io> {
     io: &'a mut I,
+    applied: &'a mut bool,
 }
 
 impl<I: Io> ops::Io for OpIo<'_, I> {
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
-        self.io.write_feeds(text)
+        self.io.write_feeds(text)?;
+        *self.applied = true;
+        Ok(())
     }
 
     fn read_manifests(&mut self) -> Option<Vec<u8>> {
@@ -1365,7 +1404,9 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
     }
 
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
-        self.io.save_manifests(save)
+        self.io.save_manifests(save)?;
+        *self.applied = true;
+        Ok(())
     }
 
     fn random(&mut self) -> Option<[u8; 24]> {
@@ -1377,11 +1418,15 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
     }
 
     fn run(&mut self, statement: &Statement) -> Result<usize, JsString> {
-        self.io.history_run(statement)
+        let changed = self.io.history_run(statement)?;
+        *self.applied |= changed > 0;
+        Ok(changed)
     }
 
     fn insert(&mut self, statement: &Statement) -> Result<i64, JsString> {
-        self.io.history_insert(statement)
+        let id = self.io.history_insert(statement)?;
+        *self.applied = true;
+        Ok(id)
     }
 }
 

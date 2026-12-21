@@ -589,10 +589,11 @@ impl Safes {
         opening: Opening,
         state: &VaultState,
         ctx: &mut Ctx,
-    ) -> Out {
+    ) -> Vec<Out> {
+        // A session opened: in memory, so as durable as it gets.
         match self.open_session(id, checked, opening, state, ctx) {
-            Ok(out) => out,
-            Err(error) => failed(id, &error),
+            Ok(out) => applied(id, Some(true), out),
+            Err(error) => vec![failed(id, &error)],
         }
     }
 
@@ -839,12 +840,20 @@ impl Safes {
         owner: Option<Named>,
         state: &VaultState,
         ctx: &mut Ctx,
-    ) -> Out {
+    ) -> Vec<Out> {
         let phone = matches!(owner, Some(Named::Phone(_)));
+        // A signature kept in the session: in memory.
         match self.sign_session(checked, serial, owner, state, ctx) {
-            Ok(state) if phone => owners::phone_reply(id, state),
-            Ok(state) => js_reply(id, &state),
-            Err(error) => failed(id, &error),
+            Ok((state, signed)) => {
+                let written = (signed > 0).then_some(true);
+                let reply = if phone {
+                    owners::phone_reply(id, state)
+                } else {
+                    js_reply(id, &state)
+                };
+                applied(id, written, reply)
+            }
+            Err(error) => vec![failed(id, &error)],
         }
     }
 
@@ -855,7 +864,7 @@ impl Safes {
         owner: Option<Named>,
         state: &VaultState,
         ctx: &mut Ctx,
-    ) -> Result<JsValue, ErrorBody> {
+    ) -> Result<(JsValue, usize), ErrorBody> {
         let records = ctx
             .approvals
             .account_records()
@@ -927,7 +936,7 @@ impl Safes {
         if count > 0 {
             crate::log::info("a Safe message signed", json!({ "signed": count }));
         }
-        state_of(&records, checked.index, session)
+        Ok((state_of(&records, checked.index, session)?, count))
     }
 
     /// `safe.message_state`: the session's state, or `null` for none open,

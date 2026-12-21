@@ -133,7 +133,7 @@
     { "name": "intents.usage", "callers": ["shell"], "mutates": false, "changes": false, "deadline_ms": null },
     { "name": "intents.void_refusal", "callers": ["shell"], "mutates": false, "changes": false, "deadline_ms": null },
     { "name": "eip1193.request", "callers": ["page"], "mutates": false, "changes": true, "deadline_ms": 120000 },
-    { "name": "dweb.open", "callers": ["shell"], "mutates": false, "changes": true, "deadline_ms": 120000 },
+    { "name": "dweb.open", "callers": ["shell"], "mutates": false, "changes": false, "deadline_ms": 120000 },
     { "name": "dweb.verify", "callers": ["shell"], "mutates": false, "changes": false, "deadline_ms": 360000, "protocol": 2 },
     { "name": "dweb.forget", "callers": ["shell"], "mutates": false, "changes": true, "deadline_ms": null, "protocol": 2 },
     { "name": "swarm.request", "callers": ["page"], "mutates": false, "changes": true, "deadline_ms": 300000 },

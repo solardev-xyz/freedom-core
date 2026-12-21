@@ -478,6 +478,23 @@ impl Reply {
             .then_some(Reply::Fragmented { id, payload })
     }
 
+    /// [`Reply::new`], for a producer that answers changes (#697): a
+    /// response that can go, whole or fragmented, goes, forgetting its
+    /// note; one that can't goes as [`Changes::frame`] bounds it (a
+    /// change's success bounded, anything else `too_large`).
+    pub fn bounded(
+        link: &Link,
+        changes: &mut Changes,
+        id: u64,
+        payload: Zeroizing<Vec<u8>>,
+    ) -> Option<Self> {
+        if payload.len() <= MAX_PAYLOAD || (link.offered() && payload.len() <= MAX_MESSAGE) {
+            changes.forget(id);
+            return Reply::new(link, id, payload);
+        }
+        changes.frame(&payload).map(Reply::Whole)
+    }
+
     /// The bytes it charges to its producer's allowance.
     pub fn len(&self) -> usize {
         match self {
@@ -1643,10 +1660,14 @@ pub struct Changes {
 }
 
 /// A change asked for: the members of its params a bounded success names
-/// back, read at admission, and the paths of its result it names.
+/// back, read at admission, the paths of its result it names, the member
+/// that makes a result a failure, and whether its handler applied it (and
+/// durably): reported by the handler, never inferred.
 struct Asked {
     named: Vec<(&'static str, Box<RawValue>)>,
     result: &'static [&'static str],
+    failure: Option<&'static str>,
+    applied: Option<bool>,
 }
 
 /// The longest member a bounded success names back: an index, a hash, a
@@ -1662,6 +1683,7 @@ impl Changes {
         let Some(fc_protocol::methods::Reply::Change {
             params: paths,
             result,
+            failure,
         }) = fc_protocol::methods::reply(method)
         else {
             return;
@@ -1679,7 +1701,26 @@ impl Changes {
                     .collect()
             })
             .unwrap_or_default();
-        self.asked.insert(id, Asked { named, result });
+        self.asked.insert(
+            id,
+            Asked {
+                named,
+                result,
+                failure,
+                applied: None,
+            },
+        );
+    }
+
+    /// Request `id`'s handler applied its change (a save, an append, a
+    /// commit), `durable` where it was flushed: its success past one frame
+    /// says `committed: true`. Called only once the change stands; a
+    /// handler that changed nothing calls nothing. Several writes of one
+    /// request are durable only if each was.
+    pub fn applied(&mut self, id: u64, durable: bool) {
+        if let Some(asked) = self.asked.get_mut(&id) {
+            asked.applied = Some(asked.applied.map_or(durable, |was| was && durable));
+        }
     }
 
     /// Forgets request `id`, answered by a writer that never bounds it (a
@@ -1689,10 +1730,12 @@ impl Changes {
     }
 
     /// Frames one outbound message as [`frame_bounded`] does, except that
-    /// a success to a change asked here, past one frame, goes as the
-    /// bounded success `{ "committed": true, "reply_too_large": true, … }`
-    /// to the same id: what changed, named, and never an error for a
-    /// change that happened. A response forgets its request.
+    /// a success to a change asked here, past one frame, goes bounded to
+    /// the same id: `{ "committed": true, "reply_too_large": true, … }`
+    /// where its handler reported it applied, `"committed": false` where
+    /// it reported nothing, naming the state to read back. An error, or a
+    /// result that is a failure, stays `too_large`: it changed nothing. A
+    /// response forgets its request.
     pub fn frame(&mut self, payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         let asked = response_id(payload).and_then(|id| self.asked.remove(&id));
         bounded(payload, asked.as_ref())
@@ -1719,7 +1762,10 @@ fn bounded(payload: &[u8], asked: Option<&Asked>) -> Option<Zeroizing<Vec<u8>>> 
             if let Some(success) = asked.and_then(|asked| committed(payload, id, asked)) {
                 crate::log::warn(
                     "a change's success past one frame is answered bounded",
-                    serde_json::json!({ "bytes": payload.len() }),
+                    serde_json::json!({
+                        "bytes": payload.len(),
+                        "committed": asked.is_some_and(|asked| asked.applied.is_some()),
+                    }),
                 );
                 return frame(&success);
             }
@@ -1743,9 +1789,10 @@ fn bounded(payload: &[u8], asked: Option<&Asked>) -> Option<Zeroizing<Vec<u8>>> 
 }
 
 /// The bounded success for request `id`'s change `asked`, whose reply
-/// `payload` didn't fit: the members its params named, those at its
-/// result's paths, and the result's `durable`, each where it is there and
-/// short. None for an error, which stays one: it changed nothing.
+/// `payload` didn't fit: whether its handler reported it applied (and
+/// `durable: false` where not flushed), the members its params named and
+/// those at its result's paths, each where it is there and short. None
+/// for an error, or a result that is a failure, which stay errors.
 fn committed(payload: &[u8], id: u64, asked: &Asked) -> Option<Zeroizing<Vec<u8>>> {
     #[derive(serde::Deserialize)]
     struct Response<'a> {
@@ -1754,6 +1801,12 @@ fn committed(payload: &[u8], id: u64, asked: &Asked) -> Option<Zeroizing<Vec<u8>
     }
     let response: Response<'_> = serde_json::from_slice(payload).ok()?;
     let result = response.result?;
+    if asked
+        .failure
+        .is_some_and(|failure| at(result, failure).is_some())
+    {
+        return None;
+    }
     let mut members: Vec<(&str, Box<RawValue>)> = asked
         .named
         .iter()
@@ -1764,15 +1817,15 @@ fn committed(payload: &[u8], id: u64, asked: &Asked) -> Option<Zeroizing<Vec<u8>
             members.push((path.rsplit('.').next().unwrap_or(path), value));
         }
     }
-    if let Some(durable) = at(result, "durable")
-        .filter(|v| matches!(v.get(), "true" | "false"))
-        .and_then(short)
-    {
-        members.push(("durable", durable));
-    }
-    let mut text = String::from(r#"{"committed":true,"reply_too_large":true"#);
+    let mut text = format!(
+        r#"{{"committed":{},"reply_too_large":true"#,
+        asked.applied.is_some()
+    );
     for (name, value) in &members {
         text.push_str(&format!(",\"{name}\":{}", value.get()));
+    }
+    if asked.applied == Some(false) {
+        text.push_str(r#","durable":false"#);
     }
     text.push('}');
     let success = RawValue::from_string(text).ok()?;
@@ -1883,13 +1936,23 @@ mod tests {
     }
 
     /// A change's success past one frame goes bounded, naming the short
-    /// members at its paths, of its params and its result, and its
-    /// `durable`; a long member is left out. A change's error past one
-    /// frame, and a read's success, stay `too_large`. Each reply forgets
-    /// its request; a read is never noted.
+    /// members at its paths, of its params and its result: `committed:
+    /// true` only where its handler reported the change applied (with
+    /// `durable: false` where not flushed), `committed: false` on the same
+    /// oversized answer where it reported nothing. A long member is left
+    /// out. A change's error past one frame, a result that is a failure
+    /// (EIP-1193's `error`), and a read's success stay `too_large`. Each
+    /// reply forgets its request; a read is never noted.
     #[test]
     fn a_change_past_one_frame_is_answered_bounded() {
         let pad = "x".repeat(MAX_PAYLOAD);
+        let too_large = |frame: &[u8]| {
+            let reply = unframed(frame);
+            assert_eq!(
+                reply["error"]["data"]["reason"], "reply_too_large",
+                "{reply}"
+            );
+        };
         let mut changes = Changes::default();
         let long_key = "k".repeat(NAMED_BYTES);
         let params = serde_json::json!({
@@ -1897,38 +1960,47 @@ mod tests {
             "change": { "op": "flag", "key": long_key, "flag": "publish" },
         })
         .to_string();
-        changes.ask(7, "approval.grant", Some(&params));
+        let grant = result_payload(7, &serde_json::json!({ "grant": { "pad": pad } }));
+        // Reported applied, not flushed; then the same answer, unreported.
+        for (applied, wanted) in [
+            (
+                Some(false),
+                serde_json::json!({ "committed": true, "reply_too_large": true,
+                    "store": "swarm", "op": "flag", "durable": false }),
+            ),
+            (
+                Some(true),
+                serde_json::json!({ "committed": true, "reply_too_large": true,
+                    "store": "swarm", "op": "flag" }),
+            ),
+            (
+                None,
+                serde_json::json!({ "committed": false, "reply_too_large": true,
+                    "store": "swarm", "op": "flag" }),
+            ),
+        ] {
+            changes.ask(7, "approval.grant", Some(&params));
+            if let Some(durable) = applied {
+                changes.applied(7, durable);
+            }
+            let frame = changes.frame(&grant).unwrap();
+            assert_eq!(
+                unframed(&frame),
+                serde_json::json!({ "type": "response", "id": 7, "result": wanted }),
+                "{applied:?}: a key past {NAMED_BYTES} bytes is left out"
+            );
+        }
         changes.ask(8, "approval.grants", Some(r#"{"store":"swarm"}"#));
+        changes.applied(8, true);
         changes.ask(9, "intents.commit", Some(r#"{"raw":"0x00"}"#));
+        changes.applied(9, true);
         changes.ask(10, "accounts.rename", Some(r#"{"index":3,"name":"n"}"#));
-        assert_eq!(changes.waiting(), 3, "the read isn't noted");
-        let grant = changes
-            .frame(&result_payload(
-                7,
-                &serde_json::json!({ "grant": { "pad": pad }, "durable": false }),
-            ))
-            .unwrap();
-        assert_eq!(
-            unframed(&grant),
-            serde_json::json!({
-                "type": "response",
-                "id": 7,
-                "result": {
-                    "committed": true,
-                    "reply_too_large": true,
-                    "store": "swarm",
-                    "op": "flag",
-                    "durable": false,
-                },
-            }),
-            "a key past {NAMED_BYTES} bytes is left out"
-        );
-        let read = changes
-            .frame(&result_payload(8, &serde_json::json!({ "records": pad })))
-            .unwrap();
-        assert_eq!(
-            unframed(&read)["error"]["data"]["reason"],
-            "reply_too_large"
+        changes.applied(10, true);
+        assert_eq!(changes.waiting(), 2, "the read isn't noted");
+        too_large(
+            &changes
+                .frame(&result_payload(8, &serde_json::json!({ "records": pad })))
+                .unwrap(),
         );
         let intent = serde_json::json!({ "intent": {
             "intentId": "i-1", "hash": "0xab", "raw": pad,
@@ -1950,11 +2022,16 @@ mod tests {
             &ErrorBody::new(ErrorCode::InvalidArgument, "x").with_data(serde_json::json!(pad)),
         )
         .unwrap();
-        let refused = changes.frame(&error).unwrap();
-        assert_eq!(
-            unframed(&refused)["error"]["data"]["reason"],
-            "reply_too_large"
+        too_large(&changes.frame(&error).unwrap());
+        // A page's answer that is its error: a failure, whatever was noted.
+        changes.ask(
+            13,
+            "eip1193.request",
+            Some(r#"{"method":"wallet_switchEthereumChain"}"#),
         );
+        changes.applied(13, true);
+        let refused = serde_json::json!({ "error": { "code": 4902, "message": pad } });
+        too_large(&changes.frame(&result_payload(13, &refused)).unwrap());
         assert_eq!(changes.waiting(), 0);
         // A change answered at the limit goes whole, and is forgotten.
         changes.ask(11, "accounts.rename", Some(r#"{"index":3}"#));
@@ -1965,6 +2042,47 @@ mod tests {
         assert_eq!(changes.waiting(), 0);
         changes.ask(12, "chain.broadcast", None);
         changes.forget(12);
+        assert_eq!(changes.waiting(), 0);
+        // Reported for a request not noted (a read, or one answered): no-op.
+        changes.applied(14, true);
+        assert_eq!(changes.waiting(), 0);
+    }
+
+    /// A producer that can fragment: a reply main can take goes as it
+    /// would and forgets its note; one it can't (no fragments offered)
+    /// goes bounded, committed only where reported.
+    #[test]
+    fn a_reply_that_cant_go_is_bounded() {
+        let link = Link::new();
+        let mut changes = Changes::default();
+        let typed = serde_json::json!({ "result_typed": "x".repeat(MAX_PAYLOAD) });
+        let big = result_payload(5, &typed);
+        changes.ask(
+            5,
+            "swarm.history",
+            Some(r#"{"op":"update","id":{"number":1}}"#),
+        );
+        changes.applied(5, true);
+        let Some(Reply::Whole(frame)) = Reply::bounded(&link, &mut changes, 5, Zeroizing::new(big))
+        else {
+            panic!("a bounded frame");
+        };
+        assert_eq!(
+            unframed(&frame)["result"],
+            serde_json::json!({ "committed": true, "reply_too_large": true,
+                "op": "update", "id": { "number": 1 } })
+        );
+        link.offer();
+        changes.ask(6, "swarm.history", None);
+        assert!(matches!(
+            Reply::bounded(
+                &link,
+                &mut changes,
+                6,
+                Zeroizing::new(result_payload(6, &typed))
+            ),
+            Some(Reply::Fragmented { id: 6, .. })
+        ));
         assert_eq!(changes.waiting(), 0);
     }
 

@@ -3574,3 +3574,92 @@ fn until_cancelled(main: &mut Main, request: u64) -> usize {
         }
     }
 }
+
+/// A history update whose answer won't fit one frame (#697): a row with a
+/// 600 KiB name, then an update adding a 600 KiB error message. Each
+/// request and the add's answer fit; the update's row doesn't. With main's
+/// fragments it goes whole, fragmented. Without them (a hello offering
+/// streams alone), it can't go: the update stands in SQLite, so it is
+/// answered with a bounded success naming the op and the row, not
+/// `too_large`. Either way the row holds the update, and an update of no
+/// row (zero rows: nothing written) is answered after it on the same
+/// connection.
+#[test]
+fn a_history_update_too_large_to_answer_is_answered() {
+    let long = |text: &str, member: &str, value: char| {
+        let mut object = fc_json::parse(text).unwrap();
+        object.set(
+            member,
+            JsValue::string(value.to_string().repeat(600 * 1024)),
+        );
+        object
+    };
+    let entry = long(
+        r#"{"type":"directory","status":"uploading","origin":"freedom://agent","bytesSize":4096}"#,
+        "name",
+        'n',
+    );
+    let update = [
+        ("id", JsValue::Number(1.0)),
+        (
+            "updates",
+            long(r#"{"status":"failed"}"#, "errorMessage", 'e'),
+        ),
+    ];
+    let none = [
+        ("id", JsValue::Number(99.0)),
+        ("updates", fc_json::parse(r#"{"status":"failed"}"#).unwrap()),
+    ];
+    let stored = |root: &Path| {
+        let rows = stored_rows(root);
+        let row = rows.as_array().unwrap()[0].clone();
+        assert_eq!(row.get("status"), Some(&JsValue::string("failed")));
+        assert_eq!(
+            row.get("error_message")
+                .and_then(JsValue::as_str)
+                .map(str::len),
+            Some(600 * 1024)
+        );
+    };
+    // With fragments: the whole row, fragmented.
+    let mut main = swarm_world::main_with(&["swarm"], &[]);
+    let root = main.core.grant_root.clone();
+    set_up(&mut main, &Dir::new(), &JsValue::Object(Vec::new()), T0);
+    assert!(matches!(
+        history_op_from(&mut main, "add", &[("entry", entry.clone())], "shell"),
+        Got::Value(_)
+    ));
+    let Got::Value(row) = history_op_from(&mut main, "update", &update, "shell") else {
+        panic!("the row");
+    };
+    assert_eq!(row.get("status"), Some(&JsValue::string("failed")));
+    stored(&root);
+    assert!(matches!(
+        history_op_from(&mut main, "update", &none, "shell"),
+        Got::Value(_)
+    ));
+    // Without: a bounded success, the update standing.
+    let (_dir, data, locks) = common::dirs();
+    let mut core = common::spawn_env("serve", &data, &locks, &[], &[]);
+    core.grant_moved = vec!["swarm"];
+    core.store_moved = vec!["swarm_stores"];
+    assert!(core.hello()["result"].is_object());
+    let root = core.grant_root.clone();
+    let added = core.call_shell(10, "swarm.history", op_params("add", &[("entry", entry)]));
+    assert!(
+        added["result"].get("result_typed").is_some(),
+        "{}",
+        &added.to_string()[..200]
+    );
+    let updated = core.call_shell(11, "swarm.history", op_params("update", &update));
+    assert_eq!(
+        updated["result"],
+        json!({ "committed": true, "reply_too_large": true,
+            "op": "update", "id": { "number": "1" } }),
+        "{}",
+        &updated.to_string()[..updated.to_string().len().min(300)]
+    );
+    stored(&root);
+    let missed = core.call_shell(12, "swarm.history", op_params("update", &none));
+    assert!(missed["result"].get("result_typed").is_some(), "{missed}");
+}

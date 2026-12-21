@@ -448,6 +448,7 @@ impl Naming {
                 };
                 let reset = snapshot.reset.as_deref() == Some("providers");
                 let generations = self.machine.configure(config, reset);
+                self.changes.applied(id, true);
                 self.result(
                     id,
                     // All three: `reset: "providers"` advances the
@@ -463,6 +464,7 @@ impl Naming {
                 let params = parse!(AvailabilityParams);
                 self.machine.set_myotis_enabled(params.enabled);
                 self.machine.availability(params.ready);
+                self.changes.applied(id, true);
                 let lifecycle = self.machine.generations().lifecycle;
                 self.result(id, &serde_json::json!({ "lifecycle": lifecycle }))
             }
@@ -523,6 +525,9 @@ impl Naming {
                 let evicted = self
                     .machine
                     .invalidate_content(params.name.as_deref().unwrap_or(""));
+                if evicted {
+                    self.changes.applied(id, true);
+                }
                 self.result(id, &serde_json::json!({ "evicted": evicted }))
             }
             "naming.invalidate_tezos" => {

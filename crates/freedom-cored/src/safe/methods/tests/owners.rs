@@ -409,6 +409,66 @@ fn the_sweep_signs_after_a_proposal_made_while_locked() {
     assert!(h.asked.is_empty());
 }
 
+/// The sweep's board too large for one frame (#697): a 600 KiB display in
+/// the pending entry and a 600 KiB `type` on an owner's record, each within
+/// its file. Locked, the sweep answers the board as it stands and reports
+/// no write, so the final writer answers `committed: false`; unlocked, it
+/// signs and reports the write, and the same oversized board goes as
+/// `committed: true`. With the threshold met, again no write.
+#[test]
+fn the_sweep_reports_only_the_signatures_it_wrote() {
+    let mut flow = flow("two-of-three-vault-owners");
+    flow["steps"][0]["pending"]["display"]["pad"] = json!("d".repeat(600 * 1024));
+    let mut h = world(S3, 4);
+    h.state = VaultState::new();
+    h.flow_proposed(S3, &flow);
+    h.applied.clear();
+    let owner = result(&h.sign_owner(S3, None))["owners"][2]["index"].clone();
+    for record in h.meta["derivedWallets"].as_array_mut().unwrap() {
+        // No vault owner now: the other two meet the threshold.
+        if record["index"] == owner {
+            record["type"] = json!("t".repeat(600 * 1024));
+        }
+    }
+    h.records();
+    let bounded = |h: &Harness, reply: &Value| {
+        let mut reply = reply.clone();
+        reply["id"] = json!(9);
+        let payload = serde_json::to_vec(&reply).unwrap();
+        assert!(payload.len() > 1 << 20, "{}", payload.len());
+        let mut changes = crate::transport::Changes::default();
+        changes.ask(
+            9,
+            "safe.sign_owner",
+            Some(&json!({ "safe": S3 }).to_string()),
+        );
+        for (id, durable) in &h.applied {
+            changes.applied(*id, *durable);
+        }
+        let frame = changes.frame(&payload).unwrap();
+        serde_json::from_slice::<Value>(&frame[5..]).unwrap()["result"].clone()
+    };
+    let locked = h.sign_owner(S3, None);
+    assert_eq!(result(&locked)["collected"], 0);
+    assert!(h.applied.is_empty(), "{:?}", h.applied);
+    assert_eq!(
+        bounded(&h, &locked),
+        json!({ "committed": false, "reply_too_large": true, "safe": S3 })
+    );
+    h.state = unlocked();
+    let signed = h.sign_owner(S3, None);
+    assert_eq!(result(&signed)["collected"], 2);
+    assert_eq!(h.applied, [(9, true)]);
+    assert_eq!(
+        bounded(&h, &signed),
+        json!({ "committed": true, "reply_too_large": true, "safe": S3 })
+    );
+    h.applied.clear();
+    let again = h.sign_owner(S3, None);
+    assert_eq!(result(&again)["collected"], 2);
+    assert!(h.applied.is_empty(), "{:?}", h.applied);
+}
+
 /// A named owner signs past the threshold, as the reference's chosen owner
 /// does (`three-signatures`: C after A and B): the entry is the reference's
 /// after C's signature.

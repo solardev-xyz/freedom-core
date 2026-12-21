@@ -92,7 +92,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fc_approval::stores::SwarmStore;
 use fc_eip1193::names::Binding;
-use fc_protocol::error::{ErrorBody, ErrorCode};
+use fc_protocol::error::ErrorBody;
+#[cfg(feature = "testhooks")]
+use fc_protocol::error::ErrorCode;
 use fc_protocol::frame::Frame;
 use fc_protocol::message::{self, CallerKind, PageContext};
 use fc_protocol::stream::{
@@ -362,6 +364,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 written,
                 small: VecDeque::new(),
                 large: VecDeque::new(),
+                changes: transport::Changes::default(),
                 clock: None,
                 stop: None,
                 duplex: Duplex::swarm(WRITER_DATA_CAP),
@@ -628,6 +631,12 @@ impl Thread {
                 cancelled,
             } => {
                 let text = params.as_deref().map(RawValue::get);
+                let method = if describe {
+                    "swarm.describe"
+                } else {
+                    "swarm.request"
+                };
+                self.wire.changes.ask(id, method, text);
                 let params = if describe {
                     wire::describe_params(text)
                 } else {
@@ -667,6 +676,7 @@ impl Thread {
                 cancelled,
             } => {
                 let params = params.as_deref().map(RawValue::get);
+                self.wire.changes.ask(id, method, params);
                 match ShellMethod::from_name(method) {
                     Some(shell) => self.engine.shell_cancellable(
                         &mut self.wire,
@@ -1073,6 +1083,9 @@ struct Wire {
     small: VecDeque<(Zeroizing<Vec<u8>>, Option<u64>)>,
     /// Large answers that wait for room, and the events behind one.
     large: VecDeque<(Reply, Option<u64>)>,
+    /// The changes the thread answers and hasn't yet: what an answer that
+    /// can't go names back (#697).
+    changes: transport::Changes,
     /// The machines' fixed `Date.now()`, from the test hooks (D11).
     clock: Option<u64>,
     /// Why the thread must stop, found while acting for the engine.
@@ -1313,18 +1326,20 @@ impl Io for Wire {
         let _ = self.naming.send(naming::In::CancelCheck { tag }, None);
     }
 
+    fn applied(&mut self, id: u64) {
+        // SQLite's commit, and fc-store's durable writes: a write that
+        // didn't stand answered its error instead.
+        self.changes.applied(id, true);
+    }
+
     fn answer(&mut self, id: u64, answer: Answer) {
         let Some(payload) = response(id, &answer) else {
             return;
         };
         // Over one frame for a main that didn't offer fragments, or over
-        // the cap: `too_large` in its place.
-        let reply = Reply::new(&self.link, id, payload).or_else(|| {
-            let mut refused = Zeroizing::new(Vec::with_capacity(128));
-            let error = ErrorBody::new(ErrorCode::TooLarge, "the answer is over the message cap");
-            message::write_error(&mut *refused, id, &error).ok()?;
-            transport::frame(&refused).map(Reply::Whole)
-        });
+        // the cap: `too_large` in its place, or a change's bounded success
+        // where it wrote (#697).
+        let reply = Reply::bounded(&self.link, &mut self.changes, id, payload);
         match reply {
             Some(Reply::Whole(frame)) if frame.len() <= SMALL_ANSWER => {
                 self.small.push_back((frame, Some(id)));

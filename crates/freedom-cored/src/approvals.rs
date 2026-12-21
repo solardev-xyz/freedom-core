@@ -185,6 +185,10 @@ pub struct Approvals {
     records: Option<crate::accounts::Records>,
     /// SAFE-3's field (design 0016, C1): main's hello declared `safe3`.
     safe3: bool,
+    /// The last request's grant write applied (#697), and whether it was
+    /// durable: what a reply past one frame says. A request that changed
+    /// nothing (a grant already there, a revoke of none) sets none.
+    applied: Option<bool>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -780,7 +784,14 @@ impl Approvals {
             x402: x402::X402State::default(),
             records: None,
             safe3: false,
+            applied: None,
         }
+    }
+
+    /// Whether the last request applied a grant write, and durably: taken
+    /// once.
+    pub fn take_applied(&mut self) -> Option<bool> {
+        self.applied.take()
     }
 
     /// Whether this module serves `method`.
@@ -820,6 +831,7 @@ impl Approvals {
         context: &Context,
         clocks: Clocks,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
+        self.applied = None;
         match method {
             "approval.issue" => self.issue(id, params, context, clocks),
             "approval.discard" => {
@@ -1775,11 +1787,18 @@ impl Approvals {
     }
 
     /// A page's approved connect (APR-5c): the key's grant, from the
-    /// answer's choices. Whether it was written; on success one
-    /// `approval.changed`.
-    pub fn page_connect(&mut self, key: &str, account: u32, chain_id: u64, wall_ms: u64) -> bool {
+    /// answer's choices. Whether it was written, and durably; on success
+    /// one `approval.changed`.
+    pub fn page_connect(
+        &mut self,
+        key: &str,
+        account: u32,
+        chain_id: u64,
+        wall_ms: u64,
+    ) -> Option<bool> {
         self.write::<DappStore, _>(key, |store| store.connect(key, account, chain_id, wall_ms))
-            .is_ok()
+            .ok()
+            .map(|written| written.durable)
     }
 
     /// A connected key's connect, or a chain switch (APR-5c): its grant's
@@ -2760,6 +2779,7 @@ impl Approvals {
             _ => return Err(invalid("change: unknown op for this store")),
         };
         let grant = if wrote {
+            self.applied = Some(durable);
             self.entry(kind, &key, clocks)?
         } else {
             None
@@ -2922,6 +2942,9 @@ impl Approvals {
             }
             _ => return Err(invalid("what: unknown for this store")),
         };
+        if written.value {
+            self.applied = Some(written.durable);
+        }
         let mut reply = json!({ "revoked": written.value });
         if !written.durable {
             reply["durable"] = json!(false);
@@ -3027,6 +3050,9 @@ impl Approvals {
         let fields = object(params, &["wallet_index"], &[])?;
         let account = account(fields.get("wallet_index"), "wallet_index")?;
         let (keys, durable) = self.forget(account)?;
+        if !keys.is_empty() {
+            self.applied = Some(durable);
+        }
         let mut reply = json!({ "keys": keys });
         if !durable {
             reply["durable"] = json!(false);

@@ -452,15 +452,33 @@ fn a_supersession_too_large_to_answer_is_answered_bounded() {
     assert_eq!(file, MAX);
     assert!(reply.len() > MAX);
     assert_eq!(h.entry_at(S4).unwrap()["superseded"], true);
-    let mut changes = crate::transport::Changes::default();
-    changes.ask(id, "safe.execute", Some(&json!({ "safe": S4 }).to_string()));
-    let frame = changes.frame(&reply).unwrap();
-    let bounded: Value = serde_json::from_slice(&frame[5..]).unwrap();
+    // The mark's write, reported as it stands (durable), before the reply.
+    assert_eq!(h.applied, [(9, true)]);
+    let bounded = |applied: Option<bool>| {
+        let mut changes = crate::transport::Changes::default();
+        changes.ask(id, "safe.execute", Some(&json!({ "safe": S4 }).to_string()));
+        if let Some(durable) = applied {
+            changes.applied(id, durable);
+        }
+        let frame = changes.frame(&reply).unwrap();
+        serde_json::from_slice::<Value>(&frame[5..]).unwrap()["result"].clone()
+    };
     assert_eq!(
-        bounded,
-        json!({ "type": "response", "id": id,
-            "result": { "committed": true, "reply_too_large": true, "safe": S4 } })
+        bounded(Some(true)),
+        json!({ "committed": true, "reply_too_large": true, "safe": S4 })
     );
+    // The same board, its mark's flush failed: said so.
+    assert_eq!(
+        bounded(Some(false)),
+        json!({ "committed": true, "reply_too_large": true, "safe": S4, "durable": false })
+    );
+    // Asked again, the entry already superseded: the board as it stands,
+    // nothing written, so nothing committed.
+    let mut h = h;
+    h.applied.clear();
+    let again = h.execute(S4, json!({}));
+    assert_eq!(result(&again)["superseded"]["status"], "superseded");
+    assert!(h.applied.is_empty(), "{:?}", h.applied);
 }
 
 /// A Safe nonce below the SafeTx's: `safe_nonce_behind` (deviation

@@ -307,6 +307,10 @@ pub trait Io {
     /// `swarm.request` `id`'s answer: [`Engine::written`] is told `id` once
     /// the writer has written it.
     fn answer(&mut self, id: u64, answer: Answer);
+    /// Request `id` wrote a store (a history row, the feeds, the manifest
+    /// grants), before its answer: an answer that can't go says it
+    /// committed (#697).
+    fn applied(&mut self, _id: u64) {}
     /// `Date.now()`, for the machines (D14).
     fn wall_ms(&self) -> u64;
     /// Main's reply to request `core`, sent with [`Outgoing::opens`], has

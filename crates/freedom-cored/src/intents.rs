@@ -353,6 +353,9 @@ pub struct IntentStore {
     root: Option<PathBuf>,
     moved: bool,
     live: Option<Live>,
+    /// The last request applied its write (#697): an append, a
+    /// withdrawal, a compaction. An outcome no longer owed writes none.
+    applied: bool,
 }
 
 /// A view, `null` when there is none.
@@ -387,19 +390,27 @@ impl IntentStore {
         if !self.moved && !READS.contains(&method) {
             return Err(not_moved());
         }
+        self.applied = false;
         let p = params(method, raw)?;
         let text = if self.moved {
             let live = self.live(wall_ms)?;
             if READS.contains(&method) {
                 read(&live.state, live.journal.size(), method, &p)?
             } else {
-                write(live, method, &p, wall_ms as f64)?
+                let (text, applied) = write(live, method, &p, wall_ms as f64)?;
+                self.applied = applied;
+                text
             }
         } else {
             let (state, size) = self.read_only()?;
             read(&state, size, method, &p)?
         };
         RawValue::from_string(text).map_err(|_| crate::vault::internal())
+    }
+
+    /// Whether the last request applied its write, taken once.
+    pub fn take_applied(&mut self) -> bool {
+        std::mem::take(&mut self.applied)
     }
 
     fn path(&self) -> Option<PathBuf> {
@@ -577,8 +588,10 @@ fn new_id() -> Result<JsString, ErrorBody> {
 }
 
 /// `write(record, lock, { admitted })`: checked, admitted (compacting first
-/// if it must), appended and synced, then applied. The answer's JSON text.
-fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, ErrorBody> {
+/// if it must), appended and synced, then applied. The answer's JSON text,
+/// and whether it wrote: an outcome no longer owed, or a withdrawal of no
+/// origin, writes nothing.
+fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<(String, bool), ErrorBody> {
     let state = &live.state;
     let (run, args) = (&p.run, &p.args);
     let checked: Write = match method {
@@ -587,7 +600,12 @@ fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, E
         "intents.outcome" => match state.outcome(run, at, args).map_err(refused)? {
             Some(write) => Ok(write),
             // No longer owed: nothing written, the intent as it is.
-            None => return Ok(format!(r#"{{"intent":{}}}"#, shown(state.get(p.id())))),
+            None => {
+                return Ok((
+                    format!(r#"{{"intent":{}}}"#, shown(state.get(p.id()))),
+                    false,
+                ));
+            }
         },
         "intents.settle" => state.settle(run, at, args),
         "intents.void" => state.void(run, at, args, p.lock),
@@ -604,11 +622,11 @@ fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, E
                     }
                 },
             };
-            return Ok(format!(r#"{{"withdrawn":{withdrawn}}}"#));
+            return Ok((format!(r#"{{"withdrawn":{withdrawn}}}"#), withdrawn));
         }
         "intents.compact" => {
             live.compact().map_err(|e| storage(&e))?;
-            return Ok("{}".to_owned());
+            return Ok(("{}".to_owned(), true));
         }
         _ => return Err(crate::vault::internal()),
     }
@@ -649,12 +667,12 @@ fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, E
                         .map_or(JsValue::Null, JsValue::string),
                 ),
             ]);
-            Ok(format!(r#"{{"handoff":{}}}"#, handoff.stringify()))
+            Ok((format!(r#"{{"handoff":{}}}"#, handoff.stringify()), true))
         }
         "intents.void" => {
             live.compact_quietly("after a void");
-            Ok(format!(r#"{{"intent":{}}}"#, shown(view)))
+            Ok((format!(r#"{{"intent":{}}}"#, shown(view)), true))
         }
-        _ => Ok(format!(r#"{{"intent":{}}}"#, shown(view))),
+        _ => Ok((format!(r#"{{"intent":{}}}"#, shown(view)), true)),
     }
 }

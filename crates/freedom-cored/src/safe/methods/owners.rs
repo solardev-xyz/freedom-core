@@ -577,12 +577,12 @@ impl Safes {
         owner: Option<Named>,
         state: &VaultState,
         ctx: &mut Ctx,
-    ) -> Out {
+    ) -> Vec<Out> {
         let phone = matches!(owner, Some(Named::Phone(_)));
         match sign_entry(checked, &hash, owner, state, ctx) {
-            Ok(state) if phone => phone_reply(id, state),
-            Ok(state) => js_reply(id, &state),
-            Err(error) => failed(id, &error),
+            Ok((state, written)) if phone => applied(id, written, phone_reply(id, state)),
+            Ok((state, written)) => applied(id, written, js_reply(id, &state)),
+            Err(error) => vec![failed(id, &error)],
         }
     }
 }
@@ -625,7 +625,7 @@ fn sign_entry(
     owner: Option<Named>,
     state: &VaultState,
     ctx: &mut Ctx,
-) -> Result<JsValue, ErrorBody> {
+) -> Result<(JsValue, Option<bool>), ErrorBody> {
     let records = ctx
         .approvals
         .account_records()
@@ -679,8 +679,9 @@ fn sign_entry(
     }
     if added.is_empty() {
         let safe3 = ctx.approvals.safe3();
-        return send_state(&records, safe.index, &raw, &signers(&read), false, safe3)?
-            .ok_or_else(crate::vault::internal);
+        let state = send_state(&records, safe.index, &raw, &signers(&read), false, safe3)?
+            .ok_or_else(crate::vault::internal)?;
+        return Ok((state, None));
     }
     // The reference's `[...current.signatures, signature]`: what the entry
     // held, byte for byte, then the new ones.
@@ -722,5 +723,5 @@ fn sign_entry(
     if !durable {
         answer.set("durable", JsValue::Bool(false));
     }
-    Ok(answer)
+    Ok((answer, Some(durable)))
 }

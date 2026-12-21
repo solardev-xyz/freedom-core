@@ -128,6 +128,11 @@ const MSG_DECRYPTED_INVALID: &str = "Decrypted data is not a valid mnemonic";
 pub enum Out {
     /// A JSON payload to frame and send (a response or an event).
     Send(Zeroizing<Vec<u8>>),
+    /// Request `id` applied its change, `durable` where it was flushed
+    /// (#697): before its reply, so a success past one frame says
+    /// `committed: true` ([`crate::transport::Changes::applied`]). Only
+    /// where the change stands; a call that changed nothing reports none.
+    Applied { id: u64, durable: bool },
     /// The reply to request `id`, valid only under the vault's `epoch`
     /// (design 0008, "The sealed release"): checked again when it is handed
     /// to the writer, and sent as `vault_locked` if that epoch has ended.
@@ -492,8 +497,15 @@ enum RpcJob {
 /// What an RPC-key job found.
 pub enum RpcAnswer {
     /// The providers with a key; a set's or a remove's provider is listed
-    /// with its presence after it, and whether its change is durable.
-    Providers(Vec<String>, Option<(String, bool)>, bool),
+    /// with its presence after it, whether its change is durable, and
+    /// whether it applied anything (a remove of a provider held nowhere
+    /// doesn't).
+    Providers {
+        ids: Vec<String>,
+        touched: Option<(String, bool)>,
+        durable: bool,
+        applied: bool,
+    },
     /// `secrets.rpc_api_keys`: each provider's key, and the providers whose
     /// key only an entry holds while no key store answers.
     Keys(crate::rpc_keys::Keys),
@@ -1427,8 +1439,14 @@ impl Vault {
     }
 
     /// A page's approved connect (design 0012, APR-5c): whether the grant
-    /// was written, and its `approval.changed`, to send after the reply.
-    pub fn eip1193_connect(&mut self, key: &str, account: u32, chain_id: u64) -> (bool, Vec<Out>) {
+    /// was written (and durably), and its `approval.changed`, to send after
+    /// the reply.
+    pub fn eip1193_connect(
+        &mut self,
+        key: &str,
+        account: u32,
+        chain_id: u64,
+    ) -> (Option<bool>, Vec<Out>) {
         let wall_ms = self.clocks().wall_ms;
         let written = self.approvals.page_connect(key, account, chain_id, wall_ms);
         let events = self
@@ -2116,9 +2134,13 @@ impl Vault {
             // from the database, opened at the first after the name.
             _ if crate::payments_store::METHODS.contains(&method) => {
                 let wall_ms = self.clocks().wall_ms;
-                self.payments
-                    .request(method, raw, wall_ms, reply_room(id))
-                    .map(|result| json_result(id, &result))
+                let result = self.payments.request(method, raw, wall_ms, reply_room(id));
+                // A committed SQLite transaction (design 0013, "Payment
+                // history").
+                if self.payments.take_applied() {
+                    out.push(Out::Applied { id, durable: true });
+                }
+                result.map(|result| json_result(id, &result))
             }
             // x402's payments (X402-1): the caps, the token and the
             // authorization the core signs itself; a Ledger's payment goes
@@ -2131,6 +2153,9 @@ impl Vault {
                         self.approvals
                             .x402_request(&self.state, id, method, &params, clocks)
                     });
+                if let Some(durable) = self.approvals.take_applied() {
+                    out.push(Out::Applied { id, durable });
+                }
                 match reply {
                     Ok(crate::approvals::x402::X402Reply::Now(payload)) => Ok(Some(payload)),
                     Ok(crate::approvals::x402::X402Reply::Device(payment)) => {
@@ -2151,16 +2176,24 @@ impl Vault {
             // answered at once; a line's time is the wall clock's.
             _ if crate::intents::METHODS.contains(&method) => {
                 let wall_ms = self.clocks().wall_ms;
-                self.intents
-                    .request(method, raw, wall_ms)
-                    .map(|result| json_result(id, &result))
+                let result = self.intents.request(method, raw, wall_ms);
+                // An append is synced before it is applied (design 0013,
+                // "The intent journal"): durable where it stands.
+                if self.intents.take_applied() {
+                    out.push(Out::Applied { id, durable: true });
+                }
+                result.map(|result| json_result(id, &result))
             }
             _ if Approvals::handles(method) => {
                 let clocks = self.clocks();
-                fc_evm::parse_json(raw.unwrap_or("{}"))
+                let reply = fc_evm::parse_json(raw.unwrap_or("{}"))
                     .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
                     .and_then(|params| self.approvals.request(id, method, &params, context, clocks))
-                    .map(Some)
+                    .map(Some);
+                if let Some(durable) = self.approvals.take_applied() {
+                    out.push(Out::Applied { id, durable });
+                }
+                reply
             }
             // Design 0016, SAFE-2: the Safe methods that read the chain or
             // the pending store run here; `safe.create` writes the record on
@@ -3077,17 +3110,25 @@ impl Vault {
                     "the Ledger record check can't be kept: mismatched is empty",
                     serde_json::json!({ "code": error.code }),
                 );
-                Ok(fallback)
+                Ok(crate::accounts::Ran {
+                    answer: fallback,
+                    applied: None,
+                })
             }
             (Err(error), None) => Err(error),
         };
-        let answer = answer.and_then(|answer| {
-            let raw = serde_json::value::RawValue::from_string(answer.stringify())
+        let answer = answer.and_then(|ran| {
+            let raw = serde_json::value::RawValue::from_string(ran.answer.stringify())
                 .map_err(|_| internal())?;
-            json_result(id, &raw).ok_or_else(internal)
+            Ok((json_result(id, &raw).ok_or_else(internal)?, ran.applied))
         });
         match answer {
-            Ok(payload) => out.push(Out::Send(payload)),
+            Ok((payload, applied)) => {
+                if let Some(durable) = applied {
+                    out.push(Out::Applied { id, durable });
+                }
+                out.push(Out::Send(payload));
+            }
             Err(error) => self.reply_error(out, id, error),
         }
         // Whatever the request wrote, or the recovery it ran (G20).
@@ -3628,6 +3669,17 @@ impl Vault {
                 (Outcome::NotTried, reply)
             }
             (RunningKind::RpcKeys, JobOutput::RpcKeys(answer)) => {
+                if let Ok(RpcAnswer::Providers {
+                    applied: true,
+                    durable,
+                    ..
+                }) = &answer
+                {
+                    out.push(Out::Applied {
+                        id: request,
+                        durable: *durable,
+                    });
+                }
                 (Outcome::NotTried, answer.map(|a| rpc_reply(request, &a)))
             }
             (RunningKind::OpStatus, JobOutput::OpStatus(result)) => {
@@ -4548,20 +4600,26 @@ fn job_rpc_keys(
         RpcJob::Keys => rpc_keys.keys(&commit).map(RpcAnswer::Keys).map_err(body),
         RpcJob::Status => rpc_keys
             .status(&commit)
-            .map(|ids| RpcAnswer::Providers(ids, None, true))
+            .map(|ids| RpcAnswer::Providers {
+                ids,
+                touched: None,
+                durable: true,
+                applied: false,
+            })
             .map_err(body),
         RpcJob::Change(op) => {
-            let done = rpc_keys.change(&op, &commit).map_err(body)?;
+            let (done, applied) = rpc_keys.change(&op, &commit).map_err(body)?;
             let touched = match &op {
                 Op::Set { id, .. } => (id.clone(), true),
                 Op::Remove { id } => (id.clone(), false),
             };
             let ids = rpc_keys.status(&commit).map_err(body)?;
-            Ok(RpcAnswer::Providers(
+            Ok(RpcAnswer::Providers {
                 ids,
-                Some(touched),
-                done == fc_store::fsx::Done::Durable,
-            ))
+                touched: Some(touched),
+                durable: done == fc_store::fsx::Done::Durable,
+                applied,
+            })
         }
     }
 }
@@ -4601,7 +4659,12 @@ fn rpc_reply(id: u64, answer: &RpcAnswer) -> Option<Zeroizing<Vec<u8>>> {
         api_key: &'a str,
     }
     match answer {
-        RpcAnswer::Providers(ids, touched, durable) => {
+        RpcAnswer::Providers {
+            ids,
+            touched,
+            durable,
+            ..
+        } => {
             let mut providers: Vec<Provider<'_>> = ids
                 .iter()
                 .map(|id| Provider { id, present: true })

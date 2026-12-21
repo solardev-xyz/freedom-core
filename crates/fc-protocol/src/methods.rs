@@ -514,16 +514,22 @@ pub enum Reply {
     /// again is asking again.
     Read,
     /// It can change state (a file, a store, a journal, the vault's lock,
-    /// an approval, a session): past one frame a success goes as a bounded
-    /// one, `{ "committed": true, "reply_too_large": true, … }`, so an
+    /// an approval, a session). Past one frame a success goes as a bounded
+    /// one: `{ "committed": true, "reply_too_large": true, … }` where the
+    /// handler reported that this call applied its change (with
+    /// `"durable": false` where the write wasn't flushed), and
+    /// `{ "committed": false, "reply_too_large": true, … }` where it
+    /// changed nothing (an idempotent answer, a view as it stood). An
     /// error still means nothing changed. It names the members at these
     /// paths (`"change.key"`: `change`'s `key`, named `key`) of the
-    /// request's `params`, then of the result that didn't fit, and the
-    /// result's `durable`, each where it is present and short, for the
-    /// caller to read the change back.
+    /// request's `params`, then of the result that didn't fit, each where
+    /// it is present and short, for the caller to read the state back. A
+    /// result with a member at `failure` (`eip1193.request`'s `error`) is
+    /// a failure, refused `too_large` as an error is.
     Change {
         params: &'static [&'static str],
         result: &'static [&'static str],
+        failure: Option<&'static str>,
     },
 }
 
@@ -543,16 +549,28 @@ pub const REPLIES: &[(&str, Reply)] = {
     const CHANGE: Reply = Reply::Change {
         params: &[],
         result: &[],
+        failure: None,
     };
     const fn named(params: &'static [&'static str]) -> Reply {
         Reply::Change {
             params,
             result: &[],
+            failure: None,
         }
     }
     const fn made(params: &'static [&'static str], result: &'static [&'static str]) -> Reply {
-        Reply::Change { params, result }
+        Reply::Change {
+            params,
+            result,
+            failure: None,
+        }
     }
+    /// A Swarm change: its typed answer's `error_typed` is a failure.
+    const SWARM: Reply = Reply::Change {
+        params: &[],
+        result: &[],
+        failure: Some("error_typed"),
+    };
     /// A new account's record, as `accounts.*` answers it (`wallet`).
     const ACCOUNT: &[&str] = &["wallet.index", "wallet.address"];
     &[
@@ -579,11 +597,14 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("quick_unlock.export_private_key", READ),
         ("quick_unlock.status", READ),
         ("quick_unlock.disable", CHANGE),
+        // Reads keep the store in order as they go (a legacy key moved
+        // to the secrets store, the first list's default, a prepared
+        // transaction cached): maintenance, not the effect asked for, so
+        // past one frame each is refused as a read, its maintenance kept.
         ("secrets.rpc_api_keys", READ),
         ("secrets.rpc_api_key_status", READ),
         ("secrets.set_rpc_api_key", named(&["id"])),
         ("secrets.remove_rpc_api_key", named(&["id"])),
-        // The first list writes its default only where its answer fits.
         ("accounts.list", READ),
         ("accounts.meta", READ),
         ("accounts.active", READ),
@@ -703,23 +724,41 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("intents.usage", READ),
         ("intents.void_refusal", READ),
         // A page's request may connect, switch, sign or send; its reads
-        // (`fc_eip1193::reads_only`) the core answers as reads.
-        ("eip1193.request", named(&["method"])),
-        ("dweb.open", CHANGE),
+        // (`fc_eip1193::reads_only`) the core answers as reads, and an
+        // answer that is the page's error (`error`) is a failure.
+        (
+            "eip1193.request",
+            Reply::Change {
+                params: &["method"],
+                result: &[],
+                failure: Some("error"),
+            },
+        ),
+        // A request planned, its name looked up: a read.
+        ("dweb.open", READ),
         ("dweb.verify", READ),
         ("dweb.forget", CHANGE),
-        // A page's request may publish or update a feed.
-        ("swarm.request", CHANGE),
+        // A page's request may publish or update a feed. The Swarm
+        // thread's answers are typed: a thrown one (`error_typed`) is a
+        // failure.
+        ("swarm.request", SWARM),
         ("swarm.describe", READ),
         ("swarm.body", READ),
-        ("swarm.publish", CHANGE),
-        ("swarm.feed", CHANGE),
+        ("swarm.publish", SWARM),
+        ("swarm.feed", SWARM),
         ("swarm.stamps", READ),
         ("swarm.upload_status", READ),
-        // The store methods' ops write.
-        ("swarm.identities", CHANGE),
-        ("swarm.history", CHANGE),
-        ("swarm.manifest", CHANGE),
+        // The store methods' ops write; a history op names its op and row.
+        ("swarm.identities", SWARM),
+        (
+            "swarm.history",
+            Reply::Change {
+                params: &["op", "id"],
+                result: &[],
+                failure: Some("error_typed"),
+            },
+        ),
+        ("swarm.manifest", SWARM),
         ("chain.configure", CHANGE),
         // Main's word on a chain's availability, kept.
         ("chain.availability", CHANGE),
@@ -819,7 +858,7 @@ mod tests {
         }
         for (name, reply) in REPLIES {
             assert!(method(name).is_some(), "{name} is in REPLIES, not METHODS");
-            let Reply::Change { params, result } = reply else {
+            let Reply::Change { params, result, .. } = reply else {
                 continue;
             };
             let mut named: Vec<&str> = Vec::new();

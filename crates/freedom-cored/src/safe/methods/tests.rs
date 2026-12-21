@@ -263,6 +263,8 @@ struct Harness {
     asked: Vec<&'static str>,
     /// The indices marked.
     marked: Vec<u64>,
+    /// Each request that applied its change, and whether durably (#697).
+    applied: Vec<(u64, bool)>,
     now: Instant,
     /// Reads held back, unanswered.
     hold: bool,
@@ -313,6 +315,7 @@ impl Harness {
             chain,
             asked: Vec::new(),
             marked: Vec::new(),
+            applied: Vec::new(),
             now: Instant::now(),
             hold: false,
             held: Vec::new(),
@@ -394,6 +397,10 @@ impl Harness {
                 Out::Send(payload) => {
                     assert!(answer.is_none(), "two replies");
                     answer = Some(serde_json::from_slice::<Value>(&payload).unwrap());
+                }
+                Out::Applied { id, durable } => {
+                    assert!(answer.is_none(), "applied after its reply");
+                    self.applied.push((id, durable));
                 }
                 Out::ChainRead(read) => {
                     assert!(is_safe_tag(read.tag));
