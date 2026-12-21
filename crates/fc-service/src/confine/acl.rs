@@ -129,24 +129,27 @@
 //!   any file with several names decided; the grant's directory only once
 //!   that holds below every grant of the walk. So a directory's entry means
 //!   everything below it is done.
-//! - **Listed again once marked:** a name made in a directory after the
-//!   walk listed it but before its mark inherits nothing for G. Once a
-//!   directory is marked, its names are read again, and one made meanwhile
-//!   gets G's entry and the label as any other (a directory walked whole);
-//!   what is made after the mark inherits them. A directory whose second
-//!   read can't finish has its mark taken back, for the next walk. A
-//!   grant's directory marked by an earlier walk has its names read again
-//!   at each walk the same way, so what an earlier walk's gap left there is
-//!   done at the next start. These reads count only what they change or
-//!   refuse. Where the directory's last write time is as it was before its
-//!   listing, and older than two seconds, no name came, and the second read
-//!   is skipped: a first walk of older directories costs no more than it
-//!   did.
+//! - **Pre-marked before it is listed:** a name made in a directory after
+//!   the walk listed it but before its mark would inherit nothing for G. So
+//!   before the walk lists a directory it pre-marks it: G's entry and the
+//!   label, each inherit-only (`IO`), so whatever is made in it from then
+//!   on inherits both in their final forms, while the directory itself
+//!   stays unmarked until everything below it is done, and a walk cut off
+//!   anywhere leaves it to the next. Just before its mark it is listed
+//!   again, comparing names and file IDs with the first listing: a name
+//!   moved in meanwhile keeps its own descriptor, and is taken as any
+//!   other; the rest aren't opened. Its mark drops the pre-mark's entry.
+//! - **A grant's directory marked by an earlier walk** has its names read at
+//!   each walk, each opened only to read its descriptor (no other program's
+//!   hold refuses that): one lacking G's entry or the label (moved in with
+//!   a descriptor of its own, or left by an earlier walk's gap) is taken as
+//!   any other. The rest are read and not counted.
 //! - **Resumable:** an entry that already has G's entry and the label is left
 //!   as it is, and a directory that has them is skipped whole, so a walk cut
 //!   off (by main's hello deadline, say) keeps what it did, and the next
 //!   walks only what is left (T14). A walk of a grant whose directory has
-//!   them reads only that directory and the names in it, opening each.
+//!   them reads that directory and the names in it, opening each only to
+//!   read its descriptor.
 //! - **Bounded** as main's walk is (0010, "The recommendation"): at most
 //!   [`MAX_ENTRIES`] names read below the grants' directories together, at
 //!   most [`MAX_LEVELS`] levels below each. Past either it stops,
@@ -164,8 +167,8 @@
 //! keeps the file's own DACL) has no entry for G, and the relaunched service
 //! can't open it until a later walk reads it (at the next start, where it
 //! sits in a grant's directory), and a file with several names made during
-//! the walk is left to the process that made it, as the race model leaves
-//! a link.
+//! the walk after pass 2 is left to the process that made it, as the race
+//! model leaves a link.
 
 use std::fmt;
 use std::path::Path;
@@ -319,8 +322,8 @@ pub struct Grant<'a> {
 /// What [`walk`] did, for the report (T11). Each entry it lists is counted
 /// once, as changed, skipped or refused: each grant's directory, each name
 /// below it, and a file with several names once per grant it is met in.
-/// The names read again once a directory is marked, and a marked grant's
-/// directory's names, count only where they are changed or refused.
+/// A marked grant's directory's names, and those a second listing finds
+/// new, count only where they are changed or refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Walked {
     /// Entries this walk wrote: each gained G's entry, the Low label, or
@@ -382,6 +385,10 @@ pub struct WalkOptions {
     /// write: a walk cut off halfway.
     #[doc(hidden)]
     pub stop_after: Option<u64>,
+    /// The read back of the write made once this many entries have been
+    /// written fails: the test seam for a write that doesn't read back.
+    #[doc(hidden)]
+    pub fail_readback: Option<u64>,
 }
 
 impl Default for WalkOptions {
@@ -391,6 +398,7 @@ impl Default for WalkOptions {
             max_levels: MAX_LEVELS,
             deadline: None,
             stop_after: None,
+            fail_readback: None,
         }
     }
 }
@@ -443,6 +451,9 @@ pub fn walk_with_hook(
 struct Form {
     ace: String,
     label: String,
+    /// A directory's: the inherit-only entry its pre-mark adds while the
+    /// walk lists it ([`Forms::premark`]), which writing the form drops.
+    premark: Option<String>,
 }
 
 /// The [`Form`] for each kind of entry.
@@ -453,6 +464,11 @@ struct Forms {
     directory: Form,
     /// A file below it.
     file: Form,
+    /// A directory's pre-mark, written before the walk lists it: G's entry
+    /// and the label, each inherit-only (`IO`), so everything made in it
+    /// from then on inherits them in the forms above, while the directory
+    /// itself isn't marked ([`premarking`]).
+    premark: Form,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -463,10 +479,16 @@ impl Forms {
         let form = |flags: &str| Form {
             ace: format!("(A;{flags};{GRANT_MASK:#x};;;{g})"),
             label: format!("(ML;{flags};NW;;;LW)"),
+            premark: None,
         };
+        let premark = form("OICIIO");
         Forms {
-            directory: form("OICIID"),
+            directory: Form {
+                premark: Some(premark.ace.clone()),
+                ..form("OICIID")
+            },
             file: form("ID"),
+            premark,
         }
     }
 }
@@ -509,7 +531,12 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
     // A NULL DACL grants everyone everything, G included.
     let null = dacl_flags.contains("NO_ACCESS_CONTROL");
     let ace = unmarked(&form.ace);
-    let dacl_done = null || dacl_entries.iter().any(|entry| unmarked(entry) == ace);
+    // The pre-mark's entry goes as the form is written.
+    let premark = form.premark.as_deref().map(unmarked);
+    let held = |entry: &&str| premark.as_deref() == Some(unmarked(entry).as_str());
+    let dacl_done = null
+        || (dacl_entries.iter().any(|entry| unmarked(entry) == ace)
+            && !dacl_entries.iter().any(held));
     let (label_flags, labels) = match part(b'S') {
         Some(body) => sddl_entries(body)?,
         None => ("", Vec::new()),
@@ -527,10 +554,12 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
             sddl.push_str("AR");
         }
         sddl.push_str(dacl_flags);
-        for entry in &dacl_entries {
+        for entry in dacl_entries.iter().filter(|entry| !held(entry)) {
             sddl.push_str(entry);
         }
-        sddl.push_str(&form.ace);
+        if !dacl_entries.iter().any(|entry| unmarked(entry) == ace) {
+            sddl.push_str(&form.ace);
+        }
     }
     if !label_done {
         // A NULL SACL (`NO_ACCESS_CONTROL`) holds no label; the new one does.
@@ -543,6 +572,16 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
         dacl: !dacl_done,
         label: !label_done,
     })
+}
+
+/// What the directory whose DACL and label read back as `current` needs
+/// for the pre-mark `premark` ([`Forms::premark`]): nothing where it has
+/// both, or the parts to write, G's inherit-only entry merged last into the
+/// DACL as [`plan`] merges, and the label replaced by the inherit-only one.
+/// A NULL DACL stays, as [`plan`] leaves it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn premarking(current: &str, premark: &Form) -> Result<Plan, Malformed> {
+    plan(current, premark)
 }
 
 /// What writing `before` back takes (an entry's DACL and label as Windows
@@ -929,6 +968,52 @@ mod tests {
                 true
             ))
         );
+    }
+
+    /// A directory's pre-mark: G's entry and the label, inherit-only,
+    /// merged as the mark is; once there, nothing more. The mark written
+    /// over it drops the pre-mark's entry and replaces its label, so a
+    /// marked directory reads as if it had never had one.
+    #[test]
+    fn a_directory_s_premark_goes_with_its_mark() {
+        let forms = Forms::spelled(&g());
+        let io = format!("(A;OICIIO;0x1301df;;;{G})");
+        assert_eq!(forms.premark.ace, io);
+        assert_eq!(forms.premark.label, "(ML;OICIIO;NW;;;LW)");
+        assert_eq!(forms.directory.premark.as_deref(), Some(io.as_str()));
+        assert_eq!(forms.file.premark, None);
+        let current = "D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)";
+        assert_eq!(
+            premarking(current, &forms.premark),
+            Ok(write(
+                format!("{}{io}S:(ML;OICIIO;NW;;;LW)", ar(current)),
+                true,
+                true
+            ))
+        );
+        let premarked = format!("{current}{io}S:(ML;OICIIO;NW;;;LW)");
+        assert_eq!(premarking(&premarked, &forms.premark), Ok(Plan::Done));
+        let mark = format!("(A;OICIID;0x1301df;;;{G})");
+        assert_eq!(
+            plan(&premarked, &forms.directory),
+            Ok(write(
+                format!("{}{mark}S:(ML;OICIID;NW;;;LW)", ar(current)),
+                true,
+                true
+            ))
+        );
+        // The mark there, the pre-mark's entry still beside it: only the
+        // DACL, without it.
+        let both = format!("{current}{mark}{io}S:(ML;OICIID;NW;;;LW)");
+        assert_eq!(
+            plan(&both, &forms.directory),
+            Ok(write(format!("{}{mark}", ar(current)), true, false))
+        );
+        let marked = format!("{current}{mark}S:(ML;OICIID;NW;;;LW)");
+        assert_eq!(plan(&marked, &forms.directory), Ok(Plan::Done));
+        // A file never carries one: an inherit-only entry on it is left.
+        let file = format!("D:AI(A;ID;FA;;;SY){io}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)");
+        assert_eq!(plan(&file, &forms.file), Ok(Plan::Done));
     }
 
     /// A directory's entry goes last too, after explicit and inherited

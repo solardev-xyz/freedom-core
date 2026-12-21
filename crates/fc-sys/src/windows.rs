@@ -332,10 +332,6 @@ pub struct FileInformation {
     /// How many names the file has (`nNumberOfLinks`): more than one for a
     /// file with hard links.
     pub links: u32,
-    /// When it was last written (`ftLastWriteTime`, in 100 ns since 1601):
-    /// for a directory, when a name in it was last made, removed or
-    /// renamed.
-    pub last_write: u64,
 }
 
 impl FileInformation {
@@ -350,8 +346,8 @@ impl FileInformation {
     }
 }
 
-/// The attributes, identity, name count and last write of what `file` is
-/// open on (`GetFileInformationByHandle`), in one call: the ACL walk of the
+/// The attributes, identity and name count of what `file` is open on
+/// (`GetFileInformationByHandle`), in one call: the ACL walk of the
 /// restricted token's grants (design 0010, D4; the plan's WSB-3) reads
 /// whether an entry is a directory or a reparse point, and how many names a
 /// file has, from the handle it opened. The handle needs
@@ -369,8 +365,6 @@ pub fn file_information(file: BorrowedHandle<'_>) -> io::Result<FileInformation>
         volume: u64::from(info.dwVolumeSerialNumber),
         index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
         links: info.nNumberOfLinks,
-        last_write: (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
-            | u64::from(info.ftLastWriteTime.dwLowDateTime),
     })
 }
 
@@ -917,6 +911,11 @@ pub struct Attributes {
     pub bits: u32,
     /// A reparse point's tag (`IO_REPARSE_TAG_*`); 0 for anything else.
     pub reparse_tag: u32,
+    /// Its file ID as its directory lists it (`FileId`), the 64-bit file
+    /// reference on NTFS: two listings of one directory that give a name the
+    /// same nonzero ID name the same file. 0 where the file system gives
+    /// none, and from [`attribute_tag`], which reads no ID.
+    pub file_id: u64,
 }
 
 impl Attributes {
@@ -959,6 +958,7 @@ pub fn attribute_tag(file: BorrowedHandle<'_>) -> io::Result<Attributes> {
     Ok(Attributes {
         bits: info.FileAttributes,
         reparse_tag: info.ReparseTag,
+        file_id: 0,
     })
 }
 
@@ -1299,6 +1299,12 @@ fn entries_in(bytes: &[u8], names: &mut Vec<(OsString, Attributes)>) -> io::Resu
         // A reparse point's tag is in EaSize.
         let ea = field(offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?;
         let length = field(offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength))? as usize;
+        let id_at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileId);
+        let file_id = entry
+            .get(id_at..id_at.checked_add(8).ok_or_else(malformed)?)
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+            .map(u64::from_ne_bytes)
+            .ok_or_else(malformed)?;
         let name_at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
         let name = entry
             .get(name_at..name_at.checked_add(length).ok_or_else(malformed)?)
@@ -1316,7 +1322,14 @@ fn entries_in(bytes: &[u8], names: &mut Vec<(OsString, Attributes)>) -> io::Resu
             } else {
                 0
             };
-            names.push((name, Attributes { bits, reparse_tag }));
+            names.push((
+                name,
+                Attributes {
+                    bits,
+                    reparse_tag,
+                    file_id,
+                },
+            ));
         }
         if next == 0 {
             return Ok(());
