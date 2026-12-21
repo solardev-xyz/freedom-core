@@ -8,7 +8,13 @@
 //!   `.retire`, `.track`, `.withdraw_origin`, `.compact`) and read (`.get`,
 //!   `.by_key`, `.held`, `.list`, `.held_nonces`, `.usage`,
 //!   `.void_refusal`). Members are snake_case; an answer holds the
-//!   reference's return value as it is (its views' keys included).
+//!   reference's return value as it is (its views' keys included). Three
+//!   reads are the core's own, with no reference counterpart (#700):
+//!   `.held_page` (the held intents as bounded summaries, in pages),
+//!   `.fields` (an intent's latest transaction's fields, its data in pages:
+//!   arbitrary calldata, which can hold embedded Safe owner signatures, so
+//!   a client must not log it) and `.hashes` (its hash history, in pages),
+//!   each bounded whatever an intent's view holds.
 //! - **Main's run:** every write that appends a line carries `run`, main's
 //!   `RUN_ID`, and the core writes it on the line. `void` and `retire`
 //!   carry `lock`, main's word that it holds the account's reservation lock
@@ -68,6 +74,9 @@ pub const METHODS: &[&str] = &[
     "intents.held_nonces",
     "intents.usage",
     "intents.void_refusal",
+    "intents.held_page",
+    "intents.fields",
+    "intents.hashes",
 ];
 
 /// Its name in `store_moved`, `not_moved`'s `data.store`, a storage
@@ -86,6 +95,9 @@ const READS: &[&str] = &[
     "intents.held_nonces",
     "intents.usage",
     "intents.void_refusal",
+    "intents.held_page",
+    "intents.fields",
+    "intents.hashes",
 ];
 
 /// A member's JSON type, as main passes it.
@@ -183,6 +195,18 @@ fn members(method: &str) -> Option<&'static [Member]> {
             Member("sender", Some("sender"), Ty::Str, true),
         ],
         "intents.void_refusal" => &[ID, RUN],
+        // The core's own reads (#700), no reference arguments: a page's
+        // size and the place it starts.
+        "intents.held_page" => &[
+            Member("limit", Some("limit"), Ty::Num, false),
+            Member("cursor", Some("cursor"), Ty::StrOrNull, false),
+        ],
+        "intents.fields" => &[ID, Member("offset", Some("offset"), Ty::Num, false)],
+        "intents.hashes" => &[
+            ID,
+            Member("limit", Some("limit"), Ty::Num, false),
+            Member("cursor", Some("cursor"), Ty::Num, false),
+        ],
         "intents.compact" | "intents.held" | "intents.list" | "intents.usage" => &[],
         _ => return None,
     })
@@ -505,6 +529,48 @@ fn load(root: PathBuf, wall_ms: u64) -> Result<Live, ErrorBody> {
     Ok(live)
 }
 
+/// `intents.held_page`'s size (#700) when the request names no `limit`,
+/// and the most it may name; `intents.hashes`' the same.
+const HELD_PAGE: usize = 50;
+const MAX_HELD_PAGE: usize = 100;
+const HASH_PAGE: usize = 50;
+const MAX_HASH_PAGE: usize = 100;
+
+/// What one of the core's own pages holds at most, in bytes: summaries, or
+/// (as hex, twice the bytes) half as much calldata. A page always fits one
+/// frame, with room to spare, whatever an intent holds (a summary is a few
+/// KiB at most, its origin and key bounded).
+const PAGE_BYTES: usize = 512 * 1024;
+
+/// The largest index or offset a request may name: JavaScript's safe
+/// integers.
+const MAX_SAFE_INDEX: usize = 9_007_199_254_740_991;
+
+/// A page's size or place: absent, `default`; else a whole number from 1
+/// (from 0 for a place, whose `default` is 0) to `most`.
+fn count_arg(value: Option<&JsValue>, default: usize, most: usize) -> Result<usize, ErrorBody> {
+    let least = if default == 0 { 0.0 } else { 1.0 };
+    match value {
+        None => Ok(default),
+        Some(JsValue::Number(n)) if n.fract() == 0.0 && *n >= least && *n <= most as f64 => {
+            Ok(*n as usize)
+        }
+        Some(_) => Err(invalid()),
+    }
+}
+
+/// `INTENT_UNKNOWN`, as `void_refusal` answers it. `fields` and `hashes`,
+/// the core's own reads, give it at most 64 characters of the id they were
+/// asked for ([`fc_evm::shortened`]; design 0001, "Error replies stay
+/// small"): any string reaches them, and a reply quoting one whole past a
+/// frame would lose its code.
+fn unknown_intent(id: &str) -> ErrorBody {
+    refused(Refusal {
+        code: "INTENT_UNKNOWN",
+        message: format!("Unknown wallet intent {id}"),
+    })
+}
+
 /// A read's answer.
 fn read(state: &Intents, file: u64, method: &str, p: &Params) -> Result<String, ErrorBody> {
     let arg = |key: &str| p.args.get(key);
@@ -515,6 +581,55 @@ fn read(state: &Intents, file: u64, method: &str, p: &Params) -> Result<String, 
             shown(state.by_key(arg("key").and_then(JsValue::as_js_string)))
         ),
         "intents.held" => format!(r#"{{"intents":{}}}"#, texts(state.held())),
+        "intents.held_page" => {
+            let limit = count_arg(arg("limit"), HELD_PAGE, MAX_HELD_PAGE)?;
+            let after = match arg("cursor") {
+                None | Some(JsValue::Null) => None,
+                Some(cursor) => Some(
+                    cursor
+                        .as_str()
+                        .and_then(fc_wallet_state::intents::HeldKey::parse)
+                        .ok_or_else(invalid)?,
+                ),
+            };
+            let page = state.held_page(after.as_ref(), limit, PAGE_BYTES);
+            let next = page
+                .next
+                .map_or(JsValue::Null, |key| JsValue::string(key.cursor()));
+            format!(
+                r#"{{"intents":{},"next":{}}}"#,
+                texts(page.intents),
+                next.stringify()
+            )
+        }
+        "intents.fields" => {
+            let offset = count_arg(arg("offset"), 0, MAX_SAFE_INDEX)?;
+            match state.fields_page(p.id(), offset, PAGE_BYTES / 2) {
+                Some(page) => format!(
+                    r#"{{"fields":{},"data":{},"offset":{},"next":{}}}"#,
+                    page.fields.stringify(),
+                    JsValue::string(page.data).stringify(),
+                    page.offset,
+                    page.next
+                        .map_or_else(|| "null".to_owned(), |next| next.to_string())
+                ),
+                None => return Err(unknown_intent(&fc_evm::shortened(p.id()))),
+            }
+        }
+        "intents.hashes" => {
+            let limit = count_arg(arg("limit"), HASH_PAGE, MAX_HASH_PAGE)?;
+            let start = count_arg(arg("cursor"), 0, MAX_SAFE_INDEX)?;
+            match state.hashes_page(p.id(), start, limit) {
+                Some(page) => format!(
+                    r#"{{"hashes":{},"count":{},"next":{}}}"#,
+                    texts(page.hashes),
+                    page.count,
+                    page.next
+                        .map_or_else(|| "null".to_owned(), |next| next.to_string())
+                ),
+                None => return Err(unknown_intent(&fc_evm::shortened(p.id()))),
+            }
+        }
         "intents.list" => format!(r#"{{"intents":{}}}"#, texts(state.list())),
         "intents.held_nonces" => {
             let chain_id = match arg("chainId") {
@@ -543,12 +658,7 @@ fn read(state: &Intents, file: u64, method: &str, p: &Params) -> Result<String, 
         }
         "intents.void_refusal" => match state.void_refusal(p.id(), p.run.as_ref()) {
             Some(refusal) => format!(r#"{{"refusal":{}}}"#, shown(refusal.map(JsValue::string))),
-            None => {
-                return Err(refused(Refusal {
-                    code: "INTENT_UNKNOWN",
-                    message: format!("Unknown wallet intent {}", p.id()),
-                }));
-            }
+            None => return Err(unknown_intent(p.id())),
         },
         _ => return Err(crate::vault::internal()),
     })
