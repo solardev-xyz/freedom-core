@@ -178,6 +178,9 @@ pub struct Main {
     /// Main's requests go as `swarm.describe` (#1416's description of an
     /// add before its prompt), not `swarm.request`.
     pub describe: bool,
+    /// A request's answer may be a read refused `too_large` (#697): only a
+    /// test that asks for one sets it.
+    pub too_large_read: bool,
 }
 
 /// A body the core streams for one of its calls.
@@ -270,6 +273,7 @@ fn main_hello(
         answers: BTreeMap::new(),
         last_request: 0,
         describe: false,
+        too_large_read: false,
     }
 }
 
@@ -315,8 +319,8 @@ pub struct Played {
     /// `POST /soc` calls the node took.
     pub soc_posts: usize,
     /// The response's protocol error, where it was one: `cancelled` (also
-    /// the outcome), or a read refused `too_large` (the outcome then
-    /// `Cancelled` in its place).
+    /// the outcome), or, where [`Main::too_large_read`] allows it, a read
+    /// refused `too_large` (the outcome then `Cancelled` in its place).
     pub error: Option<Value>,
 }
 
@@ -878,11 +882,15 @@ impl Main {
                     if id == request {
                         assert!(probe.is_none(), "one answer");
                         played.error = message.get("error").cloned();
-                        played.outcome = if message["error"]["code"] == "too_large" {
-                            Outcome::Cancelled
-                        } else {
-                            outcome(&message)
-                        };
+                        // A read refused past one frame, only where the
+                        // test asked for it: every other protocol error
+                        // must be `cancelled` ([`outcome`]).
+                        played.outcome =
+                            if self.too_large_read && message["error"]["code"] == "too_large" {
+                                Outcome::Cancelled
+                            } else {
+                                outcome(&message)
+                            };
                         // What the thread holds once it has handled
                         // everything before this.
                         let world = self.id();
