@@ -885,13 +885,12 @@ impl Main {
                         // A read refused past one frame, only where the
                         // test asked for it: every other protocol error
                         // must be `cancelled` ([`outcome`]).
-                        played.outcome = if self.too_large_read
-                            && message["error"]["code"] == "too_large"
-                        {
-                            Outcome::Cancelled
-                        } else {
-                            outcome(&message)
-                        };
+                        played.outcome =
+                            if self.too_large_read && message["error"]["code"] == "too_large" {
+                                Outcome::Cancelled
+                            } else {
+                                outcome(&message)
+                            };
                         // What the thread holds once it has handled
                         // everything before this.
                         let world = self.id();
