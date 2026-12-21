@@ -422,6 +422,47 @@ fn a_nonce_past_the_safe_txs_is_superseded() {
     assert_eq!(result(&reply)["superseded"]["status"], "superseded");
 }
 
+/// A supersession whose board won't fit one frame (#697), as the longest
+/// id would carry it: a 2-of-3 Safe's entry, no signatures, its display
+/// sized so the marked file is exactly what the store writes, and the
+/// board, which shows the display and the three owners, one byte past one
+/// frame. The mark is written, and the final writer answers the change
+/// with a bounded success naming the Safe, not `too_large`.
+#[test]
+fn a_supersession_too_large_to_answer_is_answered_bounded() {
+    const MAX: usize = 1 << 20;
+    let id = fc_protocol::message::MAX_ID;
+    let mut entry = flow("two-of-three-device-owner")["steps"][0]["pending"].clone();
+    entry.as_object_mut().unwrap().shift_remove("typedData");
+    entry["signatures"] = json!([]);
+    entry["display"] = json!({ "pad": "" });
+    let supersede = |entry: &Value| {
+        let mut h = pending(S4, 2, entry);
+        h.chain = within(chain_for(S4, 3));
+        let mut reply = h.execute(S4, json!({}));
+        assert_eq!(result(&reply)["superseded"]["status"], "superseded");
+        reply["id"] = json!(id);
+        let file = std::fs::read(h.path()).unwrap().len();
+        (h, serde_json::to_vec(&reply).unwrap(), file)
+    };
+    let (_, reply, file) = supersede(&entry);
+    assert!(reply.len() > file, "{} {file}", reply.len());
+    entry["display"]["pad"] = json!("d".repeat(MAX - file));
+    let (h, reply, file) = supersede(&entry);
+    assert_eq!(file, MAX);
+    assert!(reply.len() > MAX);
+    assert_eq!(h.entry_at(S4).unwrap()["superseded"], true);
+    let mut changes = crate::transport::Changes::default();
+    changes.ask(id, "safe.execute", Some(&json!({ "safe": S4 }).to_string()));
+    let frame = changes.frame(&reply).unwrap();
+    let bounded: Value = serde_json::from_slice(&frame[5..]).unwrap();
+    assert_eq!(
+        bounded,
+        json!({ "type": "response", "id": id,
+            "result": { "committed": true, "reply_too_large": true, "safe": S4 } })
+    );
+}
+
 /// A Safe nonce below the SafeTx's: `safe_nonce_behind` (deviation
 /// `nonce-behind`; the `nonce-behind` flow's `core`), nothing prepared.
 #[test]

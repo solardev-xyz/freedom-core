@@ -1964,3 +1964,44 @@ fn a_set_for_a_new_provider_over_a_full_bound_of_dead_entries_replaces_the_key()
         assert_eq!(main.keys(), expected, "{what}: after a restart");
     }
 }
+
+/// A remove whose answer won't fit one frame (#697): a legacy file's
+/// provider id just short of a frame, with no key store. The entry goes,
+/// and the answer, which names the removed id `present: false` after the
+/// others, is a bounded success instead of `too_large`; the id, past what
+/// a bounded success names back, is left out. The status read and the
+/// file see it gone.
+#[test]
+fn a_remove_too_large_to_answer_is_answered_bounded() {
+    const MAX_PAYLOAD: usize = 1 << 20;
+    let mut main = Main::new(false);
+    let long = "l".repeat(MAX_PAYLOAD - 116);
+    let entry = json!({ "apiKey": "k", "enabled": true });
+    let mut file = serde_json::Map::new();
+    for id in ["b", "c", long.as_str()] {
+        file.insert(id.to_owned(), entry.clone());
+    }
+    std::fs::write(
+        main.file_path(),
+        serde_json::to_string(&Value::Object(file)).unwrap(),
+    )
+    .unwrap();
+    main.start(&[]);
+    let removed = main.remove(&long);
+    assert_eq!(
+        removed["result"],
+        json!({ "committed": true, "reply_too_large": true }),
+        "{}",
+        &removed.to_string()[..removed.to_string().len().min(300)]
+    );
+    assert_eq!(main.status(), ["b", "c"]);
+    let ids: Vec<String> = main
+        .file()
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(ids, ["b", "c"]);
+}

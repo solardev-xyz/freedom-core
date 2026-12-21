@@ -111,6 +111,7 @@ use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::fragment::{self, Delivery, FragmentError, Reassembler, Splitter};
 use fc_protocol::frame::{Decoder, Kinds, MAX_MESSAGE, MAX_PAYLOAD};
 use fc_protocol::message;
+use serde_json::value::RawValue;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::serve::Event;
@@ -1621,10 +1622,90 @@ fn begin<W: Write>(
 /// Frames one outbound message, never past one frame's payload (the
 /// limit every single-frame writer shares): a response that won't fit
 /// becomes a small `too_large` error (`data.reason: "reply_too_large"`) to
-/// the same request id, and the core goes on; an event or an outbound
-/// request that won't fit is dropped and logged, nothing waiting on it.
-/// `None` for a message dropped, or one that can't be framed at all.
+/// the same request id, and the core goes on; an event that won't fit
+/// is dropped and logged, nothing waiting on it (a request to main never
+/// comes here: `requests` refuses one past a frame before it takes an
+/// id). `None` for a message dropped, or one that can't be framed at all.
+/// A writer that answers requests frames through its [`Changes`] instead,
+/// so that a change's success past one frame goes bounded.
 pub fn frame_bounded(payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    bounded(payload, None)
+}
+
+/// The changes asked for and not yet answered, by request id (#697): what
+/// a success past one frame names back ([`fc_protocol::methods::Reply`]).
+/// Each owner of a single-frame writer that answers requests keeps its
+/// own (the event loop, naming, chain): it notes each request as it takes
+/// it, and frames each reply through it, which forgets the request.
+#[derive(Default)]
+pub struct Changes {
+    asked: BTreeMap<u64, Asked>,
+}
+
+/// A change asked for: the members of its params a bounded success names
+/// back, read at admission, and the paths of its result it names.
+struct Asked {
+    named: Vec<(&'static str, Box<RawValue>)>,
+    result: &'static [&'static str],
+}
+
+/// The longest member a bounded success names back: an index, a hash, a
+/// site's key. A longer one is left out, and the caller has its request.
+const NAMED_BYTES: usize = 1024;
+
+impl Changes {
+    /// Notes request `id` if `method` can change state, with the members of
+    /// `params` its bounded success names back: read borrowed, and only
+    /// the short ones at the change's own paths copied (never a secret's
+    /// member, which no path names).
+    pub fn ask(&mut self, id: u64, method: &str, params: Option<&str>) {
+        let Some(fc_protocol::methods::Reply::Change {
+            params: paths,
+            result,
+        }) = fc_protocol::methods::reply(method)
+        else {
+            return;
+        };
+        let named = params
+            .and_then(|text| serde_json::from_str::<&RawValue>(text).ok())
+            .map(|params| {
+                paths
+                    .iter()
+                    .filter_map(|path| {
+                        let value = at(params, path)?;
+                        let name = path.rsplit('.').next().unwrap_or(path);
+                        Some((name, short(value)?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.asked.insert(id, Asked { named, result });
+    }
+
+    /// Forgets request `id`, answered by a writer that never bounds it (a
+    /// reply that may go fragmented).
+    pub fn forget(&mut self, id: u64) {
+        self.asked.remove(&id);
+    }
+
+    /// Frames one outbound message as [`frame_bounded`] does, except that
+    /// a success to a change asked here, past one frame, goes as the
+    /// bounded success `{ "committed": true, "reply_too_large": true, … }`
+    /// to the same id: what changed, named, and never an error for a
+    /// change that happened. A response forgets its request.
+    pub fn frame(&mut self, payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        let asked = response_id(payload).and_then(|id| self.asked.remove(&id));
+        bounded(payload, asked.as_ref())
+    }
+
+    /// The requests noted and not yet answered.
+    #[cfg(test)]
+    pub fn waiting(&self) -> usize {
+        self.asked.len()
+    }
+}
+
+fn bounded(payload: &[u8], asked: Option<&Asked>) -> Option<Zeroizing<Vec<u8>>> {
     let id = response_id(payload);
     let limit = match id {
         Some(id) => crate::testhooks::reply_limit(id, MAX_PAYLOAD),
@@ -1635,6 +1716,13 @@ pub fn frame_bounded(payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     }
     match id {
         Some(id) => {
+            if let Some(success) = asked.and_then(|asked| committed(payload, id, asked)) {
+                crate::log::warn(
+                    "a change's success past one frame is answered bounded",
+                    serde_json::json!({ "bytes": payload.len() }),
+                );
+                return frame(&success);
+            }
             crate::log::warn(
                 "a reply past one frame is answered too_large",
                 serde_json::json!({ "bytes": payload.len() }),
@@ -1646,7 +1734,7 @@ pub fn frame_bounded(payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
         }
         None => {
             crate::log::warn(
-                "an outbound message past one frame is dropped",
+                "an event past one frame is dropped",
                 serde_json::json!({ "bytes": payload.len() }),
             );
             None
@@ -1654,9 +1742,76 @@ pub fn frame_bounded(payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     }
 }
 
+/// The bounded success for request `id`'s change `asked`, whose reply
+/// `payload` didn't fit: the members its params named, those at its
+/// result's paths, and the result's `durable`, each where it is there and
+/// short. None for an error, which stays one: it changed nothing.
+fn committed(payload: &[u8], id: u64, asked: &Asked) -> Option<Zeroizing<Vec<u8>>> {
+    #[derive(serde::Deserialize)]
+    struct Response<'a> {
+        #[serde(borrow)]
+        result: Option<&'a RawValue>,
+    }
+    let response: Response<'_> = serde_json::from_slice(payload).ok()?;
+    let result = response.result?;
+    let mut members: Vec<(&str, Box<RawValue>)> = asked
+        .named
+        .iter()
+        .map(|(name, value)| (*name, value.clone()))
+        .collect();
+    for path in asked.result {
+        if let Some(value) = at(result, path).and_then(short) {
+            members.push((path.rsplit('.').next().unwrap_or(path), value));
+        }
+    }
+    if let Some(durable) = at(result, "durable")
+        .filter(|v| matches!(v.get(), "true" | "false"))
+        .and_then(short)
+    {
+        members.push(("durable", durable));
+    }
+    let mut text = String::from(r#"{"committed":true,"reply_too_large":true"#);
+    for (name, value) in &members {
+        text.push_str(&format!(",\"{name}\":{}", value.get()));
+    }
+    text.push('}');
+    let success = RawValue::from_string(text).ok()?;
+    let mut out = Zeroizing::new(Vec::with_capacity(success.get().len() + 64));
+    message::write_result(&mut *out, id, &success).ok()?;
+    Some(out)
+}
+
+/// The member at `path` (`"change.key"`: `change`'s `key`) of `value`,
+/// borrowed: none where a step isn't an object or lacks it.
+fn at<'a>(value: &'a RawValue, path: &str) -> Option<&'a RawValue> {
+    let mut value = value;
+    for name in path.split('.') {
+        let object: BTreeMap<std::borrow::Cow<'a, str>, &'a RawValue> =
+            serde_json::from_str(value.get()).ok()?;
+        value = object.get(name).copied()?;
+    }
+    Some(value)
+}
+
+/// A copy of `value` if it is short enough to name back.
+fn short(value: &RawValue) -> Option<Box<RawValue>> {
+    (value.get().len() <= NAMED_BYTES)
+        .then(|| RawValue::from_string(value.get().to_owned()).ok())
+        .flatten()
+}
+
+/// How a response to request `id` begins, for a writer that writes one
+/// itself: as `message::write_result` and `write_error` begin theirs,
+/// and as [`response_id`] reads it.
+pub fn response_head(id: u64) -> String {
+    format!(r#"{{"type":"response","id":{id},"#)
+}
+
 /// The request id of a response, as `message::write_result` and
-/// `write_error` begin one (`{"type":"response","id":N,`); none for an
-/// event, an outbound request, or anything else.
+/// `write_error` begin one, and [`response_head`] (`{"type":"response",
+/// "id":N,`); none for an event, an outbound request, or anything else.
+/// Every writer of a response writes this prefix (a test holds them to
+/// it).
 fn response_id(payload: &[u8]) -> Option<u64> {
     let rest = payload.strip_prefix(br#"{"type":"response","id":"#)?;
     let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
@@ -1678,6 +1833,140 @@ mod tests {
     use super::*;
     use fc_protocol::fragment::Begin;
     use fc_protocol::frame::{KIND_BEGIN, KIND_CREDIT, KIND_FRAGMENT, KIND_JSON};
+
+    /// The final writer reads a response's id from its prefix: every
+    /// response writer begins with it, at any id up to 2^53 − 1, and no
+    /// event or request is read as one.
+    #[test]
+    fn every_response_writer_begins_as_the_final_writer_reads() {
+        for id in [1, 42, message::MAX_ID] {
+            let mut result = Vec::new();
+            message::write_result(&mut result, id, &serde_json::json!({ "a": 1 })).unwrap();
+            assert_eq!(response_id(&result), Some(id));
+            let mut error = Vec::new();
+            message::write_error(&mut error, id, &ErrorBody::new(ErrorCode::Internal, "x"))
+                .unwrap();
+            assert_eq!(response_id(&error), Some(id));
+            let secret = fc_protocol::secret::SecretResponse::new(id)
+                .secret("mnemonic", b"words")
+                .finish()
+                .unwrap();
+            assert_eq!(response_id(&secret), Some(id));
+            let head = format!(r#"{}"result":1}}"#, response_head(id));
+            assert_eq!(response_id(head.as_bytes()), Some(id));
+            assert!(result.starts_with(response_head(id).as_bytes()));
+            let mut request = Vec::new();
+            let context = fc_protocol::message::Context::shell();
+            message::write_request(
+                &mut request,
+                id,
+                "shell.x",
+                &serde_json::json!({}),
+                &context,
+            )
+            .unwrap();
+            assert_eq!(response_id(&request), None);
+        }
+        let mut event = Vec::new();
+        message::write_event(&mut event, "vault.locked", &serde_json::json!({})).unwrap();
+        assert_eq!(response_id(&event), None);
+    }
+
+    fn result_payload(id: u64, result: &serde_json::Value) -> Vec<u8> {
+        let mut payload = Vec::new();
+        message::write_result(&mut payload, id, result).unwrap();
+        payload
+    }
+
+    fn unframed(frame: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(&frame[5..]).unwrap()
+    }
+
+    /// A change's success past one frame goes bounded, naming the short
+    /// members at its paths, of its params and its result, and its
+    /// `durable`; a long member is left out. A change's error past one
+    /// frame, and a read's success, stay `too_large`. Each reply forgets
+    /// its request; a read is never noted.
+    #[test]
+    fn a_change_past_one_frame_is_answered_bounded() {
+        let pad = "x".repeat(MAX_PAYLOAD);
+        let mut changes = Changes::default();
+        let long_key = "k".repeat(NAMED_BYTES);
+        let params = serde_json::json!({
+            "store": "swarm",
+            "change": { "op": "flag", "key": long_key, "flag": "publish" },
+        })
+        .to_string();
+        changes.ask(7, "approval.grant", Some(&params));
+        changes.ask(8, "approval.grants", Some(r#"{"store":"swarm"}"#));
+        changes.ask(9, "intents.commit", Some(r#"{"raw":"0x00"}"#));
+        changes.ask(10, "accounts.rename", Some(r#"{"index":3,"name":"n"}"#));
+        assert_eq!(changes.waiting(), 3, "the read isn't noted");
+        let grant = changes
+            .frame(&result_payload(
+                7,
+                &serde_json::json!({ "grant": { "pad": pad }, "durable": false }),
+            ))
+            .unwrap();
+        assert_eq!(
+            unframed(&grant),
+            serde_json::json!({
+                "type": "response",
+                "id": 7,
+                "result": {
+                    "committed": true,
+                    "reply_too_large": true,
+                    "store": "swarm",
+                    "op": "flag",
+                    "durable": false,
+                },
+            }),
+            "a key past {NAMED_BYTES} bytes is left out"
+        );
+        let read = changes
+            .frame(&result_payload(8, &serde_json::json!({ "records": pad })))
+            .unwrap();
+        assert_eq!(
+            unframed(&read)["error"]["data"]["reason"],
+            "reply_too_large"
+        );
+        let intent = serde_json::json!({ "intent": {
+            "intentId": "i-1", "hash": "0xab", "raw": pad,
+        }});
+        let commit = changes.frame(&result_payload(9, &intent)).unwrap();
+        assert_eq!(
+            unframed(&commit)["result"],
+            serde_json::json!({
+                "committed": true,
+                "reply_too_large": true,
+                "intentId": "i-1",
+                "hash": "0xab",
+            })
+        );
+        let mut error = Vec::new();
+        message::write_error(
+            &mut error,
+            10,
+            &ErrorBody::new(ErrorCode::InvalidArgument, "x").with_data(serde_json::json!(pad)),
+        )
+        .unwrap();
+        let refused = changes.frame(&error).unwrap();
+        assert_eq!(
+            unframed(&refused)["error"]["data"]["reason"],
+            "reply_too_large"
+        );
+        assert_eq!(changes.waiting(), 0);
+        // A change answered at the limit goes whole, and is forgotten.
+        changes.ask(11, "accounts.rename", Some(r#"{"index":3}"#));
+        let head = result_payload(11, &serde_json::json!("")).len();
+        let whole = result_payload(11, &serde_json::json!("y".repeat(MAX_PAYLOAD - head)));
+        assert_eq!(whole.len(), MAX_PAYLOAD);
+        assert_eq!(changes.frame(&whole).unwrap().len(), MAX_PAYLOAD + 5);
+        assert_eq!(changes.waiting(), 0);
+        changes.ask(12, "chain.broadcast", None);
+        changes.forget(12);
+        assert_eq!(changes.waiting(), 0);
+    }
 
     #[test]
     fn an_allowance_refuses_past_its_share_and_wakes_once_freed() {

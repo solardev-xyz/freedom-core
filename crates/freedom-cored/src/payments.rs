@@ -267,7 +267,8 @@ impl Payments {
 
     /// The repoll's write (`setDroppedSeenAt`): only a row still pending,
     /// read and written in one transaction. The record written, or `null`
-    /// when nothing was.
+    /// when nothing was. Its answer is `{}`, the record unanswered, so the
+    /// record isn't held to a reply's room.
     pub fn set_dropped_seen(
         &mut self,
         id: &JsValue,
@@ -275,7 +276,7 @@ impl Payments {
         now_ms: f64,
     ) -> Result<JsValue, Error> {
         codec::by_id(id)?;
-        self.write_row(|tx| {
+        self.write(|tx| {
             let current = row_by_id(tx, id)?;
             match codec::dropped_seen_patch(current.as_ref(), seen_at) {
                 Some(patch) => update_in(tx, id, &patch, now_ms),

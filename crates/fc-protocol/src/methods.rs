@@ -503,6 +503,242 @@ pub fn method(name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.name == name)
 }
 
+/// What a reply too large for one frame becomes (#697; design 0001,
+/// "Deadlines, cancellation and commit"). Every method has one, in
+/// [`REPLIES`] beside [`METHODS`], and a test fails on a method that has
+/// none: nothing is a read by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    /// It changes nothing a caller reads back: past one frame it is
+    /// refused `too_large` (`data.reason: "reply_too_large"`), and asking
+    /// again is asking again.
+    Read,
+    /// It can change state (a file, a store, a journal, the vault's lock,
+    /// an approval, a session): past one frame a success goes as a bounded
+    /// one, `{ "committed": true, "reply_too_large": true, … }`, so an
+    /// error still means nothing changed. It names the members at these
+    /// paths (`"change.key"`: `change`'s `key`, named `key`) of the
+    /// request's `params`, then of the result that didn't fit, and the
+    /// result's `durable`, each where it is present and short, for the
+    /// caller to read the change back.
+    Change {
+        params: &'static [&'static str],
+        result: &'static [&'static str],
+    },
+}
+
+impl Reply {
+    /// Whether it can change state.
+    pub fn changes(self) -> bool {
+        matches!(self, Reply::Change { .. })
+    }
+}
+
+/// How each method's reply past one frame goes ([`Reply`]). A change that
+/// a request names (an index, a site, a provider) names it back; one the
+/// core makes (a new account's index, an intent's hash) is read from the
+/// result.
+pub const REPLIES: &[(&str, Reply)] = {
+    const READ: Reply = Reply::Read;
+    const CHANGE: Reply = Reply::Change {
+        params: &[],
+        result: &[],
+    };
+    const fn named(params: &'static [&'static str]) -> Reply {
+        Reply::Change {
+            params,
+            result: &[],
+        }
+    }
+    const fn made(params: &'static [&'static str], result: &'static [&'static str]) -> Reply {
+        Reply::Change { params, result }
+    }
+    /// A new account's record, as `accounts.*` answers it (`wallet`).
+    const ACCOUNT: &[&str] = &["wallet.index", "wallet.address"];
+    &[
+        // The handshake settles the session; shutdown ends it.
+        ("core.hello", CHANGE),
+        ("core.shutdown", CHANGE),
+        ("vault.status", READ),
+        ("vault.lock", CHANGE),
+        ("vault.touch", CHANGE),
+        ("vault.unlock", CHANGE),
+        // A check and two exports: the throttle counts a wrong password,
+        // and nothing a caller reads back changes.
+        ("vault.verify_password", READ),
+        ("vault.change_password", CHANGE),
+        ("vault.delete", CHANGE),
+        ("vault.export_mnemonic", READ),
+        ("vault.export_private_key", READ),
+        ("vault.create", CHANGE),
+        ("vault.import", CHANGE),
+        ("vault.reconcile", CHANGE),
+        ("quick_unlock.enroll", CHANGE),
+        ("quick_unlock.unlock", CHANGE),
+        ("quick_unlock.export_mnemonic", READ),
+        ("quick_unlock.export_private_key", READ),
+        ("quick_unlock.status", READ),
+        ("quick_unlock.disable", CHANGE),
+        ("secrets.rpc_api_keys", READ),
+        ("secrets.rpc_api_key_status", READ),
+        ("secrets.set_rpc_api_key", named(&["id"])),
+        ("secrets.remove_rpc_api_key", named(&["id"])),
+        // The first list writes its default only where its answer fits.
+        ("accounts.list", READ),
+        ("accounts.meta", READ),
+        ("accounts.active", READ),
+        ("accounts.add_mnemonic", made(&[], ACCOUNT)),
+        ("accounts.preview_path", READ),
+        ("accounts.add_at_path", made(&["path"], ACCOUNT)),
+        ("accounts.preview_import", READ),
+        ("accounts.import", CHANGE),
+        ("accounts.add_ledger", made(&["path"], ACCOUNT)),
+        ("accounts.add_remote", made(&[], ACCOUNT)),
+        ("accounts.record_address_check", named(&["type", "index"])),
+        ("accounts.add_safe", made(&[], ACCOUNT)),
+        ("accounts.mark_safe_deployed", named(&["index", "chain_id"])),
+        ("accounts.set_active", named(&["index"])),
+        ("accounts.rename", named(&["index"])),
+        ("accounts.remove", named(&["index"])),
+        ("accounts.resolve", READ),
+        ("nodes.write_identity", CHANGE),
+        ("nodes.op_status", READ),
+        ("nodes.seal_radicle_key", CHANGE),
+        ("nodes.bee_handoff", CHANGE),
+        ("nodes.bee_handoff_done", CHANGE),
+        ("nodes.adopt_bee_password", CHANGE),
+        ("keys.generate_mnemonic", READ),
+        ("keys.validate_mnemonic", READ),
+        ("keys.preview_import", READ),
+        ("keys.addresses", READ),
+        ("keys.radicle_did", READ),
+        // Each spends the authorization it presents.
+        ("sign.transaction", CHANGE),
+        ("sign.message", CHANGE),
+        ("sign.typed_data", CHANGE),
+        ("ledger.accounts", CHANGE),
+        ("ledger.add", made(&["path"], ACCOUNT)),
+        ("typed_data.hash", READ),
+        ("naming.configure", CHANGE),
+        ("naming.availability", CHANGE),
+        ("naming.resolve_content", READ),
+        ("naming.resolve_address", READ),
+        ("naming.resolve_reverse", READ),
+        ("naming.resolve_tezos", READ),
+        ("naming.invalidate_content", CHANGE),
+        ("naming.invalidate_tezos", CHANGE),
+        ("approval.issue", CHANGE),
+        ("approval.discard", CHANGE),
+        ("approval.spend", CHANGE),
+        ("approval.end", named(&["safe"])),
+        ("approval.check", READ),
+        (
+            "approval.grant",
+            named(&["store", "change.op", "change.key"]),
+        ),
+        ("approval.revoke", named(&["store", "key", "what"])),
+        ("approval.touch", CHANGE),
+        ("approval.radicle_write", CHANGE),
+        ("approval.grants", READ),
+        ("approval.forget_account", named(&["wallet_index"])),
+        ("approval.remember", CHANGE),
+        ("phone.job", CHANGE),
+        ("phone.sent", CHANGE),
+        ("phone.result", CHANGE),
+        ("x402.authorize", CHANGE),
+        ("x402.settle", CHANGE),
+        ("x402.update", named(&["key", "cap.chain_id", "cap.asset"])),
+        ("safe_pending.get", READ),
+        ("safe_pending.set", CHANGE),
+        ("safe_pending.clear", CHANGE),
+        ("safe_pending.list", READ),
+        ("safe.create", made(&[], ACCOUNT)),
+        // It may write the record's verified mark.
+        ("safe.status", named(&["safe"])),
+        ("safe.deploy", named(&["safe"])),
+        ("safe.deployed", named(&["safe", "hash"])),
+        ("safe.pending", READ),
+        ("safe.discard", named(&["safe", "safe_tx_hash"])),
+        ("safe.prepare", READ),
+        ("safe.propose", named(&["safe", "safe_tx_hash"])),
+        ("safe.execute", named(&["safe", "safe_tx_hash"])),
+        ("safe.executed", named(&["safe", "safe_tx_hash", "hash"])),
+        ("safe.message_start", CHANGE),
+        ("safe.message_sign", CHANGE),
+        ("safe.message_state", READ),
+        ("safe.message_cancel", CHANGE),
+        ("safe.message_complete", CHANGE),
+        ("safe.sign_owner", named(&["safe", "safe_tx_hash"])),
+        ("payments.append", made(&[], &["payment.id"])),
+        ("payments.update", named(&["id"])),
+        ("payments.mark_confirmed", named(&["id"])),
+        ("payments.mark_failed", named(&["id"])),
+        ("payments.mark_dropped", named(&["id"])),
+        ("payments.set_dropped_seen", named(&["id"])),
+        ("payments.pending", READ),
+        ("payments.get_recent", READ),
+        ("payments.get_by_id", READ),
+        ("payments.get_count", READ),
+        ("payments.clear", CHANGE),
+        (
+            "intents.commit",
+            made(&[], &["intent.intentId", "intent.hash"]),
+        ),
+        (
+            "intents.handoff",
+            made(&["intent_id"], &["handoff.handoffId", "handoff.hash"]),
+        ),
+        ("intents.outcome", named(&["intent_id", "handoff_id"])),
+        ("intents.settle", named(&["intent_id"])),
+        ("intents.void", named(&["intent_id"])),
+        ("intents.retire", named(&["intent_id"])),
+        ("intents.track", named(&["intent_id"])),
+        ("intents.withdraw_origin", named(&["intent_id"])),
+        ("intents.compact", CHANGE),
+        ("intents.get", READ),
+        ("intents.by_key", READ),
+        ("intents.held", READ),
+        ("intents.list", READ),
+        ("intents.held_nonces", READ),
+        ("intents.usage", READ),
+        ("intents.void_refusal", READ),
+        // A page's request may connect, switch, sign or send; its reads
+        // (`fc_eip1193::reads_only`) the core answers as reads.
+        ("eip1193.request", named(&["method"])),
+        ("dweb.open", CHANGE),
+        ("dweb.verify", READ),
+        ("dweb.forget", CHANGE),
+        // A page's request may publish or update a feed.
+        ("swarm.request", CHANGE),
+        ("swarm.describe", READ),
+        ("swarm.body", READ),
+        ("swarm.publish", CHANGE),
+        ("swarm.feed", CHANGE),
+        ("swarm.stamps", READ),
+        ("swarm.upload_status", READ),
+        // The store methods' ops write.
+        ("swarm.identities", CHANGE),
+        ("swarm.history", CHANGE),
+        ("swarm.manifest", CHANGE),
+        ("chain.configure", CHANGE),
+        // Main's word on a chain's availability, kept.
+        ("chain.availability", CHANGE),
+        ("chain.request", READ),
+        ("chain.fee_quote", READ),
+        ("chain.fee_reference", READ),
+        ("chain.broadcast", CHANGE),
+        ("chain.html", READ),
+    ]
+};
+
+/// `name`'s [`Reply`], if the core serves it.
+pub fn reply(name: &str) -> Option<Reply> {
+    REPLIES
+        .iter()
+        .find(|(method, _)| *method == name)
+        .map(|(_, reply)| *reply)
+}
+
 /// What the table says of a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
@@ -525,9 +761,10 @@ pub fn admit(name: &str, caller: CallerKind, protocol: u32) -> Admission {
     }
 }
 
-/// `protocol/schema.json`: the table as JSON, one method per line. A
-/// method served only from a later version than `protocol` carries its
-/// own `"protocol"`.
+/// `protocol/schema.json`: the table as JSON, one method per line, with
+/// whether each can change state ([`Reply`]: past one frame its success
+/// goes bounded). A method served only from a later version than
+/// `protocol` carries its own `"protocol"`.
 pub fn schema_json() -> String {
     let mut out = String::from("{\n  \"protocol\": ");
     out.push_str(&crate::PROTOCOL_VERSION.to_string());
@@ -545,11 +782,13 @@ pub fn schema_json() -> String {
         } else {
             String::new()
         };
+        let changes = reply(m.name).is_some_and(Reply::changes);
         out.push_str(&format!(
-            "    {{ \"name\": \"{}\", \"callers\": [{}], \"mutates\": {}, \"deadline_ms\": {}{} }}",
+            "    {{ \"name\": \"{}\", \"callers\": [{}], \"mutates\": {}, \"changes\": {}, \"deadline_ms\": {}{} }}",
             m.name,
             callers.join(", "),
             m.mutates,
+            changes,
             deadline,
             since
         ));
@@ -564,6 +803,45 @@ mod tests {
     use super::*;
 
     const V2: u32 = crate::PROTOCOL_VERSION_STREAMS;
+
+    /// Every method is classed for its reply past one frame (#697), once,
+    /// and nothing else is: a new method fails here until it is. A method
+    /// that writes identity data can change state. A change names plain
+    /// members, each once, and neither of the bounded success's own.
+    #[test]
+    fn every_method_says_whether_it_changes_state() {
+        for m in METHODS {
+            let classed = REPLIES.iter().filter(|(name, _)| *name == m.name).count();
+            assert_eq!(classed, 1, "{} classed {classed} times in REPLIES", m.name);
+            if m.mutates {
+                assert!(reply(m.name).is_some_and(Reply::changes), "{}", m.name);
+            }
+        }
+        for (name, reply) in REPLIES {
+            assert!(method(name).is_some(), "{name} is in REPLIES, not METHODS");
+            let Reply::Change { params, result } = reply else {
+                continue;
+            };
+            let mut named: Vec<&str> = Vec::new();
+            for path in params.iter().chain(result.iter()) {
+                assert!(
+                    path.split('.').all(|segment| !segment.is_empty()
+                        && segment
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+                    "{name}: {path}"
+                );
+                let last = path.rsplit('.').next().unwrap_or(path);
+                assert!(
+                    !["committed", "reply_too_large", "durable"].contains(&last),
+                    "{name}: {path}"
+                );
+                assert!(!named.contains(&last), "{name}: {last} twice");
+                named.push(last);
+            }
+        }
+        assert_eq!(REPLIES.len(), METHODS.len());
+    }
 
     #[test]
     fn names_are_unique_and_core_is_shell_only() {

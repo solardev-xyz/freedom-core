@@ -221,6 +221,7 @@ fn run(
         allowance,
         requests,
         outbox: VecDeque::new(),
+        changes: transport::Changes::default(),
         max_backlog: MAX_NAMING_BACKLOG,
         callers: BTreeMap::new(),
         plans: BTreeMap::new(),
@@ -308,6 +309,9 @@ struct Naming {
     requests: Arc<Requests>,
     /// Frames waiting for room in the writer, in order.
     outbox: VecDeque<Zeroizing<Vec<u8>>>,
+    /// The changes naming answers and hasn't yet: what a success past one
+    /// frame names back (#697).
+    changes: transport::Changes,
     /// See MAX_NAMING_BACKLOG.
     max_backlog: usize,
     /// Requests waiting for a slot: the machine's request id, the request,
@@ -356,7 +360,9 @@ impl Naming {
     fn handle(&mut self, message: In) -> Flow {
         match message {
             In::Request { id, method, params } => {
-                self.request(id, method, params.as_deref().map(RawValue::get))
+                let params = params.as_deref().map(RawValue::get);
+                self.changes.ask(id, method, params);
+                self.request(id, method, params)
             }
             In::Cancel { id } => {
                 if let Some(caller) = self.callers.get(&id) {
@@ -867,9 +873,9 @@ impl Naming {
 
     /// Queues a reply or a cancel behind any that wait for the writer.
     fn send(&mut self, payload: &[u8]) -> Flow {
-        // A reply past one frame goes as `too_large`; nothing past it ends
-        // the thread (#697).
-        let Some(frame) = transport::frame_bounded(payload) else {
+        // A reply past one frame goes as `too_large`, or a change's as a
+        // bounded success; nothing past it ends the thread (#697).
+        let Some(frame) = self.changes.frame(payload) else {
             return self.pump();
         };
         self.outbox.push_back(frame);
@@ -1474,6 +1480,7 @@ mod tests {
             allowance: Allowance::new(usize::MAX, writer_bytes),
             requests: Requests::new(max_outstanding, Arc::new(Pending::default())),
             outbox: VecDeque::new(),
+            changes: transport::Changes::default(),
             max_backlog: MAX_NAMING_BACKLOG,
             callers: BTreeMap::new(),
             plans: BTreeMap::new(),

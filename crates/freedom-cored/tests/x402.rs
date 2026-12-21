@@ -1550,3 +1550,34 @@ fn a_payment_too_large_to_answer_charges_nothing() {
     );
     assert_eq!(result(&paid)["charged"], true, "{paid}");
 }
+
+/// A narrowing whose answer won't fit one frame (#697): the cap keeps an
+/// opaque property of a frame's size, as the codec keeps what it doesn't
+/// know. The narrowing is written, and answered with a bounded success
+/// naming the cap, never `too_large`; the file has the new amount.
+#[test]
+fn a_cap_update_too_large_to_answer_is_answered_bounded() {
+    let root = tempfile::tempdir().unwrap();
+    let created = now_s() - 100;
+    cap_file(
+        root.path(),
+        json!({ "capAmount": "50000", "spentAmount": "0", "createdAt": created,
+            "expiresAt": created + 7200, "note": "n".repeat(1 << 20) }),
+    );
+    let mut core = start(root.path(), &["x402"], &[]);
+    let mut id = 10;
+    unlock(&mut core, &mut id);
+    let reply = update(&mut core, &mut id, json!({ "cap_amount": "40000" }));
+    assert_eq!(
+        reply["result"],
+        json!({
+            "committed": true, "reply_too_large": true,
+            "key": SELLER, "chain_id": 8453, "asset": USDC,
+        }),
+        "{}",
+        &reply.to_string()[..reply.to_string().len().min(300)]
+    );
+    let cap = &caps(&core)[SELLER][key_of(USDC)];
+    assert_eq!(cap["capAmount"], "40000");
+    assert_eq!(cap["note"].as_str().unwrap().len(), 1 << 20);
+}

@@ -679,11 +679,7 @@ impl Store {
         // request, every account with it: refused before it replaces the
         // one there (#697).
         if text.len() > vault_meta::MAX_FILE_BYTES {
-            return Err(ErrorBody::new(
-                ErrorCode::TooLarge,
-                "vault-meta.json would be past its size limit",
-            )
-            .with_data(json!({ "reason": "file_too_large", "file": STORE })));
+            return Err(file_too_large());
         }
         match write_file(&self.path(), text.as_bytes(), &GrantWrite(STORE)) {
             Ok(Done::Durable) => Ok(true),
@@ -715,7 +711,7 @@ impl Store {
     ) -> Result<JsValue, ErrorBody> {
         let op = match op {
             Op::LedgerChecked { accounts, checks } => {
-                return Ok(self.ledger_checked(accounts, &checks));
+                return Ok(self.ledger_checked(id, accounts, &checks));
             }
             op => op,
         };
@@ -907,8 +903,15 @@ impl Store {
     /// `accounts.record_address_check` does, a `matched` one staying
     /// matched; the ones left `mismatched` come back. A result the store
     /// can't keep (the file unreadable and not set aside, a failed write,
-    /// the store not moved) is a failed check: logged, `mismatched` empty.
-    fn ledger_checked(&self, accounts: JsValue, checks: &[(LedgerCheck, [u8; 20])]) -> JsValue {
+    /// the store not moved), or one whose answer to request `id` won't fit
+    /// one frame (#697: measured before the write), is a failed check:
+    /// logged, nothing written, `mismatched` empty.
+    fn ledger_checked(
+        &self,
+        id: u64,
+        accounts: JsValue,
+        checks: &[(LedgerCheck, [u8; 20])],
+    ) -> JsValue {
         let kept = self.load().and_then(|mut meta| {
             let mut mismatched = Vec::new();
             let mut wrote = false;
@@ -932,6 +935,10 @@ impl Store {
                     }
                     mismatched.push(entry);
                 }
+            }
+            let answer = discovery(accounts.clone(), mismatched.clone());
+            if reply_len(id, answer.stringify().len()) > fc_protocol::frame::MAX_PAYLOAD {
+                return Err(too_large("reply_too_large"));
             }
             if wrote {
                 self.save(&meta)?;
@@ -964,11 +971,19 @@ impl Store {
         pending: &SafePending,
     ) -> Result<JsValue, ErrorBody> {
         let removal = meta.check_remove(index, swarm_origins).map_err(refused)?;
+        let address = meta
+            .record(index)
+            .and_then(|record| record.get("address").and_then(value_address_bytes));
+        // The record removed in memory, and the file that leaves measured,
+        // before any cleanup: a file past what a load reads is refused with
+        // the grants, the Safe's approvals and its pending entry as they
+        // were (#697). The cleanup still precedes the write.
+        let changed = meta.remove(index, swarm_origins).map_err(refused)?;
+        if changed.wrote && !fits_the_file(&meta) {
+            return Err(file_too_large());
+        }
         let mut durable = true;
         if removal.safe {
-            let address = meta
-                .record(index)
-                .and_then(|record| record.get("address").and_then(value_address_bytes));
             match address {
                 Some(safe) => {
                     approvals.end_safe_approvals(&safe);
@@ -993,7 +1008,6 @@ impl Store {
             Some(account) => approvals.forget_removed_account(account)?,
             None => true,
         };
-        let changed = meta.remove(index, swarm_origins).map_err(refused)?;
         if changed.wrote {
             durable &= self.save(&meta)?;
         }
@@ -1527,6 +1541,16 @@ fn reply_len(id: u64, answer: usize) -> usize {
 fn too_large(reason: &str) -> ErrorBody {
     ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
         .with_data(json!({ "reason": reason }))
+}
+
+/// The refusal of a write that would leave `vault-meta.json` past what a
+/// load reads.
+fn file_too_large() -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::TooLarge,
+        "vault-meta.json would be past its size limit",
+    )
+    .with_data(json!({ "reason": "file_too_large", "file": STORE }))
 }
 
 /// Whether `meta`'s text is within what a load reads.

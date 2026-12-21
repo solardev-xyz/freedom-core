@@ -210,7 +210,8 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
   - **Protocol-level:** `forbidden`, `busy`, `cancelled`, `deadline`, `internal`.
   - Main maps each code to the exact JS string per method; see [Parity contract](#parity-contract).
 - **Schema:**
-  - `fc-protocol` defines the method table (name, caller kinds, whether it writes identity data, default deadline), errors, and message types; params and results are typed where each method is handled.
+  - `fc-protocol` defines the method table (name, caller kinds, whether it writes identity data, default deadline), each method's reply past one frame (whether it can change state, and what its bounded success names: [Deadlines, cancellation and commit](#deadlines-cancellation-and-commit)), errors, and message types; params and results are typed where each method is handled.
+  - `protocol/schema.json` carries each method's `changes`: whether a success past one frame goes bounded.
   - `protocol/schema.json` is rendered from the table and committed. A test fails on any difference, so CI catches a stale file.
   - freedom-browser's contract test checks its proxy table against that file.
 
@@ -256,6 +257,12 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
   - **If the rename or unlink itself failed,** nothing changed, and the reply is that error.
 
   So every error reply means "not committed", and only a missing reply needs reconciliation.
+- **A success too large for one frame** (#697) goes bounded, so that rule holds whatever an answer's size. Each method is classed in `fc_protocol::methods::REPLIES`, beside the method table, and a test fails on a method that isn't: one that can change state (a file, a store, a journal, the vault's lock, an approval, a session) or a read. Past one frame:
+  - **a change's success** is answered `{ "committed": true, "reply_too_large": true, … }` to its own request. It names what the caller needs to read the change back: members of the request's `params` (an index, a site, a provider) and of the result that didn't fit (a new account's index and address, an intent's id and hash), each where it is present and at most 1 KiB, and the result's `durable` where it had one. The members each method names are its row in `REPLIES`. A caller treats it as the method's success without its answer, and reads the change back;
+  - **a read's reply, or any error,** is refused `too_large` (`data.reason: "reply_too_large"`): asking again changes nothing;
+  - **an event** is dropped and logged. A request to main past one frame is refused before it takes an id, as before.
+
+  The final writer of each single-frame sender decides (the loop's, naming's and chain's), noting each change as its request arrives; chain's calls, Swarm's and dweb's answers fragment instead. A method may check before it changes where the check is cheap and exact (a file it would write past its bound, an answer it would measure past a frame), and refuse with nothing changed: its common case keeps its whole answer.
 - **Shutdown** revokes everything before its commit point. Work past its commit point finishes and sends its reply before the process exits, within 2 s, inside main's 3 s grace. Work slower than that is cut off at exit, as a kill would cut it off; the next start's recovery and main's reconciliation cover it.
 - **Read-only operations** can be cancelled at any time.
 

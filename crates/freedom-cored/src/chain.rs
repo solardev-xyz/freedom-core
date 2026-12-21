@@ -448,6 +448,10 @@ struct Chain {
     requests: Arc<Requests>,
     /// Cancels and small replies waiting for room in the writer, in order.
     control: VecDeque<Zeroizing<Vec<u8>>>,
+    /// The changes chain answers and hasn't yet: what a small reply's
+    /// success past one frame names back (#697). A call's reply may go
+    /// fragmented instead, and forgets its request.
+    changes: transport::Changes,
     /// Bulk replies waiting for room in the writer, in order.
     bulk: VecDeque<Reply>,
     /// The machine's requests waiting for a slot at main or room in the
@@ -507,6 +511,7 @@ impl Chain {
             control_allowance: shares.control,
             requests,
             control: VecDeque::new(),
+            changes: transport::Changes::default(),
             bulk: VecDeque::new(),
             queued: VecDeque::new(),
             callers: BTreeMap::new(),
@@ -612,7 +617,9 @@ impl Chain {
     fn handle(&mut self, message: In) -> Flow {
         match message {
             In::Request { id, method, params } => {
-                self.request(id, method, params.as_deref().map(RawValue::get))
+                let params = params.as_deref().map(RawValue::get);
+                self.changes.ask(id, method, params);
+                self.request(id, method, params)
             }
             In::Cancel { id } => {
                 // Main's cancel for a request that has replied changes
@@ -1153,6 +1160,7 @@ impl Chain {
             drop(done);
             // Over one frame for a main that didn't offer fragments (or over
             // the cap): `too_large` in its place.
+            self.changes.forget(caller.id);
             let reply = match Reply::new(&self.link, caller.id, payload) {
                 Some(reply) => reply,
                 None => Reply::Whole(
@@ -1176,9 +1184,8 @@ impl Chain {
 
     fn result(&mut self, id: u64, result: Vec<u8>) -> Flow {
         let mut payload = Zeroizing::new(Vec::with_capacity(result.len() + 48));
-        payload.extend_from_slice(br#"{"type":"response","id":"#);
-        payload.extend_from_slice(id.to_string().as_bytes());
-        payload.extend_from_slice(br#","result":"#);
+        payload.extend_from_slice(transport::response_head(id).as_bytes());
+        payload.extend_from_slice(br#""result":"#);
         payload.extend_from_slice(&result);
         payload.push(b'}');
         self.send(&payload)
@@ -1193,9 +1200,9 @@ impl Chain {
 
     /// Queues a small reply behind the control frames that wait.
     fn send(&mut self, payload: &[u8]) -> Flow {
-        // A reply past one frame goes as `too_large`; nothing past it ends
-        // the thread (#697).
-        let Some(frame) = transport::frame_bounded(payload) else {
+        // A reply past one frame goes as `too_large`, or a change's as a
+        // bounded success; nothing past it ends the thread (#697).
+        let Some(frame) = self.changes.frame(payload) else {
             return self.pump();
         };
         self.control.push_back(frame);
@@ -2642,7 +2649,7 @@ fn tail(message: &mut Message<'_>, outcome: Option<BroadcastOutcome>, generation
 /// A broadcast failure's `outcome` is `rejected` or `not_sent`.
 fn reply_message(id: u64, done: &Done) -> Message<'_> {
     let mut message = Message::default();
-    message.owned(format!(r#"{{"type":"response","id":{id},"#));
+    message.owned(transport::response_head(id));
     let generation = done.generation;
     match &done.result {
         Ok(Success::Read {
@@ -2857,7 +2864,7 @@ fn eip1193_payload(id: u64, read: &fc_eip1193::Read, done: &Done) -> Option<Zero
             }))
         }
     };
-    let head = format!(r#"{{"type":"response","id":{id},"result":"#);
+    let head = transport::response_head(id) + r#""result":"#;
     let mut payload = Zeroizing::new(Vec::with_capacity(head.len() + answer.as_str().len() + 1));
     payload.extend_from_slice(head.as_bytes());
     payload.extend_from_slice(answer.as_str().as_bytes());

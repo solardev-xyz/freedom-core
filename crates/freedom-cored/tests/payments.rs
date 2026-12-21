@@ -451,3 +451,62 @@ fn a_record_too_large_to_answer_isnt_written() {
     );
     assert!(small["result"]["payment"]["id"].is_number(), "{small}");
 }
+
+/// The repoll's write answers `{}`, never its record (#697): a pending
+/// row whose record just fits its append's answer takes its seen time,
+/// though the record would then be past that room, and the database holds
+/// it.
+#[test]
+fn a_seen_time_past_the_record_s_room_is_written() {
+    const MAX: usize = 1 << 20;
+    let root = tempfile::tempdir().unwrap();
+    let (data, locks, grant_root, user_data) = (
+        root.path().join("identity"),
+        root.path().join("locks"),
+        root.path().join("grants"),
+        root.path().join("user"),
+    );
+    for dir in [&grant_root, &user_data] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut core = spawn_moved(&data, &locks, &grant_root, &user_data);
+    hello_with_user_data(&mut core, &grant_root, &user_data);
+    let mut call_id = |id: u64, method: &str, params: Value| {
+        core.send(&json!({
+            "type": "request", "id": id, "method": method, "params": params,
+            "context": { "caller": "shell" },
+        }));
+        core.response(id)
+    };
+    let entry = |pad: usize| {
+        json!({ "entry": { "kind": "wallet-send", "chainId": 1, "amount": "7",
+            "txHash": "0xab", "createdAt": 1_700_000_000_000_u64,
+            "metadata": { "pad": "m".repeat(pad) } } })
+    };
+    // A small row's reply, to size the large one's to within 3 bytes of
+    // one frame (three-digit ids throughout): its seen time adds 20.
+    let small = call_id(100, "payments.append", entry(0));
+    let padded = MAX - 3 - small.to_string().len();
+    let large = call_id(101, "payments.append", entry(padded));
+    assert_eq!(large.to_string().len(), MAX - 3);
+    let id = large["result"]["payment"]["id"].clone();
+    let seen = call_id(
+        102,
+        "payments.set_dropped_seen",
+        json!({ "id": id, "seen_at": 5 }),
+    );
+    assert_eq!(seen["result"], json!({}), "{}", &seen.to_string()[..200]);
+    let db = rusqlite::Connection::open(grant_root.join("payment-history.sqlite")).unwrap();
+    let metadata: String = db
+        .query_row(
+            "SELECT metadata FROM payments WHERE id = ?1",
+            [id.as_i64().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        metadata.ends_with(r#","txDroppedSeenAt":5}"#),
+        "{}",
+        &metadata[metadata.len() - 40..]
+    );
+}

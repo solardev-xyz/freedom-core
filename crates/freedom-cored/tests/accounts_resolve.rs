@@ -1184,24 +1184,32 @@ fn a_write_that_can_t_be_answered_or_read_back_changes_nothing() {
     assert_eq!(active["result"]["index"], 0, "{active}");
 }
 
-/// The final writer: any reply past the limit goes as `too_large` to its
-/// own request, any event past it is dropped, and the core answers the
-/// next request (a test build's lower limit stands in for one frame).
+/// `accounts.remove` measures the file it would leave before any cleanup
+/// (#697): a compact file whose pretty text, the record gone, would be
+/// past what a load reads is refused `file_too_large` with the account's
+/// dApp grant kept, the grant file and `vault-meta.json` as they were.
 #[test]
-fn nothing_the_core_sends_ends_it() {
+fn a_removal_past_the_file_s_bound_cleans_up_nothing() {
+    const SITE: &str = "https://app.example";
     let root = tempfile::tempdir().unwrap();
-    let mut core = spawn_env(
+    let mut core = spawn(
         "serve",
         &root.path().join("identity"),
         &root.path().join("locks"),
         &[],
-        &[
-            ("FREEDOM_CORED_TEST_REPLY_LIMIT", "200"),
-            ("FREEDOM_CORED_TEST_REPLY_LIMIT_FROM", "1000"),
-            ("FREEDOM_CORED_TEST_EVENT_LIMIT", "10"),
-        ],
     );
     std::fs::create_dir_all(&core.grant_root).unwrap();
+    let grants = core.grant_root.join("dapp-permissions.json");
+    std::fs::write(
+        &grants,
+        serde_json::to_string_pretty(&json!({ SITE: {
+            "origin": SITE, "connectedAt": 1_762_000_000_000_u64,
+            "lastUsed": 1_762_000_000_000_u64, "walletIndex": 1, "chainId": 100,
+        } }))
+        .unwrap(),
+    )
+    .unwrap();
+    let granted = std::fs::read(&grants).unwrap();
     core.store_moved = vec!["vault_meta"];
     core.grant_moved = vec!["dapp"];
     core.hello();
@@ -1213,22 +1221,37 @@ fn nothing_the_core_sends_ends_it() {
         json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON), "user_knows_password": true }),
     );
     assert_eq!(result(&imported)["addresses"]["user_wallet"], MAIN);
-    // Past the limit, the file read back (a vault reply) goes as
-    // `too_large` to its own id; replies within it are untouched.
-    let meta = call_id(&mut core, 1000, "accounts.meta", json!({}));
-    assert_eq!(meta["error"]["code"], "too_large", "{meta}");
-    assert_eq!(meta["error"]["data"]["reason"], "reply_too_large", "{meta}");
-    let listed = call_id(&mut core, 1001, "accounts.list", json!({}));
-    assert!(listed["result"].is_object(), "{listed}");
-    let grants = call_id(
+    let path = meta_path(root.path());
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["derivedWallets"] = json!([
+        { "index": 0, "name": "Main", "address": MAIN, "type": "mnemonic" },
+        { "index": 1, "name": "Second", "address": SECOND, "type": "mnemonic" },
+    ]);
+    // Two bytes an element compact, seven pretty.
+    value["note"] = json!(vec![0; 200_000]);
+    let compact = serde_json::to_string(&value).unwrap();
+    assert!(compact.len() < 1 << 20);
+    std::fs::write(&path, &compact).unwrap();
+    let removed = call(
         &mut core,
-        1002,
-        "approval.grants",
-        json!({ "kind": "dapp" }),
+        &mut id,
+        "accounts.remove",
+        json!({ "index": 1, "swarm_references": [] }),
     );
-    assert!(grants.to_string().len() <= 200, "{grants}");
-    // An event past it (the lock's) goes nowhere; the core answers on.
-    call_id(&mut core, 1003, "vault.lock", json!({}));
-    let active = call_id(&mut core, 1004, "accounts.active", json!({}));
-    assert_eq!(active["result"]["index"], 0, "{active}");
+    assert_eq!(removed["error"]["code"], "too_large", "{removed}");
+    assert_eq!(removed["error"]["data"]["reason"], "file_too_large");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), compact);
+    assert_eq!(std::fs::read(&grants).unwrap(), granted, "the grant kept");
+    let records = call(
+        &mut core,
+        &mut id,
+        "approval.grants",
+        json!({ "store": "dapp" }),
+    );
+    assert_eq!(
+        result(&records)["records"][0]["walletIndex"],
+        1,
+        "{records}"
+    );
+    assert_eq!(result(&records)["records"][0]["origin"], SITE);
 }

@@ -1555,7 +1555,9 @@ impl Io for Wire {
         {
             return;
         }
-        let Some(frame) = transport::frame(&payload) else {
+        // Past one frame (a key past what a store holds) it is dropped and
+        // logged, as every event past one is (#697).
+        let Some(frame) = transport::frame_bounded(&payload) else {
             return;
         };
         // After every answer queued before it: behind a large answer that
