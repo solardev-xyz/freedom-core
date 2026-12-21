@@ -27,6 +27,18 @@
 //! as it is, as the race model leaves a link made after the count. A sweep
 //! counts only what it changes or refuses.
 //!
+//! **A sweep only where a name may have come.** Making, removing or
+//! renaming a name in a directory sets the directory's last write time. So
+//! the walk reads it before it lists the directory, and once the directory
+//! is marked, it skips the second read where the time is the same
+//! ([`settled`]). That holds only for a time older than [`SETTLED`]: the
+//! clock a file system stamps with moves in ticks, so a name made in the
+//! tick of the directory's last change could leave the time as it was. A
+//! directory changed within the last two seconds is always read again. A
+//! first walk of a grant whose directories are older (a Radicle home, a
+//! node's store) costs one attribute read more per directory, no second
+//! read of its names.
+//!
 //! Every entry is opened pinned (`open_at_pinned`: no `FILE_SHARE_DELETE`,
 //! and with `FILE_READ_DATA`, without which Windows doesn't count an open's
 //! sharing), and the grant's directory too: while the walk holds a handle to
@@ -85,6 +97,14 @@ const CHANGE: u32 = READ_CONTROL | WRITE_DAC | WRITE_OWNER;
 /// needs no change.
 const READ: u32 = READ_CONTROL;
 
+/// How old a directory's last write must be for an unchanged one to show
+/// that no name came while the walk listed it: two seconds, in the 100 ns
+/// units of a file time, well past the file system's clock tick.
+const SETTLED: u64 = 2 * 10_000_000;
+
+/// A file time's count at the Unix epoch: 100 ns units since 1601.
+const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+
 pub(super) fn walk(
     grants: &[Grant<'_>],
     options: &WalkOptions,
@@ -120,7 +140,7 @@ pub(super) fn walk(
             let Some(top) = top.as_ref().filter(|top| !top.marked) else {
                 continue;
             };
-            walker.mark(top.parent(index), None, &mut Vec::new());
+            walker.mark(top.parent(index), None, &mut Vec::new(), top.settled);
             if walker.walked.stopped.is_some() {
                 break;
             }
@@ -189,6 +209,8 @@ struct Pending {
     identity: Identity,
     /// The level of the names in it.
     level: usize,
+    /// Its last write as it was before the walk listed it ([`settled`]).
+    settled: Option<u64>,
     /// Why opening it to write was refused, if it was.
     denied: Option<io::Error>,
 }
@@ -200,6 +222,8 @@ struct Top {
     identity: Identity,
     forms: Forms,
     marked: bool,
+    /// Its last write as it was before the walk listed it ([`settled`]).
+    settled: Option<u64>,
 }
 
 impl Top {
@@ -311,6 +335,7 @@ impl Walker<'_> {
                     identity,
                     forms,
                     marked: true,
+                    settled: None,
                 })
             }
             Ok(Plan::Write { .. }) => match denied {
@@ -318,12 +343,16 @@ impl Walker<'_> {
                     self.refuse(OPEN_TO_WRITE, &denied);
                     None
                 }
-                None => Some(Top {
-                    handle,
-                    identity,
-                    forms,
-                    marked: false,
-                }),
+                None => {
+                    let settled = settled(handle.as_handle());
+                    Some(Top {
+                        handle,
+                        identity,
+                        forms,
+                        marked: false,
+                        settled,
+                    })
+                }
             },
             Err(why) => {
                 self.refuse_because(why);
@@ -432,10 +461,11 @@ impl Walker<'_> {
                 identity,
                 level: parent.level + 1,
             };
+            let settled = settled(handle.as_handle());
             match self.list(child, path) {
                 Below::Done => {
                     (self.hook)(Hook::DirectoryWrite, parent.grant, path);
-                    self.mark(child, denied.as_ref(), path);
+                    self.mark(child, denied.as_ref(), path, settled);
                 }
                 Below::Pending => {
                     *pending = true;
@@ -445,6 +475,7 @@ impl Walker<'_> {
                         handle,
                         identity,
                         level: parent.level + 1,
+                        settled,
                         denied,
                     });
                 }
@@ -601,18 +632,31 @@ impl Walker<'_> {
                 level: pending.level,
             };
             let mut names = pending.names.clone();
-            self.mark(directory, pending.denied.as_ref(), &mut names);
+            self.mark(
+                directory,
+                pending.denied.as_ref(),
+                &mut names,
+                pending.settled,
+            );
         }
     }
 
     /// Marks the directory `dir` is (G's entry and the label, as
     /// [`Walker::change`] writes them), then reads its names again
     /// ([`Walker::sweep`]): one made after the walk listed it, before the
-    /// mark, inherited nothing and is changed now. A sweep that can't
-    /// finish takes the mark back (the descriptor read before it written
-    /// back, as a link made during a write is undone), so the next walk
-    /// lists the directory again; the walk is then unfinished.
-    fn mark(&mut self, dir: Parent<'_>, denied: Option<&io::Error>, path: &mut Vec<OsString>) {
+    /// mark, inherited nothing and is changed now. Not where its last write
+    /// is still `settled`, as read before its listing: no name came. A
+    /// sweep that can't finish takes the mark back (the descriptor read
+    /// before it written back, as a link made during a write is undone), so
+    /// the next walk lists the directory again; the walk is then
+    /// unfinished.
+    fn mark(
+        &mut self,
+        dir: Parent<'_>,
+        denied: Option<&io::Error>,
+        path: &mut Vec<OsString>,
+        settled: Option<u64>,
+    ) {
         let before = match read(dir.handle) {
             Ok(before) => before,
             Err(why) => {
@@ -625,8 +669,11 @@ impl Walker<'_> {
         if self.walked.changed == changed {
             return;
         }
+        let unchanged = settled.is_some_and(|before| {
+            win::file_information(dir.handle).is_ok_and(|found| found.last_write == before)
+        });
         let refused = self.walked.refused;
-        if self.sweep(dir, path) {
+        if unchanged || self.sweep(dir, path) {
             return;
         }
         self.walked.changed -= 1;
@@ -745,10 +792,11 @@ impl Walker<'_> {
                 level: dir.level + 1,
             };
             let refused = self.walked.refused;
+            let settled = settled(handle.as_handle());
             let done = match self.list(child, path) {
                 Below::Done => {
                     let changed = self.walked.changed;
-                    self.mark(child, denied.as_ref(), path);
+                    self.mark(child, denied.as_ref(), path, settled);
                     self.walked.changed > changed
                 }
                 // A file with several names below it, met after pass 2:
@@ -839,6 +887,21 @@ impl Walker<'_> {
             self.walked.refusal = Some(why);
         }
     }
+}
+
+/// The last write of the directory `handle` is open on, read before the
+/// walk lists it, where it is older than [`SETTLED`]: once the directory is
+/// marked, the same time shows that no name was made, removed or renamed in
+/// it meanwhile. `None` for a recent one, or where it can't be read: its
+/// names are read again.
+fn settled(handle: BorrowedHandle<'_>) -> Option<u64> {
+    let written = win::file_information(handle).ok()?.last_write;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| u64::try_from(since.as_nanos() / 100).ok())?
+        .checked_add(UNIX_EPOCH_TICKS)?;
+    (written.checked_add(SETTLED)? <= now).then_some(written)
 }
 
 /// `step` and `error`'s Win32 code (or its kind, without one): never a path.

@@ -138,7 +138,10 @@
 //!   grant's directory marked by an earlier walk has its names read again
 //!   at each walk the same way, so what an earlier walk's gap left there is
 //!   done at the next start. These reads count only what they change or
-//!   refuse.
+//!   refuse. Where the directory's last write time is as it was before its
+//!   listing, and older than two seconds, no name came, and the second read
+//!   is skipped: a first walk of older directories costs no more than it
+//!   did.
 //! - **Resumable:** an entry that already has G's entry and the label is left
 //!   as it is, and a directory that has them is skipped whole, so a walk cut
 //!   off (by main's hello deadline, say) keeps what it did, and the next

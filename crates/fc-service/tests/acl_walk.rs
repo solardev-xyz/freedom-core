@@ -1117,60 +1117,95 @@ fn a_deep_walk_fits_a_small_stack() {
     assert!(text.contains(&ace("ID", &g)), "{text}");
 }
 
+/// Sets the last write time of the directory at `path` to an hour ago, as
+/// a directory nothing has touched lately has it.
+fn age(path: &Path) {
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    let dir = OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .share_mode(7)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap();
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    dir.set_modified(hour_ago).unwrap();
+}
+
 /// Names made while the walk runs, after it listed their directory and
 /// before it marked it (the walk's hook, just before `sub`'s write), inherit
 /// nothing for G: a file and a directory with a file in `sub`, and a file
 /// in the grant's directory, whose listing is under way. Each directory's
 /// names are read again once it is marked, so every one of them gains G's
 /// entry and the label in this walk, and the next walk finds nothing to do.
+/// Both where the directories were just made, which are always read again,
+/// and where nothing touched them for an hour, which are read again because
+/// the new names moved their last write.
 #[test]
 fn names_made_mid_walk_gain_the_entry_in_the_same_walk() {
-    let tmp = tempfile::tempdir().unwrap();
-    let top = profile_like(&tmp).join("grant");
-    fs::create_dir(&top).unwrap();
-    make(&top, &["sub/", "sub/file"]);
-    let late = [
-        top.join("sub").join("late"),
-        top.join("sub").join("later").join("deep"),
-        top.join("late"),
-    ];
-    let mut made: Option<io::Result<()>> = None;
-    let walked = acl::walk_with_hook(
-        &[grant(&top)],
-        &WalkOptions::default(),
-        &mut |hook, _, names| {
-            if hook == Hook::DirectoryWrite && names == [OsString::from("sub")] && made.is_none() {
-                made = Some(
-                    fs::write(&late[0], b"late")
-                        .and_then(|()| fs::create_dir(top.join("sub").join("later")))
-                        .and_then(|()| fs::write(&late[1], b"deep"))
-                        .and_then(|()| fs::write(&late[2], b"late")),
-                );
-            }
-        },
-    );
-    assert!(matches!(made, Some(Ok(()))), "{made:?}");
-    assert!(walked.finished, "{walked:?}");
-    let g = g_for(&top);
-    for path in &late {
-        let text = sddl(path);
-        assert!(text.contains(&ace("ID", &g)), "{}: {text}", path.display());
-        assert!(text.contains(&label("ID")), "{}: {text}", path.display());
-    }
-    let g_text = g.to_string();
-    let without: Vec<PathBuf> = every_path(&top)
-        .into_iter()
-        .filter(|path| !sddl(path).contains(&g_text))
-        .collect();
-    assert_eq!(without, Vec::<PathBuf>::new(), "{walked:?}");
-    assert_eq!(
-        acl::walk(&[grant(&top)]),
-        Walked {
-            skipped: 1,
-            finished: true,
-            ..Walked::default()
+    for aged in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = profile_like(&tmp).join("grant");
+        fs::create_dir(&top).unwrap();
+        make(&top, &["sub/", "sub/file"]);
+        if aged {
+            age(&top.join("sub"));
+            age(&top);
         }
-    );
+        let late = [
+            top.join("sub").join("late"),
+            top.join("sub").join("later").join("deep"),
+            top.join("late"),
+        ];
+        let mut made: Option<io::Result<()>> = None;
+        let walked = acl::walk_with_hook(
+            &[grant(&top)],
+            &WalkOptions::default(),
+            &mut |hook, _, names| {
+                if hook == Hook::DirectoryWrite
+                    && names == [OsString::from("sub")]
+                    && made.is_none()
+                {
+                    made = Some(
+                        fs::write(&late[0], b"late")
+                            .and_then(|()| fs::create_dir(top.join("sub").join("later")))
+                            .and_then(|()| fs::write(&late[1], b"deep"))
+                            .and_then(|()| fs::write(&late[2], b"late")),
+                    );
+                }
+            },
+        );
+        assert!(matches!(made, Some(Ok(()))), "aged {aged}: {made:?}");
+        assert!(walked.finished, "aged {aged}: {walked:?}");
+        let g = g_for(&top);
+        for path in &late {
+            let text = sddl(path);
+            assert!(
+                text.contains(&ace("ID", &g)),
+                "aged {aged}: {}: {text}",
+                path.display()
+            );
+            assert!(
+                text.contains(&label("ID")),
+                "aged {aged}: {}: {text}",
+                path.display()
+            );
+        }
+        let g_text = g.to_string();
+        let without: Vec<PathBuf> = every_path(&top)
+            .into_iter()
+            .filter(|path| !sddl(path).contains(&g_text))
+            .collect();
+        assert_eq!(without, Vec::<PathBuf>::new(), "aged {aged}: {walked:?}");
+        assert_eq!(
+            acl::walk(&[grant(&top)]),
+            Walked {
+                skipped: 1,
+                finished: true,
+                ..Walked::default()
+            },
+            "aged {aged}"
+        );
+    }
 }
 
 /// A file in a grant's directory an earlier walk marked that lacks G's

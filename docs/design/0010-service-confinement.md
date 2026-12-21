@@ -752,6 +752,7 @@ Radicle key custody, with the AGENTS.md rules around it, is 0008's, decided ther
 - **A second read that can't finish takes the mark back:** a refusal or a bound writes back the descriptor read before the mark. The next walk then lists the directory again, so a mark still means everything below it is done.
 - **A grant's directory marked by an earlier walk** has its names read again at each walk, each one opened. What an earlier walk's gap left there is done at the next start.
 - **These reads count only what they change or refuse.** The report of a walk with nothing to do is unchanged.
+- **The second read is skipped where no name came.** Making, removing or renaming a name sets its directory's last write time. Where that time is as it was before the listing, and older than two seconds, no name came, and the second read is skipped; the two-second floor covers the file system's clock tick. So a first walk of older directories costs one attribute read more per directory, as T14's timing shows. A start whose grants are marked opens the names directly in each grant's directory, and nothing below them.
 - **A file with several names made during the walk** is left to the process that made it, as the race model leaves a link.
 
 **What changed in the text:** T10's "resumable" now includes the second read. A walk of a marked grant reads its directory's names, not the directory alone.

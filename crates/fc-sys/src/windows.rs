@@ -332,6 +332,10 @@ pub struct FileInformation {
     /// How many names the file has (`nNumberOfLinks`): more than one for a
     /// file with hard links.
     pub links: u32,
+    /// When it was last written (`ftLastWriteTime`, in 100 ns since 1601):
+    /// for a directory, when a name in it was last made, removed or
+    /// renamed.
+    pub last_write: u64,
 }
 
 impl FileInformation {
@@ -346,8 +350,8 @@ impl FileInformation {
     }
 }
 
-/// The attributes, identity and name count of what `file` is open on
-/// (`GetFileInformationByHandle`), in one call: the ACL walk of the
+/// The attributes, identity, name count and last write of what `file` is
+/// open on (`GetFileInformationByHandle`), in one call: the ACL walk of the
 /// restricted token's grants (design 0010, D4; the plan's WSB-3) reads
 /// whether an entry is a directory or a reparse point, and how many names a
 /// file has, from the handle it opened. The handle needs
@@ -365,6 +369,8 @@ pub fn file_information(file: BorrowedHandle<'_>) -> io::Result<FileInformation>
         volume: u64::from(info.dwVolumeSerialNumber),
         index: (u128::from(info.nFileIndexHigh) << 32) | u128::from(info.nFileIndexLow),
         links: info.nNumberOfLinks,
+        last_write: (u64::from(info.ftLastWriteTime.dwHighDateTime) << 32)
+            | u64::from(info.ftLastWriteTime.dwLowDateTime),
     })
 }
 
