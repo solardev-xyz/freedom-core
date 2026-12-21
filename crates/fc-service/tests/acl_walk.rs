@@ -135,6 +135,20 @@ fn assert_merged(before: &Acl, after: &Acl, ace: &str, label: &str, what: &str) 
     assert_eq!(after.labels, [label.to_owned()], "{what}");
 }
 
+/// `after` is `before` pre-marked and not yet marked: G's inherit-only
+/// entry merged last into its DACL, its flags kept, and the inherit-only
+/// label its only one, as the walk leaves a directory it has listed but
+/// whose mark hasn't come. No entry for G that the directory itself is
+/// granted by.
+fn assert_premarked(before: &Acl, after: &Acl, g: &GrantSid, what: &str) {
+    let mut expected = before.dacl.clone();
+    expected.push(ace("OICIIO", g));
+    assert_eq!(after.dacl, expected, "{what}: {before:?} -> {after:?}");
+    assert_eq!(after.flags, before.flags, "{what}: {before:?} -> {after:?}");
+    assert_eq!(after.labels, [label("OICIIO")], "{what}");
+    assert!(!after.dacl.contains(&ace("OICIID", g)), "{what}: {after:?}");
+}
+
 /// Each of `before`'s paths as `assert_merged` has it, for `g`.
 fn assert_all_merged(before: &[(PathBuf, Acl)], g: &GrantSid) {
     for (path, acl) in before {
@@ -390,7 +404,7 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
         let g = g_for(&top);
 
         // Stopped before the last write: everything below has it, the
-        // grant's directory not yet.
+        // grant's directory only its pre-mark, not yet its mark.
         let stopped = acl::walk_with(
             &[grant(&top)],
             &WalkOptions {
@@ -408,7 +422,12 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
             "{}",
             top.display()
         );
-        assert_eq!(acl_of(&top), before[0].1, "{}, first", top.display());
+        assert_premarked(
+            &before[0].1,
+            &acl_of(&top),
+            &g,
+            &format!("{}, first", top.display()),
+        );
         assert_all_merged(&before[1..], &g);
 
         // The next walk reads a.txt, empty and sub, skipping both
@@ -427,7 +446,7 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
     }
 
     // Each directory after what it holds: stopped after one write, the file
-    // has it, its directory not yet.
+    // has it, its directory only its pre-mark.
     let other = root.join("other");
     fs::create_dir(&other).unwrap();
     make(&other, &["only/", "only/file"]);
@@ -445,7 +464,12 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
             .dacl
             .contains(&ace("ID", &g_for(&other)))
     );
-    assert_eq!(acl_of(&other.join("only")), directory_before);
+    assert_premarked(
+        &directory_before,
+        &acl_of(&other.join("only")),
+        &g_for(&other),
+        "only",
+    );
 }
 
 /// A junction to a directory outside the grant, and a hard link to a file
