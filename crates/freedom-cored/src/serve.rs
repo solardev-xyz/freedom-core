@@ -2629,10 +2629,6 @@ impl Core {
         for out in outs {
             let flow = match out {
                 Out::Send(payload) => self.send(&payload),
-                Out::Applied { id, durable } => {
-                    self.changes.applied(id, durable);
-                    Flow::Continue
-                }
                 Out::SendUnder { payload, id, epoch } => self.send_under(&payload, id, epoch),
                 Out::Job(id, job) => {
                     if self.worker.submit(id, job) {

@@ -892,11 +892,8 @@ impl RpcKeys {
     }
 
     /// A set or a remove (see the module documentation): whether its
-    /// change is durable, and whether it applied what was asked (#697): a
-    /// set always does; a remove does where an entry or the file held the
-    /// provider, and a remove of one held nowhere changes nothing (this
-    /// start's migration riding with it is maintenance, not the change).
-    pub fn change(&self, op: &Op, commit: &Commit<'_>) -> Result<(Done, bool), Failure> {
+    /// change is durable.
+    pub fn change(&self, op: &Op, commit: &Commit<'_>) -> Result<Done, Failure> {
         if let Op::Set { id, key, .. } = op {
             if entry_name(id).is_none() {
                 return Err(Failure::Invalid("rpc-key-provider-id"));
@@ -941,8 +938,6 @@ impl RpcKeys {
                 let moved = migration(&counted, secrets, &mut change);
                 // `false`: a set refused at the bound.
                 let mut taken = true;
-                // A remove's entry, there to take.
-                let mut removed = false;
                 match (op, &name) {
                     (Op::Set { key, .. }, Some(name)) => {
                         let entries = rpc_entries(secrets)
@@ -966,17 +961,16 @@ impl RpcKeys {
                         change.put.retain(|(n, _)| n != name);
                         if !new_entry(secrets, name) {
                             change.remove.push(name.clone());
-                            removed = true;
                         }
                     }
                     // A remove for an id outside the entry form: the
                     // file alone holds it.
                     _ => {}
                 }
-                Ok((change, (moved, taken, removed)))
+                Ok((change, (moved, taken)))
             },
         );
-        let ((moved, taken, removed), written) = match changed {
+        let ((moved, taken), written) = match changed {
             Ok(changed) => changed,
             // No key store answers this start: this change goes into the
             // file, as without one, and nothing moves.
@@ -996,10 +990,9 @@ impl RpcKeys {
         };
         *migrated = true;
         let durable = written == Done::Durable;
-        let set = matches!(op, Op::Set { .. });
         let Some(mut file) = file else {
             return if taken {
-                Ok((written, set || removed))
+                Ok(written)
             } else {
                 Err(Failure::Invalid("rpc-keys-bound"))
             };
@@ -1013,13 +1006,9 @@ impl RpcKeys {
                 changed |= file.delete(moved, false);
             }
         }
-        let mut deleted = false;
         match op {
             Op::Set { .. } if taken && durable => changed |= file.delete(id, false),
-            Op::Remove { .. } => {
-                deleted = file.delete(id, true);
-                changed |= deleted;
-            }
+            Op::Remove { .. } => changed |= file.delete(id, true),
             Op::Set { .. } => {}
         }
         let saved = if changed {
@@ -1030,20 +1019,18 @@ impl RpcKeys {
         if !taken {
             return Err(Failure::Invalid("rpc-keys-bound"));
         }
-        let done = if durable && saved == Done::Durable {
+        Ok(if durable && saved == Done::Durable {
             Done::Durable
         } else {
             Done::NotDurable
-        };
-        Ok((done, set || removed || deleted))
+        })
     }
 }
 
 impl RpcKeys {
     /// A set or a remove without a key store, or over a dead key it can't
     /// replace: the file alone, and a remove's entry with no key-store call.
-    /// Whether it applied what was asked, as [`RpcKeys::change`] says.
-    fn change_file(&self, op: &Op, commit: &Commit<'_>) -> Result<(Done, bool), Failure> {
+    fn change_file(&self, op: &Op, commit: &Commit<'_>) -> Result<Done, Failure> {
         match op {
             Op::Set { id, key, at_ms } => {
                 let mut file = self.load(commit)?.unwrap_or_default();
@@ -1051,28 +1038,26 @@ impl RpcKeys {
                 if file.text_len() > MAX_FILE_BYTES {
                     return Err(Failure::Invalid("rpc-keys-file-size"));
                 }
-                Ok((self.save(&file, true, commit)?, true))
+                self.save(&file, true, commit)
             }
             Op::Remove { id } => {
-                let (entry, removed) = match entry_name(id) {
+                let entry = match entry_name(id) {
                     Some(name) => self.remove_entry(name, commit)?,
-                    None => (Done::Durable, false),
+                    None => Done::Durable,
                 };
                 let Some(mut file) = self.load(commit)? else {
-                    return Ok((entry, removed));
+                    return Ok(entry);
                 };
-                let deleted = file.delete(id, true);
-                let saved = if deleted {
+                let saved = if file.delete(id, true) {
                     self.save(&file, true, commit)?
                 } else {
                     Done::Durable
                 };
-                let done = if entry == Done::Durable && saved == Done::Durable {
+                Ok(if entry == Done::Durable && saved == Done::Durable {
                     Done::Durable
                 } else {
                     Done::NotDurable
-                };
-                Ok((done, removed || deleted))
+                })
             }
         }
     }
@@ -1082,10 +1067,9 @@ impl RpcKeys {
     /// the key store isn't asked, and the entry's key, if nothing else is
     /// under it, moves into `forget` in the same write, for the drain (of a
     /// start that has the key store again). No entry: nothing written.
-    /// Whether there was one.
-    fn remove_entry(&self, name: EntryName, commit: &Commit<'_>) -> Result<(Done, bool), Failure> {
+    fn remove_entry(&self, name: EntryName, commit: &Commit<'_>) -> Result<Done, Failure> {
         let gate = (|| commit.abandoned(), || commit.claim());
-        let (there, done) = self
+        let ((), done) = self
             .secrets
             .change_entries(
                 "rpc-remove",
@@ -1096,15 +1080,14 @@ impl RpcKeys {
                 None,
                 |secrets| {
                     let mut change = Change::default();
-                    let there = !new_entry(secrets, &name);
-                    if there {
+                    if !new_entry(secrets, &name) {
                         change.remove.push(name.clone());
                     }
-                    Ok((change, there))
+                    Ok((change, ()))
                 },
             )
             .map_err(Failure::Secrets)?;
-        Ok((done, there))
+        Ok(done)
     }
 }
 

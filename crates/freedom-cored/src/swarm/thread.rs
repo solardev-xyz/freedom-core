@@ -631,17 +631,19 @@ impl Thread {
                 cancelled,
             } => {
                 let text = params.as_deref().map(RawValue::get);
-                let method = if describe {
-                    "swarm.describe"
-                } else {
-                    "swarm.request"
-                };
-                self.wire.changes.ask(id, method, text);
                 let params = if describe {
                     wire::describe_params(text)
                 } else {
                     wire::request_params(text)
                 };
+                // A page method that may write is a change; its reads, and
+                // a description, answer as reads (#697).
+                if let (false, Ok(read)) = (describe, &params)
+                    && !matches!(&read.method, fc_swarm_provider::value::Value::String(name)
+                        if fc_swarm_provider::machine::READ_METHODS.iter().any(|m| *name == *m))
+                {
+                    self.wire.changes.ask(id, "swarm.request", text);
+                }
                 self.engine
                     .request_cancellable(&mut self.wire, now, id, params, page, cancelled)
             }
@@ -1326,10 +1328,8 @@ impl Io for Wire {
         let _ = self.naming.send(naming::In::CancelCheck { tag }, None);
     }
 
-    fn applied(&mut self, id: u64) {
-        // SQLite's commit, and fc-store's durable writes: a write that
-        // didn't stand answered its error instead.
-        self.changes.applied(id, true);
+    fn reads(&mut self, id: u64) {
+        self.changes.forget(id);
     }
 
     fn answer(&mut self, id: u64, answer: Answer) {

@@ -1558,14 +1558,13 @@ fn a_moved_profile_s_root_claims_are_picked_up_and_read() {
 
 /// A swarm flag whose answer won't fit one frame (#697): the site's entry
 /// holds over 1 MiB of batch claims, which a flag keeps. Main's `publish`
-/// flag is written and answered with a bounded success naming the store,
-/// the op and the site, never `too_large` (the read of the whole store is
-/// refused as a read is); the file holds the flag.
+/// flag is answered with its state unknown, naming the store, the op and
+/// the site, never `too_large` (the read of the whole store is refused as a
+/// read is), and the file read back holds the flag. A site whose legacy
+/// `autoApprove` is an array, which takes no named flag, is answered the
+/// same, and the file read back shows the truth: no flag.
 #[test]
-fn a_flag_too_large_to_answer_is_answered_bounded() {
-    let root = tempfile::tempdir().unwrap();
-    let dir = root.path().join("userData");
-    std::fs::create_dir_all(&dir).unwrap();
+fn a_flag_too_large_to_answer_is_answered_state_unknown() {
     let batches: serde_json::Map<String, Value> = (0..12_000u32)
         .map(|n| {
             (
@@ -1574,60 +1573,75 @@ fn a_flag_too_large_to_answer_is_answered_bounded() {
             )
         })
         .collect();
-    let file = dir.join("swarm-permissions.json");
-    std::fs::write(
-        &file,
-        serde_json::to_string_pretty(&json!({ SITE: {
+    for legacy in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("userData");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut site = json!({
             "origin": SITE, "connectedAt": 1_762_000_000_000_u64,
             "lastUsed": 1_762_000_000_000_u64,
             "storage": { "batches": batches },
-        } }))
-        .unwrap(),
-    )
-    .unwrap();
-    let mut core = start(root.path(), &["swarm"], false, &[]);
-    let mut id = 10;
-    let flagged = grant(
-        &mut core,
-        &mut id,
-        &shell(),
-        "swarm",
-        json!({ "op": "flag", "key": SITE, "flag": "publish" }),
-    );
-    assert_eq!(
-        flagged["result"],
-        json!({
-            "committed": true, "reply_too_large": true,
-            "store": "swarm", "op": "flag", "key": SITE,
-        }),
-        "{}",
-        &flagged.to_string()[..flagged.to_string().len().min(300)]
-    );
-    let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert_eq!(stored[SITE]["autoApprove"]["publish"], true);
-    assert_eq!(
-        stored[SITE]["storage"]["batches"]
-            .as_object()
-            .unwrap()
-            .len(),
-        12_000
-    );
-    let whole = call_as(
-        &mut core,
-        &mut id,
-        &chrome(),
-        "approval.grants",
-        json!({ "store": "swarm" }),
-    );
-    assert_eq!(whole["error"]["data"]["reason"], "reply_too_large");
+        });
+        if legacy {
+            site["autoApprove"] = json!([]);
+        }
+        let file = dir.join("swarm-permissions.json");
+        std::fs::write(
+            &file,
+            serde_json::to_string_pretty(&json!({ SITE: site })).unwrap(),
+        )
+        .unwrap();
+        let mut core = start(root.path(), &["swarm"], false, &[]);
+        let mut id = 10;
+        let flagged = grant(
+            &mut core,
+            &mut id,
+            &shell(),
+            "swarm",
+            json!({ "op": "flag", "key": SITE, "flag": "publish" }),
+        );
+        assert_eq!(
+            flagged["result"],
+            json!({ "reply_too_large": true, "state": "unknown",
+                "reread": { "store": "swarm", "op": "flag", "key": SITE } }),
+            "{legacy}: {}",
+            &flagged.to_string()[..flagged.to_string().len().min(300)]
+        );
+        let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        if legacy {
+            assert_eq!(
+                stored[SITE]["autoApprove"],
+                json!([]),
+                "the flag never took"
+            );
+        } else {
+            assert_eq!(stored[SITE]["autoApprove"]["publish"], true);
+        }
+        assert_eq!(
+            stored[SITE]["storage"]["batches"]
+                .as_object()
+                .unwrap()
+                .len(),
+            12_000
+        );
+        let whole = call_as(
+            &mut core,
+            &mut id,
+            &chrome(),
+            "approval.grants",
+            json!({ "store": "swarm" }),
+        );
+        assert_eq!(whole["error"]["data"]["reason"], "reply_too_large");
+    }
 }
 
 /// An account forgotten whose revoked keys won't fit one answer (#697):
 /// 2,048 sites of 512-byte keys, each exposing wallet 0. Every grant is
-/// revoked, each change announced, and the answer is a bounded success
-/// naming the account, never `too_large`; the store reads back empty.
+/// revoked, each change announced, and the answer goes with its state
+/// unknown, naming the account, never `too_large`; the store reads back
+/// empty.
 #[test]
-fn a_forget_too_large_to_answer_is_answered_bounded() {
+fn a_forget_too_large_to_answer_is_answered_state_unknown() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("userData");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1659,7 +1673,7 @@ fn a_forget_too_large_to_answer_is_answered_bounded() {
     );
     assert_eq!(
         gone["result"],
-        json!({ "committed": true, "reply_too_large": true, "wallet_index": 0 }),
+        json!({ "reply_too_large": true, "state": "unknown", "reread": { "wallet_index": 0 } }),
         "{}",
         &gone.to_string()[..gone.to_string().len().min(300)]
     );

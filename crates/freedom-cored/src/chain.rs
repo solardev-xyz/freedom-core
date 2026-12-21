@@ -746,7 +746,6 @@ impl Chain {
                     return self.error(id, invalid());
                 };
                 let generations = self.machine.configure(&chains);
-                self.changes.applied(id, true);
                 // The requests the change ended reply first: once main has
                 // the new generations, nothing of the old ones is to come.
                 self.take_replies()?;
@@ -767,7 +766,6 @@ impl Chain {
                     return self.error(id, invalid());
                 }
                 self.machine.availability(params.chain_id, params.ready);
-                self.changes.applied(id, true);
                 self.result(id, b"{}".to_vec())
             }
             "chain.request"

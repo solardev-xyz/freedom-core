@@ -90,6 +90,19 @@ pub enum Op {
 }
 
 impl Op {
+    /// Whether it only reads (freedom-core #697): `get`. A check may
+    /// project a manifest's grants; the rest write the manifest store.
+    pub fn reads(&self) -> bool {
+        match self {
+            Op::Get { .. } => true,
+            Op::Check { .. }
+            | Op::Decide { .. }
+            | Op::Release { .. }
+            | Op::UseIndividual { .. }
+            | Op::Disconnect { .. } => false,
+        }
+    }
+
     pub(crate) fn parse(op: String, m: Members) -> Result<Op, Refused> {
         let only = |allowed: &[&str]| m.only(&op, allowed);
         Ok(match op.as_str() {

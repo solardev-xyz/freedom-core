@@ -1947,14 +1947,14 @@ impl Safes {
                     Err(error) => return vec![failed(id, &error)],
                 };
                 match entry.tx.nonce_state(&nonce) {
-                    fc_safe::NonceState::Superseded => match self.supersede(&safe, &entry, ctx) {
-                        Ok((state, written)) => applied(
-                            id,
-                            written,
-                            js_reply(id, &JsValue::Object(vec![("superseded".into(), state)])),
-                        ),
-                        Err(error) => vec![failed(id, &error)],
-                    },
+                    fc_safe::NonceState::Superseded => {
+                        vec![match self.supersede(&safe, &entry, ctx) {
+                            Ok(state) => {
+                                js_reply(id, &JsValue::Object(vec![("superseded".into(), state)]))
+                            }
+                            Err(error) => failed(id, &error),
+                        }]
+                    }
                     fc_safe::NonceState::Behind => {
                         vec![failed(id, &refused("nonce_behind", NONCE_BEHIND_TEXT))]
                     }
@@ -2016,15 +2016,13 @@ impl Safes {
     /// approvals end first, as the reference ends its approval, then its
     /// entry is marked `superseded: true` as the reference writes it, while
     /// it is still the entry read. The board's state, `status:
-    /// "superseded"`, with `durable: false` when the write's flush failed;
-    /// and whether the mark is new (`Some(durable)`), as a reply past one
-    /// frame says (#697).
+    /// "superseded"`, with `durable: false` when the write's flush failed.
     fn supersede(
         &mut self,
         safe: &Safe,
         entry: &entry::Entry,
         ctx: &mut Ctx,
-    ) -> Result<(JsValue, Option<bool>), ErrorBody> {
+    ) -> Result<JsValue, ErrorBody> {
         let records = ctx
             .approvals
             .account_records()
@@ -2058,9 +2056,7 @@ impl Safes {
         if !durable {
             state.set("durable", JsValue::Bool(false));
         }
-        // An entry marked already is written as it was: nothing changed.
-        let changed = !current.get("superseded").is_some_and(JsValue::truthy);
-        Ok((state, changed.then_some(durable)))
+        Ok(state)
     }
 
     /// The proposals whose signing and write are due, and the message
@@ -2086,20 +2082,16 @@ impl Safes {
         match op.work {
             Work::Propose { prepared, display } => {
                 match proposed(&op.safe, &prepared, display.as_ref(), state, ctx) {
-                    Ok(state) => applied(
-                        id,
-                        Some(state.get("durable") != Some(&JsValue::Bool(false))),
-                        js_reply(id, &state),
-                    ),
+                    Ok(state) => vec![js_reply(id, &state)],
                     Err(error) => vec![failed(id, &error)],
                 }
             }
-            Work::MessageStart(opening) => self.opened(id, &op.safe, *opening, state, ctx),
+            Work::MessageStart(opening) => vec![self.opened(id, &op.safe, *opening, state, ctx)],
             Work::MessageSign { serial, owner } => {
-                self.message_signed(id, &op.safe, serial, owner, state, ctx)
+                vec![self.message_signed(id, &op.safe, serial, owner, state, ctx)]
             }
             Work::SignOwner { hash, owner } => {
-                self.owner_signed(id, &op.safe, hash, owner, state, ctx)
+                vec![self.owner_signed(id, &op.safe, hash, owner, state, ctx)]
             }
             _ => vec![failed(id, &crate::vault::internal())],
         }
@@ -2756,17 +2748,6 @@ fn executed(
 /// approvals ended, as a new one ends them, since a Safe has one pending
 /// SafeTx. The board's state, with `durable: false` when the write's flush
 /// failed.
-/// Request `id`'s reply, after the change it applied (`Some(durable)`),
-/// if any (#697): what its reply past one frame says.
-fn applied(id: u64, durable: Option<bool>, reply: Out) -> Vec<Out> {
-    let mut outs: Vec<Out> = durable
-        .map(|durable| Out::Applied { id, durable })
-        .into_iter()
-        .collect();
-    outs.push(reply);
-    outs
-}
-
 fn proposed(
     checked: &Safe,
     prepared: &Prepared,

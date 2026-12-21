@@ -1553,10 +1553,10 @@ fn a_payment_too_large_to_answer_charges_nothing() {
 
 /// A narrowing whose answer won't fit one frame (#697): the cap keeps an
 /// opaque property of a frame's size, as the codec keeps what it doesn't
-/// know. The narrowing is written, and answered with a bounded success
-/// naming the cap, never `too_large`; the file has the new amount.
+/// know. The narrowing is answered with its state unknown, naming the
+/// cap, never `too_large`; the file read back has the new amount.
 #[test]
-fn a_cap_update_too_large_to_answer_is_answered_bounded() {
+fn a_cap_update_too_large_to_answer_is_answered_state_unknown() {
     let root = tempfile::tempdir().unwrap();
     let created = now_s() - 100;
     cap_file(
@@ -1570,10 +1570,8 @@ fn a_cap_update_too_large_to_answer_is_answered_bounded() {
     let reply = update(&mut core, &mut id, json!({ "cap_amount": "40000" }));
     assert_eq!(
         reply["result"],
-        json!({
-            "committed": true, "reply_too_large": true,
-            "key": SELLER, "chain_id": 8453, "asset": USDC,
-        }),
+        json!({ "reply_too_large": true, "state": "unknown",
+            "reread": { "key": SELLER, "chain_id": 8453, "asset": USDC } }),
         "{}",
         &reply.to_string()[..reply.to_string().len().min(300)]
     );

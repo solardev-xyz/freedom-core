@@ -766,13 +766,7 @@ impl Connects {
             Then::Grant(grant) => {
                 let (written, events) =
                     vault.eip1193_connect(&held.key, grant.account, grant.chain_id);
-                // The grant written: its answer past one frame says so
-                // (#697). A failed write answers the page's error.
-                let mut outs = Vec::new();
-                if let Some(durable) = written {
-                    outs.push(Out::Applied { id, durable });
-                }
-                outs.push(reply(id, &grant.answer(written.is_some())));
+                let mut outs = vec![reply(id, &grant.answer(written))];
                 outs.extend(events);
                 outs
             }

@@ -708,7 +708,7 @@ impl Store {
         state: &VaultState,
         approvals: &mut Approvals,
         pending: &SafePending,
-    ) -> Result<Ran, ErrorBody> {
+    ) -> Result<JsValue, ErrorBody> {
         let op = match op {
             Op::LedgerChecked { accounts, checks } => {
                 return Ok(self.ledger_checked(id, accounts, &checks));
@@ -857,14 +857,7 @@ impl Store {
             Op::Remove {
                 index,
                 swarm_origins,
-            } => {
-                return self
-                    .remove(meta, index, &swarm_origins, approvals, pending)
-                    .map(|(answer, durable)| Ran {
-                        answer,
-                        applied: Some(durable),
-                    });
-            }
+            } => return self.remove(meta, index, &swarm_origins, approvals, pending),
             Op::LedgerAdd {
                 name,
                 path,
@@ -897,15 +890,10 @@ impl Store {
                 "reply_too_large"
             }));
         }
-        let mut applied = None;
-        if wrote {
-            let durable = self.save(&meta)?;
-            if !durable {
-                answer.set("durable", JsValue::Bool(false));
-            }
-            applied = Some(durable);
+        if wrote && !self.save(&meta)? {
+            answer.set("durable", JsValue::Bool(false));
         }
-        Ok(Ran { answer, applied })
+        Ok(answer)
     }
 
     /// `ledger.accounts`' check kept (design 0016, D1): each record the
@@ -923,7 +911,7 @@ impl Store {
         id: u64,
         accounts: JsValue,
         checks: &[(LedgerCheck, [u8; 20])],
-    ) -> Ran {
+    ) -> JsValue {
         let kept = self.load().and_then(|mut meta| {
             let mut mismatched = Vec::new();
             let mut wrote = false;
@@ -952,23 +940,19 @@ impl Store {
             if reply_len(id, answer.stringify().len()) > fc_protocol::frame::MAX_PAYLOAD {
                 return Err(too_large("reply_too_large"));
             }
-            let applied = if wrote { Some(self.save(&meta)?) } else { None };
-            Ok((mismatched, applied))
+            if wrote {
+                self.save(&meta)?;
+            }
+            Ok(mismatched)
         });
         match kept {
-            Ok((mismatched, applied)) => Ran {
-                answer: discovery(accounts, mismatched),
-                applied,
-            },
+            Ok(mismatched) => discovery(accounts, mismatched),
             Err(error) => {
                 crate::log::warn(
                     "the Ledger record check can't be kept: mismatched is empty",
                     json!({ "code": error.code }),
                 );
-                Ran {
-                    answer: discovery(accounts, Vec::new()),
-                    applied: None,
-                }
+                discovery(accounts, Vec::new())
             }
         }
     }
@@ -977,8 +961,7 @@ impl Store {
     /// pending entry cleared before its record goes ("cleanup precedes the
     /// meta write"); the account's dApp grants forgotten; the record
     /// removed. A failed clear or forget refuses the removal.
-    /// `durable: false` if any write wasn't. The answer, and whether every
-    /// write was durable.
+    /// `durable: false` if any write wasn't.
     fn remove(
         &self,
         mut meta: VaultMeta,
@@ -986,7 +969,7 @@ impl Store {
         swarm_origins: &[String],
         approvals: &mut Approvals,
         pending: &SafePending,
-    ) -> Result<(JsValue, bool), ErrorBody> {
+    ) -> Result<JsValue, ErrorBody> {
         let removal = meta.check_remove(index, swarm_origins).map_err(refused)?;
         let address = meta
             .record(index)
@@ -1032,15 +1015,8 @@ impl Store {
         if !durable {
             answer.set("durable", JsValue::Bool(false));
         }
-        Ok((answer, durable))
+        Ok(answer)
     }
-}
-
-/// An operation's answer, and whether it applied a change (durably): what
-/// the final writer says of a success past one frame (#697).
-pub struct Ran {
-    pub answer: JsValue,
-    pub applied: Option<bool>,
 }
 
 /// What the core's own record says account `index` is (G20), for the

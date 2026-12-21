@@ -598,7 +598,6 @@ impl Approvals {
         params: &Value,
         clocks: Clocks,
     ) -> Result<X402Reply, ErrorBody> {
-        self.applied = None;
         match method {
             "x402.authorize" => {
                 let presented = super::presented_token(params, true);
@@ -1501,7 +1500,6 @@ impl Approvals {
             None => {}
         }
         let cap = written.value.ok_or_else(crate::vault::internal)?;
-        self.applied = Some(written.durable);
         let mut reply = json!({ "cap": js_json(&cap)? });
         if !written.durable {
             reply["durable"] = json!(false);

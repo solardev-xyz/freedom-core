@@ -121,6 +121,27 @@ pub const KNOWN_METHODS: [&str; 29] = [
     "swarm_signIn",
 ];
 
+/// The page methods that only read (freedom-core #697): an answer past what
+/// main can take is a read's refusal. Every other method may publish,
+/// write a feed, grant access, add a batch or send.
+pub const READ_METHODS: [&str; 15] = [
+    "swarm_getCapabilities",
+    "swarm_getUploadStatus",
+    "swarm_readFeedEntry",
+    "swarm_listFeeds",
+    "swarm_readChunk",
+    "swarm_readData",
+    "swarm_readSingleOwnerChunk",
+    "swarm_getSigningIdentity",
+    "swarm_getEncryptionKey",
+    "swarm_deriveSharedSecrets",
+    "swarm_getMessagingIdentity",
+    "swarm_subscribe",
+    "swarm_unsubscribe",
+    "swarm_getStorageOwner",
+    "swarm_getStorageStatus",
+];
+
 pub use methods::upload_status::TagOwners;
 
 /// What the swarm thread holds that every request reads.
@@ -2003,6 +2024,14 @@ mod tests {
     /// nonce fills nearly the request's 1 MiB frame (main bounds the nonce
     /// only by its grammar) is charged at least its own bytes, by the room
     /// asked before it is built (design 0015, "The swarm thread's memory").
+    /// Each read method is a method the provider knows.
+    #[test]
+    fn read_methods_are_known() {
+        for method in READ_METHODS {
+            assert!(KNOWN_METHODS.contains(&method), "{method}");
+        }
+    }
+
     #[test]
     fn a_sign_in_reserves_its_room_before_its_message() {
         use crate::sign_in::{SignIn, WebOrigin, build, len, read};

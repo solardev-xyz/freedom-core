@@ -84,10 +84,6 @@ pub struct Store {
     /// `x402-receipts.json` are. `None`: every method answers `not_moved`.
     roots: Option<Roots>,
     open: Option<Payments>,
-    /// The last request wrote a row, or cleared some (#697): a write of an
-    /// id no row has, or the repoll's of a row no longer pending, writes
-    /// none.
-    applied: bool,
 }
 
 /// Where [`Store`]'s files are.
@@ -144,7 +140,6 @@ impl Store {
         now_ms: u64,
         reply_room: usize,
     ) -> Result<Box<RawValue>, ErrorBody> {
-        self.applied = false;
         if !METHODS.contains(&method) {
             return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method"));
         }
@@ -175,24 +170,22 @@ impl Store {
         // take the reply's room less that wrapper, or the write rolls back.
         payments.set_row_room(reply_room.saturating_sub(r#"{"payment":}"#.len()));
         let answer = |key: &str, value: &JsValue| format!("{{\"{key}\":{}}}", value.stringify());
-        // A write's record, or `null` where no row was written.
-        let applied = std::cell::Cell::new(false);
-        let written = |row: JsValue| {
-            applied.set(!matches!(row, JsValue::Null));
-            answer("payment", &row)
-        };
         let text = match method {
-            "payments.append" => written(payments.append(arg("entry"), now)?),
-            "payments.update" => written(payments.update(arg("id"), arg("patch"), now)?),
-            "payments.mark_confirmed" => {
-                written(payments.mark_confirmed(arg("id"), arg("receipt"), now)?)
-            }
-            "payments.mark_failed" => written(payments.mark_failed(arg("id"), arg("info"), now)?),
-            "payments.mark_dropped" => written(payments.mark_dropped(arg("id"), now)?),
+            "payments.append" => answer("payment", &payments.append(arg("entry"), now)?),
+            "payments.update" => answer("payment", &payments.update(arg("id"), arg("patch"), now)?),
+            "payments.mark_confirmed" => answer(
+                "payment",
+                &payments.mark_confirmed(arg("id"), arg("receipt"), now)?,
+            ),
+            "payments.mark_failed" => answer(
+                "payment",
+                &payments.mark_failed(arg("id"), arg("info"), now)?,
+            ),
+            "payments.mark_dropped" => answer("payment", &payments.mark_dropped(arg("id"), now)?),
             // `setDroppedSeenAt` returns nothing: the record written isn't
             // answered.
             "payments.set_dropped_seen" => {
-                written(payments.set_dropped_seen(arg("id"), arg("seen_at"), now)?);
+                payments.set_dropped_seen(arg("id"), arg("seen_at"), now)?;
                 "{}".to_owned()
             }
             // The repoll's rows as it reads them (`getPending.all()`): each
@@ -218,17 +211,10 @@ impl Store {
                     reason = "better-sqlite3's changes, a JS number"
                 )]
                 let removed = payments.clear()? as f64;
-                applied.set(removed > 0.0);
                 answer("removed", &JsValue::Number(removed))
             }
         };
-        self.applied = applied.get();
         RawValue::from_string(text).map_err(|_| crate::vault::internal())
-    }
-
-    /// Whether the last request wrote, taken once.
-    pub fn take_applied(&mut self) -> bool {
-        std::mem::take(&mut self.applied)
     }
 
     /// The checks `method`'s reference function makes before its first

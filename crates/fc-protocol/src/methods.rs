@@ -514,18 +514,17 @@ pub enum Reply {
     /// again is asking again.
     Read,
     /// It can change state (a file, a store, a journal, the vault's lock,
-    /// an approval, a session). Past one frame a success goes as a bounded
-    /// one: `{ "committed": true, "reply_too_large": true, … }` where the
-    /// handler reported that this call applied its change (with
-    /// `"durable": false` where the write wasn't flushed), and
-    /// `{ "committed": false, "reply_too_large": true, … }` where it
-    /// changed nothing (an idempotent answer, a view as it stood). An
-    /// error still means nothing changed. It names the members at these
-    /// paths (`"change.key"`: `change`'s `key`, named `key`) of the
+    /// an approval, a session). Past one frame a success goes as the
+    /// bounded reply `{ "reply_too_large": true, "state": "unknown",
+    /// "reread": { … } }`: no claim either way about what the call changed
+    /// (not an error, so no blind retry), and the members to read the
+    /// state back by. `reread` names the members at these paths
+    /// (`"change.key"`: `change`'s `key`, named `key`; `"result_typed.
+    /// object[id]"`: the value paired with `id` in a typed object) of the
     /// request's `params`, then of the result that didn't fit, each where
-    /// it is present and short, for the caller to read the state back. A
-    /// result with a member at `failure` (`eip1193.request`'s `error`) is
-    /// a failure, refused `too_large` as an error is.
+    /// it is present and short. A result with a member at `failure`
+    /// (`eip1193.request`'s `error`, the Swarm thread's `error_typed`) is a
+    /// failure, refused `too_large` as an error is.
     Change {
         params: &'static [&'static str],
         result: &'static [&'static str],
@@ -738,9 +737,10 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("dweb.open", READ),
         ("dweb.verify", READ),
         ("dweb.forget", CHANGE),
-        // A page's request may publish or update a feed. The Swarm
-        // thread's answers are typed: a thrown one (`error_typed`) is a
-        // failure.
+        // A page's request may publish or update a feed; its reads
+        // (`fc_swarm_provider::machine::READ_METHODS`) answer as reads. The
+        // Swarm thread's answers are typed: a thrown one (`error_typed`) is
+        // a failure.
         ("swarm.request", SWARM),
         ("swarm.describe", READ),
         ("swarm.body", READ),
@@ -748,17 +748,33 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("swarm.feed", SWARM),
         ("swarm.stamps", READ),
         ("swarm.upload_status", READ),
-        // The store methods' ops write; a history op names its op and row.
-        ("swarm.identities", SWARM),
+        // The store methods' ops write; their read ops (`list`, `get`,
+        // the lookups) answer as reads.
         (
-            "swarm.history",
+            "swarm.identities",
             Reply::Change {
-                params: &["op", "id"],
+                params: &["op", "origin", "key"],
                 result: &[],
                 failure: Some("error_typed"),
             },
         ),
-        ("swarm.manifest", SWARM),
+        // A history op names its op and the row's id, an added row's too.
+        (
+            "swarm.history",
+            Reply::Change {
+                params: &["op"],
+                result: &["result_typed.object[id]"],
+                failure: Some("error_typed"),
+            },
+        ),
+        (
+            "swarm.manifest",
+            Reply::Change {
+                params: &["op", "origin", "key"],
+                result: &[],
+                failure: Some("error_typed"),
+            },
+        ),
         ("chain.configure", CHANGE),
         // Main's word on a chain's availability, kept.
         ("chain.availability", CHANGE),
@@ -802,7 +818,7 @@ pub fn admit(name: &str, caller: CallerKind, protocol: u32) -> Admission {
 
 /// `protocol/schema.json`: the table as JSON, one method per line, with
 /// whether each can change state ([`Reply`]: past one frame its success
-/// goes bounded). A method served only from a later version than
+/// goes as its state unknown). A method served only from a later version than
 /// `protocol` carries its own `"protocol"`.
 pub fn schema_json() -> String {
     let mut out = String::from("{\n  \"protocol\": ");
@@ -846,7 +862,7 @@ mod tests {
     /// Every method is classed for its reply past one frame (#697), once,
     /// and nothing else is: a new method fails here until it is. A method
     /// that writes identity data can change state. A change names plain
-    /// members, each once, and neither of the bounded success's own.
+    /// members (or a typed object's pairs), each once.
     #[test]
     fn every_method_says_whether_it_changes_state() {
         for m in METHODS {
@@ -862,19 +878,25 @@ mod tests {
                 continue;
             };
             let mut named: Vec<&str> = Vec::new();
+            let plain = |part: &str| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            };
             for path in params.iter().chain(result.iter()) {
+                // A member, or a typed object's pair: `object[id]`.
                 assert!(
-                    path.split('.').all(|segment| !segment.is_empty()
-                        && segment
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+                    path.split('.').all(|step| match step.split_once('[') {
+                        Some((member, pair)) => {
+                            plain(member) && pair.strip_suffix(']').is_some_and(plain)
+                        }
+                        None => plain(step),
+                    }),
                     "{name}: {path}"
                 );
                 let last = path.rsplit('.').next().unwrap_or(path);
-                assert!(
-                    !["committed", "reply_too_large", "durable"].contains(&last),
-                    "{name}: {path}"
-                );
+                let last = match last.split_once('[') {
+                    Some((_, pair)) => pair.trim_end_matches(']'),
+                    None => last,
+                };
                 assert!(!named.contains(&last), "{name}: {last} twice");
                 named.push(last);
             }

@@ -3579,40 +3579,43 @@ fn until_cancelled(main: &mut Main, request: u64) -> usize {
 /// 600 KiB name, then an update adding a 600 KiB error message. Each
 /// request and the add's answer fit; the update's row doesn't. With main's
 /// fragments it goes whole, fragmented. Without them (a hello offering
-/// streams alone), it can't go: the update stands in SQLite, so it is
-/// answered with a bounded success naming the op and the row, not
-/// `too_large`. Either way the row holds the update, and an update of no
-/// row (zero rows: nothing written) is answered after it on the same
-/// connection.
+/// streams alone), it can't go: it is answered with its state unknown,
+/// naming the op and the row, not `too_large`. Either way the row read back
+/// holds the update, and an update of no row is answered after it on the
+/// same connection. Without fragments a `list` of that row is a read,
+/// refused `too_large`; and an add whose answer can't go names the row's
+/// new id, by which the next update reaches it.
 #[test]
 fn a_history_update_too_large_to_answer_is_answered() {
-    let long = |text: &str, member: &str, value: char| {
+    let long = |text: &str, member: &str, value: char, bytes: usize| {
         let mut object = fc_json::parse(text).unwrap();
-        object.set(
-            member,
-            JsValue::string(value.to_string().repeat(600 * 1024)),
-        );
+        object.set(member, JsValue::string(value.to_string().repeat(bytes)));
         object
     };
-    let entry = long(
-        r#"{"type":"directory","status":"uploading","origin":"freedom://agent","bytesSize":4096}"#,
-        "name",
-        'n',
-    );
-    let update = [
-        ("id", JsValue::Number(1.0)),
-        (
-            "updates",
-            long(r#"{"status":"failed"}"#, "errorMessage", 'e'),
-        ),
-    ];
+    let entry = |bytes: usize| {
+        long(
+            r#"{"type":"directory","status":"uploading","origin":"freedom://agent","bytesSize":4096}"#,
+            "name",
+            'n',
+            bytes,
+        )
+    };
+    let update = |id: f64| {
+        [
+            ("id", JsValue::Number(id)),
+            (
+                "updates",
+                long(r#"{"status":"failed"}"#, "errorMessage", 'e', 600 * 1024),
+            ),
+        ]
+    };
     let none = [
         ("id", JsValue::Number(99.0)),
         ("updates", fc_json::parse(r#"{"status":"failed"}"#).unwrap()),
     ];
-    let stored = |root: &Path| {
+    let stored = |root: &Path, at: usize| {
         let rows = stored_rows(root);
-        let row = rows.as_array().unwrap()[0].clone();
+        let row = rows.as_array().unwrap()[at].clone();
         assert_eq!(row.get("status"), Some(&JsValue::string("failed")));
         assert_eq!(
             row.get("error_message")
@@ -3621,45 +3624,79 @@ fn a_history_update_too_large_to_answer_is_answered() {
             Some(600 * 1024)
         );
     };
+    let unknown = |op: &str, id: &str| {
+        json!({ "reply_too_large": true, "state": "unknown",
+            "reread": { "op": op, "id": { "number": id } } })
+    };
     // With fragments: the whole row, fragmented.
     let mut main = swarm_world::main_with(&["swarm"], &[]);
     let root = main.core.grant_root.clone();
     set_up(&mut main, &Dir::new(), &JsValue::Object(Vec::new()), T0);
     assert!(matches!(
-        history_op_from(&mut main, "add", &[("entry", entry.clone())], "shell"),
+        history_op_from(&mut main, "add", &[("entry", entry(600 * 1024))], "shell"),
         Got::Value(_)
     ));
-    let Got::Value(row) = history_op_from(&mut main, "update", &update, "shell") else {
+    let Got::Value(row) = history_op_from(&mut main, "update", &update(1.0), "shell") else {
         panic!("the row");
     };
     assert_eq!(row.get("status"), Some(&JsValue::string("failed")));
-    stored(&root);
+    stored(&root, 0);
     assert!(matches!(
         history_op_from(&mut main, "update", &none, "shell"),
         Got::Value(_)
     ));
-    // Without: a bounded success, the update standing.
+    // Without: the state unknown, the row read back holding the update.
     let (_dir, data, locks) = common::dirs();
     let mut core = common::spawn_env("serve", &data, &locks, &[], &[]);
     core.grant_moved = vec!["swarm"];
     core.store_moved = vec!["swarm_stores"];
     assert!(core.hello()["result"].is_object());
     let root = core.grant_root.clone();
-    let added = core.call_shell(10, "swarm.history", op_params("add", &[("entry", entry)]));
+    let added = core.call_shell(
+        10,
+        "swarm.history",
+        op_params("add", &[("entry", entry(600 * 1024))]),
+    );
     assert!(
         added["result"].get("result_typed").is_some(),
         "{}",
         &added.to_string()[..200]
     );
-    let updated = core.call_shell(11, "swarm.history", op_params("update", &update));
+    let updated = core.call_shell(11, "swarm.history", op_params("update", &update(1.0)));
     assert_eq!(
         updated["result"],
-        json!({ "committed": true, "reply_too_large": true,
-            "op": "update", "id": { "number": "1" } }),
+        unknown("update", "1"),
         "{}",
         &updated.to_string()[..updated.to_string().len().min(300)]
     );
-    stored(&root);
+    stored(&root, 0);
     let missed = core.call_shell(12, "swarm.history", op_params("update", &none));
     assert!(missed["result"].get("result_typed").is_some(), "{missed}");
+    let listed = core.call_shell(13, "swarm.history", op_params("list", &[]));
+    assert_eq!(
+        listed["error"]["data"]["reason"],
+        "reply_too_large",
+        "a read: {}",
+        &listed.to_string()[..200]
+    );
+    // An add whose own answer can't go: its request 20 bytes short of a
+    // frame, the row it answers longer; the new row's id comes back.
+    let fill = |bytes: usize| op_params("add", &[("entry", entry(bytes))]);
+    let request = |params: Value| {
+        serde_json::to_string(&common::shell_request(14, "swarm.history", params))
+            .unwrap()
+            .len()
+    };
+    let name = (1 << 20) - 20 - request(fill(0));
+    assert_eq!(request(fill(name)), (1 << 20) - 20);
+    let added = core.call_shell(14, "swarm.history", fill(name));
+    assert_eq!(
+        added["result"],
+        unknown("add", "2"),
+        "{}",
+        &added.to_string()[..200]
+    );
+    let updated = core.call_shell(15, "swarm.history", op_params("update", &update(2.0)));
+    assert_eq!(updated["result"], unknown("update", "2"));
+    stored(&root, 1);
 }

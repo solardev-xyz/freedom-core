@@ -800,15 +800,15 @@ fn a_damaged_file_is_set_aside() {
 
 /// A fee replacement whose answer won't fit one frame (#697): an original
 /// and three replacements of 90 KiB of data each, in one process, so the
-/// fourth view holds six copies of it. The fourth is committed and
-/// answered with a bounded success naming the intent and its new hash,
-/// never `too_large`: the journal's last line is its commit, the read of
-/// the whole view is refused as a read is, an outcome the journal ignores
-/// answers the same view `committed: false` with the journal unchanged,
-/// and a core opened again (which prunes the earlier bytes) shows the new
-/// hash as the latest.
+/// fourth view holds six copies of it. The fourth is answered with its
+/// state unknown, naming the intent and its new hash, never `too_large`:
+/// the journal's last line is its commit, and the read of the whole view
+/// is refused as a read is. An outcome for a handoff the intent never had
+/// answers the same view with its state unknown too, and the journal shows
+/// the truth: unchanged. A core opened again (which prunes the earlier
+/// bytes) shows the new hash as the latest.
 #[test]
-fn a_replacement_too_large_to_answer_is_answered_bounded() {
+fn a_replacement_too_large_to_answer_is_answered_state_unknown() {
     let key = k256::ecdsa::SigningKey::from_slice(&[0x11; 32]).unwrap();
     let sender = fc_evm::to_hex(&fc_evm::address_of(&key));
     let data = format!("0x{}", "ab".repeat(90 * 1024));
@@ -858,12 +858,8 @@ fn a_replacement_too_large_to_answer_is_answered_bounded() {
     let (fourth, reply) = replace(&mut main, 4_000_000_000);
     assert_eq!(
         reply["result"],
-        json!({
-            "committed": true,
-            "reply_too_large": true,
-            "intentId": intent_id,
-            "hash": fourth,
-        }),
+        json!({ "reply_too_large": true, "state": "unknown",
+            "reread": { "intentId": intent_id, "hash": fourth } }),
         "{}",
         &reply.to_string()[..reply.to_string().len().min(400)]
     );
@@ -881,8 +877,8 @@ fn a_replacement_too_large_to_answer_is_answered_bounded() {
     );
     assert_eq!(whole["error"]["data"]["reason"], "reply_too_large");
     // An outcome for a handoff the intent never had: the journal owes it
-    // nothing and writes nothing, and the same oversized view goes as
-    // `committed: false`, naming what was asked.
+    // nothing and writes nothing; the same oversized view goes with its
+    // state unknown, naming what was asked, and the journal is the truth.
     let before = main.bytes();
     let ignored = main.call(
         "intents.outcome",
@@ -894,10 +890,8 @@ fn a_replacement_too_large_to_answer_is_answered_bounded() {
     );
     assert_eq!(
         ignored["result"],
-        json!({
-            "committed": false, "reply_too_large": true,
-            "intent_id": intent_id, "handoff_id": "missing-697",
-        }),
+        json!({ "reply_too_large": true, "state": "unknown",
+            "reread": { "intent_id": intent_id, "handoff_id": "missing-697" } }),
         "{}",
         &ignored.to_string()[..ignored.to_string().len().min(400)]
     );
