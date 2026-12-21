@@ -1204,6 +1204,30 @@ impl Records {
         (listed, Some(JsValue::Number(meta.active_index())))
     }
 
+    /// The wallet list a page request's world reads ([`Records::wallets`]),
+    /// less every record at an index another record names too (design
+    /// 0013, "The expected signer"): the file doesn't say which account a
+    /// grant at such an index is, so a page sees none there, never the
+    /// first. `eth_accounts` and a connected key's `eth_requestAccounts`
+    /// answer `[]` for its grant, a connect neither offers nor takes it,
+    /// and a signature or a send finds its account gone; nothing of either
+    /// record is shown. The active index stays the file's: a connect
+    /// offers the first account it does show as its default then.
+    pub fn page_wallets(&self, state: &VaultState) -> (Vec<JsValue>, Option<JsValue>) {
+        let (listed, active) = self.wallets(state);
+        let Records::Read(meta) = self else {
+            return (listed, active);
+        };
+        let mut counts: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+        for at in meta.records().iter().filter_map(index_of) {
+            *counts.entry(index_key(at)).or_default() += 1;
+        }
+        let alone = |wallet: &JsValue| {
+            index_of(wallet).is_none_or(|at| counts.get(&index_key(at)).copied().unwrap_or(0) <= 1)
+        };
+        (listed.into_iter().filter(alone).collect(), active)
+    }
+
     /// The file as the snapshot holds it: `storage` while a vault journal
     /// holds it back or its read failed.
     pub fn meta(&self) -> Result<&VaultMeta, ErrorBody> {
@@ -2434,6 +2458,45 @@ mod tests {
             (Vec::new(), Some(JsValue::Number(0.0)))
         );
         assert_eq!(Records::Pending.wallets(&locked), (Vec::new(), None));
+    }
+
+    /// A page's wallets leave out every record at an index another names
+    /// too, whichever comes first, `0` and `-0` one; `accounts.list`'s keep
+    /// them. The active index is the file's.
+    #[test]
+    fn a_page_sees_no_account_at_a_shared_index() {
+        let locked = VaultState::new();
+        let device = format!("0x{}", "a1".repeat(20));
+        for raw in [
+            r#"[{"index":0,"name":"Main"},{"index":3,"name":"First"},{"index":3,"name":"Second","address":"DEVICE","type":"remote"},{"index":4,"name":"Four"}]"#,
+            r#"[{"index":0,"name":"Main"},{"index":3,"name":"Second","address":"DEVICE","type":"remote"},{"index":4,"name":"Four"},{"index":3,"name":"First"}]"#,
+        ] {
+            let text = format!(
+                r#"{{"derivedWallets":{},"activeWalletIndex":3}}"#,
+                raw.replace("DEVICE", &device)
+            );
+            let records = Records::Read(VaultMeta::load(text.as_bytes()).unwrap());
+            let (all, _) = records.wallets(&locked);
+            assert_eq!(all.len(), 4, "{raw}");
+            let (page, active) = records.page_wallets(&locked);
+            let indexes: Vec<_> = page.iter().map(|w| w.get("index").cloned()).collect();
+            assert_eq!(
+                indexes,
+                [Some(JsValue::Number(0.0)), Some(JsValue::Number(4.0))],
+                "{raw}"
+            );
+            assert!(
+                !JsValue::Array(page).stringify().contains(&device[2..]),
+                "{raw}"
+            );
+            assert_eq!(active, Some(JsValue::Number(3.0)));
+        }
+        let text = r#"{"derivedWallets":[{"index":0,"name":"Main"},{"index":-0,"name":"Zero"},{"index":1,"name":"One"}]}"#;
+        let records = Records::Read(VaultMeta::load(text.as_bytes()).unwrap());
+        let (page, _) = records.page_wallets(&locked);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].get("index"), Some(&JsValue::Number(1.0)));
+        assert_eq!(Records::Pending.page_wallets(&locked), (Vec::new(), None));
     }
 
     /// The vault signs for an index below the hardware range with a

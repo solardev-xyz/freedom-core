@@ -405,3 +405,112 @@ fn a_stored_address_its_key_does_not_have_signs_nothing() {
         }
     }
 }
+
+/// Request `body` from `site`: its id.
+fn ask_body(core: &mut Core, id: &mut u64, site: &str, body: Value) -> u64 {
+    *id += 1;
+    core.send(&json!({
+        "type": "request", "id": *id, "method": "eip1193.request",
+        "params": body, "context": page(site),
+    }));
+    *id
+}
+
+fn grant_file(core: &Core) -> Value {
+    serde_json::from_str(
+        &std::fs::read_to_string(core.grant_root.join("dapp-permissions.json")).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Two records at the granted index, either first, the active index one
+/// of them: the page sees no account there, never the first. `eth_accounts`
+/// and a connected key's `eth_requestAccounts` answer `[]`, as for a grant
+/// whose account is gone; a new site's connect offers neither record and
+/// shows nothing of them, its default the first account it does show; and
+/// an approve that picks the index anyway is crossed, nothing written. With
+/// one record left there, the page sees it.
+#[test]
+fn a_page_sees_no_account_at_a_shared_index() {
+    const NEW: &str = "https://new.example";
+    let accounts = json!({ "method": "eth_accounts", "world": world() });
+    let request = json!({ "method": "eth_requestAccounts", "world": world() });
+    for copy_first in [false, true] {
+        let mut wallets = vec![
+            json!({ "index": 0, "name": "Main", "address": address(0) }),
+            json!({ "index": INDEX, "name": "Six", "address": address(INDEX) }),
+        ];
+        let copy = json!({ "index": INDEX, "name": "Copy", "address": address(11) });
+        if copy_first {
+            wallets.insert(1, copy);
+        } else {
+            wallets.push(copy);
+        }
+        let (root, mut core, mut id) = core(json!(wallets));
+        let mut meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(meta_path(root.path())).unwrap())
+                .unwrap();
+        meta["activeWalletIndex"] = json!(INDEX);
+        std::fs::write(meta_path(root.path()), meta.to_string()).unwrap();
+        id += 1;
+        assert!(core.call_shell(id, "accounts.list", json!({}))["result"].is_object());
+        let (mut reads, mut rechecks) = (0, 0);
+        let sent = ask_body(&mut core, &mut id, PLAIN, accounts.clone());
+        assert_eq!(answered_at_once(&mut core, sent), json!({ "result": [] }));
+        let sent = ask_body(&mut core, &mut id, PLAIN, request.clone());
+        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(reply["result"], json!({ "result": [] }), "{reply}");
+        // A new site's connect.
+        let sent = ask_body(&mut core, &mut id, NEW, request.clone());
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["params"]["kind"], "eth.connect", "{asked}");
+        let view = &asked["params"]["view"];
+        let offered: Vec<&Value> = view["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|account| &account["index"])
+            .collect();
+        assert_eq!(offered, [&json!(0)], "{asked}");
+        assert_eq!(view["defaultIndex"], 0, "{asked}");
+        assert_eq!(
+            asked["params"]["choices"],
+            json!({ "walletIndex": [0] }),
+            "{asked}"
+        );
+        let text = asked.to_string();
+        for shown in ["Six", "Copy", &address(INDEX), &address(11)] {
+            assert!(!text.contains(shown), "{shown}: {asked}");
+        }
+        let handle = format!("{:064x}", 1000 + asked["id"].as_u64().unwrap());
+        let answer = json!({ "prompt": asked["params"]["prompt"], "handle": handle,
+            "approve": true, "choices": { "walletIndex": INDEX }, "world": world() });
+        respond(&mut core, &asked, answer);
+        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(reply["error"]["data"]["reason"], "mismatch", "{reply}");
+        assert!(grant_file(&core).get(NEW).is_none(), "nothing written");
+        // One record at the index: seen again.
+        write_wallets(
+            &mut core,
+            &mut id,
+            root.path(),
+            json!([
+                { "index": 0, "name": "Main", "address": address(0) },
+                { "index": INDEX, "name": "Six", "address": address(INDEX) },
+            ]),
+        );
+        let sent = ask_body(&mut core, &mut id, PLAIN, accounts.clone());
+        assert_eq!(
+            answered_at_once(&mut core, sent),
+            json!({ "result": [address(INDEX)] })
+        );
+        let sent = ask_body(&mut core, &mut id, NEW, request.clone());
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(
+            asked["params"]["choices"],
+            json!({ "walletIndex": [0, INDEX] }),
+            "{asked}"
+        );
+        assert_eq!(asked["params"]["view"]["defaultIndex"], INDEX, "{asked}");
+    }
+}

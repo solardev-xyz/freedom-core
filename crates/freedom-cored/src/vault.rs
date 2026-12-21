@@ -1401,13 +1401,13 @@ impl Vault {
 
     /// The core's own wallet list and active index for a page request's
     /// world once `vault_meta` is moved (G20b), from the records' snapshot
-    /// and the vault state it belongs to
-    /// ([`crate::accounts::Records::wallets`]); none before, when main's
-    /// stand.
+    /// and the vault state it belongs to, with no record at an index two
+    /// records name ([`crate::accounts::Records::page_wallets`]); none
+    /// before, when main's stand.
     pub fn own_wallets(&self) -> Option<(Vec<fc_json::JsValue>, Option<fc_json::JsValue>)> {
         self.approvals
             .account_records()
-            .map(|records| records.wallets(&self.state))
+            .map(|records| records.page_wallets(&self.state))
     }
 
     /// Whether a page signs or pays as account `index` now (G20b; design
@@ -1830,8 +1830,8 @@ impl Vault {
     /// each mnemonic account's address derived against the vault's state
     /// (the stored ones while locked).
     pub fn swarm_accounts(&self) -> Result<Vec<fc_json::JsValue>, fc_json::JsString> {
-        if let Some((wallets, _)) = self.own_wallets() {
-            return Ok(wallets);
+        if let Some(records) = self.approvals.account_records() {
+            return Ok(records.wallets(&self.state).0);
         }
         self.accounts
             .listed(&self.state)

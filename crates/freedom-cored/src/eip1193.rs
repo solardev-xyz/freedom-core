@@ -1933,8 +1933,9 @@ fn send_rechecked(rule: send::Rule, recheck: &Recheck, vault: &Vault) -> send::R
 
 /// Once `vault_meta` is moved, `world`'s wallet list and active index are
 /// the core's own, read now from the records' snapshot and the vault state
-/// it belongs to, in place of main's (G20b; [`Vault::own_wallets`]).
-/// Before the move main's stand.
+/// it belongs to, in place of main's, with no record at an index two
+/// records name (G20b; [`Vault::own_wallets`]). Before the move main's
+/// stand.
 pub fn own_wallets(world: &mut fc_eip1193::World, vault: &Vault) {
     if let Some((wallets, active)) = vault.own_wallets() {
         world.replace_wallets(wallets, active);
