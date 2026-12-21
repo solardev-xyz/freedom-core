@@ -1994,11 +1994,12 @@ pub struct HeldPage {
 
 /// A held intent's summary (freedom-core #700): what listing and tracking
 /// it need, bounded whatever its transactions hold. Its id, chain, sender,
-/// nonce, state and context; the latest hash and how many there are; when
-/// it was committed and last changed, the whole view's `createdAt` and
-/// `updatedAt` (a replacement, a handoff and an outcome move the latter;
-/// each hash's own time is in [`Intents::hashes_page`]); the latest
-/// transaction's fields without
+/// nonce, state and context; the latest hash and how many there are; the
+/// whole view's `createdAt` and `updatedAt`, always (a replacement, a
+/// handoff and an outcome move the latter; a load from a compaction's
+/// `held` line sets both to its `at`, so neither is a durable
+/// last-activity time; each hash's own time is in
+/// [`Intents::hashes_page`]); the latest transaction's fields without
 /// its data (`dataBytes`, its length, in its place), which carry its fees;
 /// its handoffs' tally and the last handoff with its outcome and reason;
 /// the tracker's bracket and unread time, a settlement, a void and a
