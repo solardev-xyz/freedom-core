@@ -82,7 +82,7 @@ fn named(root: &Path) -> Store {
 /// A request's answer as `fc_json` reads it, or its error.
 fn call(store: &mut Store, method: &str, params: &str) -> Result<JsValue, ErrorBody> {
     store
-        .request(method, Some(params), T)
+        .request(method, Some(params), T, usize::MAX)
         .map(|raw| fc_json::parse(raw.get()).unwrap())
 }
 
@@ -324,6 +324,7 @@ fn the_wire() {
             "payments.set_dropped_seen",
             Some(r#"{"id":1,"seen_at":99}"#),
             T,
+            usize::MAX,
         )
         .unwrap();
     assert_eq!(seen.get(), "{}");
@@ -352,6 +353,7 @@ fn the_wire() {
             "payments.set_dropped_seen",
             Some(r#"{"id":1,"seen_at":null}"#),
             T,
+            usize::MAX,
         )
         .unwrap();
     assert_eq!(unchanged.get(), "{}");
@@ -402,7 +404,9 @@ fn the_wire() {
     );
     let cleared = call(&mut store, "payments.clear", "{}").unwrap();
     assert_eq!(cleared.get("removed"), Some(&JsValue::Number(1.0)));
-    let cleared = store.request("payments.clear", None, T).unwrap();
+    let cleared = store
+        .request("payments.clear", None, T, usize::MAX)
+        .unwrap();
     assert_eq!(cleared.get(), r#"{"removed":0}"#);
     for params in ["[]", "1", "null", "not json"] {
         let refused = call(&mut store, "payments.get_count", params).unwrap_err();
@@ -417,7 +421,9 @@ fn the_wire() {
 fn not_named_opens_nothing() {
     let mut store = Store::new();
     for method in super::METHODS {
-        let refused = store.request(method, Some("{}"), T).unwrap_err();
+        let refused = store
+            .request(method, Some("{}"), T, usize::MAX)
+            .unwrap_err();
         assert_eq!(refused.code, ErrorCode::NotMoved, "{method}");
         assert_eq!(
             refused.data,

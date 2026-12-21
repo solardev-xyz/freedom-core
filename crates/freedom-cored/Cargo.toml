@@ -33,6 +33,10 @@ name = "chain"
 required-features = ["testhooks"]
 
 [[test]]
+name = "bounded_replies"
+required-features = ["testhooks"]
+
+[[test]]
 name = "eip1193"
 required-features = ["testhooks"]
 

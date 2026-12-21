@@ -797,3 +797,119 @@ fn a_damaged_file_is_set_aside() {
         "{log}"
     );
 }
+
+/// A fee replacement whose answer won't fit one frame (#697): an original
+/// and three replacements of 90 KiB of data each, in one process, so the
+/// fourth view holds six copies of it. The fourth is answered with its
+/// state unknown, naming the intent and its new hash, never `too_large`:
+/// the journal's last line is its commit, and the read of the whole view
+/// is refused as a read is. An outcome for a handoff the intent never had
+/// answers the same view with its state unknown too, and the journal shows
+/// the truth: unchanged. A core opened again (which prunes the earlier
+/// bytes) shows the new hash as the latest.
+#[test]
+fn a_replacement_too_large_to_answer_is_answered_state_unknown() {
+    let key = k256::ecdsa::SigningKey::from_slice(&[0x11; 32]).unwrap();
+    let sender = fc_evm::to_hex(&fc_evm::address_of(&key));
+    let data = format!("0x{}", "ab".repeat(90 * 1024));
+    let signed = |gas_price: u64| {
+        let tx = fc_evm::Transaction::from_json(&json!({
+            "type": 0, "chain_id": "1", "nonce": "0", "gas_limit": "3000000",
+            "to": "0xabababababababababababababababababababab", "value": "0",
+            "data": data, "gas_price": gas_price.to_string(),
+        }))
+        .unwrap()
+        .sign(&key)
+        .unwrap();
+        (fc_evm::to_hex(&tx.hash), fc_evm::to_hex(&tx.raw))
+    };
+    let run = "00000000-0000-4000-8000-000000000697";
+    let mut main = Main::new(&["intents"]);
+    main.start();
+    let (hash, raw) = signed(1_000_000_000);
+    let original = main.result(
+        "intents.commit",
+        &json!({
+            "run": run, "chain_id": 1, "sender": sender, "nonce": 0, "hash": hash,
+            "raw": raw, "via": "original",
+            "context": { "kind": "payment", "origin": "https://shop.example",
+                "key": "order-697", "walletIndex": 0 },
+        })
+        .to_string(),
+    );
+    let intent_id = original["intent"]["intentId"].as_str().unwrap().to_owned();
+    let replace = |main: &mut Main, gas_price: u64| {
+        let (hash, raw) = signed(gas_price);
+        let reply = main.call(
+            "intents.commit",
+            &json!({
+                "run": run, "intent_id": intent_id, "chain_id": 1, "sender": sender,
+                "nonce": 0, "hash": hash, "raw": raw, "via": "replacement",
+            })
+            .to_string(),
+        );
+        (hash, reply)
+    };
+    for gas_price in [2_000_000_000, 3_000_000_000] {
+        let (hash, reply) = replace(&mut main, gas_price);
+        assert_eq!(reply["result"]["intent"]["hash"], hash.as_str());
+    }
+    let before = main.bytes();
+    let (fourth, reply) = replace(&mut main, 4_000_000_000);
+    assert_eq!(
+        reply["result"],
+        json!({ "reply_too_large": true, "state": "unknown",
+            "reread": { "intentId": intent_id, "hash": fourth } }),
+        "{}",
+        &reply.to_string()[..reply.to_string().len().min(400)]
+    );
+    let after = main.bytes();
+    assert!(after.starts_with(&before) && after.len() > before.len());
+    let last = String::from_utf8(after).unwrap();
+    let last = last.trim_end().rsplit('\n').next().unwrap().to_owned();
+    assert!(
+        last.contains(r#""type":"commit""#) && last.contains(&fourth),
+        "the journal's last line is the fourth's commit"
+    );
+    let whole = main.call(
+        "intents.get",
+        &json!({ "intent_id": intent_id }).to_string(),
+    );
+    assert_eq!(whole["error"]["data"]["reason"], "reply_too_large");
+    // An outcome for a handoff the intent never had: the journal owes it
+    // nothing and writes nothing; the same oversized view goes with its
+    // state unknown, naming what was asked, and the journal is the truth.
+    let before = main.bytes();
+    let ignored = main.call(
+        "intents.outcome",
+        &json!({
+            "run": run, "intent_id": intent_id, "handoff_id": "missing-697",
+            "outcome": "sent",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        ignored["result"],
+        json!({ "reply_too_large": true, "state": "unknown",
+            "reread": { "intent_id": intent_id, "handoff_id": "missing-697" } }),
+        "{}",
+        &ignored.to_string()[..ignored.to_string().len().min(400)]
+    );
+    assert_eq!(main.bytes(), before, "nothing written");
+    // Retried, it is already committed: the bounded success was the truth.
+    let (_, again) = replace(&mut main, 4_000_000_000);
+    assert_eq!(code(&again), "invalid_argument", "{again}");
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already committed")
+    );
+    main.start();
+    let view = main.result(
+        "intents.get",
+        &json!({ "intent_id": intent_id }).to_string(),
+    );
+    assert_eq!(view["intent"]["hash"], fourth.as_str());
+    assert_eq!(view["intent"]["hashes"].as_array().unwrap().len(), 4);
+}

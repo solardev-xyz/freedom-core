@@ -152,6 +152,32 @@ pub(crate) const MAIN_OPS: [&str; 9] = [
 ];
 
 impl Op {
+    /// Whether it only reads (freedom-core #697): the lookups, the
+    /// previews, the owners' state and the grant checks. Every other op
+    /// may write the feed store.
+    pub fn reads(&self) -> bool {
+        match self {
+            Op::GetAllOrigins
+            | Op::HasFeedIdentity { .. }
+            | Op::GetIdentityMode { .. }
+            | Op::GetOriginIdentities { .. }
+            | Op::StateWithOwners { .. }
+            | Op::Preview { .. }
+            | Op::HasFeedGrant { .. }
+            | Op::AssertFeedGrantable { .. }
+            | Op::EthereumWalletReferences { .. } => true,
+            Op::CreateAppScopedIdentity { .. }
+            | Op::EnsureAntWalletIdentity { .. }
+            | Op::ActivateFeedIdentity { .. }
+            | Op::SetFeedIdentity
+            | Op::RevokeFeedAccess { .. }
+            | Op::CreateAt { .. }
+            | Op::Ensure { .. }
+            | Op::Activate { .. }
+            | Op::GrantFeedAccess { .. } => false,
+        }
+    }
+
     pub(crate) fn parse(op: String, m: Members) -> Result<Op, Refused> {
         let only = |allowed: &[&str]| m.only(&op, allowed);
         Ok(match op.as_str() {

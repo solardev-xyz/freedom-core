@@ -1964,3 +1964,102 @@ fn a_set_for_a_new_provider_over_a_full_bound_of_dead_entries_replaces_the_key()
         assert_eq!(main.keys(), expected, "{what}: after a restart");
     }
 }
+
+/// A remove whose answer won't fit one frame (#697): a legacy file's
+/// provider id just short of a frame, with no key store (the test hooks'
+/// `none`: without them the OS key store answers, and the short ids move
+/// out of the file). The answer, which names the removed id `present:
+/// false` after the others, goes with its state unknown instead of
+/// `too_large` (the id, past what it names back, left out), and the
+/// status read and the file show it gone. The same remove again, which
+/// finds nothing, answers the same, and the file is as it was.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_remove_too_large_to_answer_is_answered_state_unknown() {
+    const MAX_PAYLOAD: usize = 1 << 20;
+    let mut main = Main::new(false);
+    let long = "l".repeat(MAX_PAYLOAD - 116);
+    let entry = json!({ "apiKey": "k", "enabled": true });
+    let mut file = serde_json::Map::new();
+    for id in ["b", "c", long.as_str()] {
+        file.insert(id.to_owned(), entry.clone());
+    }
+    std::fs::write(
+        main.file_path(),
+        serde_json::to_string(&Value::Object(file)).unwrap(),
+    )
+    .unwrap();
+    main.start(&[]);
+    let removed = main.remove(&long);
+    assert_eq!(
+        removed["result"],
+        json!({ "reply_too_large": true, "state": "unknown", "reread": {} }),
+        "{}",
+        &removed.to_string()[..removed.to_string().len().min(300)]
+    );
+    assert_eq!(main.status(), ["b", "c"]);
+    let ids: Vec<String> = main
+        .file()
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(ids, ["b", "c"]);
+    let file = std::fs::read(main.file_path()).unwrap();
+    let again = main.remove(&long);
+    assert_eq!(
+        again["result"],
+        json!({ "reply_too_large": true, "state": "unknown", "reread": {} }),
+        "{}",
+        &again.to_string()[..again.to_string().len().min(300)]
+    );
+    assert_eq!(std::fs::read(main.file_path()).unwrap(), file);
+}
+
+/// A first remove that rides this start's migration, past one frame (Codex,
+/// #697's fourth look): the same legacy file, a key store this time, and
+/// `b` removed first. The migration moves `c` into the secrets store and
+/// the remove takes `b` out of the file, and the answer, `c` and the long
+/// id present and `b` not, is past a frame: its state unknown, naming
+/// `b`. The re-read shows the truth: `b` nowhere, `c` an entry, the long id
+/// alone in the file.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_migrating_remove_too_large_to_answer_is_answered_state_unknown() {
+    const MAX_PAYLOAD: usize = 1 << 20;
+    let mut main = Main::new(true);
+    let long = "l".repeat(MAX_PAYLOAD - 116);
+    let entry = json!({ "apiKey": "k", "enabled": true });
+    let mut file = serde_json::Map::new();
+    for id in ["b", "c", long.as_str()] {
+        file.insert(id.to_owned(), entry.clone());
+    }
+    std::fs::write(
+        main.file_path(),
+        serde_json::to_string(&Value::Object(file)).unwrap(),
+    )
+    .unwrap();
+    main.start(&[]);
+    let removed = main.remove("b");
+    assert_eq!(
+        removed["result"],
+        json!({ "reply_too_large": true, "state": "unknown", "reread": { "id": "b" } }),
+        "{}",
+        &removed.to_string()[..removed.to_string().len().min(300)]
+    );
+    assert_eq!(main.entries(), BTreeSet::from(["c".to_owned()]));
+    let ids: Vec<String> = main
+        .file()
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(ids, std::slice::from_ref(&long));
+    let status = main.status();
+    assert!(!status.contains(&"b".to_owned()), "{:?}", &status[..1]);
+    assert!(status.contains(&"c".to_owned()));
+}

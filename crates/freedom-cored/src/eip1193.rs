@@ -1989,7 +1989,7 @@ fn reply(id: u64, answer: &Answer) -> Out {
 
 /// `eip1193.request`'s result: the answer's JSON as it stands.
 fn raw_reply(id: u64, answer: &str) -> Out {
-    let head = format!(r#"{{"type":"response","id":{id},"result":"#);
+    let head = transport::response_head(id) + r#""result":"#;
     let mut payload = Zeroizing::new(Vec::with_capacity(head.len() + answer.len() + 1));
     payload.extend_from_slice(head.as_bytes());
     payload.extend_from_slice(answer.as_bytes());
@@ -2002,7 +2002,7 @@ fn raw_reply(id: u64, answer: &str) -> Out {
 /// minter's buffer, leaves no copy behind in a grown one (as
 /// `approval.issue`'s reply).
 fn device_reply(id: u64, answer: &sign::DeviceAnswer<'_>) -> Out {
-    let head = format!(r#"{{"type":"response","id":{id},"result":"#);
+    let head = transport::response_head(id) + r#""result":"#;
     let size = head.len() + answer.len() + 1;
     let mut payload = Zeroizing::new(Vec::with_capacity(size));
     payload.extend_from_slice(head.as_bytes());
@@ -2016,7 +2016,7 @@ fn device_reply(id: u64, answer: &sign::DeviceAnswer<'_>) -> Out {
 /// `{ device }` answer's: one wiping buffer sized for the whole reply
 /// first, so the token leaves no copy behind in a grown one.
 fn send_reply(id: u64, answer: &send::SendAnswer<'_>) -> Out {
-    let head = format!(r#"{{"type":"response","id":{id},"result":"#);
+    let head = transport::response_head(id) + r#""result":"#;
     let size = head.len() + answer.len() + 1;
     let mut payload = Zeroizing::new(Vec::with_capacity(size));
     payload.extend_from_slice(head.as_bytes());

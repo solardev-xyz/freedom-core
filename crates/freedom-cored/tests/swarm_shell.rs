@@ -3574,3 +3574,227 @@ fn until_cancelled(main: &mut Main, request: u64) -> usize {
         }
     }
 }
+
+/// A history update whose answer won't fit one frame (#697): a row with a
+/// 600 KiB name, then an update adding a 600 KiB error message. Each
+/// request and the add's answer fit; the update's row doesn't. With main's
+/// fragments it goes whole, fragmented. Without them (a hello offering
+/// streams alone), it can't go: it is answered with its state unknown,
+/// naming the op and the row, not `too_large`. Either way the row read back
+/// holds the update, and an update of no row is answered after it on the
+/// same connection. Without fragments a `list` of that row is a read,
+/// refused `too_large`; and an add whose answer can't go names the row's
+/// new id, by which the next update reaches it.
+#[test]
+fn a_history_update_too_large_to_answer_is_answered() {
+    let long = |text: &str, member: &str, value: char, bytes: usize| {
+        let mut object = fc_json::parse(text).unwrap();
+        object.set(member, JsValue::string(value.to_string().repeat(bytes)));
+        object
+    };
+    let entry = |bytes: usize| {
+        long(
+            r#"{"type":"directory","status":"uploading","origin":"freedom://agent","bytesSize":4096}"#,
+            "name",
+            'n',
+            bytes,
+        )
+    };
+    let update = |id: f64| {
+        [
+            ("id", JsValue::Number(id)),
+            (
+                "updates",
+                long(r#"{"status":"failed"}"#, "errorMessage", 'e', 600 * 1024),
+            ),
+        ]
+    };
+    let none = [
+        ("id", JsValue::Number(99.0)),
+        ("updates", fc_json::parse(r#"{"status":"failed"}"#).unwrap()),
+    ];
+    let stored = |root: &Path, at: usize| {
+        let rows = stored_rows(root);
+        let row = rows.as_array().unwrap()[at].clone();
+        assert_eq!(row.get("status"), Some(&JsValue::string("failed")));
+        assert_eq!(
+            row.get("error_message")
+                .and_then(JsValue::as_str)
+                .map(str::len),
+            Some(600 * 1024)
+        );
+    };
+    let unknown = |op: &str, id: &str| {
+        json!({ "reply_too_large": true, "state": "unknown",
+            "reread": { "op": op, "id": { "number": id } } })
+    };
+    // With fragments: the whole row, fragmented.
+    let mut main = swarm_world::main_with(&["swarm"], &[]);
+    let root = main.core.grant_root.clone();
+    set_up(&mut main, &Dir::new(), &JsValue::Object(Vec::new()), T0);
+    assert!(matches!(
+        history_op_from(&mut main, "add", &[("entry", entry(600 * 1024))], "shell"),
+        Got::Value(_)
+    ));
+    let Got::Value(row) = history_op_from(&mut main, "update", &update(1.0), "shell") else {
+        panic!("the row");
+    };
+    assert_eq!(row.get("status"), Some(&JsValue::string("failed")));
+    stored(&root, 0);
+    assert!(matches!(
+        history_op_from(&mut main, "update", &none, "shell"),
+        Got::Value(_)
+    ));
+    // Without: the state unknown, the row read back holding the update.
+    let (_dir, data, locks) = common::dirs();
+    let mut core = common::spawn_env("serve", &data, &locks, &[], &[]);
+    core.grant_moved = vec!["swarm"];
+    core.store_moved = vec!["swarm_stores"];
+    assert!(core.hello()["result"].is_object());
+    let root = core.grant_root.clone();
+    let added = core.call_shell(
+        10,
+        "swarm.history",
+        op_params("add", &[("entry", entry(600 * 1024))]),
+    );
+    assert!(
+        added["result"].get("result_typed").is_some(),
+        "{}",
+        &added.to_string()[..200]
+    );
+    let updated = core.call_shell(11, "swarm.history", op_params("update", &update(1.0)));
+    assert_eq!(
+        updated["result"],
+        unknown("update", "1"),
+        "{}",
+        &updated.to_string()[..updated.to_string().len().min(300)]
+    );
+    stored(&root, 0);
+    let missed = core.call_shell(12, "swarm.history", op_params("update", &none));
+    assert!(missed["result"].get("result_typed").is_some(), "{missed}");
+    let listed = core.call_shell(13, "swarm.history", op_params("list", &[]));
+    assert_eq!(
+        listed["error"]["data"]["reason"],
+        "reply_too_large",
+        "a read: {}",
+        &listed.to_string()[..200]
+    );
+    // An add whose own answer can't go: its request 20 bytes short of a
+    // frame, the row it answers longer; the new row's id comes back.
+    let fill = |bytes: usize| op_params("add", &[("entry", entry(bytes))]);
+    let request = |params: Value| {
+        serde_json::to_string(&common::shell_request(14, "swarm.history", params))
+            .unwrap()
+            .len()
+    };
+    let name = (1 << 20) - 20 - request(fill(0));
+    assert_eq!(request(fill(name)), (1 << 20) - 20);
+    let added = core.call_shell(14, "swarm.history", fill(name));
+    assert_eq!(
+        added["result"],
+        unknown("add", "2"),
+        "{}",
+        &added.to_string()[..200]
+    );
+    let updated = core.call_shell(15, "swarm.history", op_params("update", &update(2.0)));
+    assert_eq!(updated["result"], unknown("update", "2"));
+    stored(&root, 1);
+}
+
+/// History ids past JavaScript's safe range (#697's fifth look): rows A
+/// (9007199254740992) and B (A + 1), which a number can't tell apart. An
+/// update of B by its exact typed string, whose row can't go on a
+/// stream-only connection, names B as its request typed it, and that hint
+/// reaches B alone; an add after a large A, whose answer can't go either,
+/// names the row its insert made, as a decimal string, never A's rounded
+/// number. SQLite's own integers are the check.
+#[test]
+fn a_history_hint_names_the_exact_row() {
+    const A: i64 = 9_007_199_254_740_992;
+    let statuses = |root: &Path| -> Vec<(i64, String)> {
+        let conn = history_db(root);
+        let mut statement = conn
+            .prepare("SELECT id, status FROM publishes ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let seed = |root: &Path, rows: &[(i64, usize)]| {
+        let conn = history_db(root);
+        for (id, name) in rows {
+            conn.execute(
+                "INSERT INTO publishes (id, type, name, status, origin, started_at, completed_at) \
+                 VALUES (?1, 'file', ?2, 'completed', 'freedom://agent', 1, 2)",
+                rusqlite::params![id, "n".repeat(*name)],
+            )
+            .unwrap();
+        }
+    };
+    let start = || {
+        let (dir, data, locks) = common::dirs();
+        let mut core = common::spawn_env("serve", &data, &locks, &[], &[]);
+        core.grant_moved = vec!["swarm"];
+        core.store_moved = vec!["swarm_stores"];
+        assert!(core.hello()["result"].is_object());
+        // The database opened, as any op opens it.
+        let listed = core.call_shell(5, "swarm.history", json!({ "op": "list" }));
+        assert!(listed["result"].get("result_typed").is_some(), "{listed}");
+        let root = core.grant_root.clone();
+        (dir, core, root)
+    };
+    let status = |status: &str| json!({ "object": [["status", { "string": status }]] });
+    let unknown = |op: &str, id: Value| json!({ "reply_too_large": true, "state": "unknown", "reread": { "op": op, "id": id } });
+    // An update of B, named exactly.
+    let (_dir, mut core, root) = start();
+    seed(&root, &[(A, 4), (A + 1, 1_100_000)]);
+    let b = json!({ "string": (A + 1).to_string() });
+    let updated = core.call_shell(
+        10,
+        "swarm.history",
+        json!({ "op": "update", "id": b, "updates": status("failed") }),
+    );
+    assert_eq!(updated["result"], unknown("update", b.clone()));
+    assert_eq!(
+        statuses(&root),
+        [(A, "completed".to_owned()), (A + 1, "failed".to_owned())]
+    );
+    let hinted = updated["result"]["reread"]["id"].clone();
+    let again = core.call_shell(
+        11,
+        "swarm.history",
+        json!({ "op": "update", "id": hinted, "updates": status("uploading") }),
+    );
+    assert_eq!(again["result"]["state"], "unknown");
+    assert_eq!(
+        statuses(&root),
+        [(A, "completed".to_owned()), (A + 1, "uploading".to_owned())],
+        "the hint reaches B alone"
+    );
+    // An add after a large A: the insert's own row.
+    let (_dir, mut core, root) = start();
+    seed(&root, &[(A, 1_100_000)]);
+    let entry = fc_json::parse(
+        r#"{"type":"file","name":"b","status":"uploading","origin":"freedom://agent"}"#,
+    )
+    .unwrap();
+    let added = core.call_shell(12, "swarm.history", op_params("add", &[("entry", entry)]));
+    assert_eq!(
+        added["result"],
+        unknown("add", json!({ "string": (A + 1).to_string() })),
+        "{}",
+        &added.to_string()[..added.to_string().len().min(300)]
+    );
+    let hinted = added["result"]["reread"]["id"].clone();
+    core.call_shell(
+        13,
+        "swarm.history",
+        json!({ "op": "update", "id": hinted, "updates": status("failed") }),
+    );
+    assert_eq!(
+        statuses(&root),
+        [(A, "completed".to_owned()), (A + 1, "failed".to_owned())]
+    );
+}

@@ -92,7 +92,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fc_approval::stores::SwarmStore;
 use fc_eip1193::names::Binding;
-use fc_protocol::error::{ErrorBody, ErrorCode};
+use fc_protocol::error::ErrorBody;
+#[cfg(feature = "testhooks")]
+use fc_protocol::error::ErrorCode;
 use fc_protocol::frame::Frame;
 use fc_protocol::message::{self, CallerKind, PageContext};
 use fc_protocol::stream::{
@@ -362,6 +364,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 written,
                 small: VecDeque::new(),
                 large: VecDeque::new(),
+                changes: transport::Changes::default(),
                 clock: None,
                 stop: None,
                 duplex: Duplex::swarm(WRITER_DATA_CAP),
@@ -633,6 +636,15 @@ impl Thread {
                 } else {
                     wire::request_params(text)
                 };
+                // A page method that may change state is noted; its reads,
+                // one it doesn't know, and a description answer as reads
+                // (#697).
+                if let (false, Ok(asked)) = (describe, &params)
+                    && matches!(&asked.method, fc_swarm_provider::value::Value::String(name)
+                        if fc_swarm_provider::machine::CHANGE_METHODS.iter().any(|m| *name == *m))
+                {
+                    self.wire.changes.ask(id, "swarm.request", text);
+                }
                 self.engine
                     .request_cancellable(&mut self.wire, now, id, params, page, cancelled)
             }
@@ -667,6 +679,14 @@ impl Thread {
                 cancelled,
             } => {
                 let params = params.as_deref().map(RawValue::get);
+                self.wire.changes.ask(id, method, params);
+                // A history update's row, as its request typed it, where
+                // that is exactly the row it binds (#697).
+                if method == "swarm.history"
+                    && let Some(row) = params.and_then(exact_row_id)
+                {
+                    self.wire.changes.hint(id, "id", &row);
+                }
                 match ShellMethod::from_name(method) {
                     Some(shell) => self.engine.shell_cancellable(
                         &mut self.wire,
@@ -1073,6 +1093,9 @@ struct Wire {
     small: VecDeque<(Zeroizing<Vec<u8>>, Option<u64>)>,
     /// Large answers that wait for room, and the events behind one.
     large: VecDeque<(Reply, Option<u64>)>,
+    /// The changes the thread answers and hasn't yet: what an answer that
+    /// can't go names back (#697).
+    changes: transport::Changes,
     /// The machines' fixed `Date.now()`, from the test hooks (D11).
     clock: Option<u64>,
     /// Why the thread must stop, found while acting for the engine.
@@ -1313,18 +1336,24 @@ impl Io for Wire {
         let _ = self.naming.send(naming::In::CancelCheck { tag }, None);
     }
 
+    fn reads(&mut self, id: u64) {
+        self.changes.forget(id);
+    }
+
+    fn inserted(&mut self, id: u64, rowid: i64) {
+        if let Ok(hint) = RawValue::from_string(typed_row_id(rowid)) {
+            self.changes.hint(id, "id", &hint);
+        }
+    }
+
     fn answer(&mut self, id: u64, answer: Answer) {
         let Some(payload) = response(id, &answer) else {
             return;
         };
         // Over one frame for a main that didn't offer fragments, or over
-        // the cap: `too_large` in its place.
-        let reply = Reply::new(&self.link, id, payload).or_else(|| {
-            let mut refused = Zeroizing::new(Vec::with_capacity(128));
-            let error = ErrorBody::new(ErrorCode::TooLarge, "the answer is over the message cap");
-            message::write_error(&mut *refused, id, &error).ok()?;
-            transport::frame(&refused).map(Reply::Whole)
-        });
+        // the cap: `too_large` in its place, or a change's bounded success
+        // where it wrote (#697).
+        let reply = Reply::bounded(&self.link, &mut self.changes, id, payload);
         match reply {
             Some(Reply::Whole(frame)) if frame.len() <= SMALL_ANSWER => {
                 self.small.push_back((frame, Some(id)));
@@ -1555,7 +1584,9 @@ impl Io for Wire {
         {
             return;
         }
-        let Some(frame) = transport::frame(&payload) else {
+        // Past one frame (a key past what a store holds) it is dropped and
+        // logged, as every event past one is (#697).
+        let Some(frame) = transport::frame_bounded(&payload) else {
             return;
         };
         // After every answer queued before it: behind a large answer that
@@ -1686,6 +1717,60 @@ mod tests {
         skew.set(1_001_500);
         assert_eq!(skew.by, 1_500);
     }
+}
+
+/// A history row's id in the typed form (#697): a number within
+/// JavaScript's safe range, or a decimal string past it, where a number
+/// would round to another row.
+fn typed_row_id(rowid: i64) -> String {
+    const SAFE: i64 = 9_007_199_254_740_991;
+    if (-SAFE..=SAFE).contains(&rowid) {
+        format!(r#"{{"number":"{rowid}"}}"#)
+    } else {
+        format!(r#"{{"string":"{rowid}"}}"#)
+    }
+}
+
+/// A history update's typed `id`, as its request gave it, where that is
+/// exactly the row it binds: a typed string (bound as text, compared as
+/// the integer it spells), or a typed number spelling an integer within
+/// JavaScript's safe range. A number past it, or anything else, would be
+/// a rounded or no row: none.
+fn exact_row_id(params: &str) -> Option<Box<RawValue>> {
+    #[derive(serde::Deserialize)]
+    struct Op<'a> {
+        op: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        id: Option<&'a RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Typed<'a> {
+        #[serde(borrow)]
+        string: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        number: Option<std::borrow::Cow<'a, str>>,
+    }
+    let op: Op<'_> = serde_json::from_str(params).ok()?;
+    if op.op.as_deref() != Some("update") {
+        return None;
+    }
+    let id = op.id?;
+    let typed: Typed<'_> = serde_json::from_str(id.get()).ok()?;
+    let exact = match (typed.string, typed.number) {
+        (Some(_), None) => true,
+        (None, Some(number)) => {
+            let digits = number.strip_prefix('-').unwrap_or(&number);
+            !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && number
+                    .parse::<i64>()
+                    .is_ok_and(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+        }
+        _ => false,
+    };
+    exact
+        .then(|| RawValue::from_string(id.get().to_owned()).ok())
+        .flatten()
 }
 
 /// `swarm.request` `id`'s response, as the writer sends it: in a buffer

@@ -1084,3 +1084,59 @@ fn params_are_read_strictly() {
         assert_eq!(error_code(&response), "forbidden", "{method}");
     }
 }
+
+/// The mixed world's device for a discovery of more addresses than it
+/// recorded: each APDU it recorded answered as recorded, any other
+/// discovery read with its first address.
+fn widened(case: &'static Value) -> impl FnMut(usize, &Asked) -> Reply {
+    move |_, asked| {
+        let exchanges = case["exchanges"].as_array().unwrap();
+        let recorded = exchanges
+            .iter()
+            .find(|exchange| exchange["apdu"] == asked.apdu.as_str())
+            .unwrap_or(&exchanges[0]);
+        answer(recorded["answer"].as_str().unwrap())
+    }
+}
+
+/// A check whose answer won't fit one frame (#697): 20 addresses read and
+/// a mismatched record's name long enough that the file, kept, would be
+/// exactly what a load reads while the answer naming it is past one
+/// frame. The answer is measured before the write: the check is a failed
+/// one, nothing kept (the file as it was), `mismatched` empty, and the 20
+/// addresses answered.
+#[test]
+fn a_check_too_large_to_answer_keeps_nothing() {
+    const MAX: usize = 1 << 20;
+    let case = case("discovery-records-mixed");
+    let request = json!({ "scheme": "live", "start": 0, "count": 20 });
+    // The world as recorded: what the kept file and the answer add to the
+    // record's name.
+    let (root, mut core) = mixed(&[]);
+    call(&mut core, 10, "ledger.accounts", request.clone(), "shell");
+    let answered = drive(&mut core, 10, widened(case)).1.unwrap();
+    assert_eq!(answered["result"]["accounts"].as_array().unwrap().len(), 20);
+    assert_eq!(answered["result"]["mismatched"][0]["name"], "Planted");
+    let kept = std::fs::read(meta_path(root.path())).unwrap().len() - "Planted".len();
+    let reply = answered.to_string().len() - "Planted".len();
+    assert!(reply > kept, "{reply} {kept}");
+    // The name that makes the kept file exactly a load's bound.
+    let mut meta = case["meta"].clone();
+    meta["derivedWallets"][2]["name"] = json!("P".repeat(MAX - kept));
+    let root = tempfile::tempdir().unwrap();
+    let mut core = start(root.path(), Some(&meta), true, &[]);
+    let before = std::fs::read(meta_path(root.path())).unwrap();
+    call(&mut core, 10, "ledger.accounts", request, "shell");
+    let answered = drive(&mut core, 10, widened(case)).1.unwrap();
+    assert_eq!(
+        answered["result"]["mismatched"],
+        json!([]),
+        "a failed check"
+    );
+    assert_eq!(answered["result"]["accounts"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        std::fs::read(meta_path(root.path())).unwrap(),
+        before,
+        "nothing kept"
+    );
+}
