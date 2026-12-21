@@ -1993,8 +1993,11 @@ pub struct HeldPage {
 
 /// A held intent's summary (freedom-core #700): what listing and tracking
 /// it need, bounded whatever its transactions hold. Its id, chain, sender,
-/// nonce, state and context; the latest hash, how many there are, and when
-/// the first and the latest came; the latest transaction's fields without
+/// nonce, state and context; the latest hash and how many there are; when
+/// it was committed and last changed, the whole view's `createdAt` and
+/// `updatedAt` (a replacement, a handoff and an outcome move the latter;
+/// each hash's own time is in [`Intents::hashes_page`]); the latest
+/// transaction's fields without
 /// its data (`dataBytes`, its length, in its place), which carry its fees;
 /// its handoffs' tally and the last handoff with its outcome and reason;
 /// the tracker's bracket and unread time, a settlement, a void and a
@@ -2024,11 +2027,8 @@ fn summary(intent: &Intent) -> JsValue {
         ),
         ("hash", opt(latest, |e| text(&e.hash))),
         ("hashCount", num(intent.hashes.len() as f64)),
-        (
-            "createdAt",
-            opt(intent.hashes.first().and_then(|e| e.at), num),
-        ),
-        ("updatedAt", opt(latest.and_then(|e| e.at), num)),
+        ("createdAt", num(intent.created_at)),
+        ("updatedAt", num(intent.updated_at)),
         (
             "fields",
             opt(latest.and_then(|e| e.fields.as_ref()), summary_fields),

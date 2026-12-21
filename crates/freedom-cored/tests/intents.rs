@@ -1323,6 +1323,27 @@ fn an_oversized_intent_among_small_ones_pages() {
     }
 }
 
+/// Intent `id`'s summary, from the held pages.
+fn held_summary(main: &mut Main, id: &str) -> Value {
+    let mut cursor = Value::Null;
+    loop {
+        let page = main.result(
+            "intents.held_page",
+            &json!({ "cursor": cursor }).to_string(),
+        );
+        if let Some(found) = page["intents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["intentId"] == id)
+        {
+            return found.clone();
+        }
+        assert!(!page["next"].is_null(), "{id} is not held");
+        cursor = page["next"].clone();
+    }
+}
+
 /// A cursor names a place, not an index (#700). Three senders, low <
 /// mid < high: a first page of two (low's 5 and 10), then between pages
 /// the intent the cursor names (low's 10) is voided, mid's last one too,
@@ -1409,4 +1430,85 @@ fn an_unknown_intents_id_is_quoted_short() {
             "{method}"
         );
     }
+}
+
+/// A summary's times are its whole view's (#700): `createdAt` when it was
+/// committed, `updatedAt` when it last changed, which a replacement, a
+/// handoff and an outcome each move and a track doesn't. An hour-old
+/// intent whose payment just failed to go out is as recent in its summary
+/// as in its view, so the tracker polls it as often.
+#[test]
+fn a_summary_has_its_views_times() {
+    let mut main = Main::new(&["intents"]);
+    main.start();
+    let (key, sender) = signer(0x31);
+    const HOUR: u64 = 3_600_000;
+    const COMMITTED: u64 = 1_763_000_000_000;
+    let times = |main: &mut Main, id: &str| {
+        let summary = held_summary(main, id);
+        let view = main.result("intents.get", &json!({ "intent_id": id }).to_string());
+        let view = &view["intent"];
+        assert_eq!(summary["createdAt"], view["createdAt"], "{summary}");
+        assert_eq!(summary["updatedAt"], view["updatedAt"], "{summary}");
+        let last = view["handoffs"]
+            .as_array()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(summary["lastHandoff"], last);
+        (
+            summary["createdAt"].as_u64().unwrap(),
+            summary["updatedAt"].as_u64().unwrap(),
+        )
+    };
+    main.set("clock", &COMMITTED.to_string());
+    let id = commit_original(&mut main, &key, &sender, 0);
+    assert_eq!(times(&mut main, &id), (COMMITTED, COMMITTED));
+    // A speed-up, ten minutes on.
+    let replaced = COMMITTED + HOUR / 6;
+    main.set("clock", &replaced.to_string());
+    let (hash, raw) = signed_tx(&key, 0, "0x", 2_000_000_000);
+    main.result(
+        "intents.commit",
+        &json!({ "run": HELD_RUN, "intent_id": id, "chain_id": 1, "sender": sender,
+            "nonce": 0, "hash": hash, "raw": raw, "via": "replacement" })
+        .to_string(),
+    );
+    assert_eq!(times(&mut main, &id), (COMMITTED, replaced));
+    // Handed off an hour after the commit, pending.
+    let handed_off = COMMITTED + HOUR;
+    main.set("clock", &handed_off.to_string());
+    let handoff = main.result(
+        "intents.handoff",
+        &json!({ "run": HELD_RUN, "intent_id": id }).to_string(),
+    );
+    let handoff_id = handoff["handoff"]["handoffId"].as_str().unwrap().to_owned();
+    assert_eq!(times(&mut main, &id), (COMMITTED, handed_off));
+    // Not sent, a minute later.
+    let not_sent = handed_off + 60_000;
+    main.set("clock", &not_sent.to_string());
+    main.result(
+        "intents.outcome",
+        &json!({ "run": HELD_RUN, "intent_id": id, "handoff_id": handoff_id,
+            "outcome": "not_sent", "source": "rpc", "reason_class": "network" })
+        .to_string(),
+    );
+    assert_eq!(times(&mut main, &id), (COMMITTED, not_sent));
+    // A track moves neither.
+    main.set("clock", &(not_sent + 60_000).to_string());
+    main.result(
+        "intents.track",
+        &json!({ "run": HELD_RUN, "intent_id": id, "unread_since": not_sent + 30_000 }).to_string(),
+    );
+    assert_eq!(times(&mut main, &id), (COMMITTED, not_sent));
+    // Each hash keeps its own time, in the history.
+    let history = main.result("intents.hashes", &json!({ "intent_id": id }).to_string());
+    let at: Vec<&Value> = history["hashes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| &h["at"])
+        .collect();
+    assert_eq!(at, [&json!(COMMITTED), &json!(replaced)]);
 }

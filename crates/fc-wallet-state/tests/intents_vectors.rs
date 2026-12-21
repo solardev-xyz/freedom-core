@@ -69,6 +69,84 @@ fn texts(values: &[JsValue]) -> Vec<String> {
     values.iter().map(JsValue::stringify).collect()
 }
 
+/// Each held intent's summary (freedom-core #700) says what its whole view
+/// says in every member they share: its times (`updatedAt` the intent's
+/// own, moved by a handoff and an outcome as the view's is), its tally,
+/// tracker, settlement, void and retirement, its last handoff, and its
+/// latest fields but the data, whose length `dataBytes` gives.
+fn summaries_match_views(name: &str, store: &Intents) {
+    let views = store.held();
+    let page = store.held_page(None, usize::MAX, usize::MAX);
+    assert_eq!(page.intents.len(), views.len(), "{name}");
+    for (summary, view) in page.intents.iter().zip(&views) {
+        let id = field(view, "intentId").stringify();
+        for key in [
+            "intentId",
+            "chainId",
+            "sender",
+            "nonce",
+            "state",
+            "recovered",
+            "context",
+            "hash",
+            "createdAt",
+            "updatedAt",
+            "handoffCount",
+            "possiblySent",
+            "bracket",
+            "unreadSince",
+            "settlement",
+            "voidedAt",
+            "retirement",
+        ] {
+            assert!(summary.get(key).is_some(), "{name}: {id}'s {key}");
+            assert_eq!(
+                field(summary, key).stringify(),
+                field(view, key).stringify(),
+                "{name}: {id}'s {key}"
+            );
+        }
+        assert_eq!(
+            number(field(summary, "hashCount")),
+            items(field(view, "hashes")).len() as f64,
+            "{name}: {id}'s hashCount"
+        );
+        let last = items(field(view, "handoffs")).last();
+        assert_eq!(
+            field(summary, "lastHandoff").stringify(),
+            last.map_or_else(|| "null".to_owned(), JsValue::stringify),
+            "{name}: {id}'s lastHandoff"
+        );
+        let (ours, theirs) = (field(summary, "fields"), field(view, "fields"));
+        if matches!(theirs, JsValue::Null) {
+            assert!(matches!(ours, JsValue::Null), "{name}: {id}'s fields");
+            continue;
+        }
+        for key in [
+            "type",
+            "to",
+            "value",
+            "gasLimit",
+            "maxFeePerGas",
+            "maxPriorityFeePerGas",
+            "gasPrice",
+        ] {
+            assert_eq!(
+                field(ours, key).stringify(),
+                field(theirs, key).stringify(),
+                "{name}: {id}'s fields.{key}"
+            );
+        }
+        let data = field(theirs, "data").as_str().unwrap();
+        assert_eq!(
+            number(field(ours, "dataBytes")),
+            ((data.len() - 2) / 2) as f64,
+            "{name}: {id}'s fields.dataBytes"
+        );
+        assert!(ours.get("data").is_none(), "{name}: no calldata");
+    }
+}
+
 #[test]
 fn the_limits_and_line_maxima_are_the_references() {
     let vectors = intents();
@@ -181,6 +259,7 @@ fn check_load(name: &str, records: &[JsValue], load: &JsValue, limits: Limits) {
     for summary in &whole.intents {
         assert!(summary.get("raw").is_none(), "{name}: no signed bytes");
     }
+    summaries_match_views(name, &store);
     for entry in items(field(load, "by_key")) {
         let key = field(entry, "key").as_js_string();
         let ours = store
@@ -455,6 +534,7 @@ fn every_step_of_every_run_writes_as_the_reference_writes_it() {
                 texts(items(field(live, "list"))),
                 "{name}: list()"
             );
+            summaries_match_views(&name, &store);
             // An original handed off after its replacement: its bytes are
             // not the latest, which `signed` must not answer instead.
             if field(step, "op").as_str() == Some("handoff")
