@@ -273,6 +273,7 @@ const CAPABILITIES: &[&str] = &[
     "accounts.set_active",
     "accounts.rename",
     "accounts.remove",
+    "accounts.resolve",
     "nodes.write_identity",
     "nodes.op_status",
     "nodes.seal_radicle_key",

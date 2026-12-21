@@ -933,6 +933,7 @@ fn only_protocol_2_is_spoken() {
         "accounts.set_active",
         "accounts.rename",
         "accounts.remove",
+        "accounts.resolve",
         "nodes.write_identity",
         "nodes.op_status",
         "nodes.seal_radicle_key",
