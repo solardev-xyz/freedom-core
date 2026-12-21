@@ -1482,7 +1482,11 @@ fn an_unknown_intents_id_is_quoted_short() {
 /// committed, `updatedAt` when it last changed, which a replacement, a
 /// handoff and an outcome each move and a track doesn't. An hour-old
 /// intent whose payment just failed to go out is as recent in its summary
-/// as in its view, so the tracker polls it as often.
+/// as in its view, so the tracker polls it as often. After a compaction and
+/// a restart both are the `held` line's `at`, in the summary as in the view,
+/// even where that isn't the first hash's time, and earlier than the latest
+/// hash's: neither is a durable last-activity time, and each hash's own
+/// time stays in `intents.hashes`.
 #[test]
 fn a_summary_has_its_views_times() {
     let mut main = Main::new(&["intents"]);
@@ -1549,14 +1553,38 @@ fn a_summary_has_its_views_times() {
     );
     assert_eq!(times(&mut main, &id), (COMMITTED, not_sent));
     // Each hash keeps its own time, in the history.
-    let history = main.result("intents.hashes", &json!({ "intent_id": id }).to_string());
-    let at: Vec<&Value> = history["hashes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|h| &h["at"])
-        .collect();
-    assert_eq!(at, [&json!(COMMITTED), &json!(replaced)]);
+    let hash_times = |main: &mut Main| {
+        let history = main.result("intents.hashes", &json!({ "intent_id": id }).to_string());
+        history["hashes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["at"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(hash_times(&mut main), [COMMITTED, replaced]);
+    // Compacted to one `held` line, whose `at` is the commit's time, then
+    // set an hour earlier: a file compaction never writes, but one a load
+    // takes. After a restart, the view's times are both that `at`, and so
+    // are the summary's: not the first hash's time, nor the latest's.
+    main.result("intents.compact", "{}");
+    let mut records = fc_store::journal::parse(&main.bytes()).records;
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(field(&records[0], "type").as_str(), Some("held"));
+    let JsValue::Object(held) = &mut records[0] else {
+        panic!("{records:?}")
+    };
+    let snapshot = COMMITTED - HOUR;
+    for (key, value) in held.iter_mut() {
+        if *key == "at" {
+            assert_eq!(*value, JsValue::Number(COMMITTED as f64));
+            *value = JsValue::Number(snapshot as f64);
+        }
+    }
+    std::fs::write(main.path(FILE), lines(&records)).unwrap();
+    main.start();
+    assert_eq!(times(&mut main, &id), (snapshot, snapshot));
+    assert_eq!(hash_times(&mut main), [COMMITTED, replaced]);
 }
 
 /// A loaded transaction past what a live write takes (#700): a file may
