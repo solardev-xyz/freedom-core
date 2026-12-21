@@ -573,9 +573,10 @@ fn a_signer_for_an_address_is_one_that_can_sign() {
 fn a_set_aside_is_seen_whatever_is_kept() {
     let root = tempfile::tempdir().unwrap();
     let (mut core, mut id, hello) = with_vault_reporting(root.path());
-    // Landlock confining the daemon's files (tests/serve_confined.rs).
-    let files_confined =
-        cfg!(target_os = "linux") && hello["result"]["confinement"]["files"] == "enforced";
+    // The linked file below is Unix's case: Windows creates no symlink
+    // without a privilege the test doesn't have.
+    #[cfg(not(unix))]
+    let _ = hello;
     let dir = root.path().join("identity");
     std::fs::write(meta_path(root.path()), b"[]").unwrap();
     let first = resolve(&mut core, &mut id, json!({ "index": 0 }));
@@ -590,6 +591,9 @@ fn a_set_aside_is_seen_whatever_is_kept() {
     assert_eq!(numbered["metadata"], "set_aside", "{numbered}");
     #[cfg(unix)]
     {
+        // Landlock confining the daemon's files (tests/serve_confined.rs).
+        let files_confined =
+            cfg!(target_os = "linux") && hello["result"]["confinement"]["files"] == "enforced";
         std::fs::remove_file(dir.join("vault-meta.json.unreadable-3")).unwrap();
         let target = root.path().join("elsewhere.json");
         std::fs::write(&target, b"{}").unwrap();
