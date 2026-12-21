@@ -1754,6 +1754,40 @@ impl Intents {
         held.into_iter().map(view).collect()
     }
 
+    /// One page of `held()`, in its order (chain, sender, nonce, then id),
+    /// each intent as its [`summary`] (freedom-core #700): the held intents
+    /// after `after`, at most `limit` (at least one), and no more than
+    /// `budget` bytes of summaries once the first is in. `next` names the
+    /// last one given while any remain, for the page after it: an intent
+    /// held, settled or committed between pages moves nothing else, since a
+    /// page starts strictly after a place, not at an index.
+    pub fn held_page(&self, after: Option<&HeldKey>, limit: usize, budget: usize) -> HeldPage {
+        let mut held: Vec<&Intent> = self
+            .held_intents()
+            .filter(|i| after.is_none_or(|after| HeldKey::of(i) > *after))
+            .collect();
+        held.sort_by(|a, b| HeldKey::of(a).cmp(&HeldKey::of(b)));
+        let mut intents = Vec::new();
+        let mut used = 0usize;
+        let mut last = None;
+        for intent in &held {
+            let shown = summary(intent);
+            let len = shown.stringify().len() + 1;
+            if intents.len() == limit.max(1) || (!intents.is_empty() && used + len > budget) {
+                break;
+            }
+            used += len;
+            intents.push(shown);
+            last = Some(HeldKey::of(intent));
+        }
+        let next = if intents.len() < held.len() {
+            last
+        } else {
+            None
+        };
+        HeldPage { intents, next }
+    }
+
     /// `list()`: every intent known, in the order the load met them.
     pub fn list(&self) -> Vec<JsValue> {
         self.in_order().into_iter().map(view).collect()
@@ -1791,6 +1825,154 @@ fn camel_fields(fields: &JsValue) -> JsValue {
         ("to", f("to")),
         ("value", f("value")),
         ("data", f("data")),
+        ("gasLimit", f("gas_limit")),
+        ("maxFeePerGas", f("max_fee_per_gas")),
+        ("maxPriorityFeePerGas", f("max_priority_fee_per_gas")),
+        ("gasPrice", f("gas_price")),
+    ])
+}
+
+/// A held intent's place in `held()`'s order (freedom-core #700): its
+/// chain, sender, nonce, then id, which no two intents share. Its cursor is
+/// `<chain>:<sender>:<nonce>:<id>`, the numbers as JavaScript writes them;
+/// no part holds a `:`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldKey {
+    chain_id: f64,
+    sender: String,
+    nonce: f64,
+    id: JsString,
+}
+
+impl HeldKey {
+    fn of(intent: &Intent) -> HeldKey {
+        HeldKey {
+            chain_id: intent.chain_id,
+            sender: intent.sender.clone(),
+            nonce: intent.nonce,
+            id: intent.id.clone(),
+        }
+    }
+
+    /// The cursor `intents.held` answers as `next`.
+    pub fn cursor(&self) -> String {
+        format!(
+            "{}:{}:{}:{}",
+            n(self.chain_id),
+            self.sender,
+            n(self.nonce),
+            self.id
+        )
+    }
+
+    /// A cursor read back: `None` for one this never wrote (its parts
+    /// missing, a number that isn't one, an id or sender out of form).
+    pub fn parse(cursor: &str) -> Option<HeldKey> {
+        let mut parts = cursor.split(':');
+        let (chain, sender, nonce, id) =
+            (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        if parts.next().is_some() {
+            return None;
+        }
+        let number = |text: &str| {
+            let value: f64 = text.parse().ok()?;
+            (value.is_finite() && n(value) == text).then_some(value)
+        };
+        let id_form = (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let sender_form =
+            (1..=64).contains(&sender.len()) && sender.bytes().all(|b| b.is_ascii_alphanumeric());
+        if !id_form || !sender_form {
+            return None;
+        }
+        Some(HeldKey {
+            chain_id: number(chain)?,
+            sender: sender.to_owned(),
+            nonce: number(nonce)?,
+            id: JsString::from(id),
+        })
+    }
+}
+
+impl Eq for HeldKey {}
+
+impl PartialOrd for HeldKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeldKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.chain_id
+            .total_cmp(&other.chain_id)
+            .then_with(|| self.sender.cmp(&other.sender))
+            .then_with(|| self.nonce.total_cmp(&other.nonce))
+            .then_with(|| self.id.cmp(&other.id))
+    }
+}
+
+/// A page of [`Intents::held_page`]: the summaries, and the place after
+/// which the next page starts, while any remain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldPage {
+    pub intents: Vec<JsValue>,
+    pub next: Option<HeldKey>,
+}
+
+/// A held intent's summary (freedom-core #700): what tracking it needs,
+/// bounded whatever its transactions hold. Its id, chain, sender, nonce,
+/// state and context; the latest hash and how many there are; the latest
+/// transaction's fields without its data (`dataBytes`, its length, in its
+/// place), which carry its fees; and its handoffs' tally. No signed bytes:
+/// `intents.get` answers the whole view.
+fn summary(intent: &Intent) -> JsValue {
+    let latest = intent.hashes.last();
+    let (count, possibly_sent) = intent.tally();
+    object(vec![
+        ("intentId", JsValue::String(intent.id.clone())),
+        ("chainId", num(intent.chain_id)),
+        ("sender", text(&intent.sender)),
+        ("nonce", num(intent.nonce)),
+        ("state", text(intent.state.name())),
+        ("recovered", JsValue::Bool(intent.recovered)),
+        (
+            "context",
+            opt(intent.context.as_ref(), |c| {
+                object(vec![
+                    ("kind", text(&c.kind)),
+                    ("origin", opt(c.origin.clone(), JsValue::String)),
+                    ("key", opt(c.key.clone(), JsValue::String)),
+                    ("walletIndex", opt(c.wallet_index, num)),
+                ])
+            }),
+        ),
+        ("hash", opt(latest, |e| text(&e.hash))),
+        ("hashCount", num(intent.hashes.len() as f64)),
+        (
+            "fields",
+            opt(latest.and_then(|e| e.fields.as_ref()), summary_fields),
+        ),
+        ("handoffCount", num(count)),
+        ("possiblySent", JsValue::Bool(possibly_sent)),
+    ])
+}
+
+/// A transaction's fields as [`camel_fields`] gives them, its data's length
+/// (`dataBytes`) in place of the data.
+fn summary_fields(fields: &JsValue) -> JsValue {
+    let f = |key| fields.get(key).cloned().unwrap_or(JsValue::Undefined);
+    let data_bytes = match fields.get("data").and_then(JsValue::as_str) {
+        Some(hex) => num((hex.len().saturating_sub(2) / 2) as f64),
+        None => JsValue::Null,
+    };
+    object(vec![
+        ("type", f("type")),
+        ("to", f("to")),
+        ("value", f("value")),
+        ("dataBytes", data_bytes),
         ("gasLimit", f("gas_limit")),
         ("maxFeePerGas", f("max_fee_per_gas")),
         ("maxPriorityFeePerGas", f("max_priority_fee_per_gas")),

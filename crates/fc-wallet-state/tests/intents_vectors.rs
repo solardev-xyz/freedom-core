@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use fc_json::JsString;
 use fc_json::JsValue;
 use fc_wallet_state::intents::{
-    Intents, LIMITS, Limits, Refusal, Room, Write, handoff_line_max, line_bytes, outcome_line_max,
-    terminal_line_max,
+    HeldKey, Intents, LIMITS, Limits, Refusal, Room, Write, handoff_line_max, line_bytes,
+    outcome_line_max, terminal_line_max,
 };
 
 static UNDEFINED: JsValue = JsValue::Undefined;
@@ -155,6 +155,32 @@ fn check_load(name: &str, records: &[JsValue], load: &JsValue, limits: Limits) {
         texts(items(field(load, "held"))),
         "{name}: held()"
     );
+    // Its pages (freedom-core #700), one intent at a time and past a
+    // one-byte budget (a page always holds one), give `held()`'s intents in
+    // its order, each cursor read back as it was written.
+    let mut paged = Vec::new();
+    let mut after = None;
+    loop {
+        let page = store.held_page(after.as_ref(), 100, 1);
+        assert!(page.intents.len() <= 1, "{name}: the budget");
+        paged.extend(page.intents.iter().map(|v| field(v, "intentId").clone()));
+        let Some(next) = page.next else {
+            break;
+        };
+        assert_eq!(
+            HeldKey::parse(&next.cursor()).as_ref(),
+            Some(&next),
+            "{name}"
+        );
+        after = Some(next);
+    }
+    assert_eq!(texts(&paged), texts(&held), "{name}: held_page()");
+    let whole = store.held_page(None, 100, usize::MAX);
+    assert_eq!(whole.intents.len(), held.len(), "{name}");
+    assert!(whole.next.is_none(), "{name}");
+    for summary in &whole.intents {
+        assert!(summary.get("raw").is_none(), "{name}: no signed bytes");
+    }
     for entry in items(field(load, "by_key")) {
         let key = field(entry, "key").as_js_string();
         let ours = store

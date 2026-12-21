@@ -913,3 +913,253 @@ fn a_replacement_too_large_to_answer_is_answered_state_unknown() {
     assert_eq!(view["intent"]["hash"], fourth.as_str());
     assert_eq!(view["intent"]["hashes"].as_array().unwrap().len(), 4);
 }
+
+const HELD_RUN: &str = "00000000-0000-4000-8000-000000000700";
+
+/// A signer the paging tests commit as, `seed` its key's bytes.
+fn signer(seed: u8) -> (k256::ecdsa::SigningKey, String) {
+    let key = k256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap();
+    let sender = fc_evm::to_hex(&fc_evm::address_of(&key));
+    (key, sender)
+}
+
+/// A signed legacy transaction on chain 1: its hash and raw bytes.
+fn signed_tx(
+    key: &k256::ecdsa::SigningKey,
+    nonce: u64,
+    data: &str,
+    gas_price: u64,
+) -> (String, String) {
+    let tx = fc_evm::Transaction::from_json(&json!({
+        "type": 0, "chain_id": "1", "nonce": nonce.to_string(), "gas_limit": "3000000",
+        "to": "0xabababababababababababababababababababab", "value": "0",
+        "data": data, "gas_price": gas_price.to_string(),
+    }))
+    .unwrap()
+    .sign(key)
+    .unwrap();
+    (fc_evm::to_hex(&tx.hash), fc_evm::to_hex(&tx.raw))
+}
+
+/// An original committed for `sender` at `nonce`: its id.
+fn commit_original(
+    main: &mut Main,
+    key: &k256::ecdsa::SigningKey,
+    sender: &str,
+    nonce: u64,
+) -> String {
+    let (hash, raw) = signed_tx(key, nonce, "0x", 1_000_000_000);
+    let committed = main.result(
+        "intents.commit",
+        &json!({
+            "run": HELD_RUN, "chain_id": 1, "sender": sender, "nonce": nonce, "hash": hash,
+            "raw": raw, "via": "original",
+            "context": { "kind": "payment", "origin": "https://shop.example",
+                "key": format!("order-{sender}-{nonce}"), "walletIndex": 0 },
+        })
+        .to_string(),
+    );
+    committed["intent"]["intentId"].as_str().unwrap().to_owned()
+}
+
+/// Every page of `intents.held` at `limit`, in order: each page's ids, and
+/// the pages' cursors.
+fn held_pages(main: &mut Main, limit: Option<u64>) -> Vec<Vec<String>> {
+    let mut pages = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let mut params = json!({ "cursor": cursor });
+        if let Some(limit) = limit {
+            params["limit"] = json!(limit);
+        }
+        let page = main.result("intents.held", &params.to_string());
+        pages.push(
+            page["intents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["intentId"].as_str().unwrap().to_owned())
+                .collect(),
+        );
+        if page["next"].is_null() {
+            return pages;
+        }
+        cursor = page["next"].clone();
+    }
+}
+
+/// `intents.held` in pages (#700): 120 held intents of four senders answer
+/// 50, 50 and 20 at the default size, and every intent exactly once, in
+/// `held()`'s order (chain, sender, nonce), at any size; each a summary,
+/// without signed bytes. A size out of range, or a cursor this never
+/// wrote, is `invalid_argument`.
+#[test]
+fn many_held_intents_come_in_pages() {
+    let mut main = Main::new(&["intents"]);
+    main.start();
+    let mut held = Vec::new();
+    for seed in 1..=4u8 {
+        let (key, sender) = signer(seed);
+        for nonce in 0..30u64 {
+            let id = commit_original(&mut main, &key, &sender, nonce);
+            held.push((sender.clone(), nonce, id));
+        }
+    }
+    held.sort();
+    let ids: Vec<String> = held.into_iter().map(|(_, _, id)| id).collect();
+    let pages = held_pages(&mut main, None);
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [50, 50, 20]);
+    assert_eq!(pages.concat(), ids);
+    for limit in [1, 7, 100] {
+        assert_eq!(held_pages(&mut main, Some(limit)).concat(), ids, "{limit}");
+    }
+    let first = main.result("intents.held", "{}");
+    let summary = &first["intents"][0];
+    assert!(
+        summary.get("raw").is_none() && summary.get("hashes").is_none(),
+        "{summary}"
+    );
+    assert_eq!(summary["hashCount"], 1);
+    assert_eq!(summary["fields"]["dataBytes"], 0);
+    assert_eq!(summary["fields"]["gasPrice"], "1000000000");
+    assert_eq!(summary["state"], "held");
+    assert_eq!(summary["context"]["kind"], "payment");
+    for params in [
+        json!({ "limit": 0 }),
+        json!({ "limit": 101 }),
+        json!({ "limit": 1.5 }),
+        json!({ "limit": "5" }),
+        json!({ "cursor": "nope" }),
+        json!({ "cursor": 5 }),
+        json!({ "cursor": "1:0xab:01:x" }),
+        json!({ "extra": true }),
+    ] {
+        let refused = main.call("intents.held", &params.to_string());
+        assert_eq!(code(&refused), "invalid_argument", "{params}: {refused}");
+    }
+}
+
+/// One held intent whose whole view is past one frame (four 90 KiB
+/// replacements) among small ones: the held pages answer every one, its
+/// summary a few hundred bytes; `intents.get` refuses its view as too large
+/// on its own, and answers the others whole.
+#[test]
+fn an_oversized_intent_among_small_ones_pages() {
+    let mut main = Main::new(&["intents"]);
+    main.start();
+    let (small_key, small_sender) = signer(2);
+    let mut small = Vec::new();
+    for nonce in 0..3u64 {
+        small.push(commit_original(&mut main, &small_key, &small_sender, nonce));
+    }
+    let (key, sender) = signer(0x11);
+    let data = format!("0x{}", "ab".repeat(90 * 1024));
+    let mut big = String::new();
+    for (n, gas_price) in [1u64, 2, 3, 4].into_iter().enumerate() {
+        let (hash, raw) = signed_tx(&key, 0, &data, gas_price * 1_000_000_000);
+        let mut params = json!({
+            "run": HELD_RUN, "chain_id": 1, "sender": sender, "nonce": 0, "hash": hash,
+            "raw": raw, "via": if n == 0 { "original" } else { "replacement" },
+        });
+        if n == 0 {
+            params["context"] = json!({ "kind": "payment", "origin": "https://shop.example",
+                "key": "order-big", "walletIndex": 0 });
+        } else {
+            params["intent_id"] = json!(big);
+        }
+        let reply = main.call("intents.commit", &params.to_string());
+        if n == 0 {
+            big = reply["result"]["intent"]["intentId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        }
+    }
+    let page = main.result("intents.held", "{}");
+    assert!(page["next"].is_null());
+    let ids: Vec<&str> = page["intents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["intentId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 4);
+    assert!(ids.contains(&big.as_str()));
+    let summary = page["intents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["intentId"] == big.as_str())
+        .unwrap();
+    assert_eq!(summary["hashCount"], 4);
+    assert_eq!(summary["fields"]["dataBytes"], 90 * 1024);
+    assert_eq!(summary["fields"]["gasPrice"], "4000000000");
+    assert!(summary.to_string().len() < 2048, "{summary}");
+    let whole = main.call("intents.get", &json!({ "intent_id": big }).to_string());
+    assert_eq!(
+        whole["error"]["data"]["reason"], "reply_too_large",
+        "a read refused"
+    );
+    for id in &small {
+        let got = main.result("intents.get", &json!({ "intent_id": id }).to_string());
+        assert_eq!(got["intent"]["intentId"], id.as_str());
+    }
+}
+
+/// A cursor names a place, not an index (#700): between pages, an intent
+/// is voided (it leaves `held`), and two are committed, one sorting before
+/// the cursor and one after (other senders: an account's new nonce must be
+/// above its held ones). The pages miss no intent held throughout and give
+/// none twice; the one after the cursor comes, the one before it doesn't,
+/// and the voided one doesn't.
+#[test]
+fn a_cursor_holds_its_place_across_a_change() {
+    let mut main = Main::new(&["intents"]);
+    main.start();
+    let mut signers: Vec<_> = (5..=7u8).map(signer).collect();
+    signers.sort_by(|a, b| a.1.cmp(&b.1));
+    let [(low_key, low), (key, sender), (high_key, high)] = <[_; 3]>::try_from(signers).unwrap();
+    let mut ids = Vec::new();
+    for nonce in [10u64, 20, 30, 40, 50, 60] {
+        ids.push(commit_original(&mut main, &key, &sender, nonce));
+    }
+    let first = main.result("intents.held", &json!({ "limit": 2 }).to_string());
+    let seen: Vec<String> = first["intents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["intentId"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(seen, ids[..2]);
+    // The changes: nonce 60 voided (the highest, as a void needs); one of
+    // a sender sorting before this one committed, and one after.
+    let voided = main.call(
+        "intents.void",
+        &json!({ "run": HELD_RUN, "intent_id": ids[5], "lock": true }).to_string(),
+    );
+    assert_eq!(voided["result"]["intent"]["state"], "voided", "{voided}");
+    let before = commit_original(&mut main, &low_key, &low, 0);
+    let after = commit_original(&mut main, &high_key, &high, 0);
+    let mut rest = Vec::new();
+    let mut cursor = first["next"].clone();
+    while !cursor.is_null() {
+        let page = main.result(
+            "intents.held",
+            &json!({ "limit": 2, "cursor": cursor }).to_string(),
+        );
+        rest.extend(
+            page["intents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v["intentId"].as_str().unwrap().to_owned()),
+        );
+        cursor = page["next"].clone();
+    }
+    assert_eq!(
+        rest,
+        [ids[2].clone(), ids[3].clone(), ids[4].clone(), after],
+        "30, 40, 50, then the later sender's"
+    );
+    assert!(!rest.contains(&before) && !rest.contains(&ids[5]));
+}

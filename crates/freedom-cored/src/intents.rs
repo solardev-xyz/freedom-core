@@ -183,7 +183,13 @@ fn members(method: &str) -> Option<&'static [Member]> {
             Member("sender", Some("sender"), Ty::Str, true),
         ],
         "intents.void_refusal" => &[ID, RUN],
-        "intents.compact" | "intents.held" | "intents.list" | "intents.usage" => &[],
+        // A page of the held intents (#700), not the reference's argument:
+        // its size and the cursor a page answered.
+        "intents.held" => &[
+            Member("limit", Some("limit"), Ty::Num, false),
+            Member("cursor", Some("cursor"), Ty::StrOrNull, false),
+        ],
+        "intents.compact" | "intents.list" | "intents.usage" => &[],
         _ => return None,
     })
 }
@@ -505,6 +511,16 @@ fn load(root: PathBuf, wall_ms: u64) -> Result<Live, ErrorBody> {
     Ok(live)
 }
 
+/// `intents.held`'s page (#700) when the request names no `limit`, and
+/// the most it may name.
+const HELD_PAGE: usize = 50;
+const MAX_HELD_PAGE: usize = 100;
+
+/// The summaries one page holds at most, in bytes: a page always fits one
+/// frame, with room to spare, whatever its intents hold (a summary is a few
+/// KiB at most, its origin and key bounded).
+const HELD_PAGE_BYTES: usize = 512 * 1024;
+
 /// A read's answer.
 fn read(state: &Intents, file: u64, method: &str, p: &Params) -> Result<String, ErrorBody> {
     let arg = |key: &str| p.args.get(key);
@@ -514,7 +530,35 @@ fn read(state: &Intents, file: u64, method: &str, p: &Params) -> Result<String, 
             r#"{{"intent":{}}}"#,
             shown(state.by_key(arg("key").and_then(JsValue::as_js_string)))
         ),
-        "intents.held" => format!(r#"{{"intents":{}}}"#, texts(state.held())),
+        "intents.held" => {
+            let limit = match arg("limit") {
+                None => HELD_PAGE,
+                Some(JsValue::Number(n))
+                    if n.fract() == 0.0 && (1.0..=MAX_HELD_PAGE as f64).contains(n) =>
+                {
+                    *n as usize
+                }
+                Some(_) => return Err(invalid()),
+            };
+            let after = match arg("cursor") {
+                None | Some(JsValue::Null) => None,
+                Some(cursor) => Some(
+                    cursor
+                        .as_str()
+                        .and_then(fc_wallet_state::intents::HeldKey::parse)
+                        .ok_or_else(invalid)?,
+                ),
+            };
+            let page = state.held_page(after.as_ref(), limit, HELD_PAGE_BYTES);
+            let next = page
+                .next
+                .map_or(JsValue::Null, |key| JsValue::string(key.cursor()));
+            format!(
+                r#"{{"intents":{},"next":{}}}"#,
+                texts(page.intents),
+                next.stringify()
+            )
+        }
         "intents.list" => format!(r#"{{"intents":{}}}"#, texts(state.list())),
         "intents.held_nonces" => {
             let chain_id = match arg("chainId") {
