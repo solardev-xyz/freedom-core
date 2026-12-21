@@ -1418,12 +1418,14 @@ impl Vault {
     /// signs as; and the address the core's list showed (`shown`, read
     /// once) is the account's now: the key's while the vault is unlocked,
     /// the record's for a device or a Safe. An address that couldn't be
-    /// read is never one. A vault account while the vault is locked has no
-    /// address to compare: its signature waits for the unlock, and a token
-    /// minted for it binds the shown one. Nothing shown compares nothing:
-    /// the index alone, before anything is shown, and a rule's request that
-    /// the rule answers with no token ([`Vault::eip1193_approver`] for one
-    /// the user approves). Before the move main's word stands, as before.
+    /// read is never one. Only a vault account while the vault is locked
+    /// has no address to compare: its signature waits for the unlock, and a
+    /// token minted for it binds the shown one, which `sign.*` compares
+    /// with the key. Any other account with none now (a Safe whose record
+    /// lost it) is gone. Nothing shown compares nothing: the index alone,
+    /// before anything is shown ([`Vault::eip1193_approver`] for an approve,
+    /// [`Vault::eip1193_confirmed`] for a rule's request). Before the move
+    /// main's word stands, as before.
     pub fn eip1193_signer(&self, index: u32, shown: fc_eip1193::sign::Shown) -> bool {
         use fc_eip1193::sign::Shown;
         let Some(records) = self.approvals.account_records() else {
@@ -1435,8 +1437,65 @@ impl Vault {
         match (shown, signer.address) {
             (Shown::Invalid, _) => false,
             (Shown::Address(shown), Some(actual)) => shown == actual,
-            _ => true,
+            (Shown::Address(_), None) => signer.kind == crate::accounts::SignerKind::Vault,
+            (Shown::None, _) => true,
         }
+    }
+
+    /// Whether the vault confirms now that a rule's request (design 0012,
+    /// APR-5d-2, APR-5e-2), which the rule answers with no token, signs as
+    /// account `index` at the address shown (`shown`), once `vault_meta` is
+    /// moved (design 0013, "The expected signer"): the account must be a
+    /// vault account the core signs as, its key derived, at that address.
+    /// Checked when the rule resumes after its unlock, before main's
+    /// recheck or a send's quote, and again before a send's `{ send }`.
+    /// The answer otherwise: the locked vault's for a vault account whose
+    /// key isn't derived (the vault locked again), the account gone for
+    /// anything else (refused, another kind, another address, none shown).
+    /// None to go on. Before the move main's word stands.
+    pub fn eip1193_confirmed(
+        &self,
+        index: Option<u32>,
+        shown: fc_eip1193::sign::Shown,
+    ) -> Option<fc_eip1193::Answer> {
+        use crate::accounts::SignerKind;
+        use fc_eip1193::sign::Shown;
+        let records = self.approvals.account_records()?;
+        let signer = index.and_then(|index| records.signer(Some(&self.state), index).ok());
+        match signer {
+            Some(signer) if signer.kind != SignerKind::Vault => {
+                Some(fc_eip1193::Answer::account_gone())
+            }
+            Some(signer) => match (signer.address, shown) {
+                (Some(actual), Shown::Address(shown)) if actual == shown => None,
+                (None, Shown::None | Shown::Address(_)) => Some(fc_eip1193::Answer::vault_locked()),
+                _ => Some(fc_eip1193::Answer::account_gone()),
+            },
+            None => Some(fc_eip1193::Answer::account_gone()),
+        }
+    }
+
+    /// A rule's `{ send }` answered to `page` for account `index`, its
+    /// transaction (`tx`, without its nonce) decided for the address the
+    /// vault confirmed (`shown`), once `vault_meta` is moved: main's
+    /// `sign.transaction` of it under `{ standing }` must sign as that
+    /// address ([`Approvals::standing_signer`]; design 0013, "The expected
+    /// signer"). Nothing before the move.
+    pub fn eip1193_standing_send(
+        &mut self,
+        page: &message::PageContext,
+        index: u32,
+        tx: Option<&str>,
+        shown: fc_eip1193::sign::Shown,
+    ) {
+        let (Some(_), fc_eip1193::sign::Shown::Address(signer), Some(tx)) =
+            (self.approvals.account_records(), shown, tx)
+        else {
+            return;
+        };
+        let vault_ms = self.clocks().vault_ms;
+        self.approvals
+            .remember_standing_send(page, index, tx, signer, vault_ms);
     }
 
     /// Whether the user may approve a page's request as account `index`

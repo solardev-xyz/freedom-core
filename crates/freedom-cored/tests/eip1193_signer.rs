@@ -15,10 +15,14 @@
 //!   address shown, is refused `signer_changed` by `sign.transaction`.
 //! - **No address stored:** a prompt with no address to show isn't asked;
 //!   a rule's request asks its unlock, and once unlocked the account is
-//!   read again, so a prompt the rule falls back to (past its rate at main's
-//!   recheck, or its fee needing the user at its quote) shows the key's
-//!   address, and the send's token binds it. A Safe with none is gone,
-//!   locked or not.
+//!   read again and confirmed by the vault, so a prompt the rule falls back
+//!   to (past its rate at main's recheck, or its fee needing the user at
+//!   its quote) shows the key's address, and the send's token binds it; a
+//!   vault locked again or a path refused meanwhile reads and asks nothing.
+//!   A Safe with none is gone, locked or not, and so is one that loses its
+//!   address while its prompt is open.
+//! - **A rule's `{ send }`** signs under `{ standing }` only as the address
+//!   the vault confirmed when the core answered it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -94,6 +98,12 @@ fn write_wallets(core: &mut Core, id: &mut u64, root: &Path, wallets: Value) {
 /// [`grants`], the `abandon` vault imported and unlocked, its wall clock at
 /// `NOW`, chain 1 read from one endpoint, and `wallets` as its records.
 fn core(wallets: Value) -> (tempfile::TempDir, Core, u64) {
+    core_on(wallets, &["e1"])
+}
+
+/// [`core`], chain 1 read from `endpoints` (two give fee evidence that
+/// isn't one endpoint's word, which a rule's send needs).
+fn core_on(wallets: Value, endpoints: &[&str]) -> (tempfile::TempDir, Core, u64) {
     let (root, data, locks) = dirs();
     let (wall, clock) = (root.path().join("wall"), root.path().join("approval"));
     std::fs::write(&wall, NOW.to_string()).unwrap();
@@ -119,7 +129,8 @@ fn core(wallets: Value) -> (tempfile::TempDir, Core, u64) {
     let chain = json!({
         "chain_id": 1, "display_name": "1", "read_order": ["direct"], "broadcast_order": ["direct"],
         "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },
-        "rpc": [{ "endpoint": "e1", "user_configured": false }], "prover": null, "myotis": false,
+        "rpc": endpoints.iter().map(|e| json!({ "endpoint": e, "user_configured": false })).collect::<Vec<_>>(),
+        "prover": null, "myotis": false,
     });
     let reply = core.call_shell(3, "chain.configure", json!({ "chains": [chain] }));
     assert!(reply["result"]["generations"].is_object(), "{reply}");
@@ -655,63 +666,166 @@ fn a_rule_past_its_rate_after_the_unlock_shows_the_key_s_address() {
     }
 }
 
-/// A rule's send asked while the vault is locked, for an account with no
-/// address stored: its unlock shows none. Once unlocked the account is
-/// read again before the quote, so the estimate is from the key's address;
-/// the fee check, on one endpoint's evidence, doesn't let it through, and
-/// the user is asked, the prompt showing that address. The approve's token
-/// binds it: with the record at the index moved to another key, main's
-/// `sign.transaction` is refused `signer_changed`.
-#[test]
-fn a_rule_send_asked_for_its_fee_after_the_unlock_shows_the_key_s_address() {
-    let (root, mut core, mut id) = unstored();
+/// A rule's send of an `approve` call to `TO` (D12's pause off).
+fn rule_send() -> Value {
     let mut unpaused = world();
     unpaused["paused"] = json!(false);
-    let body = json!({ "method": "eth_sendTransaction", "world": unpaused,
-        "params": [{ "to": TO, "value": "0x5", "data": APPROVE_DATA }] });
-    let (mut reads, mut rechecks) = (0, 0);
-    lock(&mut core, &mut id);
-    let sent = ask_body(&mut core, &mut id, RULED, body);
-    let unlocking = next(&mut core, sent, &mut reads, &mut rechecks);
-    assert_eq!(unlocking["params"]["kind"], "vault.unlock", "{unlocking}");
-    assert_eq!(unlocking["params"]["view"]["reason"], "send");
-    let shown = &unlocking["params"]["view"]["account"]["address"];
-    assert!(shown.is_null(), "{unlocking}");
-    assert_eq!(reads, 0, "nothing quoted before the unlock");
-    unlock(&mut core, &mut id);
+    json!({ "method": "eth_sendTransaction", "world": unpaused,
+        "params": [{ "to": TO, "value": "0x5", "data": APPROVE_DATA }] })
+}
+
+/// Main approves unlock prompt `unlocking` of request `id`; then what
+/// follows, the node's reads answered: the next prompt or the response,
+/// with the estimates' `from` and the count of reads.
+fn unlocked_then(core: &mut Core, id: u64, unlocking: &Value) -> (Value, Vec<Value>, usize) {
     let handle = format!("{:064x}", 1000 + unlocking["id"].as_u64().unwrap());
     respond(
-        &mut core,
-        &unlocking,
+        core,
+        unlocking,
         json!({ "prompt": unlocking["params"]["prompt"], "handle": handle,
             "approve": true, "choices": {}, "world": world() }),
     );
-    // The quote, its estimate from the account's address.
-    let mut from = Vec::new();
-    let asked = loop {
+    let (mut from, mut reads) = (Vec::new(), 0);
+    loop {
         let message = core.recv();
         match (message["type"].as_str(), message["method"].as_str()) {
             (Some("event"), _) => {}
             (Some("request"), Some("shell.rpc")) => {
+                reads += 1;
                 let text = message["params"]["body"].as_str().unwrap();
                 let body: Value = serde_json::from_str(text).unwrap();
                 if body["method"] == "eth_estimateGas" {
                     from.push(body["params"][0]["from"].clone());
                 }
-                respond(&mut core, &message, node(&message));
+                respond(core, &message, node(&message));
             }
-            (Some("request"), Some("approval.request")) => break message,
+            (Some("request"), Some("approval.request")) => return (message, from, reads),
+            (Some("response"), _) if message["id"] == id => return (message, from, reads),
             _ => panic!("unexpected {message}"),
         }
+    }
+}
+
+/// A rule's send asked while the vault is locked, for an account with no
+/// address stored: its unlock shows none. Once unlocked the account is
+/// read again before the quote, and the vault confirms it, so the estimate
+/// is from the key's address; the fee check, on one endpoint's evidence,
+/// doesn't let it through, and the user is asked, the prompt showing that
+/// address. The approve's token binds it: with the record at the index
+/// moved to another key, main's `sign.transaction` is refused
+/// `signer_changed`. With the vault locked again before the unlock's
+/// approve, the answer is the locked vault's; with the record given a
+/// stored address and a path the core refuses meanwhile, the account is
+/// gone: either way nothing is read, asked or sent.
+#[test]
+fn a_rule_send_asked_for_its_fee_after_the_unlock_shows_the_key_s_address() {
+    const LOCKED: &str = r#"{"error":{"code":-32603,"message":"Vault is locked"}}"#;
+    for case in ["confirmed", "locked again", "refused path"] {
+        let (root, mut core, mut id) = unstored();
+        let (mut reads, mut rechecks) = (0, 0);
+        lock(&mut core, &mut id);
+        let sent = ask_body(&mut core, &mut id, RULED, rule_send());
+        let unlocking = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(unlocking["params"]["kind"], "vault.unlock", "{unlocking}");
+        assert_eq!(unlocking["params"]["view"]["reason"], "send");
+        let shown = &unlocking["params"]["view"]["account"]["address"];
+        assert!(shown.is_null(), "{unlocking}");
+        assert_eq!(reads, 0, "nothing quoted before the unlock");
+        if case == "refused path" {
+            // A path the core never signs at: the list shows the stored
+            // address, which no key the core derives has.
+            write_wallets(
+                &mut core,
+                &mut id,
+                root.path(),
+                json!([
+                    { "index": 0, "name": "Main", "address": address(0) },
+                    { "index": INDEX, "name": "Six", "address": address(INDEX),
+                      "path": "m/44'/60'/0'/0/1" },
+                ]),
+            );
+        }
+        unlock(&mut core, &mut id);
+        if case == "locked again" {
+            lock(&mut core, &mut id);
+        }
+        let (asked, from, reads) = unlocked_then(&mut core, sent, &unlocking);
+        if case != "confirmed" {
+            assert_eq!(asked["type"], "response", "{case}: asked {asked}");
+            let expected = if case == "locked again" { LOCKED } else { GONE };
+            assert_eq!(asked["result"].to_string(), expected, "{case}");
+            assert_eq!(reads, 0, "{case}: nothing read");
+            continue;
+        }
+        assert_eq!(from, [json!(address(INDEX))]);
+        assert_eq!(asked["params"]["kind"], "eth.send", "{asked}");
+        let view = &asked["params"]["view"];
+        assert_eq!(view["feeCheck"]["autoApprove"], false, "{asked}");
+        assert_eq!(view["account"]["address"], address(INDEX), "{asked}");
+        let reply = approve(&mut core, sent, &asked);
+        let send = reply["result"]["send"].clone();
+        assert!(send["token"].is_string(), "{reply}");
+        // The record at the index moved to account 11's key.
+        write_wallets(
+            &mut core,
+            &mut id,
+            root.path(),
+            json!([
+                { "index": 0, "name": "Main", "address": address(0) },
+                { "index": INDEX, "name": "Six", "path": "m/44'/60'/11'/0/0" },
+            ]),
+        );
+        let signed = sign_send(&mut core, &mut id, RULED, &send);
+        assert_eq!(signed["error"]["code"], "signer_changed", "{signed}");
+        assert_eq!(signed["error"]["data"], json!({ "index": INDEX }));
+    }
+}
+
+/// `sign.transaction` as main calls it on a rule's `{ send }`, under
+/// `{ standing }`, the nonce added.
+fn sign_standing(core: &mut Core, id: &mut u64, send: &Value) -> Value {
+    let mut tx = send["tx"].clone();
+    tx["nonce"] = json!("7");
+    *id += 1;
+    core.send(&json!({
+        "type": "request", "id": *id, "method": "sign.transaction",
+        "params": {
+            "key": { "kind": "account", "index": send["account"] }, "tx": tx,
+            "authorization": { "standing": { "paused": false } },
+        },
+        "context": page(RULED),
+    }));
+    core.until_response(*id)
+}
+
+/// A rule's `{ send }` carries the index and the transaction, no token:
+/// main's signature of it under `{ standing }` signs only as the address
+/// the vault confirmed when the core answered it. With the record at the
+/// index unchanged it signs as that key; moved to another key in between,
+/// it is refused `signer_changed`, nothing signed.
+#[test]
+fn a_rule_s_send_signs_only_as_the_address_confirmed() {
+    let (root, mut core, mut id) = core_on(
+        json!([
+            { "index": 0, "name": "Main", "address": address(0) },
+            { "index": INDEX, "name": "Six", "address": address(INDEX) },
+        ]),
+        &["e1", "e1b"],
+    );
+    let (mut reads, mut rechecks) = (0, 0);
+    let mut standing = || {
+        let sent = ask_body(&mut core, &mut id, RULED, rule_send());
+        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+        let send = reply["result"]["send"].clone();
+        assert_eq!(send["standing"], true, "{reply}");
+        send
     };
-    assert_eq!(from, [json!(address(INDEX))]);
-    assert_eq!(asked["params"]["kind"], "eth.send", "{asked}");
-    let view = &asked["params"]["view"];
-    assert_eq!(view["feeCheck"]["autoApprove"], false, "{asked}");
-    assert_eq!(view["account"]["address"], address(INDEX), "{asked}");
-    let reply = approve(&mut core, sent, &asked);
-    let send = reply["result"]["send"].clone();
-    assert!(send["token"].is_string(), "{reply}");
+    let first = standing();
+    let second = standing();
+    let signed = sign_standing(&mut core, &mut id, &first);
+    let raw = fc_evm::parse_bytes(signed["result"]["raw"].as_str().unwrap(), "raw").unwrap();
+    let sender = fc_evm::decode_signed(&raw).unwrap().signer().unwrap();
+    assert_eq!(fc_evm::checksum_address(&sender), address(INDEX));
     // The record at the index moved to account 11's key.
     write_wallets(
         &mut core,
@@ -722,7 +836,7 @@ fn a_rule_send_asked_for_its_fee_after_the_unlock_shows_the_key_s_address() {
             { "index": INDEX, "name": "Six", "path": "m/44'/60'/11'/0/0" },
         ]),
     );
-    let signed = sign_send(&mut core, &mut id, RULED, &send);
+    let signed = sign_standing(&mut core, &mut id, &second);
     assert_eq!(signed["error"]["code"], "signer_changed", "{signed}");
     assert_eq!(signed["error"]["data"], json!({ "index": INDEX }));
 }
@@ -755,5 +869,51 @@ fn an_addressless_safe_is_gone_locked_or_not() {
                 "{method}, locked: {locked}"
             );
         }
+    }
+}
+
+/// A Safe at the granted index, its record's address shown on the prompt,
+/// whose record loses that address while the prompt is open: a Safe has no
+/// key for an unlock to derive one from, so the approve is the account
+/// gone, a signature's and a send's alike, with no device token returned.
+#[test]
+fn a_safe_that_loses_its_address_while_asked_gets_no_token() {
+    const TEAM: &str = "0x4444444444444444444444444444444444444444";
+    let mut gnosis = world();
+    gnosis["window_chain"] = json!(100);
+    gnosis["networks"]["100"] = json!({ "name": "Gnosis", "available": true, "symbol": "xDAI" });
+    for method in ["personal_sign", "eth_sendTransaction"] {
+        let (root, mut core, mut id) = core(json!([
+            { "index": 0, "name": "Main", "address": address(0) },
+            { "index": INDEX, "name": "Team", "address": TEAM, "type": "safe" },
+        ]));
+        let (mut reads, mut rechecks) = (0, 0);
+        let mut body = body(method);
+        body["world"] = gnosis.clone();
+        let sent = ask_body(&mut core, &mut id, PLAIN, body);
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["method"], "approval.request", "{method}: {asked}");
+        let account = &asked["params"]["view"]["account"];
+        assert_eq!(account["address"], TEAM, "{method}: {asked}");
+        write_wallets(
+            &mut core,
+            &mut id,
+            root.path(),
+            json!([
+                { "index": 0, "name": "Main", "address": address(0) },
+                { "index": INDEX, "name": "Team", "type": "safe" },
+            ]),
+        );
+        let handle = format!("{:064x}", 1000 + asked["id"].as_u64().unwrap());
+        respond(
+            &mut core,
+            &asked,
+            json!({ "prompt": asked["params"]["prompt"], "handle": handle,
+                "approve": true, "choices": {}, "world": gnosis }),
+        );
+        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(reply["type"], "response", "{method}: {reply}");
+        assert!(reply["result"].get("device").is_none(), "{method}: {reply}");
+        assert_eq!(reply["result"].to_string(), GONE, "{method}");
     }
 }

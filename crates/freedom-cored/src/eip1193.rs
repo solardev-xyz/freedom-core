@@ -906,13 +906,17 @@ impl Connects {
                 // Past its rate by now: the user is asked.
                 sign::Rechecked::Prompt => self.prompt(id, held, Asking::Sign(*ask), vault),
             },
-            Last::SendRule(rule) => match send_rechecked(*rule, recheck, vault) {
-                send::RuleRechecked::Answer(answer) | send::RuleRechecked::Send(answer) => {
-                    vec![reply(id, &answer)]
+            Last::SendRule(rule) => {
+                match send_rechecked(*rule, recheck, &held.context, true, vault) {
+                    send::RuleRechecked::Answer(answer) | send::RuleRechecked::Send(answer) => {
+                        vec![reply(id, &answer)]
+                    }
+                    // Past its rate, or its fee needing the user, by now: asked.
+                    send::RuleRechecked::Ask(ask) => {
+                        self.prompt(id, held, Asking::Send(*ask), vault)
+                    }
                 }
-                // Past its rate, or its fee needing the user, by now: asked.
-                send::RuleRechecked::Ask(ask) => self.prompt(id, held, Asking::Send(*ask), vault),
-            },
+            }
         }
     }
 
@@ -1698,7 +1702,13 @@ impl Connects {
             // Answered by the rule, a name-keyed document's send resolves
             // the name again (APR-5f-2), and main's last recheck follows.
             Pending::SendRule(rule) => match text.ok_or(Crossed).and_then(Recheck::parse) {
-                Ok(recheck) => match send_rechecked(rule.clone(), &recheck, vault) {
+                Ok(recheck) => match send_rechecked(
+                    rule.clone(),
+                    &recheck,
+                    &held.context,
+                    held.binding.is_none(),
+                    vault,
+                ) {
                     send::RuleRechecked::Answer(answer) => vec![reply(id, &answer)],
                     // Past its rate, or its fee needing the user, by now:
                     // the user is asked.
@@ -1971,31 +1981,31 @@ fn unshown(asking: &Asking, vault: &Vault) -> Option<fc_eip1193::Answer> {
 /// list where the list showed no address when it was asked (a vault
 /// account with none stored, the vault locked; design 0013, "The expected
 /// signer"): the prompt the rule may fall back to shows the key's address,
-/// and the effect expects it. The account gone, or an address that can't
-/// be read, answers the account gone. None to go on. Before the move
-/// main's word stands.
+/// and the effect expects it. Read again or shown before, the address must
+/// be the one the vault confirms now ([`Vault::eip1193_confirmed`]): the
+/// locked vault's answer while its key isn't derived, the account gone for
+/// anything else. None to go on. Before the move main's word stands.
 fn shown_again(ask: &mut sign::Ask, vault: &Vault) -> Option<fc_eip1193::Answer> {
-    if ask.shown() != sign::Shown::None {
-        return None;
+    if ask.shown() == sign::Shown::None {
+        let (wallets, _) = vault.own_wallets()?;
+        if !ask.show(&wallets) {
+            return Some(fc_eip1193::Answer::account_gone());
+        }
     }
-    let (wallets, _) = vault.own_wallets()?;
-    if !ask.show(&wallets) {
-        return Some(fc_eip1193::Answer::account_gone());
-    }
-    vault.eip1193_unshown(ask.index(), ask.shown(), false)
+    vault.eip1193_confirmed(ask.index(), ask.shown())
 }
 
 /// [`shown_again`] for a rule's send, before its quote: its estimate's
-/// `from` is the account's address then.
+/// `from` is the account's address then, which the vault confirms first,
+/// so nothing is read from an address the core doesn't sign as.
 fn rule_shown_again(rule: &mut send::Rule, vault: &Vault) -> Option<fc_eip1193::Answer> {
-    if rule.prepare().shown() != sign::Shown::None {
-        return None;
+    if rule.prepare().shown() == sign::Shown::None {
+        let (wallets, _) = vault.own_wallets()?;
+        if !rule.show(&wallets) {
+            return Some(fc_eip1193::Answer::account_gone());
+        }
     }
-    let (wallets, _) = vault.own_wallets()?;
-    if !rule.show(&wallets) {
-        return Some(fc_eip1193::Answer::account_gone());
-    }
-    vault.eip1193_unshown(rule.prepare().index(), rule.prepare().shown(), false)
+    vault.eip1193_confirmed(rule.prepare().index(), rule.prepare().shown())
 }
 
 /// A rule's signature on main's recheck, in the reference's order:
@@ -2015,21 +2025,41 @@ fn rule_rechecked(
 
 /// A rule's send on main's recheck, in the reference's order: custody, the
 /// rule judged again with the core's own grant, that custody and the
-/// prepared transaction's fee, the document.
-fn send_rechecked(rule: send::Rule, recheck: &Recheck, vault: &Vault) -> send::RuleRechecked {
+/// prepared transaction's fee, the document. Its `{ send }` carries no
+/// token, so the vault confirms the sender first, and once `answered` (the
+/// reply goes now) main's signature of it is bound to that address
+/// ([`Vault::eip1193_standing_send`]).
+fn send_rechecked(
+    rule: send::Rule,
+    recheck: &Recheck,
+    page: &PageContext,
+    answered: bool,
+    vault: &mut Vault,
+) -> send::RuleRechecked {
+    let (account, shown) = (rule.account(), rule.prepare().shown());
     // The account it pays from, still the one the core's list showed
     // (G20b; design 0013, "The expected signer"), before anything else.
-    if !vault.eip1193_signer(rule.account(), rule.prepare().shown()) {
+    if !vault.eip1193_signer(account, shown) {
         return send::RuleRechecked::Answer(fc_eip1193::Answer::account_gone());
     }
     let now = rule.query().map_or(send::RuleNow::NotCovered, |query| {
         vault.eip1193_send_rule(Some(recheck.agent), &query)
     });
-    let verdict = rule
-        .tx()
-        .map(|tx| vault.eip1193_fee_check(&tx, None).0)
+    let tx = rule.tx();
+    let verdict = tx
+        .as_deref()
+        .map(|tx| vault.eip1193_fee_check(tx, None).0)
         .unwrap_or_default();
-    rule.rechecked(recheck, now, &verdict)
+    let rechecked = rule.rechecked(recheck, now, &verdict);
+    if matches!(rechecked, send::RuleRechecked::Send(_)) {
+        if let Some(answer) = vault.eip1193_confirmed(Some(account), shown) {
+            return send::RuleRechecked::Answer(answer);
+        }
+        if answered {
+            vault.eip1193_standing_send(page, account, tx.as_deref(), shown);
+        }
+    }
+    rechecked
 }
 
 /// Once `vault_meta` is moved, `world`'s wallet list and active index are
