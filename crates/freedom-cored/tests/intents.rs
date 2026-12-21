@@ -1193,12 +1193,13 @@ fn a_page_stops_at_its_budget() {
 }
 
 /// One held intent whose whole view is past one frame (four 90 KiB
-/// replacements, the last handoff refused for its fee) among small ones:
-/// the held pages answer every one, its summary small and enough to list
-/// it, with the last handoff's outcome and reason; `intents.fields` pages
-/// its latest calldata and `intents.hashes` its hashes in order;
-/// `intents.get` refuses its whole view as too large on its own, and
-/// answers the others whole.
+/// replacements, the last handoff refused as underpriced) among small
+/// ones: the held pages answer every one, its summary small and enough to
+/// list and track it: the last handoff pending, then refused, each at its
+/// own time, with the outcome's reason; the tracker's bracket and unread
+/// time. `intents.fields` pages its latest calldata and `intents.hashes`
+/// its hashes in order, each with its own time; `intents.get` refuses its
+/// whole view as too large on its own, and answers the others whole.
 #[test]
 fn an_oversized_intent_among_small_ones_pages() {
     let mut main = Main::new(&["intents"]);
@@ -1211,9 +1212,12 @@ fn an_oversized_intent_among_small_ones_pages() {
     let (key, sender) = signer(0x11);
     let mut hashes = Vec::new();
     let mut big = String::new();
-    // A replacement keeps its payment's data: 90 KiB of it.
+    // A replacement keeps its payment's data: 90 KiB of it. The four come a
+    // second apart, from COMMITTED.
+    const COMMITTED: u64 = 1_763_000_100_000;
     let data = format!("0x{}", "ab".repeat(90 * 1024));
     for (n, gas_price) in [1u64, 2, 3, 4].into_iter().enumerate() {
+        main.set("clock", &(COMMITTED + n as u64 * 1000).to_string());
         let (hash, raw) = signed_tx(&key, 0, &data, gas_price * 1_000_000_000);
         hashes.push(hash.clone());
         let mut params = json!({
@@ -1234,7 +1238,10 @@ fn an_oversized_intent_among_small_ones_pages() {
                 .to_owned();
         }
     }
-    // The latest handed off, and refused for its fee.
+    // The latest handed off, pending: the summary says so, at its time.
+    const HANDED_OFF: u64 = 1_763_000_200_000;
+    const REFUSED: u64 = 1_763_000_300_000;
+    main.set("clock", &HANDED_OFF.to_string());
     main.set("ids", "00000000-0000-4000-8000-0000000007aa");
     let handoff = main.call(
         "intents.handoff",
@@ -1244,10 +1251,39 @@ fn an_oversized_intent_among_small_ones_pages() {
         .as_str()
         .unwrap()
         .to_owned();
-    main.call(
+    let pending = held_summary(&mut main, &big);
+    assert_eq!(
+        pending["lastHandoff"],
+        json!({ "handoffId": handoff_id, "hash": hashes[3], "at": HANDED_OFF,
+            "outcome": null }),
+        "{pending}"
+    );
+    assert_eq!(
+        (&pending["handoffCount"], &pending["possiblySent"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(
+        (&pending["createdAt"], &pending["updatedAt"]),
+        (&json!(COMMITTED), &json!(HANDED_OFF))
+    );
+    // Then refused as underpriced, a refusal a higher fee answers (the
+    // browser offers a replacement for it), later.
+    main.set("clock", &REFUSED.to_string());
+    main.result(
         "intents.outcome",
         &json!({ "run": HELD_RUN, "intent_id": big, "handoff_id": handoff_id,
-            "outcome": "rejected", "source": "rpc", "reason_class": "fee" })
+            "outcome": "rejected", "source": "rpc",
+            "reason_class": "transaction underpriced" })
+        .to_string(),
+    );
+    // The tracker's bracket and unread time, later still (a track moves no
+    // `updatedAt`, as in the whole view).
+    let bracket = json!({ "number": 19_000_123, "hash": format!("0x{}", "cd".repeat(32)) });
+    main.set("clock", "1763000400000");
+    main.result(
+        "intents.track",
+        &json!({ "run": HELD_RUN, "intent_id": big, "bracket": bracket,
+            "unread_since": 1_763_000_350_000u64 })
         .to_string(),
     );
     let page = main.result("intents.held_page", "{}");
@@ -1263,10 +1299,19 @@ fn an_oversized_intent_among_small_ones_pages() {
     assert_eq!(summary["hash"], hashes[3].as_str());
     assert_eq!(summary["fields"]["dataBytes"], 90 * 1024);
     assert_eq!(summary["fields"]["gasPrice"], "4000000000");
-    assert_eq!(summary["lastHandoff"]["handoffId"], handoff_id.as_str());
-    assert_eq!(summary["lastHandoff"]["hash"], hashes[3].as_str());
-    assert_eq!(summary["lastHandoff"]["outcome"]["outcome"], "rejected");
-    assert_eq!(summary["lastHandoff"]["outcome"]["reasonClass"], "fee");
+    assert_eq!(
+        summary["lastHandoff"],
+        json!({ "handoffId": handoff_id, "hash": hashes[3], "at": HANDED_OFF,
+            "outcome": { "outcome": "rejected", "source": "rpc",
+                "reasonClass": "transaction underpriced", "at": REFUSED } }),
+        "{summary}"
+    );
+    assert_eq!(
+        (&summary["createdAt"], &summary["updatedAt"]),
+        (&json!(COMMITTED), &json!(REFUSED))
+    );
+    assert_eq!(summary["bracket"], bracket);
+    assert_eq!(summary["unreadSince"], 1_763_000_350_000u64);
     assert!(summary.to_string().len() < 4096, "{summary}");
     // Its details, without the whole view.
     let fields = main.result("intents.fields", &json!({ "intent_id": big }).to_string());
@@ -1295,6 +1340,7 @@ fn an_oversized_intent_among_small_ones_pages() {
         .collect();
     assert_eq!(first, hashes[..3]);
     assert_eq!(history["hashes"][0]["via"], "original");
+    assert_eq!(history["hashes"][2]["at"], COMMITTED + 2000);
     assert!(history["hashes"][0].get("raw").is_none());
     let rest = main.result(
         "intents.hashes",
@@ -1511,4 +1557,148 @@ fn a_summary_has_its_views_times() {
         .map(|h| &h["at"])
         .collect();
     assert_eq!(at, [&json!(COMMITTED), &json!(replaced)]);
+}
+
+/// A loaded transaction past what a live write takes (#700): a file may
+/// hold a valid one with 600 KiB of calldata, which the 16 MiB read bound
+/// loads and the 128 KiB cap, a live commit's alone, doesn't refuse.
+/// - Every read answers it: it is listed, `intents.fields` pages its
+///   calldata at the 256 KiB boundaries, and the pages join to it whole.
+/// - A same-payment replacement is past the live cap (a 200 KiB one is
+///   refused `INTENT_TOO_LARGE`), so no speed-up.
+/// - A resend hands the 200 KiB one's bytes over. The 600 KiB one's line is
+///   written, but its bytes' hex alone is past one frame, so the answer is
+///   the state unknown without them, and no bounded read gives them.
+#[test]
+fn a_loaded_transaction_past_a_page() {
+    let mut main = Main::new(&["intents"]);
+    const LOADED: u64 = 1_763_000_600_000;
+    let (key, sender) = signer(0x41);
+    let record = |nonce: u64, id: &str, data: &str| {
+        let (hash, raw) = signed_tx(&key, nonce, data, 1_000_000_000);
+        let text = format!(
+            r#"{{"type":"commit","run":"00000000-0000-4000-8000-000000000699","at":{LOADED},"intent_id":"{id}","chain_id":1,"sender":"{sender}","nonce":{nonce},"hash":"{hash}","raw":"{raw}","via":"original","context":{{"kind":"payment","origin":"https://shop.example","key":"order-{id}","wallet_index":0}},"fields":{{"type":0,"to":"0xabababababababababababababababababababab","value":"0","data":"{data}","gas_limit":"3000000","max_fee_per_gas":null,"max_priority_fee_per_gas":null,"gas_price":"1000000000"}}}}"#
+        );
+        (fc_json::parse(&text).unwrap(), hash, raw)
+    };
+    let large = format!("0x{}", "cd".repeat(600 * 1024));
+    let mid = format!("0x{}", "ef".repeat(200 * 1024));
+    let (large_record, large_hash, _) = record(0, "loaded-large", &large);
+    let (mid_record, _, mid_raw) = record(1, "loaded-mid", &mid);
+    std::fs::write(main.path(FILE), lines(&[large_record, mid_record])).unwrap();
+    main.set("clock", &(LOADED + 1000).to_string());
+    main.start();
+    let page = main.result("intents.held_page", "{}");
+    assert_eq!(ids_of(&page["intents"]), ["loaded-large", "loaded-mid"]);
+    assert_eq!(page["intents"][0]["fields"]["dataBytes"], 600 * 1024);
+    assert_eq!(page["intents"][1]["fields"]["dataBytes"], 200 * 1024);
+    // Its calldata in three pages, each within one frame.
+    let mut joined = String::from("0x");
+    let mut places = Vec::new();
+    let mut offset = Value::Null;
+    loop {
+        let mut params = json!({ "intent_id": "loaded-large" });
+        if !offset.is_null() {
+            params["offset"] = offset.clone();
+        }
+        let response = main.call("intents.fields", &params.to_string());
+        assert!(response.to_string().len() < 1 << 20);
+        let page = &response["result"];
+        assert_eq!(page["fields"]["dataBytes"], 600 * 1024);
+        assert!(page["fields"].get("data").is_none());
+        joined.push_str(page["data"].as_str().unwrap().strip_prefix("0x").unwrap());
+        places.push((page["offset"].clone(), page["next"].clone()));
+        if page["next"].is_null() {
+            break;
+        }
+        offset = page["next"].clone();
+    }
+    assert_eq!(
+        places,
+        [
+            (json!(0), json!(262_144)),
+            (json!(262_144), json!(524_288)),
+            (json!(524_288), Value::Null),
+        ]
+    );
+    assert_eq!(joined, large);
+    // The offset and the hash cursor are nonnegative safe integers.
+    for bad in [
+        json!(-1),
+        json!(1.5),
+        json!(9_007_199_254_740_992u64),
+        json!("1"),
+    ] {
+        for (method, member) in [("intents.fields", "offset"), ("intents.hashes", "cursor")] {
+            let refused = main.call(
+                method,
+                &json!({ "intent_id": "loaded-large", member: bad }).to_string(),
+            );
+            assert_eq!(
+                code(&refused),
+                "invalid_argument",
+                "{method} {member}: {bad}"
+            );
+        }
+    }
+    let past = json!(9_007_199_254_740_991u64);
+    let end = main.result(
+        "intents.fields",
+        &json!({ "intent_id": "loaded-large", "offset": past }).to_string(),
+    );
+    assert_eq!((&end["data"], &end["next"]), (&json!("0x"), &Value::Null));
+    let end = main.result(
+        "intents.hashes",
+        &json!({ "intent_id": "loaded-large", "cursor": past }).to_string(),
+    );
+    assert_eq!(
+        (&end["hashes"], &end["count"], &end["next"]),
+        (&json!([]), &json!(1), &Value::Null)
+    );
+    // Its whole view is past one frame.
+    let whole = main.call(
+        "intents.get",
+        &json!({ "intent_id": "loaded-large" }).to_string(),
+    );
+    assert_eq!(whole["error"]["data"]["reason"], "reply_too_large");
+    // No speed-up: the same payment at a higher fee is past the live cap.
+    let (hash, raw) = signed_tx(&key, 1, &mid, 2_000_000_000);
+    let refused = main.call(
+        "intents.commit",
+        &json!({ "run": HELD_RUN, "intent_id": "loaded-mid", "chain_id": 1,
+            "sender": sender, "nonce": 1, "hash": hash, "raw": raw, "via": "replacement" })
+        .to_string(),
+    );
+    assert_eq!(
+        refused["error"]["data"]["code"], "INTENT_TOO_LARGE",
+        "{}",
+        refused["error"]["message"]
+    );
+    // A resend of the 200 KiB one hands its bytes over.
+    let handoff = main.result(
+        "intents.handoff",
+        &json!({ "run": HELD_RUN, "intent_id": "loaded-mid" }).to_string(),
+    );
+    assert_eq!(handoff["handoff"]["raw"], mid_raw.as_str());
+    // The 600 KiB one's handoff is written, but its answer can't carry the
+    // bytes: the state unknown, the ids to read it again by.
+    let response = main.call(
+        "intents.handoff",
+        &json!({ "run": HELD_RUN, "intent_id": "loaded-large" }).to_string(),
+    );
+    assert!(response.to_string().len() < 4096, "no bytes");
+    let unknown = &response["result"];
+    assert_eq!(
+        (&unknown["reply_too_large"], &unknown["state"]),
+        (&json!(true), &json!("unknown")),
+        "{response}"
+    );
+    assert_eq!(unknown["reread"]["intent_id"], "loaded-large");
+    assert_eq!(unknown["reread"]["hash"], large_hash.as_str());
+    let summary = held_summary(&mut main, "loaded-large");
+    assert_eq!(
+        summary["lastHandoff"]["handoffId"],
+        unknown["reread"]["handoffId"]
+    );
+    assert_eq!(summary["lastHandoff"]["outcome"], Value::Null);
 }
