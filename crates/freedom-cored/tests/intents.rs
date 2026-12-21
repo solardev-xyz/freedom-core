@@ -1192,8 +1192,9 @@ fn a_page_stops_at_its_budget() {
     assert_eq!(pages.concat(), ids);
 }
 
-/// One held intent whose whole view is past one frame (four 90 KiB
-/// replacements, the last handoff refused as underpriced) among small
+/// One held intent whose whole view is past one frame (an original and
+/// three replacements, each with the same 90 KiB of calldata, the last
+/// handoff refused as underpriced) among small
 /// ones: the held pages answer every one, its summary small and enough to
 /// list and track it: the last handoff pending, then refused, each at its
 /// own time, with the outcome's reason; the tracker's bracket and unread
@@ -1212,8 +1213,8 @@ fn an_oversized_intent_among_small_ones_pages() {
     let (key, sender) = signer(0x11);
     let mut hashes = Vec::new();
     let mut big = String::new();
-    // A replacement keeps its payment's data: 90 KiB of it. The four come a
-    // second apart, from COMMITTED.
+    // A replacement keeps its payment's data: 90 KiB of it. The original
+    // and its three replacements come a second apart, from COMMITTED.
     const COMMITTED: u64 = 1_763_000_100_000;
     let data = format!("0x{}", "ab".repeat(90 * 1024));
     for (n, gas_price) in [1u64, 2, 3, 4].into_iter().enumerate() {
@@ -1609,7 +1610,12 @@ fn a_loaded_transaction_past_a_page() {
         );
         (fc_json::parse(&text).unwrap(), hash, raw)
     };
-    let large = format!("0x{}", "cd".repeat(600 * 1024));
+    // Byte i is i mod 251, so no page's bytes are another's (the second
+    // starts at 100, the third at 200): a page repeated or shifted doesn't
+    // join to the whole.
+    let large: String = std::iter::once("0x".to_owned())
+        .chain((0..600 * 1024).map(|i| format!("{:02x}", i % 251)))
+        .collect();
     let mid = format!("0x{}", "ef".repeat(200 * 1024));
     let (large_record, large_hash, _) = record(0, "loaded-large", &large);
     let (mid_record, _, mid_raw) = record(1, "loaded-mid", &mid);
@@ -1723,10 +1729,12 @@ fn a_loaded_transaction_past_a_page() {
     );
     assert_eq!(unknown["reread"]["intent_id"], "loaded-large");
     assert_eq!(unknown["reread"]["hash"], large_hash.as_str());
+    // The handoff's id is named back, and the summary's last handoff is that
+    // one (two missing ids would compare equal).
+    let handoff_id = unknown["reread"]["handoffId"].as_str().unwrap_or("");
+    assert!(!handoff_id.is_empty(), "{response}");
     let summary = held_summary(&mut main, "loaded-large");
-    assert_eq!(
-        summary["lastHandoff"]["handoffId"],
-        unknown["reread"]["handoffId"]
-    );
+    assert_eq!(summary["lastHandoff"]["handoffId"], handoff_id, "{summary}");
+    assert_eq!(summary["lastHandoff"]["hash"], large_hash.as_str());
     assert_eq!(summary["lastHandoff"]["outcome"], Value::Null);
 }
