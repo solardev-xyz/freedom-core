@@ -293,7 +293,7 @@ fn a_deployment_under_shell_needs_its_executor_send_token() {
     // The core's own token for the deployment spends once, with its
     // binding: one for another send is a mismatch.
     let minted = approvals
-        .executor_token(0, &deployment()["tx"], None, CLOCKS)
+        .executor_token(0, &deployment()["tx"], [0x11; 20], CLOCKS)
         .unwrap();
     let authorization = json!({ "token": minted.as_str(), "kind": "executor-send" });
     assert!(
@@ -307,7 +307,7 @@ fn a_deployment_under_shell_needs_its_executor_send_token() {
             .is_ok()
     );
     let other_token = approvals
-        .executor_token(0, &wallet_send(TO, "0x")["tx"], None, CLOCKS)
+        .executor_token(0, &wallet_send(TO, "0x")["tx"], [0x11; 20], CLOCKS)
         .unwrap();
     let authorization = json!({ "token": other_token.as_str(), "kind": "executor-send" });
     let refused = approvals

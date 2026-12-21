@@ -623,13 +623,18 @@ impl Connects {
                 let asked = sign.ask(
                     agent,
                     |key| vault.dapp_entry(key),
-                    |index| vault.eip1193_signer(index, None),
+                    |index| vault.eip1193_signer(index, sign::Shown::None),
                     |query| vault.eip1193_rule(&held.key, agent, query),
                     crate::signing::page_typed_data_view,
                 );
                 match asked {
                     Err(answer) => vec![reply(id, &answer)],
-                    Ok(ask) => self.go(id, held, Pending::Name(Then::Prepared(ask)), vault),
+                    // What the prompt would show of the account, before it
+                    // is asked (design 0013, "The expected signer").
+                    Ok(ask) => match vault.eip1193_unshown(ask.shown(), !ask.ruled()) {
+                        Some(answer) => vec![reply(id, &answer)],
+                        None => self.go(id, held, Pending::Name(Then::Prepared(ask)), vault),
+                    },
                 }
             }
         }
@@ -825,7 +830,7 @@ impl Connects {
                 let prepared = send.prepare(
                     held.context.agent,
                     |key| vault.dapp_entry(key),
-                    |index| vault.eip1193_signer(index, None),
+                    |index| vault.eip1193_signer(index, sign::Shown::None),
                 );
                 match prepared {
                     Err(answer) => vec![reply(id, &answer)],
@@ -834,11 +839,19 @@ impl Connects {
                         let chosen = prepare.rule_query(agent).is_some_and(|query| {
                             vault.eip1193_send_rule(agent, &query) == send::RuleNow::Covered
                         });
+                        let shown = prepare.shown();
                         let sending = match chosen.then(|| prepare.clone().ruled()).flatten() {
                             Some(rule) => Sending::Rule(rule),
                             None => Sending::Prompt(prepare),
                         };
-                        self.go(id, held, Pending::Name(Then::Sending(sending)), vault)
+                        // What the prompt would show of the account, before
+                        // it is quoted or asked (design 0013, "The expected
+                        // signer").
+                        let prompted = matches!(sending, Sending::Prompt(_));
+                        match vault.eip1193_unshown(shown, prompted) {
+                            Some(answer) => vec![reply(id, &answer)],
+                            None => self.go(id, held, Pending::Name(Then::Sending(sending)), vault),
+                        }
                     }
                 }
             }
@@ -1892,7 +1905,7 @@ fn touch(id: u64, held: &Held, rechecked: connect::Rechecked, vault: &mut Vault)
 /// it, or not as the address its prompt showed (G20b; design 0013, "The
 /// expected signer"): the answer a grant whose account is gone gets, with
 /// nothing signed or minted.
-fn gone(id: u64, account: u32, shown: Option<&str>, vault: &Vault) -> Option<Vec<Out>> {
+fn gone(id: u64, account: u32, shown: sign::Shown, vault: &Vault) -> Option<Vec<Out>> {
     (!vault.eip1193_signer(account, shown))
         .then(|| vec![reply(id, &fc_eip1193::Answer::account_gone())])
 }
@@ -1918,7 +1931,7 @@ fn rule_rechecked(
 fn send_rechecked(rule: send::Rule, recheck: &Recheck, vault: &Vault) -> send::RuleRechecked {
     // The account it pays from, still the one the core's list showed
     // (G20b; design 0013, "The expected signer"), before anything else.
-    if !vault.eip1193_signer(rule.account(), rule.prepare().shown().as_deref()) {
+    if !vault.eip1193_signer(rule.account(), rule.prepare().shown()) {
         return send::RuleRechecked::Answer(fc_eip1193::Answer::account_gone());
     }
     let now = rule.query().map_or(send::RuleNow::NotCovered, |query| {

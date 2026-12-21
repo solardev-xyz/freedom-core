@@ -1983,7 +1983,7 @@ impl Approvals {
         &mut self,
         account: u64,
         tx: &Value,
-        signer: Option<[u8; 20]>,
+        signer: [u8; 20],
         clocks: Clocks,
     ) -> Result<Zeroizing<String>, ErrorBody> {
         let account = json!(account);
@@ -1998,9 +1998,7 @@ impl Approvals {
             .tokens
             .issue_as(Minter::Shell, &request, clocks.vault_ms, &mut OsRng)
             .map_err(approval_error)?;
-        if let Some(signer) = signer {
-            self.tokens.bind_signer(&issued.token, signer);
-        }
+        self.tokens.bind_signer(&issued.token, signer);
         Ok(issued.token.to_text())
     }
 

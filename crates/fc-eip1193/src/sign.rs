@@ -178,6 +178,34 @@ impl Device {
     }
 }
 
+/// The account's address as the core's list gives it, which its prompt
+/// shows, read once (design 0013, "The expected signer"): what an approve
+/// binds, and the account must still have at the effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// The list gives none (a vault account with none stored, while the
+    /// vault is locked): nothing to bind.
+    None,
+    /// An address, in any form a record may hold, as 20 bytes.
+    Address([u8; 20]),
+    /// Something that isn't an address: never bound, never signed as.
+    Invalid,
+}
+
+impl Shown {
+    /// `address` as the list holds it: missing, `null` or `undefined` is
+    /// none; anything else is an address in a form `isAddress` takes, or
+    /// invalid.
+    pub fn of(address: Option<&JsValue>) -> Shown {
+        match address {
+            None | Some(JsValue::Null | JsValue::Undefined) => Shown::None,
+            Some(value) => {
+                fc_wallet_state::value_address_bytes(value).map_or(Shown::Invalid, Shown::Address)
+            }
+        }
+    }
+}
+
 /// What a rule would answer: the bytes `sign.message` signs, or the core's
 /// view of the typed data, with whether the request is a Safe's
 /// ([`TypedView::safes`]).
@@ -280,10 +308,11 @@ pub struct Ask {
     /// Asked in Agent custody: `PageContext.agent` other than `false`
     /// (APR-7).
     custody: bool,
-    /// The account's address as the core's list gave it, which the prompt
-    /// shows: the signer the core expects at the effect, and a Safe's,
-    /// which its `safe-message` token binds.
+    /// A Safe's address, which its `safe-message` token binds.
     address: Option<JsValue>,
+    /// The account's address as the core's list gave it, which the prompt
+    /// shows: the signer the core expects at the effect.
+    shown: Shown,
     params: Option<JsValue>,
     chain_id: u64,
     signed: RuleSigned,
@@ -327,7 +356,7 @@ pub struct Approved {
     always_allow: bool,
     /// The account's address as the prompt showed it, or as the core's
     /// list gave it to a rule's request.
-    shown: Option<String>,
+    shown: Shown,
 }
 
 impl Approved {
@@ -349,8 +378,8 @@ impl Approved {
     /// The account's address as the prompt showed it (the core's list's,
     /// for a rule's request): the signer the core expects at the effect
     /// (design 0013, "The expected signer"). None where it showed none.
-    pub fn shown(&self) -> Option<&str> {
-        self.shown.as_deref()
+    pub fn shown(&self) -> Shown {
+        self.shown
     }
 
     /// The token's payload in the core's form, which is also what the core
@@ -407,7 +436,7 @@ pub struct DeviceApproval {
     /// The refusal's text when the token can't be written.
     fallback: &'static str,
     /// The account's address as the prompt showed it.
-    shown: Option<String>,
+    shown: Shown,
 }
 
 impl DeviceApproval {
@@ -421,7 +450,7 @@ impl DeviceApproval {
         kind: &'static str,
         payload: String,
         binds: Option<String>,
-        shown: Option<String>,
+        shown: Shown,
     ) -> DeviceApproval {
         DeviceApproval {
             device,
@@ -439,8 +468,8 @@ impl DeviceApproval {
     /// The account's address as the prompt showed it: the signer the core
     /// expects of whatever spends the token (design 0013, "The expected
     /// signer"). None where it showed none.
-    pub fn shown(&self) -> Option<&str> {
-        self.shown.as_deref()
+    pub fn shown(&self) -> Shown {
+        self.shown
     }
 
     /// What the token binds, as JSON text: the payload, or a device send's
@@ -834,6 +863,7 @@ impl Sign {
             device,
             custody: agent != Some(false),
             address: account.get("address").cloned(),
+            shown: Shown::of(account.get("address")),
             params: self.params.clone(),
             chain_id,
             signed: prepared.signed,
@@ -1153,13 +1183,10 @@ impl Ask {
         SIGN_KIND
     }
 
-    /// The account's address as the core's list gave it, where it is text:
-    /// the signer the core expects at the effect.
-    fn shown(&self) -> Option<String> {
-        self.address
-            .as_ref()
-            .and_then(JsValue::as_js_string)
-            .map(|text| text.as_str().to_owned())
+    /// The account's address as the core's list gave it, which the prompt
+    /// shows, read once: the signer the core expects at the effect.
+    pub fn shown(&self) -> Shown {
+        self.shown
     }
 
     /// The view's JSON text.
@@ -1275,7 +1302,7 @@ impl Ask {
             payload: self.payload.clone(),
             expected_hash: self.expected_hash.clone(),
             always_allow,
-            shown: self.shown(),
+            shown: self.shown,
         }))
     }
 
@@ -1306,7 +1333,7 @@ impl Ask {
             expected_hash,
             binds: None,
             fallback: "Signing failed",
-            shown: self.shown(),
+            shown: self.shown,
         }
     }
 
@@ -1379,7 +1406,7 @@ impl Ask {
             payload: self.payload.clone(),
             expected_hash: self.expected_hash.clone(),
             always_allow: false,
-            shown: self.shown(),
+            shown: self.shown,
         })
     }
 }
@@ -1467,7 +1494,7 @@ mod tests {
             expected_hash: Some(format!("0x{}", "11".repeat(32))),
             binds: None,
             fallback: "Signing failed",
-            shown: None,
+            shown: Shown::None,
         };
         let answer = approval.answer(MARKER).unwrap();
         let decided = Decided::Device(approval.clone());
@@ -1573,6 +1600,26 @@ mod tests {
         }
     }
 
+    /// The shown address, read once: none for a missing or nullish one, its
+    /// bytes for any form a record may hold, and invalid for anything else.
+    #[test]
+    fn a_shown_address_is_read_once() {
+        let of = |text: &str| Shown::of(Some(&fc_json::parse(text).unwrap()));
+        assert_eq!(Shown::of(None), Shown::None);
+        assert_eq!(of("null"), Shown::None);
+        assert_eq!(Shown::of(Some(&JsValue::Undefined)), Shown::None);
+        let bytes = Shown::Address([0x44; 20]);
+        for form in [
+            r#""0x4444444444444444444444444444444444444444""#,
+            r#""4444444444444444444444444444444444444444""#,
+        ] {
+            assert_eq!(of(form), bytes, "{form}");
+        }
+        for bad in [r#""""#, r#""0x12""#, r#""not an address""#, "7", "[]", "{}"] {
+            assert_eq!(of(bad), Shown::Invalid, "{bad}");
+        }
+    }
+
     /// An account the core doesn't sign as by index (G20b: two records at
     /// it, a device gone, one it never signs as) is gone, as one the list
     /// lacks is: `-32603` before what is signed is read or a rule judged,
@@ -1616,7 +1663,7 @@ mod tests {
                 handle: "ab".repeat(32),
                 world: request.world.clone(),
             };
-            let shown = Some("0x4444444444444444444444444444444444444444");
+            let shown = Shown::Address([0x44; 20]);
             match ask.decide(approve, grant).unwrap() {
                 Decided::Sign(approved) => assert_eq!(approved.shown(), shown),
                 Decided::Device(approved) => assert_eq!(approved.shown(), shown),

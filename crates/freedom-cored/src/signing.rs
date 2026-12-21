@@ -374,7 +374,13 @@ fn signing(
     match signer {
         Signer::Vault(key) => {
             if let (KeyRef::Account(index), Some(expect)) = (key, &expect) {
-                crate::accounts::expected(records, state, u64::from(index), expect)?;
+                crate::accounts::expected(
+                    records,
+                    Some(state),
+                    u64::from(index),
+                    &crate::accounts::Route::Vault,
+                    expect,
+                )?;
             }
             let (index, key) = vault_account(checks, key)?;
             if let Some(bound) = bound {
@@ -389,7 +395,13 @@ fn signing(
         }
         Signer::Ledger(key) => {
             if let Some(expect) = &expect {
-                crate::accounts::expected(records, state, u64::from(key.index), expect)?;
+                crate::accounts::expected(
+                    records,
+                    Some(state),
+                    u64::from(key.index),
+                    &crate::accounts::Route::Ledger,
+                    expect,
+                )?;
             }
             let account = ledger_record(checks, &key)?;
             if bound.is_some_and(|bound| bound != account.address) {

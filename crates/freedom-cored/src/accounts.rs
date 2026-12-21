@@ -1160,8 +1160,9 @@ impl Records {
     /// unknown: the unlock is offered first), or a Safe, which signs
     /// through its owners; otherwise why not, `ambiguous`, `absent` or the
     /// account's `reason`. A snapshot that can't be read is
-    /// [`Refused::Unread`].
-    pub fn signer(&self, state: &VaultState, index: u32) -> Result<Signer, Refused> {
+    /// [`Refused::Unread`]. With no `state` (a caller that never uses the
+    /// vault's key) a vault account's address is unknown, as while locked.
+    pub fn signer(&self, state: Option<&VaultState>, index: u32) -> Result<Signer, Refused> {
         let Records::Read(meta) = self else {
             return Err(Refused::Unread);
         };
@@ -1709,8 +1710,9 @@ pub enum Unsigned {
     /// An index past the signing limit ([`fc_approval::MAX_ACCOUNT`]),
     /// negative, or past 2^32 − 1: nothing signs, approves or pays at it.
     Index,
-    /// A later record at an index an earlier one names: signing reads the
-    /// first, so this one is never the account.
+    /// A later record at an index an earlier one names: the first is read
+    /// for the answer's diagnosis, and signing refuses the index whichever
+    /// record it is, so this one is never the account.
     Shadowed,
 }
 
@@ -1741,8 +1743,9 @@ impl Unsigned {
     }
 }
 
-/// One account as the core signs as it: the record signing reads at its
-/// index (the first there, [`VaultMeta::record`]), or none below the
+/// One account as the core signs as it: the record at its index (the
+/// first there, [`VaultMeta::record`]; where another names the index too
+/// it is diagnostic only, as nothing signs there), or none below the
 /// hardware range, where the vault's key at the index signs.
 #[derive(Debug, Clone, PartialEq)]
 struct Resolved {
@@ -1815,12 +1818,16 @@ fn name_of(record: Option<&JsValue>) -> Option<JsValue> {
 /// and the signing limit ([`fc_approval::MAX_ACCOUNT`]) is `sign.*`'s,
 /// `approval.*`'s and `x402.authorize`'s. `meta` may hold the one record
 /// ([`VaultMeta::alone`]): each of them reads only the first at the index.
-fn resolve_index(meta: &VaultMeta, state: &VaultState, index: u32) -> Resolved {
+/// `state` is the vault's, which gives a vault account's address while it
+/// is unlocked; with none (a caller that never uses the vault's key) a
+/// vault account reads as the lock alone stops it.
+fn resolve_index(meta: &VaultMeta, state: Option<&VaultState>, index: u32) -> Resolved {
     let record = meta.record(f64::from(index));
     let recorded_address = stored_address(record.as_ref());
+    let unlocked = state.filter(|state| state.is_unlocked());
     let (kind, address, signs) = match account_of(meta, index) {
-        Account::Vault => match vault_key(meta, index) {
-            Ok(key) if state.is_unlocked() => match key.derive(state) {
+        Account::Vault => match (vault_key(meta, index), unlocked) {
+            (Ok(key), Some(state)) => match key.derive(state) {
                 Ok(key) => (
                     "vault",
                     fc_wallet_state::normalize_address(&key.address().to_string())
@@ -1830,8 +1837,8 @@ fn resolve_index(meta: &VaultMeta, state: &VaultState, index: u32) -> Resolved {
                 // The derivation the vault refuses is the path's.
                 Err(_) => ("vault", recorded_address.clone(), Err(Unsigned::Path)),
             },
-            Ok(_) => ("vault", recorded_address.clone(), Err(Unsigned::Locked)),
-            Err(message) => (
+            (Ok(_), None) => ("vault", recorded_address.clone(), Err(Unsigned::Locked)),
+            (Err(message), _) => (
                 "vault",
                 recorded_address.clone(),
                 Err(Unsigned::of_vault(message)),
@@ -1906,8 +1913,10 @@ fn index_of(record: &JsValue) -> Option<f64> {
 
 /// Every record of the list, in its order, each read once: the account its
 /// index resolves to where it is the first record there; a later one at
-/// the same index is `shadowed` (signing reads the first), and every record
-/// at an index more than one names is `duplicate`. A record whose index
+/// the same index is `shadowed`, and every record at an index more than
+/// one names is `duplicate`. A `duplicate` record signs as no one: signing
+/// refuses its index ([`Records::sole`]), so its `can_sign` describes the
+/// record alone and means nothing without the flag. A record whose index
 /// isn't an account number resolves to nothing that signs
 /// ([`Unsigned::Index`]).
 fn resolve_all(meta: &VaultMeta, state: &VaultState) -> Vec<(Resolved, bool, bool)> {
@@ -1924,7 +1933,7 @@ fn resolve_all(meta: &VaultMeta, state: &VaultState) -> Vec<(Resolved, bool, boo
             let shadowed = !seen.insert(index_key(at));
             let duplicate = counts.get(&index_key(at)).copied().unwrap_or(0) > 1;
             let resolved = match account_index(at) {
-                Some(index) if !shadowed => resolve_index(&meta.alone(record), state, index),
+                Some(index) if !shadowed => resolve_index(&meta.alone(record), Some(state), index),
                 index => Resolved {
                     index: at,
                     kind: kind_of(record),
@@ -2071,53 +2080,87 @@ pub fn signer_changed(index: u64) -> ErrorBody {
     .with_data(json!({ "index": index }))
 }
 
+/// The account a handler has chosen to sign or pay as, by the request's
+/// own form, which `expect` is checked against (design 0013, "The expected
+/// signer"): the vault's key at the index (`sign.*`'s account key,
+/// `x402.authorize` without a device, a Safe's executor); a Ledger key
+/// (`sign.*`'s); a device main names with its address (`x402.authorize`'s
+/// `device`, `phone.job`); or a Safe (its steps).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Vault,
+    Ledger,
+    Device { kind: SignerKind, address: [u8; 20] },
+    Safe,
+}
+
+impl Route {
+    fn kind(&self) -> SignerKind {
+        match self {
+            Route::Vault => SignerKind::Vault,
+            Route::Ledger => SignerKind::Ledger,
+            Route::Device { kind, .. } => *kind,
+            Route::Safe => SignerKind::Safe,
+        }
+    }
+}
+
 /// Checks `expect` against the account the core signs or pays as at
-/// `index` now (design 0013, "The expected signer"). Once `vault_meta` is
-/// moved the account is resolved as `accounts.resolve { index }` resolves
-/// it ([`by_index`]): `ambiguous`, `absent`, or a `reason` the core never
-/// signs for is [`signer_changed`] (a Safe's own `safe` aside, which signs
-/// through its owners); its kind must be `expect`'s, and its address too:
-/// the key's, derived now, for a vault account, the record's for a
-/// device's or a Safe. A vault account while the vault is locked is
-/// `vault_locked`: which address its key has can't be told, and nothing
-/// signs. Before the move the core reads no records: the vault's key at
-/// the index is the one that signs, and an expected vault account's
-/// address is compared with it; a device's account is main's word, as
-/// before.
+/// `index` now, by the route the handler chose (design 0013, "The expected
+/// signer"). Kinds come first: the route's must be `expect`'s, and so must
+/// the account's. Once `vault_meta` is moved the account is resolved as
+/// `accounts.resolve { index }` resolves it ([`by_index`]): `ambiguous`,
+/// `absent`, or a `reason` the core never signs for (a Safe's own `safe`
+/// aside, which signs through its owners) is [`signer_changed`]. Then the
+/// address: the key's, derived now, for a vault account, the record's for
+/// a device's or a Safe; an expected vault account whose key's address
+/// can't be told while the vault is locked is `vault_locked`, and nothing
+/// signs. Before the move the core reads no records: a vault route's
+/// address is the key's at the index, a device's the one main gave with
+/// its kind, and a Ledger key or a Safe step answers its own `not_moved`
+/// after. `state` is the vault's; a route that never uses the vault's key
+/// (a phone's job) needs none.
 pub fn expected(
     records: Option<&Records>,
-    state: &VaultState,
+    state: Option<&VaultState>,
     index: u64,
+    route: &Route,
     expect: &Expect,
 ) -> Result<(), ErrorBody> {
     let changed = || signer_changed(index);
+    if route.kind() != expect.kind {
+        return Err(changed());
+    }
     let at = u32::try_from(index).map_err(|_| changed())?;
-    let (kind, address) = match records {
-        // Main's word on a device's account stands before the move, as
-        // before: the core checks what it can, the vault's key.
-        None if expect.kind != SignerKind::Vault => return Ok(()),
-        None => {
-            if index > u64::from(fc_approval::MAX_ACCOUNT) {
-                return Err(changed());
+    let address = match records {
+        None => match route {
+            Route::Vault => {
+                if index > u64::from(fc_approval::MAX_ACCOUNT) {
+                    return Err(changed());
+                }
+                let state = state.ok_or_else(crate::vault::locked)?;
+                let key = VaultKey::Index(at)
+                    .derive(state)
+                    .map_err(crate::vault::locked_or_internal)?;
+                fc_evm::address_of(key.signing_key())
             }
-            let key = VaultKey::Index(at)
-                .derive(state)
-                .map_err(crate::vault::locked_or_internal)?;
-            (
-                SignerKind::Vault,
-                Some(fc_evm::address_of(key.signing_key())),
-            )
-        }
+            Route::Device { address, .. } => *address,
+            Route::Ledger | Route::Safe => return Ok(()),
+        },
         Some(records) => {
             records.meta()?;
             let signer = records.signer(state, at).map_err(|_| changed())?;
-            if signer.kind == SignerKind::Vault && !state.is_unlocked() {
-                return Err(crate::vault::locked());
+            if signer.kind != expect.kind {
+                return Err(changed());
             }
-            (signer.kind, signer.address)
+            match signer.address {
+                Some(address) => address,
+                None if signer.kind == SignerKind::Vault => return Err(crate::vault::locked()),
+                None => return Err(changed()),
+            }
         }
     };
-    if kind != expect.kind || address != Some(expect.address) {
+    if address != expect.address {
         return Err(changed());
     }
     Ok(())
@@ -2159,11 +2202,12 @@ pub enum Refused {
 }
 
 /// Account `index` as `accounts.resolve { index }` answers it: its status
-/// and the account signing reads, the first record there. The one
-/// resolution by index: `accounts.resolve` answers it, and
-/// [`Records::signer`] refuses what it refuses for every signing path that
-/// picks an account by index.
-fn by_index(meta: &VaultMeta, state: &VaultState, index: u32) -> (Status, Resolved) {
+/// and the first record there's account. The one resolution by index:
+/// `accounts.resolve` answers it, and [`Records::signer`] refuses what it
+/// refuses for every signing path that picks an account by index. Where
+/// the status is `ambiguous` the account is diagnostic only: nothing signs
+/// at the index, whatever its `can_sign`.
+fn by_index(meta: &VaultMeta, state: Option<&VaultState>, index: u32) -> (Status, Resolved) {
     let resolved = resolve_index(meta, state, index);
     let status = if records_at(meta, f64::from(index)) > 1 {
         Status::Ambiguous
@@ -2176,13 +2220,16 @@ fn by_index(meta: &VaultMeta, state: &VaultState, index: u32) -> (Status, Resolv
 }
 
 /// `accounts.resolve`'s answer for `query` over `meta`, against the vault
-/// state signing would use. An index's account is the first record there,
-/// as signing reads it; `status` says whether the question has one answer
-/// (design 0013, "`accounts.resolve`"):
+/// state signing would use. An index's account is the first record there;
+/// `status` says whether the question has one answer (design 0013,
+/// "`accounts.resolve`"):
 ///
 /// - **By index:** `ok`, or `ambiguous` where more than one record names
-///   the index (`account` is still the one signing would use), or `absent`
-///   for no record at a hardware index (`account` says so too).
+///   the index, or `absent` for no record at a hardware index (`account`
+///   says so too). An `ambiguous` answer's `account` is the first record,
+///   for diagnosis only: signing refuses the index whichever record it is
+///   (design 0013, "The expected signer"), so its `can_sign` is never
+///   enough without the status.
 /// - **By address,** for choosing a signer: the records whose address is
 ///   it and that may sign (they do, or only the lock stops them) are the
 ///   candidates; one the core never signs with (its path refused, a Safe,
@@ -2218,7 +2265,7 @@ fn resolve(meta: &VaultMeta, state: &VaultState, query: &Query) -> JsValue {
             return answer;
         }
         Query::Index(index) => {
-            let (status, resolved) = by_index(meta, state, *index);
+            let (status, resolved) = by_index(meta, Some(state), *index);
             (status.name(), Some(resolved))
         }
         Query::Address { address, prefer } => {
@@ -2757,28 +2804,31 @@ mod tests {
                 address: Some(bytes(address)),
             })
         };
-        assert_eq!(records.signer(&state, 0), vault(MAIN));
+        assert_eq!(records.signer(Some(&state), 0), vault(MAIN));
         // The key at the record's path, not its stored address.
-        assert_eq!(records.signer(&state, 1), vault(METAMASK));
-        assert_eq!(records.signer(&state, 3), Err(Refused::Ambiguous));
+        assert_eq!(records.signer(Some(&state), 1), vault(METAMASK));
+        assert_eq!(records.signer(Some(&state), 3), Err(Refused::Ambiguous));
         assert_eq!(
-            records.signer(&state, 4).map(|s| s.kind),
+            records.signer(Some(&state), 4).map(|s| s.kind),
             Ok(SignerKind::Vault)
         );
         assert_eq!(
-            records.signer(&state, 5),
+            records.signer(Some(&state), 5),
             Err(Refused::Reason(Unsigned::Path))
         );
         assert_eq!(
-            records.signer(&state, 1_000_000),
+            records.signer(Some(&state), 1_000_000),
             Ok(Signer {
                 kind: SignerKind::Ledger,
                 address: Some(bytes(DEVICE)),
             })
         );
-        assert_eq!(records.signer(&state, 1_000_001), Err(Refused::Absent));
         assert_eq!(
-            records.signer(&state, 1_000_002),
+            records.signer(Some(&state), 1_000_001),
+            Err(Refused::Absent)
+        );
+        assert_eq!(
+            records.signer(Some(&state), 1_000_002),
             Ok(Signer {
                 kind: SignerKind::Safe,
                 address: Some(bytes(SAFE)),
@@ -2786,13 +2836,16 @@ mod tests {
         );
         // Locked: the vault's address isn't known.
         assert_eq!(
-            records.signer(&VaultState::new(), 0),
+            records.signer(Some(&VaultState::new()), 0),
             Ok(Signer {
                 kind: SignerKind::Vault,
                 address: None,
             })
         );
-        assert_eq!(Records::Pending.signer(&state, 0), Err(Refused::Unread));
+        assert_eq!(
+            Records::Pending.signer(Some(&state), 0),
+            Err(Refused::Unread)
+        );
         // Each accessor by index refuses the shared one.
         let shared = |body: ErrorBody| {
             assert_eq!(body.code, ErrorCode::InvalidArgument);
@@ -2825,8 +2878,19 @@ mod tests {
         let expect = |address: &str, kind: &str| {
             Expect::parse(&json!({ "address": address, "kind": kind })).unwrap()
         };
+        // The route the handler takes, as its request's form chose it: the
+        // expected kind's here, unless a case names another.
+        let route_of = |e: &Expect| match e.kind {
+            SignerKind::Vault => Route::Vault,
+            SignerKind::Ledger => Route::Ledger,
+            SignerKind::Safe => Route::Safe,
+            SignerKind::Phone => Route::Device {
+                kind: SignerKind::Phone,
+                address: e.address,
+            },
+        };
         let check = |records: Option<&Records>, state: &VaultState, index: u64, e: Expect| {
-            expected(records, state, index, &e)
+            expected(records, Some(state), index, &route_of(&e), &e)
         };
         let changed = |result: Result<(), ErrorBody>, index: u64| {
             let body = result.unwrap_err();
@@ -2870,6 +2934,38 @@ mod tests {
         );
         let locked = check(Some(&records), &VaultState::new(), 0, expect(MAIN, "vault"));
         assert_eq!(locked.unwrap_err().code, ErrorCode::VaultLocked);
+        // Kinds come before the lock: a vault account expected as another
+        // kind, or a device's expected as a vault account, is a change,
+        // locked or not, and with no vault state at all.
+        let locked_state = VaultState::new();
+        for state in [Some(&state), Some(&locked_state), None] {
+            let phone = expect(MAIN, "phone");
+            let route = route_of(&phone);
+            changed(expected(Some(&records), state, 0, &route, &phone), 0);
+            let ledger = expect(DEVICE, "ledger");
+            changed(
+                expected(Some(&records), state, 0, &Route::Ledger, &ledger),
+                0,
+            );
+            let vault = expect(DEVICE, "vault");
+            changed(
+                expected(Some(&records), state, 1_000_000, &Route::Vault, &vault),
+                1_000_000,
+            );
+        }
+        // The route the handler took must be the expected kind's, whatever
+        // the record: a vault key's request expecting a Ledger is a change.
+        let ledger = expect(DEVICE, "ledger");
+        changed(
+            expected(
+                Some(&records),
+                Some(&state),
+                1_000_000,
+                &Route::Vault,
+                &ledger,
+            ),
+            1_000_000,
+        );
         // A device's needs no key.
         assert!(
             check(
@@ -2880,10 +2976,42 @@ mod tests {
             )
             .is_ok()
         );
-        // Before the move: the vault's key at the index.
+        // Before the move: the vault's key at the index for the vault's
+        // route; main's word on a device, its kind and address; a Ledger
+        // key or a Safe step answers its own `not_moved` after.
         assert!(check(None, &state, 0, expect(MAIN, "vault")).is_ok());
         changed(check(None, &state, 1, expect(METAMASK, "vault")), 1);
-        assert!(check(None, &state, 1_000_000, expect(DEVICE, "ledger")).is_ok());
+        changed(
+            expected(
+                None,
+                Some(&state),
+                0,
+                &Route::Vault,
+                &expect(MAIN, "ledger"),
+            ),
+            0,
+        );
+        let device = Route::Device {
+            kind: SignerKind::Phone,
+            address: bytes(DEVICE),
+        };
+        assert!(expected(None, None, 1_000_001, &device, &expect(DEVICE, "phone")).is_ok());
+        changed(
+            expected(None, None, 1_000_001, &device, &expect(MAIN, "phone")),
+            1_000_001,
+        );
+        changed(
+            expected(None, None, 1_000_001, &device, &expect(DEVICE, "ledger")),
+            1_000_001,
+        );
+        let locked = expected(
+            None,
+            Some(&locked_state),
+            0,
+            &Route::Vault,
+            &expect(MAIN, "vault"),
+        );
+        assert_eq!(locked.unwrap_err().code, ErrorCode::VaultLocked);
         // Its shape.
         for bad in [
             json!({ "address": MAIN }),

@@ -1415,25 +1415,51 @@ impl Vault {
     /// is the one `accounts.resolve { index }` gives
     /// ([`crate::accounts::Records::signer`]): never at an index more than
     /// one record names, a device's that is gone, or one the core never
-    /// signs as; and where `shown` is the address the core's prompt showed
-    /// (its list's), the account's address now is it: the key's while the
-    /// vault is unlocked, the record's for a device or a Safe. A vault
-    /// account while the vault is locked has no address to compare: its
-    /// signature waits for the unlock, and a token minted for it binds
-    /// `shown`. Before the move main's word stands, as before.
-    pub fn eip1193_signer(&self, index: u32, shown: Option<&str>) -> bool {
+    /// signs as; and the address the core's prompt showed (`shown`, its
+    /// list's, read once) is the account's now: the key's while the vault
+    /// is unlocked, the record's for a device or a Safe. An address that
+    /// couldn't be read is never one. A vault account while the vault is
+    /// locked has no address to compare: its signature waits for the
+    /// unlock, and a token minted for it binds the shown one. Nothing shown
+    /// (a rule's request, the index alone) compares nothing. Before the
+    /// move main's word stands, as before.
+    pub fn eip1193_signer(&self, index: u32, shown: fc_eip1193::sign::Shown) -> bool {
+        use fc_eip1193::sign::Shown;
         let Some(records) = self.approvals.account_records() else {
             return true;
         };
-        let Ok(signer) = records.signer(&self.state, index) else {
+        let Ok(signer) = records.signer(Some(&self.state), index) else {
             return false;
         };
-        match (
-            shown.and_then(fc_wallet_state::address_bytes),
-            signer.address,
-        ) {
-            (Some(shown), Some(actual)) => shown == actual,
+        match (shown, signer.address) {
+            (Shown::Invalid, _) => false,
+            (Shown::Address(shown), Some(actual)) => shown == actual,
             _ => true,
+        }
+    }
+
+    /// What a page's prompt shows of the account, before it is asked, once
+    /// `vault_meta` is moved (design 0013, "The expected signer"): an
+    /// address that can't be read is the account gone, the generic page
+    /// error; and a prompt (`prompted`: not a rule's request, which shows
+    /// none) with no address to show, a vault account with none stored
+    /// while the vault is locked, isn't asked: the answer is the locked
+    /// vault's, so the user unlocks first and approves the account with its
+    /// address shown. None to go on. Before the move main's word stands.
+    pub fn eip1193_unshown(
+        &self,
+        shown: fc_eip1193::sign::Shown,
+        prompted: bool,
+    ) -> Option<fc_eip1193::Answer> {
+        use fc_eip1193::sign::Shown;
+        self.approvals.account_records()?;
+        match shown {
+            Shown::Invalid => Some(fc_eip1193::Answer::account_gone()),
+            Shown::None if prompted && self.state.is_unlocked() => {
+                Some(fc_eip1193::Answer::account_gone())
+            }
+            Shown::None if prompted => Some(fc_eip1193::Answer::vault_locked()),
+            Shown::None | Shown::Address(_) => None,
         }
     }
 
@@ -1441,11 +1467,13 @@ impl Vault {
     /// one its prompt showed, once `vault_meta` is moved (design 0013, "The
     /// expected signer"). Before, the list is main's word, and nothing is
     /// bound, as before.
-    fn eip1193_bound(&self, shown: Option<&str>) -> Option<[u8; 20]> {
-        self.approvals
-            .account_records()
-            .and(shown)
-            .and_then(fc_wallet_state::address_bytes)
+    fn eip1193_bound(&self, shown: fc_eip1193::sign::Shown) -> Option<[u8; 20]> {
+        match shown {
+            fc_eip1193::sign::Shown::Address(address) => {
+                self.approvals.account_records().map(|_| address)
+            }
+            _ => None,
+        }
     }
 
     /// Whether the dApp store has moved (design 0012, APR-5c).

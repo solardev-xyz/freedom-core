@@ -331,12 +331,17 @@ fn a_signature_is_the_expected_signer_s_or_none() {
     }
 }
 
-/// Before the handoff the core reads no records: the vault's key at the
-/// index is the one compared, and signs when it is the one expected.
+/// Before the handoff the core reads no records, and `expect` is checked
+/// against the route the request takes: an account key's is the vault's,
+/// its key at the index compared, and any other kind expected is a change;
+/// a device's (`x402.authorize`'s `device`, `phone.job`) is main's word,
+/// its kind and address, which `expect` must match. Without `expect`
+/// nothing changes.
 #[test]
-fn before_the_handoff_the_vault_s_key_is_compared() {
+fn before_the_handoff_expect_is_checked_against_the_route_taken() {
     let root = tempfile::tempdir().unwrap();
-    let (mut core, mut id) = start(root.path(), false, &[]);
+    cap_file(root.path());
+    let (mut core, mut id) = start(root.path(), false, &["x402"]);
     for method in SIGNS {
         signed_as(
             &sign_as(&mut core, &mut id, method, 1, expect(&address(1), "vault")),
@@ -347,11 +352,87 @@ fn before_the_handoff_the_vault_s_key_is_compared() {
             &sign_as(&mut core, &mut id, method, 1, expect(&address(0), "vault")),
             1,
         );
+        for kind in ["ledger", "phone", "safe"] {
+            signer_changed(
+                &sign_as(&mut core, &mut id, method, 1, expect(&address(1), kind)),
+                1,
+            );
+        }
         signed_as(
             &sign_as(&mut core, &mut id, method, 1, None),
             method,
             &address(1),
         );
+    }
+    // A phone's job: main's kind and address.
+    let phone = address(9);
+    for expected in [
+        expect(&address(7), "phone"),
+        expect(&phone, "ledger"),
+        expect(&phone, "vault"),
+    ] {
+        signer_changed(&job(&mut core, &mut id, PHONE, &phone, expected), PHONE);
+    }
+    let opened = job(&mut core, &mut id, PHONE, &phone, expect(&phone, "phone"));
+    assert!(result(&opened)["job"].is_string(), "{opened}");
+    // A payment: the vault's key with no device, main's device with one.
+    let device = || Some(json!({ "kind": "phone", "address": address(9) }));
+    for (account, device, expected) in [
+        (0, None, expect(&address(0), "phone")),
+        (0, None, expect(&address(1), "vault")),
+        (PHONE, device(), expect(&address(9), "ledger")),
+        (PHONE, device(), expect(&address(7), "phone")),
+        (PHONE, device(), expect(&address(9), "vault")),
+    ] {
+        signer_changed(&pay(&mut core, &mut id, account, device, expected), account);
+    }
+    assert_eq!(spent(root.path()), "0", "nothing charged");
+    let paid = pay(&mut core, &mut id, 0, None, expect(&address(0), "vault"));
+    assert_eq!(
+        result(&paid)["payload"]["payload"]["authorization"]["from"],
+        address(0)
+    );
+    let handed = pay(
+        &mut core,
+        &mut id,
+        PHONE,
+        device(),
+        expect(&address(9), "phone"),
+    );
+    assert!(result(&handed)["device"].is_object(), "{handed}");
+    assert_eq!(spent(root.path()), "2000");
+}
+
+/// Kinds come before the lock: a phone's record turned into a vault
+/// account's (a path at its index) is a changed signer for a phone's job,
+/// whether the vault is unlocked or locked, `data` the index alone and no
+/// job opened; and an account key expected as a phone is the same, where a
+/// locked vault once answered `vault_locked` for a kind it could tell.
+#[test]
+fn a_phone_turned_vault_account_is_a_changed_signer_locked_or_not() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = start(root.path(), true, &[]);
+    let mut meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(meta_path(root.path())).unwrap()).unwrap();
+    for record in meta["derivedWallets"].as_array_mut().unwrap() {
+        if record["index"] == PHONE {
+            *record = json!({ "index": PHONE, "name": "Phone", "address": address(9),
+                              "path": "m/44'/60'/0'/0/2" });
+        }
+    }
+    std::fs::write(meta_path(root.path()), meta.to_string()).unwrap();
+    result(&call(&mut core, &mut id, "accounts.list", json!({})));
+    let phone = address(9);
+    for locked in [false, true] {
+        if locked {
+            result(&call(&mut core, &mut id, "vault.lock", json!({})));
+        }
+        let refused = job(&mut core, &mut id, PHONE, &phone, expect(&phone, "phone"));
+        signer_changed(&refused, PHONE);
+        for method in SIGNS {
+            let refused = sign_as(&mut core, &mut id, method, PHONE, expect(&phone, "phone"));
+            signer_changed(&refused, PHONE);
+        }
     }
 }
 

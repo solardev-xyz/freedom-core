@@ -514,3 +514,76 @@ fn a_page_sees_no_account_at_a_shared_index() {
         assert_eq!(asked["params"]["view"]["defaultIndex"], INDEX, "{asked}");
     }
 }
+
+fn lock(core: &mut Core, id: &mut u64) {
+    *id += 1;
+    let reply = core.call_shell(*id, "vault.lock", json!({}));
+    assert!(reply["result"].is_object(), "{reply}");
+}
+
+fn unlock(core: &mut Core, id: &mut u64) {
+    *id += 1;
+    let reply = core.call_shell(
+        *id,
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode("testpass1") }),
+    );
+    assert!(reply["result"].is_object(), "{reply}");
+}
+
+/// The address a prompt shows is read once, when the request is asked, and
+/// carried to the effect. One that isn't an address in any form (stored
+/// text the lock leaves on show) is the account gone at once, for a prompt
+/// and for a rule's request, nothing shown, read or signed. None at all (a
+/// vault account with no stored address, the vault locked) asks no prompt:
+/// the request answers the locked vault's `-32603` "Vault is locked", so
+/// the user unlocks first; a rule's request, which shows no address, asks
+/// its unlock and signs once unlocked. With the vault unlocked the key's
+/// address is shown, and the same requests sign.
+#[test]
+fn a_prompt_shows_a_readable_address_or_is_not_asked() {
+    const LOCKED: &str = r#"{"error":{"code":-32603,"message":"Vault is locked"}}"#;
+    for stored in [Some("not an address"), None] {
+        let mut six = json!({ "index": INDEX, "name": "Six" });
+        if let Some(stored) = stored {
+            six["address"] = json!(stored);
+        }
+        let (_root, mut core, mut id) = core(json!([
+            { "index": 0, "name": "Main", "address": address(0) },
+            six,
+        ]));
+        let at_once = if stored.is_some() { GONE } else { LOCKED };
+        lock(&mut core, &mut id);
+        for method in ["personal_sign", "eth_sendTransaction"] {
+            let sent = ask(&mut core, &mut id, PLAIN, method);
+            assert_eq!(
+                answered_at_once(&mut core, sent).to_string(),
+                at_once,
+                "{stored:?} {method}"
+            );
+        }
+        let (mut reads, mut rechecks) = (0, 0);
+        let sent = ask(&mut core, &mut id, RULED, "personal_sign");
+        if stored.is_some() {
+            assert_eq!(answered_at_once(&mut core, sent).to_string(), GONE);
+        } else {
+            let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+            assert_eq!(asked["params"]["kind"], "vault.unlock", "{asked}");
+            unlock(&mut core, &mut id);
+            let reply = approve(&mut core, sent, &asked);
+            assert_eq!(signer(&reply["result"]), address(INDEX));
+            lock(&mut core, &mut id);
+        }
+        // Unlocked: the key's address shown, and signed as it.
+        unlock(&mut core, &mut id);
+        let sent = ask(&mut core, &mut id, PLAIN, "personal_sign");
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["params"]["kind"], "eth.sign", "{asked}");
+        assert_eq!(
+            asked["params"]["view"]["account"]["address"],
+            address(INDEX)
+        );
+        let reply = approve(&mut core, sent, &asked);
+        assert_eq!(signer(&reply["result"]), address(INDEX));
+    }
+}

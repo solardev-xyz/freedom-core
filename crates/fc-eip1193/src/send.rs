@@ -71,8 +71,8 @@ use fc_json::{JsString, JsValue};
 use crate::connect::NO_ADDRESS;
 use crate::prompt::{Crossed, Decision, Recheck};
 use crate::sign::{
-    AGENT_CUSTODY, Device, DeviceApproval, RULE_GONE, UNDEFINED, UNLOCK_CHOICES, account_index,
-    big_int, element, failure, index_of, prop,
+    AGENT_CUSTODY, Device, DeviceApproval, RULE_GONE, Shown, UNDEFINED, UNLOCK_CHOICES,
+    account_index, big_int, element, failure, index_of, prop,
 };
 use crate::{Answer, Request, World, strictly_equal};
 
@@ -230,7 +230,7 @@ pub struct Prepared {
     tx: String,
     remember: bool,
     /// The account's address as the prompt showed it.
-    shown: Option<String>,
+    shown: Shown,
 }
 
 /// `quantityOf`: a quantity as decimal text, `None` when absent; `Err` for
@@ -420,10 +420,8 @@ impl Prepare {
     /// The account's address as the core's list gave it, which the prompt
     /// shows: the signer the core expects at the effect (design 0013, "The
     /// expected signer"). None where the list gave none.
-    pub fn shown(&self) -> Option<String> {
-        self.address
-            .as_js_string()
-            .map(|text| text.as_str().to_owned())
+    pub fn shown(&self) -> Shown {
+        Shown::of(Some(&self.address))
     }
 
     /// For a Safe's send (design 0016, C1): the Safe's wallet index and the
@@ -1155,8 +1153,8 @@ impl Prepared {
     /// The account's address as the prompt showed it: the signer the
     /// token binds (design 0013, "The expected signer"). None where it
     /// showed none.
-    pub fn shown(&self) -> Option<&str> {
-        self.shown.as_deref()
+    pub fn shown(&self) -> Shown {
+        self.shown
     }
 
     /// The handle main opened for the prompt, which the token binds.
@@ -1528,11 +1526,7 @@ mod tests {
             assert_eq!(gone.unwrap_err(), Answer::account_gone(), "{kind}");
             assert_eq!(asked, Some(3), "{kind}");
             let prepare = send.prepare(Some(false), grant, |_| true).unwrap();
-            assert_eq!(
-                prepare.shown().as_deref(),
-                Some("0x4444444444444444444444444444444444444444"),
-                "{kind}"
-            );
+            assert_eq!(prepare.shown(), Shown::Address([0x44; 20]), "{kind}");
         }
     }
 
@@ -1593,7 +1587,7 @@ mod tests {
             handle: "ab".repeat(32),
             tx: r#"{"type":2,"chain_id":"100","to":"0x5555555555555555555555555555555555555555","value":"0","data":"0x","gas_limit":"25200","max_fee_per_gas":"30000000000","max_priority_fee_per_gas":"2000000000"}"#.to_owned(),
             remember: false,
-            shown: None,
+            shown: Shown::None,
         };
         let answer = prepared.answer(MARKER).unwrap();
         let judged = Judged::Send(prepared.clone());

@@ -754,6 +754,7 @@ dependencies = [
  "fc-dweb",
  "fc-evm",
  "fc-json",
+ "fc-wallet-state",
  "serde_json",
 ]
 

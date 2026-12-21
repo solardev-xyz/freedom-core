@@ -579,14 +579,24 @@ impl Phone {
         // gives it.
         let address = fc_wallet_state::normalize_address(string(fields, "address")?)
             .ok_or_else(|| invalid("address: expected an address"))?;
-        // The expected signer (design 0013, "The expected signer"): the
-        // phone account as `accounts.resolve` resolves it, its record's
-        // address (no key is derived for a phone), before any job opens.
-        if let Some(expect) = crate::accounts::Expect::of(fields)? {
+        // The expected signer (design 0013, "The expected signer"): a
+        // phone, the account as `accounts.resolve` resolves it (main's word
+        // before the handoff), at its record's address, before any job
+        // opens. No key is derived for a phone, so no vault state is read:
+        // a record of another kind is that, whether the vault is locked or
+        // not. An address past 20 bytes is refused below.
+        if let Some(expect) = crate::accounts::Expect::of(fields)?
+            && let Some(bytes) = fc_wallet_state::normalized_bytes(&address)
+        {
+            let route = crate::accounts::Route::Device {
+                kind: crate::accounts::SignerKind::Phone,
+                address: bytes,
+            };
             crate::accounts::expected(
                 approvals.account_records(),
-                &fc_vault::state::VaultState::new(),
+                None,
                 u64::from(account),
+                &route,
                 &expect,
             )?;
         }

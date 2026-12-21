@@ -4041,3 +4041,68 @@ fn a_vault_put_there_meanwhile_is_left_alone() {
         assert!(!main.vault_path().exists() && !main.enrolled());
     }
 }
+
+/// A private key's export at an index two records name exports nothing, by
+/// the password or by quick unlock, whichever record comes first:
+/// `invalid_argument` with `ACCOUNT_INDEX_SHARED`, as `accounts.remove`
+/// refuses the same file (design 0013, "The expected signer"), where the
+/// reference exported the first record's key. The account alone at its
+/// index exports, both ways, the same key.
+#[test]
+fn a_shared_index_exports_no_private_key() {
+    let mut main = Main::new();
+    main.moved = true;
+    main.start(&[]);
+    let imported = main.call(
+        "vault.import",
+        json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON),
+                "overwrite": true, "user_knows_password": true }),
+    );
+    assert!(imported["result"].is_object(), "{imported}");
+    assert_eq!(main.enroll()["result"], json!({}));
+    let path = main.data.join("vault-meta.json");
+    for copy_first in [true, false] {
+        let mut meta: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut wallets = vec![
+            json!({ "index": 0, "name": "Main" }),
+            json!({ "index": 3, "name": "Three" }),
+        ];
+        let copy = json!({ "index": 3, "name": "Copy", "path": "m/44'/60'/0'/0/2" });
+        if copy_first {
+            wallets.insert(1, copy);
+        } else {
+            wallets.push(copy);
+        }
+        meta["derivedWallets"] = json!(wallets);
+        std::fs::write(&path, meta.to_string()).unwrap();
+        assert!(main.call("accounts.list", json!({}))["result"].is_object());
+        let by_password = || json!({ "password_b64": b64(PASSWORD), "account": 3 });
+        for (method, params) in [
+            ("vault.export_private_key", by_password()),
+            ("quick_unlock.export_private_key", json!({ "account": 3 })),
+        ] {
+            let refused = main.call(method, params);
+            assert_eq!(
+                error_code(&refused),
+                "invalid_argument",
+                "{method}: {refused}"
+            );
+            assert_eq!(
+                refused["error"]["data"],
+                json!({ "code": "ACCOUNT_INDEX_SHARED" }),
+                "{method}: {refused}"
+            );
+            assert!(refused.get("result").is_none(), "{method}");
+        }
+        let key = main.call("quick_unlock.export_private_key", json!({ "account": 0 }));
+        let by_password = main.call(
+            "vault.export_private_key",
+            json!({ "password_b64": b64(PASSWORD), "account": 0 }),
+        );
+        assert!(key["result"]["private_key_hex"].is_string(), "{key}");
+        assert_eq!(
+            key["result"]["private_key_hex"],
+            by_password["result"]["private_key_hex"]
+        );
+    }
+}

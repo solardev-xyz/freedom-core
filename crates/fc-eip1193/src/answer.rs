@@ -61,6 +61,14 @@ impl Answer {
         )
     }
 
+    /// `-32603` "Vault is locked", as a locked vault's signature answers:
+    /// a prompt the core can't show the account's address in (none stored,
+    /// the vault locked) isn't asked, and the user unlocks first (design
+    /// 0013, "The expected signer").
+    pub fn vault_locked() -> Answer {
+        Answer::error(INTERNAL_ERROR_CODE, "Vault is locked")
+    }
+
     /// Every method while the Identity & Wallet switch is off.
     pub(crate) fn disconnected() -> Answer {
         Answer::error(4900, "Disconnected")
