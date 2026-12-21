@@ -42,9 +42,15 @@
 //!   discards the job ([`Phone::discard`]): `phone.sent` is refused.
 //! - **The records** live in `phone-payments.json`, beside the four
 //!   permission files, written by 0001's single-file write. A start reads
-//!   them (an unreadable file is renamed aside and `phone.lost` sent), ends
+//!   them (a damaged file is renamed aside and `phone.lost` sent), ends
 //!   each past its day as `unknown`, and rechecks the rest at once, then
-//!   after 5 s, doubling up to 10 minutes. Each ends with one
+//!   after 5 s, doubling up to 10 minutes. A read the OS fails (no
+//!   permission, another program's hold, a disk error) says nothing about
+//!   the file, which may be whole: tried again for a moment, it is then
+//!   left as it is, `phone.lost` unsent, and the records are unread.
+//!   Nothing writes the file then, and a payment's `phone.job`, whose answer
+//!   would be recorded, reads it again first and is refused (`storage`)
+//!   while it still fails. Each ends with one
 //!   `phone.checked { job, outcome }`: `verified`, `mismatch` with the
 //!   transaction's fields, or `unknown`.
 //!
@@ -67,6 +73,7 @@ use fc_store::fsx::{self, Done};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
+use std::path::Path;
 use zeroize::Zeroizing;
 
 use crate::accounts::Account;
@@ -74,6 +81,9 @@ use crate::approvals::{After, Approvals, Clocks, Narrowed, Remember, Signed};
 use crate::rng::OsRng;
 use crate::testhooks::GrantWrite;
 use crate::vault::{Out, error_payload, event_payload};
+
+/// What a payment's `phone.job` reads while the records' file can't be read.
+pub const RECORDS_UNREAD: &str = "The phone payments could not be read";
 
 /// The methods this module serves.
 pub const METHODS: [&str; 3] = ["phone.job", "phone.sent", "phone.result"];
@@ -174,6 +184,10 @@ pub struct Phone {
     /// The Safe owners' jobs answered since the last
     /// [`Phone::take_safe_answers`].
     safe_answers: Vec<SafeAnswer>,
+    /// The OS failed the file's read at the hello and at every try since:
+    /// no records are known, and nothing writes the file ([module
+    /// docs](self)).
+    unread: bool,
 }
 
 impl Default for Phone {
@@ -345,6 +359,7 @@ impl Phone {
             events: Vec::new(),
             first_recheck_ms: crate::testhooks::phone_recheck_ms(phone::FIRST_RECHECK_MS),
             safe_answers: Vec::new(),
+            unread: false,
         }
     }
 
@@ -443,28 +458,61 @@ impl Phone {
     }
 
     /// The hello's `grant_root`: the file's leftover temp files removed and
-    /// its records read. A file that can't be read is renamed aside and
-    /// `phone.lost` sent once. Every record is due at once: the loop ticks
-    /// before it handles anything after the hello, and [`Phone::tick`] ends
-    /// a record past its day `unknown` before any read.
+    /// its records read. A damaged file is renamed aside and `phone.lost`
+    /// sent once; one the OS fails to read is left as it is, the records
+    /// unread ([module docs](self)). Every record is due at once: the loop
+    /// ticks before it handles anything after the hello, and
+    /// [`Phone::tick`] ends a record past its day `unknown` before any read.
     pub fn configure(&mut self, root: PathBuf) {
         let path = root.join(FILE_NAME);
-        self.path = Some(path.clone());
+        self.path = Some(path);
         if let Err(e) = fsx::remove_temps(&root, FILE_NAME) {
             crate::log::warn(
                 "cannot remove the phone payments' temp files",
                 json!({ "kind": e.kind().to_string() }),
             );
         }
-        let records = match file::read_file(&path, phone::MAX_FILE_BYTES) {
+        self.load(file::read_file_patiently);
+    }
+
+    /// Whether the records are read: where the OS failed the file's read,
+    /// it is read again now, without waiting.
+    fn records_read(&mut self) -> bool {
+        !self.unread || self.load(file::read_file)
+    }
+
+    /// The file read by `read` and its records taken: whether it read. A
+    /// read the OS fails leaves the file as it is and the records unread.
+    fn load(&mut self, read: fn(&Path, usize) -> FileRead) -> bool {
+        let Some(path) = self.path.clone() else {
+            return true;
+        };
+        let records = match read(&path, phone::MAX_FILE_BYTES) {
             FileRead::Missing => Ok(Vec::new()),
             FileRead::Bytes(bytes) => phone::read_file(&bytes).map_err(|_| ()),
-            FileRead::Unreadable | FileRead::Failed(_) => Err(()),
+            FileRead::Unreadable => Err(()),
+            // The file may be whole: no `phone.lost`, and nothing writes
+            // it while its records are unread.
+            FileRead::Failed(kind) => {
+                if !self.unread {
+                    crate::log::error(
+                        "the phone payments' file can't be read: left as it is, its records unread",
+                        json!({ "kind": kind.to_string() }),
+                    );
+                }
+                self.unread = true;
+                return false;
+            }
         };
+        self.unread = false;
         let records = match records {
             Ok(records) => records,
             Err(()) => {
-                let renamed = file::set_aside(&root, FILE_NAME);
+                let renamed = path
+                    .parent()
+                    .map_or(Err(std::io::ErrorKind::NotFound.into()), |root| {
+                        file::set_aside(root, FILE_NAME)
+                    });
                 crate::log::warn(
                     "the phone payments' file can't be read: renamed aside, its payments unknown",
                     json!({ "renamed": renamed.is_ok() }),
@@ -486,6 +534,7 @@ impl Phone {
                 reading: false,
             })
             .collect();
+        true
     }
 
     /// Writes every record, the unsaved ones included.
@@ -493,6 +542,11 @@ impl Phone {
         let Some(path) = self.path.clone() else {
             return Saved::NotDurable;
         };
+        // A file the OS failed to read may be whole: never written over.
+        if self.unread {
+            crate::log::error("the phone payments' file is unread: not written", json!({}));
+            return Saved::NotDurable;
+        }
         let text = phone::file_text(self.jobs.records());
         match file::write_file(&path, &text, &GrantWrite(STORE)) {
             Ok(Done::Durable) => Saved::Durable,
@@ -566,6 +620,15 @@ impl Phone {
             &["account", "address", "method", "payload", "target"],
             &["authorization"],
         )?;
+        // A payment's answer is recorded in the file: where the OS failed
+        // its read, it is read again first, and the job refused while it
+        // still fails, before anything is spent.
+        if fields.get("method").and_then(Value::as_str) == Some("transaction")
+            && !self.records_read()
+        {
+            return Err(ErrorBody::new(ErrorCode::Storage, RECORDS_UNREAD)
+                .with_data(json!({ "store": STORE })));
+        }
         let account = fields
             .get("account")
             .and_then(Value::as_u64)
@@ -1169,5 +1232,68 @@ fn lookup(payload: &[u8]) -> Lookup {
     {
         None | Some(Value::Null) => Lookup::NotVisible,
         Some(tx) => Lookup::Visible(tx.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// One record, as `phone-payments.json` holds it.
+    fn one_record() -> Record {
+        let payment = Payment {
+            chain_id: 100,
+            to: [0x22; 20],
+            value: fc_evm::U256::from_u64(5),
+            data: vec![0xab],
+        };
+        Record {
+            job: JobId::parse(&"11".repeat(16)).unwrap(),
+            hash: [0x77; 32],
+            account: 3,
+            fields: Fields::bound(&[0x11; 20], &payment),
+            kind: "dapp-send".into(),
+            site: Some("https://a.example".into()),
+            answered_at: 1,
+        }
+    }
+
+    /// A records file the OS won't read (no permission, another program's
+    /// hold) isn't a damaged one: tried again for a moment at the hello, it
+    /// is left as it is, not renamed, `phone.lost` unsent, and the records
+    /// unread; nothing writes it; once it reads, its records are the
+    /// store's, due at once.
+    #[test]
+    fn a_records_file_the_os_wont_read_is_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        let text = phone::file_text(&[one_record()]);
+        std::fs::write(&file, &text).unwrap();
+        let Some(held) = crate::unreadable::Unreadable::make(&file) else {
+            return;
+        };
+        let mut phone = Phone::new();
+        phone.configure(dir.path().to_path_buf());
+        assert!(phone.unread);
+        assert!(phone.take_events().is_empty());
+        assert!(phone.jobs.records().is_empty());
+        assert!(matches!(phone.save(), Saved::NotDurable));
+        assert!(!phone.records_read());
+        drop(held);
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(FILE_NAME)]);
+        assert_eq!(std::fs::read(&file).unwrap(), text);
+        assert!(phone.records_read());
+        assert!(!phone.unread);
+        assert_eq!(phone.jobs.records().len(), 1);
+        assert_eq!(phone.waiting.len(), 1);
+        assert!(phone.take_events().is_empty());
+        assert!(matches!(phone.save(), Saved::Durable));
+        assert_eq!(std::fs::read(&file).unwrap(), text);
     }
 }

@@ -184,8 +184,8 @@ pub trait Grants {
 pub trait Io {
     /// `swarm-feeds.json`'s text, written durably (0013).
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString>;
-    /// `swarm-manifest-grants.json`'s bytes, `None` when there is none.
-    fn read_manifests(&mut self) -> Option<Vec<u8>>;
+    /// `swarm-manifest-grants.json` as its read found it.
+    fn read_manifests(&mut self) -> crate::stores::manifests::FileRead;
     /// Its `.bak` copy's, read only when the file can't be.
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>>;
     /// One write of `swarm-manifest-grants.json` (the `.bak` copy first

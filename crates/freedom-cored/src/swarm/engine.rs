@@ -357,9 +357,9 @@ pub trait Io {
     /// chain thread ([`crate::chain::In::Internal`]): its reply comes to
     /// [`Engine::chain_read`] under its tag. It can't be called back.
     fn chain_read(&mut self, read: crate::phone::ChainRead);
-    /// `swarm-manifest-grants.json`'s bytes, `None` when there is none
-    /// (a store op's load, `loadStore`).
-    fn read_manifests(&mut self) -> Option<Vec<u8>>;
+    /// `swarm-manifest-grants.json` as its read found it (a store op's
+    /// load, `loadStore`).
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead;
     /// `swarm-feeds.json` read again where it was unread
     /// ([`Shared::feeds_unread`]): its store once it reads, `None` while it
     /// is still unread.

@@ -29,8 +29,11 @@
 //!   ([`fc_swarm_provider::machine::keeper::Keeper::change`]), which keeps
 //!   the change in memory only once it is on disk (0013).
 //! - **`swarm-manifest-grants.json`** ([`load_manifests`]): read at most its
-//!   1 MiB bound and a byte, its `.bak` read where it isn't readable
-//!   (`loadStore`); saved ([`Files::save_manifests`]) with the file as it
+//!   1 MiB bound and a byte, its `.bak` read where it doesn't read as a
+//!   store (`loadStore`). A read the OS fails reads no backup: the file may
+//!   be whole, and a store loaded from an older backup would be saved over
+//!   it. The store stays unloaded, nothing writes the file, and each store
+//!   op reads it again (fc-swarm-provider's `Unreadable::Failed`); saved ([`Files::save_manifests`]) with the file as it
 //!   stands copied to `.bak` first, unless the store was read from that
 //!   backup (the codec's [`Save::backup`]), each durably, under the test
 //!   hooks' `swarm_manifests:<step>`.
@@ -66,7 +69,7 @@ use fc_store::file::{Read, read_file, read_file_patiently, write_file};
 use fc_store::fsx;
 use fc_swarm_provider::stores::feeds::{self, FeedStore, LoadWrite, backup_name};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Row, Statement};
-use fc_swarm_provider::stores::manifests::{self, ManifestStore, Save};
+use fc_swarm_provider::stores::manifests::{self, FileRead, ManifestStore, Save};
 use rusqlite::Connection;
 
 use crate::payments_store::{Import, PUBLISH_HISTORY, drop_stray_of, not_imported_of};
@@ -264,15 +267,11 @@ impl Files {
     /// `swarm-manifest-grants.json`'s bytes, as a store op loads them while
     /// the store isn't loaded (`loadStore`): a file `read_file` refuses
     /// reads as one that doesn't parse, so its backup is read.
-    pub fn read_manifests(&mut self) -> Option<Vec<u8>> {
-        match read_file(
+    pub fn read_manifests(&mut self) -> FileRead {
+        manifests_read(read_file(
             &self.root.join(manifests::FILE_NAME),
             manifests::MAX_FILE_BYTES + 1,
-        ) {
-            Read::Missing => None,
-            Read::Bytes(bytes) => Some(bytes),
-            Read::Unreadable | Read::Failed(_) => Some(Vec::new()),
-        }
+        ))
     }
 
     /// Its `.bak` copy's bytes, where the file can't be read.
@@ -584,23 +583,35 @@ fn load_feeds_with(
 pub fn load_manifests(root: &Path) -> ManifestStore {
     let mut store = ManifestStore::new();
     let bound = manifests::MAX_FILE_BYTES + 1;
-    let file = match read_file(&root.join(manifests::FILE_NAME), bound) {
-        Read::Missing => None,
-        Read::Bytes(bytes) => Some(bytes),
-        // As one that doesn't parse: its backup is read.
-        Read::Unreadable | Read::Failed(_) => Some(Vec::new()),
-    };
+    let file = manifests_read(read_file_patiently(&root.join(manifests::FILE_NAME), bound));
     let backup = || match read_file(&root.join(manifests::BACKUP_NAME), bound) {
         Read::Bytes(bytes) => Some(bytes),
         Read::Missing | Read::Unreadable | Read::Failed(_) => None,
     };
-    if store.load(file.as_deref(), backup).is_err() {
-        crate::log::error(
+    match store.load(&file, backup) {
+        Ok(()) => {}
+        Err(manifests::Unreadable::Failed) => crate::log::error(
+            "swarm: swarm-manifest-grants.json can't be read: left as it is, its backup unread; each store op reads it again",
+            serde_json::json!({}),
+        ),
+        Err(manifests::Unreadable::Damaged) => crate::log::error(
             "swarm: swarm-manifest-grants.json and its backup are unreadable",
             serde_json::json!({}),
-        );
+        ),
     }
     store
+}
+
+/// `swarm-manifest-grants.json` as the store loads it: a file `read_file`
+/// refuses (not a regular file the user owns, past the bound) as one that
+/// doesn't parse, so its backup is read; a read the OS failed as that.
+fn manifests_read(read: Read) -> FileRead {
+    match read {
+        Read::Missing => FileRead::Missing,
+        Read::Bytes(bytes) => FileRead::Bytes(bytes),
+        Read::Unreadable => FileRead::Bytes(Vec::new()),
+        Read::Failed(_) => FileRead::Failed,
+    }
 }
 
 #[cfg(test)]

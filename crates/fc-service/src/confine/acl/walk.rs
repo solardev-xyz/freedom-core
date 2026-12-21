@@ -13,6 +13,20 @@
 //!    deepest first, through the handle it is held by, then each grant's
 //!    directory: its entry means the grant is done.
 //!
+//! **Listed again once marked.** A name made in a directory after the walk
+//! listed it but before it marked it inherits nothing for G, and the
+//! confined process can't open it. So once a directory is marked (in pass
+//! 1, pass 3 or as a grant's), its names are read again
+//! ([`Walker::sweep`]): one made meanwhile, lacking G's entry or the label,
+//! is changed as pass 1 changes it, a directory walked whole. Anything made
+//! after the mark inherits both. A sweep that can't finish (a refusal, a
+//! bound) takes the mark back ([`Walker::mark`]), so the next walk lists
+//! the directory again. A grant's directory already marked is read the
+//! same way at each walk, its names only: what an earlier walk's gap left
+//! there is changed then. A file with several names made meanwhile is left
+//! as it is, as the race model leaves a link made after the count. A sweep
+//! counts only what it changes or refuses.
+//!
 //! Every entry is opened pinned (`open_at_pinned`: no `FILE_SHARE_DELETE`,
 //! and with `FILE_READ_DATA`, without which Windows doesn't count an open's
 //! sharing), and the grant's directory too: while the walk holds a handle to
@@ -81,6 +95,7 @@ pub(super) fn walk(
         hook,
         walked: Walked::default(),
         entries: 0,
+        swept: 0,
         linked: BTreeMap::new(),
         pending: Vec::new(),
     };
@@ -90,20 +105,22 @@ pub(super) fn walk(
         if walker.walked.stopped.is_some() {
             break;
         }
-        let parent = Parent {
-            grant: index,
-            forms: &top.forms,
-            handle: top.handle.as_handle(),
-            identity: top.identity,
-            level: 1,
-        };
-        walker.list(parent, &mut Vec::new());
+        let parent = top.parent(index);
+        if top.marked {
+            // Its names only: what an earlier walk's gap left there.
+            walker.sweep(parent, &mut Vec::new());
+        } else {
+            walker.list(parent, &mut Vec::new());
+        }
     }
     walker.decide_linked(&tops);
     walker.mark_pending(&tops);
     if walker.walked.stopped.is_none() && walker.walked.refused == 0 {
-        for top in tops.iter().flatten() {
-            walker.change(top.handle.as_handle(), None, &top.forms.directory);
+        for (index, top) in tops.iter().enumerate() {
+            let Some(top) = top.as_ref().filter(|top| !top.marked) else {
+                continue;
+            };
+            walker.mark(top.parent(index), None, &mut Vec::new());
             if walker.walked.stopped.is_some() {
                 break;
             }
@@ -120,6 +137,8 @@ struct Walker<'o> {
     walked: Walked,
     /// The names read so far, below every grant's directory.
     entries: u64,
+    /// The names read again by sweeps, bounded as `entries` is.
+    swept: u64,
     /// The files with several names met so far, by identity.
     linked: BTreeMap<Identity, Linked>,
     /// The directories done below but for a file with several names, each
@@ -167,15 +186,33 @@ struct Pending {
     /// Its names from its grant's directory, for the test seam.
     names: Vec<OsString>,
     handle: OwnedHandle,
+    identity: Identity,
+    /// The level of the names in it.
+    level: usize,
     /// Why opening it to write was refused, if it was.
     denied: Option<io::Error>,
 }
 
-/// A grant's directory, open to change (pinned), not yet marked.
+/// A grant's directory, open to change (pinned), or, marked already, open
+/// to read its names again.
 struct Top {
     handle: OwnedHandle,
     identity: Identity,
     forms: Forms,
+    marked: bool,
+}
+
+impl Top {
+    /// The directory its names are listed in, for grant `grant`.
+    fn parent(&self, grant: usize) -> Parent<'_> {
+        Parent {
+            grant,
+            forms: &self.forms,
+            handle: self.handle.as_handle(),
+            identity: self.identity,
+            level: 1,
+        }
+    }
 }
 
 /// The directory a name is listed in.
@@ -203,8 +240,9 @@ enum Opened {
 
 impl Walker<'_> {
     /// Opens `grant`'s directory, by its path, never following a reparse
-    /// point there: `Some` if it is to be walked; `None` if it is marked
-    /// already (skipped), on a volume without persistent ACLs, or refused.
+    /// point there: `Some` if it is to be walked, or, marked already
+    /// (skipped), its names read again; `None` on a volume without
+    /// persistent ACLs, or refused.
     fn top(&mut self, grant: &Grant<'_>) -> Option<Top> {
         let forms = match spelled_by_windows(&grant.sid) {
             Ok(forms) => forms,
@@ -268,7 +306,12 @@ impl Walker<'_> {
         match decide(handle.as_handle(), &forms.directory) {
             Ok(Plan::Done) => {
                 self.walked.skipped += 1;
-                None
+                Some(Top {
+                    handle,
+                    identity,
+                    forms,
+                    marked: true,
+                })
             }
             Ok(Plan::Write { .. }) => match denied {
                 Some(denied) => {
@@ -279,6 +322,7 @@ impl Walker<'_> {
                     handle,
                     identity,
                     forms,
+                    marked: false,
                 }),
             },
             Err(why) => {
@@ -391,7 +435,7 @@ impl Walker<'_> {
             match self.list(child, path) {
                 Below::Done => {
                     (self.hook)(Hook::DirectoryWrite, parent.grant, path);
-                    self.change(handle.as_handle(), denied.as_ref(), &parent.forms.directory);
+                    self.mark(child, denied.as_ref(), path);
                 }
                 Below::Pending => {
                     *pending = true;
@@ -399,6 +443,8 @@ impl Walker<'_> {
                         grant: parent.grant,
                         names: path.clone(),
                         handle,
+                        identity,
+                        level: parent.level + 1,
                         denied,
                     });
                 }
@@ -547,11 +593,182 @@ impl Walker<'_> {
                 continue;
             };
             (self.hook)(Hook::PendingWrite, pending.grant, &pending.names);
-            self.change(
-                pending.handle.as_handle(),
-                pending.denied.as_ref(),
-                &top.forms.directory,
-            );
+            let directory = Parent {
+                grant: pending.grant,
+                forms: &top.forms,
+                handle: pending.handle.as_handle(),
+                identity: pending.identity,
+                level: pending.level,
+            };
+            let mut names = pending.names.clone();
+            self.mark(directory, pending.denied.as_ref(), &mut names);
+        }
+    }
+
+    /// Marks the directory `dir` is (G's entry and the label, as
+    /// [`Walker::change`] writes them), then reads its names again
+    /// ([`Walker::sweep`]): one made after the walk listed it, before the
+    /// mark, inherited nothing and is changed now. A sweep that can't
+    /// finish takes the mark back (the descriptor read before it written
+    /// back, as a link made during a write is undone), so the next walk
+    /// lists the directory again; the walk is then unfinished.
+    fn mark(&mut self, dir: Parent<'_>, denied: Option<&io::Error>, path: &mut Vec<OsString>) {
+        let before = match read(dir.handle) {
+            Ok(before) => before,
+            Err(why) => {
+                self.refuse_because(why);
+                return;
+            }
+        };
+        let changed = self.walked.changed;
+        self.change(dir.handle, denied, &dir.forms.directory);
+        if self.walked.changed == changed {
+            return;
+        }
+        let refused = self.walked.refused;
+        if self.sweep(dir, path) {
+            return;
+        }
+        self.walked.changed -= 1;
+        let why = match restore(dir.handle, &before) {
+            Ok(()) => format!(
+                "{CHANGED}: a name made in a directory during its walk isn't done, the directory's mark taken back"
+            ),
+            Err(error) => because("taking a directory's mark back", &error),
+        };
+        // Counted once: a sweep that refused something already made the
+        // walk unfinished, and a bound or the deadline says why it stopped.
+        if self.walked.refused == refused && self.walked.stopped.is_none() {
+            self.refuse_because(why);
+        } else if self.walked.refusal.is_none() {
+            self.walked.refusal = Some(why);
+        }
+    }
+
+    /// Reads the names of the directory `dir` is again, once it is marked
+    /// (or, a grant's directory, was marked by an earlier walk), and gives
+    /// each one that lacks G's entry or the label both, as pass 1 does (a
+    /// directory walked whole and marked in turn): whether every one now
+    /// has them. Names that have them are read and not counted; a reparse
+    /// point and a file with several names are left as they are.
+    fn sweep(&mut self, dir: Parent<'_>, path: &mut Vec<OsString>) -> bool {
+        let refused = self.walked.refused;
+        let mut done = true;
+        let listed = win::visit_dir(dir.handle, &mut |name, attributes| {
+            if self.swept(dir, name, attributes, path) {
+                ControlFlow::Continue(())
+            } else {
+                done = false;
+                ControlFlow::Break(())
+            }
+        });
+        if let Err(error) = listed {
+            self.refuse("listing a directory again once marked", &error);
+            return false;
+        }
+        done && self.walked.refused == refused && self.walked.stopped.is_none()
+    }
+
+    /// One name a sweep reads (see [`Walker::sweep`]): whether it is done.
+    fn swept(
+        &mut self,
+        dir: Parent<'_>,
+        name: OsString,
+        listed: win::Attributes,
+        path: &mut Vec<OsString>,
+    ) -> bool {
+        if self.walked.stopped.is_some() {
+            return false;
+        }
+        if self.past_deadline() {
+            self.walked.stopped = Some(Stop::Budget);
+            return false;
+        }
+        self.swept += 1;
+        if self.swept > self.options.max_entries {
+            self.walked.stopped = Some(Stop::Entries);
+            return false;
+        }
+        if listed.reparse_point() {
+            return true;
+        }
+        let (handle, denied) = match open(dir.handle, &name) {
+            Opened::Change(handle) => (handle, None),
+            Opened::Read(handle, denied) => (handle, Some(denied)),
+            Opened::Gone => return true,
+            Opened::Refused(error) => {
+                self.refuse("opening an entry made during the walk", &error);
+                return false;
+            }
+        };
+        let found = match win::file_information(handle.as_handle()) {
+            Ok(found) => found,
+            Err(error) => {
+                self.refuse("reading an entry's attributes", &error);
+                return false;
+            }
+        };
+        if found.reparse_point() {
+            return true;
+        }
+        let form = if found.directory() {
+            &dir.forms.directory
+        } else {
+            &dir.forms.file
+        };
+        match decide(handle.as_handle(), form) {
+            Ok(Plan::Done) => return true,
+            Ok(Plan::Write { .. }) => {}
+            Err(why) => {
+                self.refuse_because(why);
+                return false;
+            }
+        }
+        if found.directory() {
+            let identity = match identity(handle.as_handle()) {
+                Ok(identity) => identity,
+                Err(error) => {
+                    self.refuse("reading a directory's identity", &error);
+                    return false;
+                }
+            };
+            if dir.level > self.options.max_levels {
+                self.walked.stopped = Some(Stop::Levels);
+                return false;
+            }
+            path.push(name);
+            let child = Parent {
+                grant: dir.grant,
+                forms: dir.forms,
+                handle: handle.as_handle(),
+                identity,
+                level: dir.level + 1,
+            };
+            let refused = self.walked.refused;
+            let done = match self.list(child, path) {
+                Below::Done => {
+                    let changed = self.walked.changed;
+                    self.mark(child, denied.as_ref(), path);
+                    self.walked.changed > changed
+                }
+                // A file with several names below it, met after pass 2:
+                // left for the next walk, which counts its names.
+                Below::Pending | Below::Open => false,
+            };
+            path.pop();
+            if !done && self.walked.refused == refused && self.walked.stopped.is_none() {
+                self.refuse_because(format!(
+                    "{CHANGED}: a directory made during the walk isn't done"
+                ));
+            }
+            done
+        } else if found.links > 1 {
+            // A link made during the walk: the race model's, left as it is.
+            true
+        } else {
+            let changed = self.walked.changed;
+            self.change(handle.as_handle(), denied.as_ref(), &dir.forms.file);
+            self.walked.changed > changed
         }
     }
 

@@ -5,9 +5,9 @@
 //! would cut it), and the next, which finishes it, skipping the directories
 //! the first finished; one after the grant's mark is taken away, which
 //! skips every directory whole; and one with the mark, which reads the
-//! grant's directory alone (every later start). The times go to the job log
-//! and the job summary. Nothing here fails on time: the numbers are the
-//! result.
+//! grant's directory and opens each name in it (every later start). The
+//! times go to the job log and the job summary. Nothing here fails on
+//! time: the numbers are the result.
 //!
 //! A binary of its own, so no other test runs beside it. The test build
 //! leaves `fc-service` unoptimized (its dependencies are optimized), so a
@@ -171,7 +171,11 @@ fn a_walk_of_100_000_entries_is_timed() {
             1,
             unmarked_time,
         ),
-        ("marked: the grant's directory alone", 0, marked_time),
+        (
+            "marked: the grant's directory and its names",
+            0,
+            marked_time,
+        ),
     ] {
         text.push_str(&format!(
             "| {walk} | {written} | {} ms | {} | {} |\n",

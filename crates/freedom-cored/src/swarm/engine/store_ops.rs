@@ -1406,7 +1406,7 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
         self.io.write_feeds(text)
     }
 
-    fn read_manifests(&mut self) -> Option<Vec<u8>> {
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
         self.io.read_manifests()
     }
 

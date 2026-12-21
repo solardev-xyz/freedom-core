@@ -387,11 +387,34 @@ impl<E> From<Thrown> for ManifestError<E> {
     }
 }
 
-/// Why neither the file nor its backup is read: every operation fails until
-/// one can be (the reference throws the file's parse error).
+/// Why the store isn't loaded: every operation fails until it can be, and
+/// nothing writes the file meanwhile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("swarm-manifest-grants.json and its backup are unreadable")]
-pub struct Unreadable;
+pub enum Unreadable {
+    /// Neither the file nor its backup reads as a store (the reference
+    /// throws the file's parse error).
+    #[error("swarm-manifest-grants.json and its backup are unreadable")]
+    Damaged,
+    /// The OS failed the file's read (no permission, another program's
+    /// hold, a disk error): the file may be whole, so its backup isn't read
+    /// in its place, and the next operation reads the file again.
+    #[error("swarm-manifest-grants.json could not be read")]
+    Failed,
+}
+
+/// What reading `swarm-manifest-grants.json` gave: the daemon's read, which
+/// [`ManifestStore::load`] takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileRead {
+    /// There is none: the empty store, its backup unread.
+    Missing,
+    /// Its bytes. A file the daemon reads but can't use (past its bound,
+    /// not a regular file the user owns) is read as one that doesn't parse:
+    /// empty bytes, so its backup is read.
+    Bytes(Vec<u8>),
+    /// The OS failed the read: [`Unreadable::Failed`], the backup unread.
+    Failed,
+}
 
 /// Whose consent a check issues.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -691,17 +714,23 @@ impl ManifestStore {
         self.doc.is_some()
     }
 
-    /// `loadStore()`: the file (`None` when there is none: an empty store,
-    /// its backup unread), or where it isn't readable its backup, which
-    /// `backup` reads (`None` when there is none).
+    /// `loadStore()`: the file (missing: an empty store, its backup unread),
+    /// or where it doesn't read as a store its backup, which `backup` reads
+    /// (`None` when there is none). A read the OS failed loads nothing and
+    /// reads no backup: the file may be whole, and a store loaded from an
+    /// older backup would be saved over it ([`Unreadable::Failed`]).
     pub fn load(
         &mut self,
-        file: Option<&[u8]>,
+        file: &FileRead,
         backup: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Result<(), Unreadable> {
-        let Some(bytes) = file else {
-            self.doc = Some(empty_doc());
-            return Ok(());
+        let bytes = match file {
+            FileRead::Missing => {
+                self.doc = Some(empty_doc());
+                return Ok(());
+            }
+            FileRead::Failed => return Err(Unreadable::Failed),
+            FileRead::Bytes(bytes) => bytes,
         };
         if let Some(doc) = read_doc(bytes) {
             self.doc = Some(doc);
@@ -713,7 +742,7 @@ impl ManifestStore {
                 self.loaded_from_backup = true;
                 Ok(())
             }
-            None => Err(Unreadable),
+            None => Err(Unreadable::Damaged),
         }
     }
 
@@ -2195,12 +2224,13 @@ mod tests {
 
     fn loaded(world: &TestWorld) -> ManifestStore {
         let mut store = ManifestStore::new();
-        let file = world.files.get(FILE_NAME).cloned();
+        let file = match world.files.get(FILE_NAME) {
+            Some(text) => FileRead::Bytes(text.clone().into_bytes()),
+            None => FileRead::Missing,
+        };
         let backup = world.files.get(BACKUP_NAME).cloned();
         store
-            .load(file.as_deref().map(str::as_bytes), || {
-                backup.map(String::into_bytes)
-            })
+            .load(&file, || backup.map(String::into_bytes))
             .unwrap();
         store
     }
@@ -2546,21 +2576,30 @@ mod tests {
             "{\"records\":{\"k\":{\"acknowledged\":{},\"managed\":{\"connection\":\"x\"}}}}",
             "{\"records\":{},\"pending\":{\"origin\":\"k\",\"record\":null,\"operations\":[{\"projection\":\"nope\",\"enabled\":true}]}}",
         ] {
+            let bad = FileRead::Bytes(bad.as_bytes().to_vec());
             let mut store = ManifestStore::new();
-            store
-                .load(Some(bad.as_bytes()), || Some(good.clone()))
-                .unwrap();
-            assert!(store.loaded_from_backup, "{bad}");
+            store.load(&bad, || Some(good.clone())).unwrap();
+            assert!(store.loaded_from_backup, "{bad:?}");
             let mut store = ManifestStore::new();
             assert_eq!(
-                store.load(Some(bad.as_bytes()), || None),
-                Err(Unreadable),
-                "{bad}"
+                store.load(&bad, || None),
+                Err(Unreadable::Damaged),
+                "{bad:?}"
             );
         }
         // Missing: empty, the backup unread.
         let mut store = ManifestStore::new();
-        store.load(None, || panic!("read the backup")).unwrap();
+        store
+            .load(&FileRead::Missing, || panic!("read the backup"))
+            .unwrap();
         assert_eq!(store.doc, Some(empty_doc()));
+        // A read the OS failed: nothing loaded, the backup unread, so no
+        // older store is saved over a file that may be whole.
+        let mut store = ManifestStore::new();
+        assert_eq!(
+            store.load(&FileRead::Failed, || panic!("read the backup")),
+            Err(Unreadable::Failed)
+        );
+        assert!(!store.is_loaded());
     }
 }

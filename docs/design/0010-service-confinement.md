@@ -743,6 +743,19 @@ Radicle key custody, with the AGENTS.md rules around it, is 0008's, decided ther
 
 ## Amendments
 
+### 2026-12-21, a name made while the walk runs
+
+**Why:** freedom-core's `main` failed on Windows at a9d92f3. A test wrote a file into the Freedom root just after starting `serve`, and the core couldn't open it. T10's order, children before their directory, leaves a gap: a name made in a directory after the walk listed it but before the walk marked it inherits nothing for G. The walk named the gap without covering it, and at later starts it skipped the marked directory whole, so the name stayed unopenable.
+
+**Built:** `fc-service`'s walk (`confine::acl`):
+- **Once it marks a directory, it reads the directory's names again.** That holds in pass 1, pass 3 and for a grant's directory. A name lacking G's entry or the label gets both, as in pass 1; a directory is walked whole. Whatever is made after the mark inherits them.
+- **A second read that can't finish takes the mark back:** a refusal or a bound writes back the descriptor read before the mark. The next walk then lists the directory again, so a mark still means everything below it is done.
+- **A grant's directory marked by an earlier walk** has its names read again at each walk, each one opened. What an earlier walk's gap left there is done at the next start.
+- **These reads count only what they change or refuse.** The report of a walk with nothing to do is unchanged.
+- **A file with several names made during the walk** is left to the process that made it, as the race model leaves a link.
+
+**What changed in the text:** T10's "resumable" now includes the second read. A walk of a marked grant reads its directory's names, not the directory alone.
+
 ### 2026-12-11, `--network none`
 
 **Why:** freedom-browser's cache-only node (#1476) serves the profile's saved IPFS pages while IPFS is off, from a `freedom-ipfsd` process whose one instance routes offline. Offline routing still dials the providers the store remembers, so the browser spawned it under `socks5:127.0.0.1:1`, a proxy nobody should listen on. Codex's review of #1476: that denies only while nothing listens there, since the gate and this design's rules permit the proxy's endpoint, and on Windows an unprivileged process can bind port 1.

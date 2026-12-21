@@ -3874,3 +3874,42 @@ fn a_feed_file_the_os_wont_read_is_never_an_empty_store() {
     assert_eq!(site["feeds"]["blog"]["identityId"], "app-scoped:0");
     assert_eq!(names(), ["swarm-feeds.json"]);
 }
+
+/// A `swarm-manifest-grants.json` the OS won't read isn't one that doesn't
+/// parse: its older `.bak` isn't read in its place, as the next save would
+/// write that older store over the file. Read again as at a start,
+/// `swarm.manifest` throws the read's failure, each op reading the file
+/// again, and both files stay as they are; once the file reads, the store
+/// is the file's.
+#[test]
+fn a_manifest_file_the_os_wont_read_never_loads_its_backup() {
+    let mut main = swarm_world::main();
+    let root = main.core.grant_root.clone();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let newer = format!(r#"{{"version":1,"records":{{"{OTHER}":{OTHER_RECORD}}}}}"#);
+    let older = r#"{"version":1,"records":{}}"#;
+    std::fs::write(&file, &newer).unwrap();
+    std::fs::write(&bak, older).unwrap();
+    let Some(held) = common::Unreadable::make(&file) else {
+        return;
+    };
+    main.world(json!({ "reload": true }));
+    let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+    let params = op_params("get", &[("origin", JsValue::string(OTHER))]);
+    for _ in 0..2 {
+        let answer = main.play_own(&mut own, "swarm.manifest", &params, "shell");
+        let Got::Thrown(thrown) = got(&answer) else {
+            panic!("{answer}");
+        };
+        assert_eq!(
+            thrown.get("message").and_then(JsValue::as_str),
+            Some("swarm-manifest-grants.json could not be read"),
+            "{answer}"
+        );
+    }
+    drop(held);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), older);
+    assert_eq!(record_of(&mut main, OTHER).stringify(), OTHER_RECORD);
+}

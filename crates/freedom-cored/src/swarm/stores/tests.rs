@@ -172,6 +172,42 @@ fn the_feed_stores_writes_are_durable_and_whole() {
     assert_eq!(feeds, ["swarm-feeds.json"]);
 }
 
+/// A manifest file the OS won't read isn't one that doesn't parse: its
+/// backup, older, isn't read in its place (a save would write that older
+/// store over a file that may be whole). The store stays unloaded and the
+/// files as they are; once the file reads, the store is the file's.
+#[test]
+fn a_manifest_file_the_os_wont_read_reads_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let newer = r#"{"version":1,"records":{"https://a.example":{"acknowledged":{},"revision":2}}}"#;
+    let older = r#"{"version":1,"records":{}}"#;
+    std::fs::write(&file, newer).unwrap();
+    std::fs::write(&bak, older).unwrap();
+    let Some(held) = crate::unreadable::Unreadable::make(&file) else {
+        return;
+    };
+    assert!(!load_manifests(root).is_loaded());
+    let Loaded {
+        manifests: store,
+        mut files,
+        ..
+    } = Files::load(place(root), NOW);
+    assert!(!store.is_loaded());
+    assert_eq!(files.read_manifests(), FileRead::Failed);
+    drop(held);
+    assert_eq!(read(&file), newer);
+    assert_eq!(read(&bak), older);
+    assert_eq!(
+        files.read_manifests(),
+        FileRead::Bytes(newer.as_bytes().to_vec())
+    );
+    assert!(load_manifests(root).is_loaded());
+    assert_eq!(read(&bak), older);
+}
+
 #[test]
 fn the_manifest_store_reads_its_backup_and_saves_one() {
     let dir = tempfile::tempdir().unwrap();

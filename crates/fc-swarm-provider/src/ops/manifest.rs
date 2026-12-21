@@ -417,7 +417,8 @@ fn done(answer: Result<JsValue, Thrown>) -> Step {
 }
 
 /// The store loaded, as `loadStore()` loads it at each operation while
-/// nothing is: the file, or where it isn't readable its `.bak` copy.
+/// nothing is: the file, or where it doesn't read as a store its `.bak`
+/// copy; a read the OS failed loads nothing ([`Unreadable::Failed`]).
 fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
     if stores.manifests.is_loaded() {
         return Ok(());
@@ -426,8 +427,8 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
     let io = &mut *stores.io;
     stores
         .manifests
-        .load(file.as_deref(), || io.read_manifests_backup())
-        .map_err(|Unreadable| Thrown::error(Unreadable.to_string()))
+        .load(&file, || io.read_manifests_backup())
+        .map_err(|unreadable| Thrown::error(unreadable.to_string()))
 }
 
 /// The user changed a projection a manifest manages (the feed store's
@@ -505,7 +506,7 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
     match error {
         ManifestError::Thrown(thrown) => thrown,
         ManifestError::Full => Thrown::coded(MANIFESTS_FULL_MESSAGE, STORE_FULL),
-        ManifestError::NotLoaded => Thrown::error(Unreadable.to_string()),
+        ManifestError::NotLoaded => Thrown::error(Unreadable::Damaged.to_string()),
         ManifestError::World(WorldError::Write(text)) => Thrown::error(text.as_str()),
         ManifestError::World(WorldError::FeedsFull) => {
             Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL)

@@ -179,21 +179,24 @@ impl Io for Fake {
     fn chain_read(&mut self, read: crate::phone::ChainRead) {
         self.chain_reads.push(read);
     }
-    fn read_manifests(&mut self) -> Option<Vec<u8>> {
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        use fc_swarm_provider::stores::manifests::FileRead;
         if self.fail_reads > 0 {
             if self.fail_reads != u32::MAX {
                 self.fail_reads -= 1;
             }
             // What an unreadable file gives the store, its backup
             // missing: `Unreadable`.
-            return Some(Vec::new());
+            return FileRead::Bytes(Vec::new());
         }
         if self.primary_missing || !self.reads_saves {
-            return None;
+            return FileRead::Missing;
         }
         self.manifest_saves
             .last()
-            .map(|text| text.clone().into_bytes())
+            .map_or(FileRead::Missing, |text| {
+                FileRead::Bytes(text.clone().into_bytes())
+            })
     }
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
         self.backup.clone().map(String::into_bytes)

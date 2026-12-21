@@ -6,6 +6,7 @@
 use super::super::store_ops::HOLD_WAIT_MS;
 use super::*;
 use fc_swarm_provider::machine::shell::{MEMORY_WAIT_MS, WHOLE_REPLY_MS};
+use fc_swarm_provider::stores::manifests::FileRead;
 
 /// A read's kept charge beside the pool's other waits (PR #559's round 2).
 mod kept_reads;
@@ -879,7 +880,7 @@ fn managed() -> Engine {
     let file = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests
-        .load(Some(file.as_bytes()), || None)
+        .load(&FileRead::Bytes(file.as_bytes().to_vec()), || None)
         .unwrap();
     let mut grants = shared.grants.lock().unwrap();
     let _ = grants.connect(SITE_BZZ, 1);
@@ -2159,7 +2160,7 @@ fn a_detach_leaves_a_connect_the_loop_made_after_the_change() {
     let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests
-        .load(Some(records.as_bytes()), || None)
+        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || None)
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -2216,7 +2217,10 @@ fn the_loops_numbers_go_with_the_entries_a_disconnect_takes() {
     shared.connects = file.connects.clone();
     shared
         .manifests
-        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .load(
+            &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
+            || None,
+        )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -2328,7 +2332,10 @@ fn stack_race(
     shared.connects = file.connects.clone();
     shared
         .manifests
-        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .load(
+            &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
+            || None,
+        )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake {
@@ -2793,7 +2800,7 @@ fn a_crash_before_the_detach_commits_leaves_the_record_beside_narrowed_grants() 
     shared.grants_writer = Some(Box::new(MemoryWriter));
     shared
         .manifests
-        .load(Some(records.as_bytes()), || None)
+        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || None)
         .unwrap();
     let mut restarted = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -2849,7 +2856,10 @@ fn a_later_connect_stands_without_what_an_older_decision_projected_into_it() {
     shared.connects = file.connects.clone();
     shared
         .manifests
-        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .load(
+            &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
+            || None,
+        )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -2910,7 +2920,10 @@ fn a_later_connect_stands_without_the_storage_an_older_decision_projected_into_i
     shared.connects = file.connects.clone();
     shared
         .manifests
-        .load(Some(br#"{"version":1,"records":{}}"#), || None)
+        .load(
+            &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
+            || None,
+        )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -2977,7 +2990,7 @@ fn a_narrowing_made_sure_of_leaves_a_later_connect_but_not_an_older_decisions_ru
     let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests
-        .load(Some(records.as_bytes()), || None)
+        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || None)
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();

@@ -129,11 +129,21 @@
 //!   any file with several names decided; the grant's directory only once
 //!   that holds below every grant of the walk. So a directory's entry means
 //!   everything below it is done.
+//! - **Listed again once marked:** a name made in a directory after the
+//!   walk listed it but before its mark inherits nothing for G. Once a
+//!   directory is marked, its names are read again, and one made meanwhile
+//!   gets G's entry and the label as any other (a directory walked whole);
+//!   what is made after the mark inherits them. A directory whose second
+//!   read can't finish has its mark taken back, for the next walk. A
+//!   grant's directory marked by an earlier walk has its names read again
+//!   at each walk the same way, so what an earlier walk's gap left there is
+//!   done at the next start. These reads count only what they change or
+//!   refuse.
 //! - **Resumable:** an entry that already has G's entry and the label is left
 //!   as it is, and a directory that has them is skipped whole, so a walk cut
 //!   off (by main's hello deadline, say) keeps what it did, and the next
 //!   walks only what is left (T14). A walk of a grant whose directory has
-//!   them reads only that directory.
+//!   them reads only that directory and the names in it, opening each.
 //! - **Bounded** as main's walk is (0010, "The recommendation"): at most
 //!   [`MAX_ENTRIES`] names read below the grants' directories together, at
 //!   most [`MAX_LEVELS`] levels below each. Past either it stops,
@@ -148,9 +158,11 @@
 //! It returns a [`Walked`] for the report, and changes nothing else. Each
 //! write is read back, and counts only if it then has both. What it can't
 //! cover: a file another process moves into a grant after its walk (a rename
-//! keeps the file's own DACL), or makes in a directory the walk has listed
-//! but not yet marked, has no entry for G, and the relaunched service can't
-//! open it.
+//! keeps the file's own DACL) has no entry for G, and the relaunched service
+//! can't open it until a later walk reads it (at the next start, where it
+//! sits in a grant's directory), and a file with several names made during
+//! the walk is left to the process that made it, as the race model leaves
+//! a link.
 
 use std::fmt;
 use std::path::Path;
@@ -301,9 +313,11 @@ pub struct Grant<'a> {
     pub sid: GrantSid,
 }
 
-/// What [`walk`] did, for the report (T11). Each entry it reads is counted
+/// What [`walk`] did, for the report (T11). Each entry it lists is counted
 /// once, as changed, skipped or refused: each grant's directory, each name
 /// below it, and a file with several names once per grant it is met in.
+/// The names read again once a directory is marked, and a marked grant's
+/// directory's names, count only where they are changed or refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Walked {
     /// Entries this walk wrote: each gained G's entry, the Low label, or

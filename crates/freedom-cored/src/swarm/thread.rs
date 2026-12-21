@@ -1542,8 +1542,11 @@ impl Io for Wire {
         let _ = self.events.send(Event::SwarmChain(Box::new(read)));
     }
 
-    fn read_manifests(&mut self) -> Option<Vec<u8>> {
-        self.files.as_mut()?.read_manifests()
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        match self.files.as_mut() {
+            Some(files) => files.read_manifests(),
+            None => fc_swarm_provider::stores::manifests::FileRead::Missing,
+        }
     }
 
     fn reread_feeds(&mut self) -> Option<fc_swarm_provider::stores::feeds::FeedStore> {
