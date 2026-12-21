@@ -454,7 +454,8 @@ pub const METHODS: &[Method] = &[
     row("intents.void_refusal", SHELL, false, NOW),
     // #700: the core's own bounded reads, with no reference counterpart:
     // the held intents as summaries in pages, and one intent's latest
-    // fields (its calldata in pages) and its hash history.
+    // fields (its calldata in pages: arbitrary calldata, which can hold
+    // embedded Safe owner signatures, not for a log) and its hash history.
     row("intents.held_page", SHELL, false, NOW),
     row("intents.fields", SHELL, false, NOW),
     row("intents.hashes", SHELL, false, NOW),

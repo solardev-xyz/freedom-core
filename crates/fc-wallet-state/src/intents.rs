@@ -1793,7 +1793,8 @@ impl Intents {
     /// a speed-up or a payment's display needs, whatever its view's size.
     /// `None` for an unknown intent, and a `fields` of `null` (no data) for
     /// one whose latest transaction isn't decoded; an offset past the data
-    /// gives none of it.
+    /// gives none of it. The data is arbitrary calldata, which can hold
+    /// embedded Safe owner signatures: not for a log.
     pub fn fields_page(&self, intent_id: &str, offset: usize, chunk: usize) -> Option<FieldsPage> {
         let intent = self.by_id.get(&JsString::from(intent_id))?;
         let Some(fields) = intent.hashes.last().and_then(|e| e.fields.as_ref()) else {
@@ -1915,7 +1916,7 @@ impl HeldKey {
         }
     }
 
-    /// The cursor `intents.held` answers as `next`.
+    /// The cursor `intents.held_page` answers as `next`.
     pub fn cursor(&self) -> String {
         format!(
             "{}:{}:{}:{}",
@@ -2090,7 +2091,9 @@ fn settlement_view(s: &Settlement) -> JsValue {
 
 /// One page of an intent's latest transaction's fields (freedom-core #700):
 /// every field but its data, the data's length, and a slice of its data,
-/// from byte `offset`, `next` the offset after it while any remain.
+/// from byte `offset`, `next` the offset after it while any remain. The
+/// data is arbitrary calldata, which can hold embedded Safe owner
+/// signatures: a client must not log it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldsPage {
     pub fields: JsValue,

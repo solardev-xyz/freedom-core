@@ -11,9 +11,10 @@
 //!   reference's return value as it is (its views' keys included). Three
 //!   reads are the core's own, with no reference counterpart (#700):
 //!   `.held_page` (the held intents as bounded summaries, in pages),
-//!   `.fields` (an intent's latest transaction's fields, its data in pages)
-//!   and `.hashes` (its hash history, in pages), each bounded whatever an
-//!   intent's view holds.
+//!   `.fields` (an intent's latest transaction's fields, its data in pages:
+//!   arbitrary calldata, which can hold embedded Safe owner signatures, so
+//!   a client must not log it) and `.hashes` (its hash history, in pages),
+//!   each bounded whatever an intent's view holds.
 //! - **Main's run:** every write that appends a line carries `run`, main's
 //!   `RUN_ID`, and the core writes it on the line. `void` and `retire`
 //!   carry `lock`, main's word that it holds the account's reservation lock
