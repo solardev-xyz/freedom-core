@@ -230,3 +230,60 @@ fn a_vault_owner_at_a_path_signs_with_the_key_there() {
     .unwrap();
     assert_eq!(recover_address(&hash, signed.signature()).unwrap(), owner);
 }
+
+/// An owner's signature is its record's alone (design 0013, "The expected
+/// signer"): at an index another record names too, whichever comes first,
+/// the vault signs nothing for it (`ACCOUNT_INDEX_SHARED`), and a key at
+/// the index whose address isn't the record's is `signer_changed`, the
+/// index alone in its data. The sweep passes over both and the next owner
+/// signs.
+#[test]
+fn an_owner_at_a_shared_index_or_with_another_key_signs_nothing() {
+    let hash = [0x42; 32];
+    let all = [address(A), address(B), address(C)];
+    for copy_first in [true, false] {
+        let mut wallets = vec![
+            serde_json::json!({ "index": 0, "name": "Wallet 1", "address": A }),
+            serde_json::json!({ "index": 1, "name": "Wallet 2", "address": B }),
+            serde_json::json!({ "index": 2, "name": "Wallet 3", "address": C }),
+        ];
+        let copy = serde_json::json!({ "index": 1, "name": "Copy", "address": B });
+        if copy_first {
+            wallets.insert(0, copy);
+        } else {
+            wallets.push(copy);
+        }
+        let meta = serde_json::json!({ "derivedWallets": wallets });
+        let records = Records::Read(VaultMeta::load(meta.to_string().as_bytes()).unwrap());
+        let refused =
+            vault_signature(&unlocked(), &records, 1, &address(B), &all, &hash).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidArgument, "{copy_first}");
+        assert_eq!(
+            refused.data,
+            Some(json!({ "code": "ACCOUNT_INDEX_SHARED" })),
+            "{copy_first}"
+        );
+        let signed = vault_signatures(
+            &unlocked(),
+            &records,
+            &[(1, address(B)), (2, address(C))],
+            &all,
+            &hash,
+            1,
+        );
+        let signers: Vec<_> = signed.iter().map(|s| *s.owner()).collect();
+        assert_eq!(signers, [address(C)], "{copy_first}");
+    }
+    // The record at 1 holds C's address, its key B's: not C's signature.
+    let refused = vault_signature(
+        &unlocked(),
+        &records(true),
+        1,
+        &address(C),
+        &[address(C)],
+        &hash,
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::SignerChanged);
+    assert_eq!(refused.data, Some(json!({ "index": 1 })));
+}

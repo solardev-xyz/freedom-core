@@ -142,7 +142,7 @@ fn every_apr5f_scenario_replays_at_the_logic_level() {
                     };
                     assert!(send.form().is_ok(), "{what}");
                     let agent = scenario["world"]["custody"].as_bool();
-                    let prepare = send.prepare(agent, grant).unwrap();
+                    let prepare = send.prepare(agent, grant, |_| true).unwrap();
                     let estimate = effects
                         .iter()
                         .find(|e| e["effect"] == "chain.request")

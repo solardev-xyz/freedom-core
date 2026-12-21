@@ -1,0 +1,407 @@
+//! A page's signature and send sign only as the account the core resolves
+//! by index, and only as the address its prompt showed (G20b; design 0013,
+//! "The expected signer"), once `vault_meta` is moved: the real binary,
+//! with the test playing main and the chain's node.
+//!
+//! - **Two records at the granted index:** `personal_sign`,
+//!   `eth_signTypedData_v4` and `eth_sendTransaction` answer `-32603` "The
+//!   connected account is no longer available" before anything is shown,
+//!   quoted or signed, with and without a standing rule that covers them,
+//!   whichever record comes first. One record there signs, as before.
+//! - **A stored address that isn't the key's:** the prompt (or the unlock a
+//!   rule asks for) shows the stored address while the vault is locked;
+//!   once unlocked, the key at the index has another, so nothing signs: a
+//!   signature answers the same `-32603`, and a send's token, bound to the
+//!   address shown, is refused `signer_changed` by `sign.transaction`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use common::{Core, dirs, spawn_env};
+use serde_json::{Value, json};
+
+const ABANDON: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+const NOW: u64 = 1_763_000_000_000;
+const GWEI: u64 = 1_000_000_000;
+const PLAIN: &str = "https://plain.example";
+const RULED: &str = "https://ruled.example";
+/// The granted account's index.
+const INDEX: u32 = 6;
+const TO: &str = "0xabababababababababababababababababababab";
+const GONE: &str =
+    r#"{"error":{"code":-32603,"message":"The connected account is no longer available"}}"#;
+
+fn bytes_of(index: u32) -> [u8; 20] {
+    let seed = fc_keys::Mnemonic::parse(ABANDON).unwrap().to_seed();
+    let key = fc_keys::freedom::derive_user_wallet(&seed, index).unwrap();
+    fc_evm::address_of(key.signing_key())
+}
+
+/// The `abandon` vault's account `index`, checksummed.
+fn address(index: u32) -> String {
+    fc_evm::checksum_address(&bytes_of(index))
+}
+
+/// `PLAIN` and `RULED` connected to account [`INDEX`] on chain 1; `RULED`
+/// with Q9's limited signing rule, given ten minutes before `NOW`.
+fn grants() -> Value {
+    let entry = |site: &str, ruled: bool| {
+        let mut rules = json!({ "signing": false, "transactions": [] });
+        if ruled {
+            rules["limited"] =
+                json!({ "signing": { "grantedAt": NOW - 600_000 }, "transactions": [] });
+        }
+        json!({ "origin": site, "connectedAt": NOW, "lastUsed": NOW, "walletIndex": INDEX,
+                "chainId": 1, "autoApprove": rules })
+    };
+    json!({ PLAIN: entry(PLAIN, false), RULED: entry(RULED, true) })
+}
+
+fn meta_path(root: &Path) -> PathBuf {
+    root.join("identity").join("vault-meta.json")
+}
+
+/// The file with `wallets` as its list, taken in by the next `accounts.*`.
+fn write_wallets(core: &mut Core, id: &mut u64, root: &Path, wallets: Value) {
+    let mut meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(meta_path(root)).unwrap()).unwrap();
+    meta["derivedWallets"] = wallets;
+    std::fs::write(meta_path(root), serde_json::to_string(&meta).unwrap()).unwrap();
+    *id += 1;
+    let listed = core.call_shell(*id, "accounts.list", json!({}));
+    assert!(listed["result"].is_object(), "{listed}");
+}
+
+/// A core whose dApp store and `vault_meta` have moved, holding
+/// [`grants`], the `abandon` vault imported and unlocked, its wall clock at
+/// `NOW`, chain 1 read from one endpoint, and `wallets` as its records.
+fn core(wallets: Value) -> (tempfile::TempDir, Core, u64) {
+    let (root, data, locks) = dirs();
+    let (wall, clock) = (root.path().join("wall"), root.path().join("approval"));
+    std::fs::write(&wall, NOW.to_string()).unwrap();
+    std::fs::write(&clock, "1000000").unwrap();
+    let env = [
+        ("FREEDOM_CORED_TEST_WALL_CLOCK", wall.to_str().unwrap()),
+        ("FREEDOM_CORED_TEST_APPROVAL_CLOCK", clock.to_str().unwrap()),
+    ];
+    let mut core = spawn_env("serve", &data, &locks, &[], &env);
+    std::fs::create_dir_all(&core.grant_root).unwrap();
+    let text = serde_json::to_string_pretty(&grants()).unwrap();
+    std::fs::write(core.grant_root.join("dapp-permissions.json"), text).unwrap();
+    core.grant_moved = vec!["dapp"];
+    core.store_moved = vec!["vault_meta"];
+    assert_eq!(core.hello_fragments()["result"]["protocol"], 2);
+    let imported = core.call_shell(
+        2,
+        "vault.import",
+        json!({ "password_b64": STANDARD.encode("testpass1"), "mnemonic_b64": STANDARD.encode(ABANDON),
+                "user_knows_password": true }),
+    );
+    assert!(imported["result"].is_object(), "{imported}");
+    let chain = json!({
+        "chain_id": 1, "display_name": "1", "read_order": ["direct"], "broadcast_order": ["direct"],
+        "quorum": { "k": 3, "m": 2, "timeout_ms": 5000 },
+        "rpc": [{ "endpoint": "e1", "user_configured": false }], "prover": null, "myotis": false,
+    });
+    let reply = core.call_shell(3, "chain.configure", json!({ "chains": [chain] }));
+    assert!(reply["result"]["generations"].is_object(), "{reply}");
+    let mut id = 10;
+    write_wallets(&mut core, &mut id, root.path(), wallets);
+    (root, core, id)
+}
+
+fn page(site: &str) -> Value {
+    json!({ "caller": "page", "page": {
+        "origin": site, "top_origin": site, "frame": 1, "navigation": 1, "agent": false,
+    } })
+}
+
+/// Main's world: main's own list, which the core replaces with its own.
+fn world() -> Value {
+    json!({
+        "enabled": true, "chain": null, "window_chain": 1, "paused": true,
+        "wallets": [{ "index": INDEX, "name": "Main's word", "address": address(INDEX), "type": "mnemonic" }],
+        "networks": { "1": { "name": "Ethereum", "available": true, "symbol": "ETH" } },
+    })
+}
+
+fn typed() -> Value {
+    json!({
+        "types": {
+            "EIP712Domain": [{ "name": "name", "type": "string" }, { "name": "chainId", "type": "uint256" }],
+            "Mail": [{ "name": "contents", "type": "string" }],
+        },
+        "primaryType": "Mail",
+        "domain": { "name": "Ether Mail", "chainId": 1 },
+        "message": { "contents": "Hello" },
+    })
+}
+
+/// The page's request for each method.
+fn body(method: &str) -> Value {
+    let params = match method {
+        "personal_sign" => json!(["0x68656c6c6f", address(INDEX)]),
+        "eth_signTypedData_v4" => json!([address(INDEX), typed()]),
+        _ => json!([{ "to": TO, "value": "0x5", "data": "0x" }]),
+    };
+    json!({ "method": method, "params": params, "world": world() })
+}
+
+fn ask(core: &mut Core, id: &mut u64, site: &str, method: &str) -> u64 {
+    *id += 1;
+    core.send(&json!({
+        "type": "request", "id": *id, "method": "eip1193.request",
+        "params": body(method), "context": page(site),
+    }));
+    *id
+}
+
+fn respond(core: &mut Core, request: &Value, result: Value) {
+    core.send(&json!({ "type": "response", "id": request["id"], "result": result }));
+}
+
+/// The node's answer to a chain read: the estimate, the gas price, the
+/// priority fee.
+fn node(request: &Value) -> Value {
+    let body: Value = serde_json::from_str(request["params"]["body"].as_str().unwrap()).unwrap();
+    let outcome = match body["method"].as_str().unwrap() {
+        "eth_estimateGas" => json!({ "result": "0x5208" }),
+        "eth_gasPrice" => json!({ "result": format!("{:#x}", 16 * GWEI) }),
+        "eth_maxPriorityFeePerGas" => json!({ "result": format!("{:#x}", 2 * GWEI) }),
+        _ => json!({ "error": { "code": -32601, "message": "the method does not exist" } }),
+    };
+    let mut text = json!({ "jsonrpc": "2.0", "id": body["id"] });
+    for (key, value) in outcome.as_object().unwrap() {
+        text[key] = value.clone();
+    }
+    json!({ "status": 200, "body": STANDARD.encode(text.to_string()) })
+}
+
+/// What main sees next of request `id`, the node's reads answered and
+/// main's rechecks answered live: a prompt, or the request's response.
+/// `reads` counts the node's reads and `rechecks` main's.
+fn next(core: &mut Core, id: u64, reads: &mut usize, rechecks: &mut usize) -> Value {
+    loop {
+        let message = core.recv();
+        match (message["type"].as_str(), message["method"].as_str()) {
+            (Some("event"), _) => {}
+            (Some("request"), Some("shell.rpc")) => {
+                *reads += 1;
+                respond(core, &message, node(&message));
+            }
+            (Some("request"), Some("approval.recheck")) => {
+                *rechecks += 1;
+                respond(core, &message, json!({ "live": true, "agent": false }));
+            }
+            (Some("request"), Some("approval.request")) => return message,
+            (Some("response"), _) if message["id"] == id => return message,
+            _ => panic!("unexpected {message}"),
+        }
+    }
+}
+
+/// Request `id`'s answer, with nothing asked of main and nothing read on
+/// the way.
+fn answered_at_once(core: &mut Core, id: u64) -> Value {
+    let (mut reads, mut rechecks) = (0, 0);
+    let reply = next(core, id, &mut reads, &mut rechecks);
+    assert_eq!(reply["type"], "response", "asked main: {reply}");
+    assert_eq!((reads, rechecks), (0, 0), "{reply}");
+    reply["result"].clone()
+}
+
+/// Main approves prompt `asked` for request `id`: what follows.
+fn approve(core: &mut Core, id: u64, asked: &Value) -> Value {
+    let handle = format!("{:064x}", 1000 + asked["id"].as_u64().unwrap());
+    let answer = json!({ "prompt": asked["params"]["prompt"], "handle": handle,
+        "approve": true, "choices": {}, "world": world() });
+    respond(core, asked, answer);
+    let (mut reads, mut rechecks) = (0, 0);
+    next(core, id, &mut reads, &mut rechecks)
+}
+
+/// A message's signature's signer, checksummed.
+fn signer(result: &Value) -> String {
+    let text = result["result"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{result}"));
+    let signature: [u8; 65] = fc_evm::parse_bytes(text, "signature")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let digest = fc_evm::eip191_digest(b"hello");
+    fc_evm::checksum_address(&fc_evm::recover_address(&digest, &signature).unwrap())
+}
+
+/// `sign.transaction` as main calls it on `{ send }`, the nonce added.
+fn sign_send(core: &mut Core, id: &mut u64, site: &str, send: &Value) -> Value {
+    let mut tx = send["tx"].clone();
+    tx["nonce"] = json!("7");
+    *id += 1;
+    core.send(&json!({
+        "type": "request", "id": *id, "method": "sign.transaction",
+        "params": {
+            "key": { "kind": "account", "index": send["account"] }, "tx": tx,
+            "authorization": { "token": send["token"], "kind": send["kind"], "handle": send["handle"] },
+        },
+        "context": page(site),
+    }));
+    core.until_response(*id)
+}
+
+/// Two records at the granted index, either first: every signature and
+/// send is the account gone at once, nothing shown, read, rechecked or
+/// signed, whether the site's rule covers it or not. Once one record is
+/// left there the same requests sign as its key: the rule's at once, the
+/// prompt's once approved, and the send's token on `sign.transaction`.
+#[test]
+fn a_shared_index_signs_and_sends_nothing() {
+    for copy_first in [false, true] {
+        let mut wallets = vec![
+            json!({ "index": 0, "name": "Main", "address": address(0) }),
+            json!({ "index": INDEX, "name": "Six", "address": address(INDEX) }),
+        ];
+        let copy = json!({ "index": INDEX, "name": "Copy", "address": address(11) });
+        if copy_first {
+            wallets.insert(1, copy);
+        } else {
+            wallets.push(copy);
+        }
+        let (root, mut core, mut id) = core(json!(wallets));
+        for site in [PLAIN, RULED] {
+            for method in [
+                "personal_sign",
+                "eth_signTypedData_v4",
+                "eth_sendTransaction",
+            ] {
+                let sent = ask(&mut core, &mut id, site, method);
+                assert_eq!(
+                    answered_at_once(&mut core, sent).to_string(),
+                    GONE,
+                    "{site} {method}, copy first: {copy_first}"
+                );
+            }
+        }
+        // One record at the index: signed as its key.
+        write_wallets(
+            &mut core,
+            &mut id,
+            root.path(),
+            json!([
+                { "index": 0, "name": "Main", "address": address(0) },
+                { "index": INDEX, "name": "Six", "address": address(INDEX) },
+            ]),
+        );
+        let (mut reads, mut rechecks) = (0, 0);
+        let sent = ask(&mut core, &mut id, RULED, "personal_sign");
+        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(rechecks, 1, "{reply}");
+        assert_eq!(signer(&reply["result"]), address(INDEX));
+        let sent = ask(&mut core, &mut id, RULED, "eth_signTypedData_v4");
+        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert!(reply["result"]["result"].is_string(), "{reply}");
+        let sent = ask(&mut core, &mut id, PLAIN, "personal_sign");
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["params"]["kind"], "eth.sign", "{asked}");
+        assert_eq!(
+            asked["params"]["view"]["account"]["address"],
+            address(INDEX)
+        );
+        let reply = approve(&mut core, sent, &asked);
+        assert_eq!(signer(&reply["result"]), address(INDEX));
+        let sent = ask(&mut core, &mut id, PLAIN, "eth_sendTransaction");
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["params"]["kind"], "eth.send", "{asked}");
+        let reply = approve(&mut core, sent, &asked);
+        let send = reply["result"]["send"].clone();
+        assert!(send["token"].is_string(), "{reply}");
+        let signed = sign_send(&mut core, &mut id, PLAIN, &send);
+        let raw = fc_evm::parse_bytes(signed["result"]["raw"].as_str().unwrap(), "raw").unwrap();
+        let sender = fc_evm::decode_signed(&raw).unwrap().signer().unwrap();
+        assert_eq!(fc_evm::checksum_address(&sender), address(INDEX));
+    }
+}
+
+/// The record at the granted index stores another address than its key's
+/// (a stale copy). While the vault is locked the core's list, and so its
+/// prompt, shows the stored one; once unlocked the key at the index is
+/// another, so the request signs nothing: a signature, asked through the
+/// prompt or the rule's unlock, is the account gone, and a send's token,
+/// bound to the address shown, is refused `signer_changed` (`{ index }`)
+/// by `sign.transaction`. With the key's own address stored, the same
+/// flows sign.
+#[test]
+fn a_stored_address_its_key_does_not_have_signs_nothing() {
+    for (stored, signs) in [(address(11), false), (address(INDEX), true)] {
+        let (_root, mut core, mut id) = core(json!([
+            { "index": 0, "name": "Main", "address": address(0) },
+            { "index": INDEX, "name": "Six", "address": stored },
+        ]));
+        let lock = |core: &mut Core, id: &mut u64| {
+            *id += 1;
+            let reply = core.call_shell(*id, "vault.lock", json!({}));
+            assert!(reply["result"].is_object(), "{reply}");
+        };
+        let unlock = |core: &mut Core, id: &mut u64| {
+            *id += 1;
+            let reply = core.call_shell(
+                *id,
+                "vault.unlock",
+                json!({ "password_b64": STANDARD.encode("testpass1") }),
+            );
+            assert!(reply["result"].is_object(), "{reply}");
+        };
+        let (mut reads, mut rechecks) = (0, 0);
+        // The rule's request: the unlock is asked, showing the stored
+        // address; main unlocks, then approves the unlock.
+        lock(&mut core, &mut id);
+        let sent = ask(&mut core, &mut id, RULED, "personal_sign");
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["params"]["kind"], "vault.unlock", "{asked}");
+        assert_eq!(asked["params"]["view"]["account"]["address"], stored);
+        unlock(&mut core, &mut id);
+        let reply = approve(&mut core, sent, &asked);
+        if signs {
+            assert_eq!(signer(&reply["result"]), address(INDEX));
+        } else {
+            assert_eq!(reply["result"].to_string(), GONE, "{reply}");
+        }
+        // The prompt's: shown locked, approved once unlocked.
+        lock(&mut core, &mut id);
+        let sent = ask(&mut core, &mut id, PLAIN, "personal_sign");
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["params"]["kind"], "eth.sign", "{asked}");
+        assert_eq!(asked["params"]["view"]["account"]["address"], stored);
+        unlock(&mut core, &mut id);
+        let reply = approve(&mut core, sent, &asked);
+        if signs {
+            assert_eq!(signer(&reply["result"]), address(INDEX));
+        } else {
+            assert_eq!(reply["result"].to_string(), GONE, "{reply}");
+        }
+        // A send approved while locked: its token binds the address shown;
+        // main signs it once unlocked.
+        lock(&mut core, &mut id);
+        let sent = ask(&mut core, &mut id, PLAIN, "eth_sendTransaction");
+        let asked = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(asked["params"]["kind"], "eth.send", "{asked}");
+        assert_eq!(asked["params"]["view"]["account"]["address"], stored);
+        let reply = approve(&mut core, sent, &asked);
+        let send = reply["result"]["send"].clone();
+        assert!(send["token"].is_string(), "{reply}");
+        unlock(&mut core, &mut id);
+        let signed = sign_send(&mut core, &mut id, PLAIN, &send);
+        if signs {
+            assert!(signed["result"]["raw"].is_string(), "{signed}");
+        } else {
+            assert_eq!(signed["error"]["code"], "signer_changed", "{signed}");
+            assert_eq!(signed["error"]["data"], json!({ "index": INDEX }));
+        }
+    }
+}

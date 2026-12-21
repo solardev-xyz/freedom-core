@@ -6,7 +6,9 @@
 //!   ([`crate::start`]).
 //! - **Then, in the reference's order:** the key's grant (`4100` "Not
 //!   connected" without one); the account it exposes, from main's wallet
-//!   list (`-32603` once gone); a Safe off Gnosis refused; and what is
+//!   list (`-32603` once gone, and as gone for one the core doesn't sign
+//!   as by index once it owns the records: G20b, design 0013's "The
+//!   expected signer"); a Safe off Gnosis refused; and what is
 //!   signed, before any prompt: the message's bytes, or the core's view of
 //!   the typed data against the page's chain. One that can't be shown
 //!   answers `-32603` with the reference's message.
@@ -74,7 +76,6 @@ pub(crate) const UNLOCK_CANCELLED: (i64, &str) = (4001, "User cancelled unlock")
 pub(crate) const AGENT_CUSTODY: &str = r#"{"error":{"code":4100,"message":"The origin is not authorized for this operation","data":{"reason":"agent_custody"}}}"#;
 pub(crate) const RULE_GONE: &str =
     "Signing was not confirmed: this request is not covered by the site's auto-approve rules";
-const ACCOUNT_GONE: &str = "The connected account is no longer available";
 const SAFE_OFF_GNOSIS: &str = "This multi-owner account can only sign on Gnosis Chain \u{2014} switch the app to Gnosis first.";
 /// `getSigner`'s refusal of an index no account can have (*inferred*: a
 /// grant's index past fc-approval's `MAX_ACCOUNT`).
@@ -279,7 +280,9 @@ pub struct Ask {
     /// Asked in Agent custody: `PageContext.agent` other than `false`
     /// (APR-7).
     custody: bool,
-    /// A Safe's address, which its `safe-message` token binds.
+    /// The account's address as the core's list gave it, which the prompt
+    /// shows: the signer the core expects at the effect, and a Safe's,
+    /// which its `safe-message` token binds.
     address: Option<JsValue>,
     params: Option<JsValue>,
     chain_id: u64,
@@ -322,6 +325,9 @@ pub struct Approved {
     payload: String,
     expected_hash: Option<String>,
     always_allow: bool,
+    /// The account's address as the prompt showed it, or as the core's
+    /// list gave it to a rule's request.
+    shown: Option<String>,
 }
 
 impl Approved {
@@ -338,6 +344,13 @@ impl Approved {
     /// for a request the rule answers, which signs under `{ standing }`.
     pub fn handle(&self) -> Option<&str> {
         self.handle.as_deref()
+    }
+
+    /// The account's address as the prompt showed it (the core's list's,
+    /// for a rule's request): the signer the core expects at the effect
+    /// (design 0013, "The expected signer"). None where it showed none.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
     }
 
     /// The token's payload in the core's form, which is also what the core
@@ -393,11 +406,14 @@ pub struct DeviceApproval {
     binds: Option<String>,
     /// The refusal's text when the token can't be written.
     fallback: &'static str,
+    /// The account's address as the prompt showed it.
+    shown: Option<String>,
 }
 
 impl DeviceApproval {
     /// A device's approved send (APR-5e-2): its token kind, the payload
-    /// main spends it with, and what the token binds.
+    /// main spends it with, what the token binds, and the account's
+    /// address the prompt showed.
     pub(crate) fn send(
         device: Device,
         account: u32,
@@ -405,6 +421,7 @@ impl DeviceApproval {
         kind: &'static str,
         payload: String,
         binds: Option<String>,
+        shown: Option<String>,
     ) -> DeviceApproval {
         DeviceApproval {
             device,
@@ -415,7 +432,15 @@ impl DeviceApproval {
             expected_hash: None,
             binds,
             fallback: "Transaction failed",
+            shown,
         }
+    }
+
+    /// The account's address as the prompt showed it: the signer the core
+    /// expects of whatever spends the token (design 0013, "The expected
+    /// signer"). None where it showed none.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
     }
 
     /// What the token binds, as JSON text: the payload, or a device send's
@@ -691,11 +716,17 @@ impl Sign {
     /// the core's view of typed data from `typed_data.hash`'s params as
     /// JSON text, or its error's message when it refuses them), and the
     /// rule, which `rule` judges with the core's own grant. `agent` is
-    /// `PageContext.agent`.
+    /// `PageContext.agent`. `signs` says whether the core signs as the
+    /// account at a grant's index now, as `accounts.resolve { index }`
+    /// answers it (G20b; design 0013, "The expected signer"): one it
+    /// doesn't is gone, as one the list lacks is, before anything is shown
+    /// or a rule judged. An index that is no account's is left to the
+    /// approve, which refuses it.
     pub fn ask(
         &self,
         agent: Option<bool>,
         grant: impl FnOnce(&str) -> Option<JsValue>,
+        signs: impl FnOnce(u32) -> bool,
         rule: impl FnOnce(&RuleQuery<'_>) -> RuleNow,
         view: impl FnOnce(&str) -> Result<TypedView, String>,
     ) -> Result<Ask, Answer> {
@@ -713,7 +744,8 @@ impl Sign {
             .iter()
             .find(|candidate| strictly_equal(index_of(candidate), &wallet_index))
             .filter(|account| account.truthy())
-            .ok_or_else(|| Answer::error(INTERNAL_ERROR_CODE, ACCOUNT_GONE))?;
+            .filter(|_| account_index(&wallet_index).is_none_or(signs))
+            .ok_or_else(Answer::account_gone)?;
         let kind = account.get("type").and_then(JsValue::as_str);
         let device = Device::of(kind);
         if device == Some(Device::Safe) && chain_id != GNOSIS_CHAIN_ID {
@@ -1121,6 +1153,15 @@ impl Ask {
         SIGN_KIND
     }
 
+    /// The account's address as the core's list gave it, where it is text:
+    /// the signer the core expects at the effect.
+    fn shown(&self) -> Option<String> {
+        self.address
+            .as_ref()
+            .and_then(JsValue::as_js_string)
+            .map(|text| text.as_str().to_owned())
+    }
+
     /// The view's JSON text.
     pub fn view(&self) -> &str {
         &self.view
@@ -1234,6 +1275,7 @@ impl Ask {
             payload: self.payload.clone(),
             expected_hash: self.expected_hash.clone(),
             always_allow,
+            shown: self.shown(),
         }))
     }
 
@@ -1264,6 +1306,7 @@ impl Ask {
             expected_hash,
             binds: None,
             fallback: "Signing failed",
+            shown: self.shown(),
         }
     }
 
@@ -1336,6 +1379,7 @@ impl Ask {
             payload: self.payload.clone(),
             expected_hash: self.expected_hash.clone(),
             always_allow: false,
+            shown: self.shown(),
         })
     }
 }
@@ -1423,6 +1467,7 @@ mod tests {
             expected_hash: Some(format!("0x{}", "11".repeat(32))),
             binds: None,
             fallback: "Signing failed",
+            shown: None,
         };
         let answer = approval.answer(MARKER).unwrap();
         let decided = Decided::Device(approval.clone());
@@ -1485,6 +1530,7 @@ mod tests {
             sign.ask(
                 agent,
                 grant,
+                |_| true,
                 |_| RuleNow::NotCovered,
                 |_| Err(String::new()),
             )
@@ -1527,6 +1573,58 @@ mod tests {
         }
     }
 
+    /// An account the core doesn't sign as by index (G20b: two records at
+    /// it, a device gone, one it never signs as) is gone, as one the list
+    /// lacks is: `-32603` before what is signed is read or a rule judged,
+    /// for every kind of account, the index the one asked about. One it
+    /// signs as goes on, its address the one the list gave.
+    #[test]
+    fn an_account_the_core_does_not_sign_as_is_gone() {
+        for kind in ["mnemonic", "ledger", "remote", "safe"] {
+            let text = format!(
+                r#"{{"method":"personal_sign","params":["0x68656c6c6f"],"world":{{"enabled":true,"window_chain":100,"wallets":[{{"index":3,"address":"0x4444444444444444444444444444444444444444","type":"{kind}"}}],"networks":{{}}}}}}"#
+            );
+            let request = Request::parse(&text).unwrap();
+            let crate::Step::Sign(sign) = crate::start(&request, Some("k"), |_| None) else {
+                panic!("{kind}")
+            };
+            let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
+            let mut asked = None;
+            let gone = sign.ask(
+                Some(false),
+                grant,
+                |index| {
+                    asked = Some(index);
+                    false
+                },
+                |_| panic!("no rule is judged"),
+                |_| panic!("nothing is viewed"),
+            );
+            assert_eq!(gone.unwrap_err(), Answer::account_gone(), "{kind}");
+            assert_eq!(asked, Some(3), "{kind}");
+            let ask = sign
+                .ask(
+                    Some(false),
+                    grant,
+                    |_| true,
+                    |_| RuleNow::NotCovered,
+                    |_| Err(String::new()),
+                )
+                .unwrap();
+            let approve = Decision::Approve {
+                choices: fc_json::parse("{}").unwrap(),
+                handle: "ab".repeat(32),
+                world: request.world.clone(),
+            };
+            let shown = Some("0x4444444444444444444444444444444444444444");
+            match ask.decide(approve, grant).unwrap() {
+                Decided::Sign(approved) => assert_eq!(approved.shown(), shown),
+                Decided::Device(approved) => assert_eq!(approved.shown(), shown),
+                Decided::Answer(answer) => panic!("{kind}: {answer:?}"),
+            }
+        }
+    }
+
     /// freedom-browser#1408: an empty message, or hex that isn't whole
     /// bytes, is `-32602` before any prompt or rule, for every kind of
     /// account and whoever holds the tab. Anything but text keeps the
@@ -1544,6 +1642,7 @@ mod tests {
             sign.ask(
                 agent,
                 |_| fc_json::parse(r#"{"walletIndex":0}"#).ok(),
+                |_| true,
                 |_| RuleNow::Covered,
                 |_| Err(String::new()),
             )

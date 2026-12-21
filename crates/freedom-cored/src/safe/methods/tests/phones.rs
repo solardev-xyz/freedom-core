@@ -499,6 +499,7 @@ fn a_phone_owner_is_the_phone_record_s_address() {
         clocks: CLOCKS,
         now: h.now,
         unlocked: false,
+        state: &VaultState::new(),
         phone: &mut phone,
     };
     let unused = |_| Err(fc_ledger::Refusal::EmptyMessage);

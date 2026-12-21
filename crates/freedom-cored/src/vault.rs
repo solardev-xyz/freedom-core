@@ -1410,6 +1410,44 @@ impl Vault {
             .map(|records| records.wallets(&self.state))
     }
 
+    /// Whether a page signs or pays as account `index` now (G20b; design
+    /// 0013, "The expected signer"). Once `vault_meta` is moved, the account
+    /// is the one `accounts.resolve { index }` gives
+    /// ([`crate::accounts::Records::signer`]): never at an index more than
+    /// one record names, a device's that is gone, or one the core never
+    /// signs as; and where `shown` is the address the core's prompt showed
+    /// (its list's), the account's address now is it: the key's while the
+    /// vault is unlocked, the record's for a device or a Safe. A vault
+    /// account while the vault is locked has no address to compare: its
+    /// signature waits for the unlock, and a token minted for it binds
+    /// `shown`. Before the move main's word stands, as before.
+    pub fn eip1193_signer(&self, index: u32, shown: Option<&str>) -> bool {
+        let Some(records) = self.approvals.account_records() else {
+            return true;
+        };
+        let Ok(signer) = records.signer(&self.state, index) else {
+            return false;
+        };
+        match (
+            shown.and_then(fc_wallet_state::address_bytes),
+            signer.address,
+        ) {
+            (Some(shown), Some(actual)) => shown == actual,
+            _ => true,
+        }
+    }
+
+    /// The address a token the core mints for a page's approve binds: the
+    /// one its prompt showed, once `vault_meta` is moved (design 0013, "The
+    /// expected signer"). Before, the list is main's word, and nothing is
+    /// bound, as before.
+    fn eip1193_bound(&self, shown: Option<&str>) -> Option<[u8; 20]> {
+        self.approvals
+            .account_records()
+            .and(shown)
+            .and_then(fc_wallet_state::address_bytes)
+    }
+
     /// Whether the dApp store has moved (design 0012, APR-5c).
     pub fn dapp_moved(&self) -> bool {
         self.approvals.dapp_moved()
@@ -1516,6 +1554,7 @@ impl Vault {
                 .map_err(|body| body.message)?;
         }
         let clocks = self.clocks();
+        let signer = self.eip1193_bound(approved.shown());
         self.approvals
             .page_token(
                 page,
@@ -1523,6 +1562,7 @@ impl Vault {
                 kind,
                 approved.account(),
                 &payload,
+                signer,
                 clocks,
             )
             .map_err(|body| body.message)
@@ -1554,6 +1594,7 @@ impl Vault {
     ) -> Result<Zeroizing<String>, String> {
         let payload = fc_evm::parse_json(&prepared.payload()).map_err(|_| internal().message)?;
         let clocks = self.clocks();
+        let signer = self.eip1193_bound(prepared.shown());
         self.approvals
             .page_token(
                 page,
@@ -1561,6 +1602,7 @@ impl Vault {
                 fc_approval::Kind::DappSend,
                 prepared.account(),
                 &payload,
+                signer,
                 clocks,
             )
             .map_err(|body| body.message)
@@ -1589,6 +1631,7 @@ impl Vault {
             return Err(internal());
         };
         let clocks = self.clocks();
+        let bound = self.eip1193_bound(approved.shown());
         let token = match approved.handle() {
             Some(handle) => {
                 let kind =
@@ -1601,6 +1644,7 @@ impl Vault {
                             kind,
                             approved.account(),
                             &serde_json::Value::Object(params.clone()),
+                            bound,
                             clocks,
                         )
                         .map_err(failed)?,
@@ -1954,6 +1998,7 @@ impl Vault {
                 clocks,
                 now: Instant::now(),
                 unlocked: self.state.is_unlocked(),
+                state: &self.state,
                 phone: &mut self.phone,
             };
             let mut out = self.safes.chain_read(tag, payload, past_due, &mut ctx);
@@ -2173,6 +2218,7 @@ impl Vault {
                     clocks,
                     now: Instant::now(),
                     unlocked: self.state.is_unlocked(),
+                    state: &self.state,
                     phone: &mut self.phone,
                 };
                 out.extend(self.safes.request(id, method, raw, context, &mut ctx));
@@ -3360,6 +3406,7 @@ impl Vault {
                 clocks,
                 now: Instant::now(),
                 unlocked: self.state.is_unlocked(),
+                state: &self.state,
                 phone: &mut self.phone,
             };
             out.extend(self.safes.write(id, &self.state, &mut ctx));
@@ -3411,6 +3458,7 @@ impl Vault {
                 clocks,
                 now: Instant::now(),
                 unlocked: self.state.is_unlocked(),
+                state: &self.state,
                 phone: &mut self.phone,
             };
             out.extend(self.safes.marked(id, written, &mut ctx));

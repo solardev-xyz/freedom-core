@@ -355,6 +355,26 @@ fn members<'a>(
     }
 }
 
+/// A Safe step's `expect` (design 0013, "The expected signer"): the Safe
+/// the caller showed, `{ address, kind: "safe" }`, which must be the
+/// account at wallet index `index` as `accounts.resolve` resolves it, the
+/// only record there, a Safe's, at that address; `signer_changed`
+/// otherwise, before the step reads, signs or mints anything. The Safe's
+/// address binds its owners (CREATE2 over their addresses, which `resolve`
+/// checks), and each owner's key or record must have its owner's address
+/// as before. Without one, the step goes on as before.
+fn expected_safe(
+    params: &serde_json::Map<String, Value>,
+    index: u64,
+    records: &Records,
+    ctx: &Ctx,
+) -> Result<(), ErrorBody> {
+    match crate::accounts::Expect::of(params)? {
+        Some(expect) => crate::accounts::expected(Some(records), ctx.state, index, &expect),
+        None => Ok(()),
+    }
+}
+
 /// A wallet index: an integer from 0 to `Number.MAX_SAFE_INTEGER`.
 fn index_of(params: &serde_json::Map<String, Value>, key: &str) -> Result<u64, ErrorBody> {
     params
@@ -386,7 +406,10 @@ fn hash_param(params: &serde_json::Map<String, Value>, key: &str) -> Result<[u8;
 /// record (`resolveOwnerAddresses`), a salt of 16 bytes from the OS's RNG
 /// as decimal digits (`generateSaltNonce`), and the CREATE2 address,
 /// checksummed, as `predictSafeAddress` gives it. The record's own checks
-/// are `add_safe`'s, after.
+/// are `add_safe`'s, after. An owner's index more than one record names is
+/// refused ([`crate::accounts::shared_index`]), where the reference takes
+/// the first: the Safe would be made for an address the user may not have
+/// picked, and no step signs for it after.
 pub fn created(
     meta: &VaultMeta,
     owners: &JsValue,
@@ -399,7 +422,7 @@ pub fn created(
     let mut addresses = Vec::with_capacity(owners.len());
     for owner in owners {
         let record = match owner {
-            JsValue::Number(index) => meta.record(*index),
+            JsValue::Number(index) => crate::accounts::sole_record(meta, *index)?,
             _ => None,
         };
         let Some(record) = record else {
@@ -477,11 +500,16 @@ fn is_safe(record: &JsValue) -> bool {
 
 /// `getSafeRecord(index)` and `resolveOwnerAddresses`, then the derived
 /// address against the record's (`SAFE_ADDRESS_MISMATCH`), as the reference
-/// checks it before a deployment or a SafeTx.
+/// checks it before a deployment or a SafeTx. The Safe and each owner are
+/// the only record at their index, read from the core's own snapshot at
+/// each step that calls this: one more record at either index is refused
+/// ([`crate::accounts::shared_index`], `accounts.resolve`'s `ambiguous`),
+/// where the reference takes the first, so no step signs, proposes or
+/// pays for a Safe or with an owner the file doesn't name alone.
 fn resolve(records: &Records, index: u64) -> Result<Safe, ErrorBody> {
     let not_a_safe = || plain(format!("Wallet {index} is not a Safe account"));
     let record = records
-        .record(index as f64)?
+        .sole_record(index as f64)?
         .filter(is_safe)
         .ok_or_else(not_a_safe)?;
     let owners = record
@@ -496,7 +524,7 @@ fn resolve(records: &Records, index: u64) -> Result<Safe, ErrorBody> {
         let JsValue::Number(at) = owner else {
             return Err(plain("Owner wallet index does not exist"));
         };
-        let owner = records.record(*at)?.ok_or_else(|| {
+        let owner = records.sole_record(*at)?.ok_or_else(|| {
             plain(format!(
                 "Owner wallet index {} does not exist",
                 fc_json::JsValue::Number(*at)
@@ -560,6 +588,34 @@ fn resolve(records: &Records, index: u64) -> Result<Safe, ErrorBody> {
         owners: listed,
         vault_owners,
     })
+}
+
+/// The executor that would pay a Safe's deployment or execution is the
+/// account whose balance and fee were quoted (design 0016, "The
+/// executor"): its record's address, which the reads ask the chain about
+/// and its `executor-send` token binds. While the vault is unlocked its key
+/// is derived now, as `accounts.resolve` resolves it, and one whose address
+/// isn't that one (a path changed, a stored address stale) is refused
+/// `signer_changed`, before anything is read or minted. While it is locked
+/// no key is derived here: `sign.transaction` compares the key with the
+/// token's address before it signs.
+fn executor_checked(safe: &Safe, ctx: &Ctx) -> Result<(), ErrorBody> {
+    let Some(executor) = &safe.executor else {
+        return Ok(());
+    };
+    if !ctx.state.is_unlocked() {
+        return Ok(());
+    }
+    let expect = crate::accounts::Expect {
+        address: executor.address,
+        kind: crate::accounts::SignerKind::Vault,
+    };
+    crate::accounts::expected(
+        ctx.approvals.account_records(),
+        ctx.state,
+        executor.index,
+        &expect,
+    )
 }
 
 /// `safe.prepare`'s checks before any read (S3), in its order, which a
@@ -960,6 +1016,9 @@ pub struct Ctx<'a> {
     /// nothing with it locked reads nothing (S5). The vault owners sign
     /// with the vault's state as it stands at the write.
     pub unlocked: bool,
+    /// The vault's state as it stands: the executor's key is derived from
+    /// it to check that it is the address its fee was quoted for.
+    pub state: &'a VaultState,
     /// The phone jobs: a phone owner's step opens one (C2).
     pub phone: &'a mut crate::phone::Phone,
 }
@@ -1053,9 +1112,23 @@ impl Safes {
 
     /// `{ send }` for the Safe `safe`: an `executor-send` token minted for
     /// `tx` (`sign.transaction`'s form without its nonce) for the executor
-    /// at wallet index `account`, the Safe's earlier one burnt.
+    /// at wallet index `account`, the Safe's earlier one burnt. The token
+    /// binds the executor's address its balance and fee were quoted for,
+    /// and the executor's key must have it now ([`executor_checked`]), so
+    /// no other key pays (design 0016, "The executor").
     fn send_reply(&mut self, id: u64, safe: &Safe, account: u64, tx: &Value, ctx: &mut Ctx) -> Out {
-        let token = match ctx.approvals.executor_token(account, tx, ctx.clocks) {
+        let quoted = safe
+            .executor
+            .as_ref()
+            .filter(|executor| executor.index == account)
+            .map(|executor| executor.address);
+        if let Err(error) = executor_checked(safe, ctx) {
+            return failed(id, &error);
+        }
+        let token = match ctx
+            .approvals
+            .executor_token(account, tx, quoted, ctx.clocks)
+        {
             Ok(token) => token,
             Err(error) => return failed(id, &error),
         };
@@ -1172,8 +1245,13 @@ impl Safes {
             }
             "safe.execute" => {
                 ctx.pending.check_moved()?;
-                let p = members(raw, &["safe", "fee_ack", "safe_tx_hash"], &mut params)?;
+                let p = members(
+                    raw,
+                    &["safe", "fee_ack", "safe_tx_hash", "expect"],
+                    &mut params,
+                )?;
                 let index = index_of(p, "safe")?;
+                expected_safe(p, index, &records, ctx)?;
                 let fee_ack = match p.get("fee_ack") {
                     None => false,
                     Some(Value::Bool(ack)) => *ack,
@@ -1220,13 +1298,15 @@ impl Safes {
                 (Kind::Status, index_of(p, "safe")?)
             }
             "safe.deploy" => {
-                let p = members(raw, &["safe", "fee_ack"], &mut params)?;
+                let p = members(raw, &["safe", "fee_ack", "expect"], &mut params)?;
                 let fee_ack = match p.get("fee_ack") {
                     None => false,
                     Some(Value::Bool(ack)) => *ack,
                     Some(_) => return Err(invalid()),
                 };
-                (Kind::Deploy { fee_ack }, index_of(p, "safe")?)
+                let index = index_of(p, "safe")?;
+                expected_safe(p, index, &records, ctx)?;
+                (Kind::Deploy { fee_ack }, index)
             }
             "safe.prepare" => {
                 crate::approvals::page_context(context)?;
@@ -1246,10 +1326,11 @@ impl Safes {
                 ctx.pending.check_moved()?;
                 let p = members(
                     raw,
-                    &["safe", "safe_tx_hash", "authorization", "display"],
+                    &["safe", "safe_tx_hash", "authorization", "display", "expect"],
                     &mut params,
                 )?;
                 let index = index_of(p, "safe")?;
+                expected_safe(p, index, &records, ctx)?;
                 let hash = p
                     .get("safe_tx_hash")
                     .and_then(Value::as_str)
@@ -1577,6 +1658,13 @@ impl Safes {
         setup: Outcome,
         ctx: &mut Ctx,
     ) -> Vec<Out> {
+        // The executor quoted is the one that would pay (design 0016, "The
+        // executor"): checked before its balance and fee are read.
+        if matches!(op.kind, Kind::Execute { .. } | Kind::Deploy { .. })
+            && let Err(error) = executor_checked(&op.safe, ctx)
+        {
+            return vec![failed(id, &error)];
+        }
         let mut out = vec![
             self.read(
                 id,

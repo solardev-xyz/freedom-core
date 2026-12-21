@@ -623,6 +623,7 @@ impl Connects {
                 let asked = sign.ask(
                     agent,
                     |key| vault.dapp_entry(key),
+                    |index| vault.eip1193_signer(index, None),
                     |query| vault.eip1193_rule(&held.key, agent, query),
                     crate::signing::page_typed_data_view,
                 );
@@ -821,7 +822,12 @@ impl Connects {
                 if let Some((wallets, active)) = vault.own_wallets() {
                     send.replace_wallets(wallets, active);
                 }
-                match send.prepare(held.context.agent, |key| vault.dapp_entry(key)) {
+                let prepared = send.prepare(
+                    held.context.agent,
+                    |key| vault.dapp_entry(key),
+                    |index| vault.eip1193_signer(index, None),
+                );
+                match prepared {
                     Err(answer) => vec![reply(id, &answer)],
                     Ok(prepare) => {
                         let agent = held.context.agent;
@@ -904,6 +910,9 @@ impl Connects {
         agent: bool,
         vault: &mut Vault,
     ) -> Vec<Out> {
+        if let Some(gone) = gone(id, approved.account(), approved.shown(), vault) {
+            return gone;
+        }
         let mut page = held.context.clone();
         page.agent = Some(agent);
         let signed = vault.eip1193_sign(&page, approved);
@@ -1360,6 +1369,9 @@ impl Connects {
         match ask.decide(decision, |key| vault.dapp_entry(key)) {
             Ok(sign::Decided::Answer(answer)) => vec![reply(id, &answer)],
             Ok(sign::Decided::Sign(approved)) => {
+                if let Some(gone) = gone(id, approved.account(), approved.shown(), vault) {
+                    return gone;
+                }
                 let signed = vault.eip1193_sign(&held.context, &approved);
                 let answer = approved.answer(
                     signed
@@ -1380,6 +1392,9 @@ impl Connects {
             // approved request, from the minter's wiping buffer straight
             // into the reply's.
             Ok(sign::Decided::Device(approved)) => {
+                if let Some(gone) = gone(id, approved.account(), approved.shown(), vault) {
+                    return gone;
+                }
                 match vault.eip1193_device(&held.context, &approved) {
                     Ok(token) => match approved.answer(&token) {
                         Ok(answer) => vec![device_reply(id, &answer)],
@@ -1873,6 +1888,15 @@ fn touch(id: u64, held: &Held, rechecked: connect::Rechecked, vault: &mut Vault)
     outs
 }
 
+/// A page's effect for `account` once the core no longer signs or pays as
+/// it, or not as the address its prompt showed (G20b; design 0013, "The
+/// expected signer"): the answer a grant whose account is gone gets, with
+/// nothing signed or minted.
+fn gone(id: u64, account: u32, shown: Option<&str>, vault: &Vault) -> Option<Vec<Out>> {
+    (!vault.eip1193_signer(account, shown))
+        .then(|| vec![reply(id, &fc_eip1193::Answer::account_gone())])
+}
+
 /// A rule's signature on main's recheck, in the reference's order:
 /// custody, the rule judged again with the core's own grant and that
 /// custody, the document.
@@ -1892,6 +1916,11 @@ fn rule_rechecked(
 /// rule judged again with the core's own grant, that custody and the
 /// prepared transaction's fee, the document.
 fn send_rechecked(rule: send::Rule, recheck: &Recheck, vault: &Vault) -> send::RuleRechecked {
+    // The account it pays from, still the one the core's list showed
+    // (G20b; design 0013, "The expected signer"), before anything else.
+    if !vault.eip1193_signer(rule.account(), rule.prepare().shown().as_deref()) {
+        return send::RuleRechecked::Answer(fc_eip1193::Answer::account_gone());
+    }
     let now = rule.query().map_or(send::RuleNow::NotCovered, |query| {
         vault.eip1193_send_rule(Some(recheck.agent), &query)
     });
@@ -1939,6 +1968,16 @@ fn minted(id: u64, context: &PageContext, judged: send::Judged, vault: &mut Vaul
         send::Judged::Answer(answer) => vec![reply(id, &answer)],
         send::Judged::Ask(_) => vec![error(id, internal())],
 
+        send::Judged::Send(prepared)
+            if !vault.eip1193_signer(prepared.account(), prepared.shown()) =>
+        {
+            vec![reply(id, &fc_eip1193::Answer::account_gone())]
+        }
+        send::Judged::Device(approved)
+            if !vault.eip1193_signer(approved.account(), approved.shown()) =>
+        {
+            vec![reply(id, &fc_eip1193::Answer::account_gone())]
+        }
         send::Judged::Send(prepared) => match vault.eip1193_send_token(context, &prepared) {
             Ok(token) => match prepared.answer(&token) {
                 Ok(answer) => vec![send_reply(id, &answer)],

@@ -7,7 +7,9 @@
 //! - **Then, in the reference's order:** the transaction's form (`txOf`:
 //!   `-32602` with its message), the key's grant (`4100` "Not
 //!   connected"), the account it exposes in main's wallet list (`-32603`
-//!   once gone), and a Safe off Gnosis refused.
+//!   once gone, and as gone for one the core doesn't pay as by index once
+//!   it owns the records: G20b, design 0013's "The expected signer"), and
+//!   a Safe off Gnosis refused.
 //! - **The site's standing rule** (APR-5e-2) is chosen, before the quote,
 //!   only outside custody, for a vault account's contract call (*inferred*:
 //!   no rule answers a device's), with D12's pause read as `false`
@@ -99,7 +101,6 @@ const INTERNAL_ERROR_CODE: i64 = -32603;
 const NOT_CONNECTED: (i64, &str) = (4100, "Not connected. Call eth_requestAccounts first.");
 const USER_REJECTED: (i64, &str) = (4001, "User rejected the request");
 const BUSY: (i64, &str) = (-32002, "Another wallet request is already pending");
-const ACCOUNT_GONE: &str = "The connected account is no longer available";
 const SAFE_OFF_GNOSIS: &str = "This multi-owner account can only transact on Gnosis Chain \u{2014} switch the app to Gnosis first.";
 const INVALID_INDEX: &str = "Invalid wallet index";
 /// v1 Safes live on Gnosis.
@@ -228,6 +229,8 @@ pub struct Prepared {
     handle: String,
     tx: String,
     remember: bool,
+    /// The account's address as the prompt showed it.
+    shown: Option<String>,
 }
 
 /// `quantityOf`: a quantity as decimal text, `None` when absent; `Err` for
@@ -358,11 +361,17 @@ impl Send {
     /// Runs the request up to its quote: the form, the grant `grant`
     /// gives, the account, and the Safe's chain. `agent` is
     /// `PageContext.agent`, which decides whether "Always allow" is offered
-    /// (APR-7).
+    /// (APR-7). `signs` says whether the core signs or pays as the account
+    /// at a grant's index now, as `accounts.resolve { index }` answers it
+    /// (G20b; design 0013, "The expected signer"): one it doesn't is gone,
+    /// as one the list lacks is, before anything is quoted or asked. An
+    /// index that is no account's is left to the approve, which refuses
+    /// it.
     pub fn prepare(
         &self,
         agent: Option<bool>,
         grant: impl FnOnce(&str) -> Option<JsValue>,
+        signs: impl FnOnce(u32) -> bool,
     ) -> Result<Prepare, Answer> {
         let tx = tx_of(self.params.as_ref())
             .map_err(|message| Answer::error(INVALID_PARAMS, message))?;
@@ -382,7 +391,8 @@ impl Send {
             .iter()
             .find(|candidate| strictly_equal(index_of(candidate), &wallet_index))
             .filter(|account| account.truthy())
-            .ok_or_else(|| Answer::error(INTERNAL_ERROR_CODE, ACCOUNT_GONE))?;
+            .filter(|_| account_index(&wallet_index).is_none_or(signs))
+            .ok_or_else(Answer::account_gone)?;
         let device = Device::of(account.get("type").and_then(JsValue::as_str));
         if device == Some(Device::Safe) && chain_id != GNOSIS_CHAIN_ID {
             return Err(Answer::error(INTERNAL_ERROR_CODE, SAFE_OFF_GNOSIS));
@@ -407,6 +417,15 @@ impl Send {
 }
 
 impl Prepare {
+    /// The account's address as the core's list gave it, which the prompt
+    /// shows: the signer the core expects at the effect (design 0013, "The
+    /// expected signer"). None where the list gave none.
+    pub fn shown(&self) -> Option<String> {
+        self.address
+            .as_js_string()
+            .map(|text| text.as_str().to_owned())
+    }
+
     /// For a Safe's send (design 0016, C1): the Safe's wallet index and the
     /// call `safe.prepare` builds the SafeTx for, `{ to, value, data }` as
     /// JSON text (`to` as the page sent it, `value` in decimal, `data` as
@@ -839,6 +858,7 @@ impl Judge {
                 TOKEN_KIND,
                 format!(r#"{{"tx":{tx}}}"#),
                 Some(format!(r#"{{"tx":{tx},"remember":{remember}}}"#)),
+                self.prepare.shown(),
             ));
         }
         Judged::Send(Prepared {
@@ -846,6 +866,7 @@ impl Judge {
             tx: self.tx(),
             handle: self.handle,
             remember,
+            shown: self.prepare.shown(),
         })
     }
 }
@@ -887,6 +908,7 @@ impl SafeSend {
             Ok(account) => account,
             Err(answer) => return Judged::Answer(answer),
         };
+        let shown = self.prepare.shown();
         if let Some(built) = self.prepare.built {
             return Judged::Device(DeviceApproval::send(
                 Device::Safe,
@@ -895,6 +917,7 @@ impl SafeSend {
                 SAFE_TOKEN_KIND,
                 built.payload,
                 None,
+                shown,
             ));
         }
         let tx = &self.prepare.tx;
@@ -920,6 +943,7 @@ impl SafeSend {
             SAFE_TOKEN_KIND,
             payload.stringify(),
             None,
+            shown,
         ))
     }
 }
@@ -995,6 +1019,11 @@ impl Rule {
     /// What the send is, before its quote.
     pub fn prepare(&self) -> &Prepare {
         &self.prepare
+    }
+
+    /// The account the grant exposes, which pays.
+    pub fn account(&self) -> u32 {
+        self.account
     }
 
     /// The unlock's kind, asked while the vault is locked.
@@ -1121,6 +1150,13 @@ impl Prepared {
     /// The account the grant exposes.
     pub fn account(&self) -> u32 {
         self.account
+    }
+
+    /// The account's address as the prompt showed it: the signer the
+    /// token binds (design 0013, "The expected signer"). None where it
+    /// showed none.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
     }
 
     /// The handle main opened for the prompt, which the token binds.
@@ -1339,7 +1375,7 @@ mod tests {
             panic!("{kind}")
         };
         let grant = format!(r#"{{"walletIndex":{index}}}"#);
-        send.prepare(Some(false), |_| fc_json::parse(&grant).ok())
+        send.prepare(Some(false), |_| fc_json::parse(&grant).ok(), |_| true)
             .unwrap()
     }
 
@@ -1425,7 +1461,7 @@ mod tests {
         };
         for agent in [Some(true), None, Some(false)] {
             let offered = agent == Some(false);
-            let prepare = send.prepare(agent, grant).unwrap();
+            let prepare = send.prepare(agent, grant, |_| true).unwrap();
             let quoted = prepare.quoted(
                 Some(&JsValue::string("0x5208")),
                 Some(&fc_json::parse(r#"{"gasPrice":"0x1"}"#).unwrap()),
@@ -1469,6 +1505,37 @@ mod tests {
         if offered { CHOICES } else { UNTICKED_CHOICES }
     }
 
+    /// An account the core doesn't sign or pay as by index (G20b) is gone,
+    /// as one the list lacks is, before anything is quoted, for every kind
+    /// of account; one it does goes on, the address the list gave the one
+    /// its approve carries.
+    #[test]
+    fn an_account_the_core_does_not_pay_as_is_gone() {
+        for kind in ["mnemonic", "ledger", "remote", "safe"] {
+            let text = format!(
+                r#"{{"method":"eth_sendTransaction","params":[{{"to":"0x5555555555555555555555555555555555555555","data":"0x"}}],"world":{{"enabled":true,"window_chain":100,"wallets":[{{"index":3,"address":"0x4444444444444444444444444444444444444444","type":"{kind}"}}],"networks":{{}}}}}}"#
+            );
+            let request = Request::parse(&text).unwrap();
+            let crate::Step::Send(send) = crate::start(&request, Some("k"), |_| None) else {
+                panic!("{kind}")
+            };
+            let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
+            let mut asked = None;
+            let gone = send.prepare(Some(false), grant, |index| {
+                asked = Some(index);
+                false
+            });
+            assert_eq!(gone.unwrap_err(), Answer::account_gone(), "{kind}");
+            assert_eq!(asked, Some(3), "{kind}");
+            let prepare = send.prepare(Some(false), grant, |_| true).unwrap();
+            assert_eq!(
+                prepare.shown().as_deref(),
+                Some("0x4444444444444444444444444444444444444444"),
+                "{kind}"
+            );
+        }
+    }
+
     /// A vault account's contract call outside custody, with D12's pause
     /// read as `false`, is the rule's to judge; in custody, unknown custody,
     /// a pause not `false`, or a plain transfer, it isn't.
@@ -1482,8 +1549,12 @@ mod tests {
             let crate::Step::Send(send) = crate::start(&request, Some("k"), |_| None) else {
                 panic!()
             };
-            send.prepare(Some(false), |_| fc_json::parse(r#"{"walletIndex":0}"#).ok())
-                .unwrap()
+            send.prepare(
+                Some(false),
+                |_| fc_json::parse(r#"{"walletIndex":0}"#).ok(),
+                |_| true,
+            )
+            .unwrap()
         };
         let query = vault(r#""paused":false,"#, "0xa9059cbb00");
         let asked = query.rule_query(Some(false)).unwrap();
@@ -1522,6 +1593,7 @@ mod tests {
             handle: "ab".repeat(32),
             tx: r#"{"type":2,"chain_id":"100","to":"0x5555555555555555555555555555555555555555","value":"0","data":"0x","gas_limit":"25200","max_fee_per_gas":"30000000000","max_priority_fee_per_gas":"2000000000"}"#.to_owned(),
             remember: false,
+            shown: None,
         };
         let answer = prepared.answer(MARKER).unwrap();
         let judged = Judged::Send(prepared.clone());

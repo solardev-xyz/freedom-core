@@ -49,6 +49,12 @@
 //!   `approval.check`'s `account_kind`, `x402.authorize`'s `device` and
 //!   `phone.job`'s `address`, which refuse a claim that disagrees. Before
 //!   the move main owns the file, and its word stands there, as before.
+//! - **The expected signer** (design 0013, "The expected signer"): every
+//!   path that picks an account by index resolves it as `accounts.resolve
+//!   { index }` does ([`by_index`], [`Records::signer`]) and never takes
+//!   the first record of an index another names too ([`Records::sole`],
+//!   [`shared_index`]); a request's `expect: { address, kind }` is checked
+//!   against it ([`expected`]), answered [`signer_changed`].
 //! - **A Ledger's methods** (design 0016, "Accounts"; LDG-2's L3), once
 //!   moved: `ledger.accounts`' check reads the records no device has
 //!   matched from that snapshot ([`Records::ledger_checks`]), and keeps
@@ -1121,12 +1127,60 @@ impl Records {
         }
     }
 
-    /// Account `index` as the snapshot records it.
+    /// Account `index` as the snapshot records it: [`shared_index`]'s
+    /// refusal where more than one record names it.
     pub fn account(&self, index: u32) -> Result<Account, ErrorBody> {
-        match self {
-            Records::Pending | Records::Unread => Err(storage("other")),
-            Records::Read(meta) => Ok(account_of(meta, index)),
+        self.sole(f64::from(index))
+            .map(|meta| account_of(meta, index))
+    }
+
+    /// The file, where at most one record names `index`: `accounts.resolve
+    /// { index }`'s `ambiguous` is [`shared_index`]'s refusal here, so every
+    /// path that picks an account by index to sign, pay or approve as
+    /// refuses it as `accounts.resolve` reports it, rather than take the
+    /// first record (design 0013, "`accounts.resolve`"). `storage` while
+    /// the snapshot can't be read.
+    pub fn sole(&self, index: f64) -> Result<&VaultMeta, ErrorBody> {
+        let meta = self.meta()?;
+        if records_at(meta, index) > 1 {
+            return Err(shared_index(index));
         }
+        Ok(meta)
+    }
+
+    /// `getWalletRecord(index)` where it is the only record at `index`
+    /// ([`sole_record`]): the record a Safe step signs for, or with.
+    pub fn sole_record(&self, index: f64) -> Result<Option<JsValue>, ErrorBody> {
+        sole_record(self.meta()?, index)
+    }
+
+    /// The account the core signs or pays as at `index`, as
+    /// `accounts.resolve { index }` answers it ([`by_index`]): for `ok`, an
+    /// account that signs, one only the lock stops (its address then
+    /// unknown: the unlock is offered first), or a Safe, which signs
+    /// through its owners; otherwise why not, `ambiguous`, `absent` or the
+    /// account's `reason`. A snapshot that can't be read is
+    /// [`Refused::Unread`].
+    pub fn signer(&self, state: &VaultState, index: u32) -> Result<Signer, Refused> {
+        let Records::Read(meta) = self else {
+            return Err(Refused::Unread);
+        };
+        let (status, resolved) = by_index(meta, state, index);
+        match status {
+            Status::Ambiguous => return Err(Refused::Ambiguous),
+            Status::Absent => return Err(Refused::Absent),
+            Status::Ok => {}
+        }
+        let address = match resolved.signs {
+            Ok(()) | Err(Unsigned::Safe) => resolved
+                .address
+                .as_deref()
+                .and_then(fc_wallet_state::address_bytes),
+            Err(Unsigned::Locked) => None,
+            Err(reason) => return Err(Refused::Reason(reason)),
+        };
+        let kind = SignerKind::of(resolved.kind).ok_or(Refused::Reason(Unsigned::UnknownType))?;
+        Ok(Signer { kind, address })
     }
 
     /// The wallet list and active index a page request's world reads once
@@ -1169,24 +1223,21 @@ impl Records {
     }
 
     /// The key the vault signs for account `index` with ([`vault_key`]):
-    /// the reference's refusal, `invalid_argument` with its message, if it
-    /// doesn't.
+    /// [`shared_index`]'s refusal where more than one record names the
+    /// index, else the reference's refusal, `invalid_argument` with its
+    /// message, if it doesn't.
     pub fn vault_key(&self, index: u32) -> Result<VaultKey, ErrorBody> {
-        match self {
-            Records::Pending | Records::Unread => Err(storage("other")),
-            Records::Read(meta) => vault_key(meta, index)
-                .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
-        }
+        vault_key(self.sole(f64::from(index))?, index)
+            .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message))
     }
 
-    /// A Ledger key's record ([`ledger_account`]): `invalid_argument` with
-    /// its message if account `index` has none a Ledger signs for.
+    /// A Ledger key's record ([`ledger_account`]): [`shared_index`]'s
+    /// refusal where more than one record names the index, else
+    /// `invalid_argument` with its message if account `index` has none a
+    /// Ledger signs for.
     pub fn ledger_account(&self, index: u32) -> Result<fc_ledger::Account, ErrorBody> {
-        match self {
-            Records::Pending | Records::Unread => Err(storage("other")),
-            Records::Read(meta) => ledger_account(meta, index)
-                .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message)),
-        }
+        ledger_account(self.sole(f64::from(index))?, index)
+            .map_err(|message| ErrorBody::new(ErrorCode::InvalidArgument, message))
     }
 }
 
@@ -1870,12 +1921,234 @@ fn resolve_all(meta: &VaultMeta, state: &VaultState) -> Vec<(Resolved, bool, boo
         .collect()
 }
 
-/// How many records name `index`, in one pass.
-fn records_at(meta: &VaultMeta, index: u32) -> usize {
+/// How many records name `index`, in one pass. Indexes compare as numbers,
+/// as [`VaultMeta::record`] reads them, so `0` and `-0` are one.
+fn records_at(meta: &VaultMeta, index: f64) -> usize {
     meta.records()
         .iter()
-        .filter(|record| index_of(record) == Some(f64::from(index)))
+        .filter(|record| index_of(record) == Some(index))
         .count()
+}
+
+/// `getWalletRecord(index)` where at most one record names `index`:
+/// [`shared_index`]'s refusal otherwise, where the reference takes the
+/// first (design 0013, "The expected signer").
+pub fn sole_record(meta: &VaultMeta, index: f64) -> Result<Option<JsValue>, ErrorBody> {
+    if records_at(meta, index) > 1 {
+        return Err(shared_index(index));
+    }
+    Ok(meta.record(index))
+}
+
+/// The refusal of an index more than one record names, wherever the core
+/// picks an account by index to sign, pay or approve as (`accounts.resolve
+/// { index }`'s `ambiguous`; design 0013): the file doesn't say which of
+/// them the user means, so none signs. `invalid_argument`, with
+/// `accounts.remove`'s `data.code` for the same file
+/// (`ACCOUNT_INDEX_SHARED`).
+pub fn shared_index(index: f64) -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::InvalidArgument,
+        format!(
+            "More than one account has index {}; none signs",
+            JsValue::Number(index).js_string().unwrap_or_default()
+        ),
+    )
+    .with_data(json!({ "code": vault_meta::codes::ACCOUNT_INDEX_SHARED }))
+}
+
+/// An account's kind as `accounts.resolve` names it, and as `expect` gives
+/// it: one the core signs or pays as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerKind {
+    Vault,
+    Ledger,
+    Phone,
+    Safe,
+}
+
+impl SignerKind {
+    fn of(name: &str) -> Option<SignerKind> {
+        match name {
+            "vault" => Some(SignerKind::Vault),
+            "ledger" => Some(SignerKind::Ledger),
+            "phone" => Some(SignerKind::Phone),
+            "safe" => Some(SignerKind::Safe),
+            _ => None,
+        }
+    }
+}
+
+/// The account the core signs or pays as at an index ([`Records::signer`]):
+/// its kind, and its address, the key's for a vault account (none while
+/// the vault is locked) and the record's for a device's or a Safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signer {
+    pub kind: SignerKind,
+    pub address: Option<[u8; 20]>,
+}
+
+/// The signer a caller expects (design 0013, "The expected signer"): the
+/// account it showed the user and the user approved, `expect: { address,
+/// kind }` on a request that signs or pays as an account. The core
+/// resolves the account again where it signs ([`expected`]) and refuses
+/// [`signer_changed`] unless it is this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expect {
+    pub address: [u8; 20],
+    pub kind: SignerKind,
+}
+
+impl Expect {
+    /// `expect` as a request gives it: exactly `{ address, kind }`, the
+    /// address `0x` and 40 hex digits in any case (compared as bytes), the
+    /// kind `vault`, `ledger`, `phone` or `safe`; `invalid_argument`
+    /// otherwise.
+    pub fn parse(value: &serde_json::Value) -> Result<Expect, ErrorBody> {
+        let bad =
+            |what: &str| ErrorBody::new(ErrorCode::InvalidArgument, format!("expect: {what}"));
+        let fields = value
+            .as_object()
+            .filter(|fields| fields.len() == 2)
+            .ok_or_else(|| bad("expected { address, kind }"))?;
+        let address = fields
+            .get("address")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|text| text.strip_prefix("0x"))
+            .filter(|hex| hex.len() == 40)
+            .and_then(|hex| fc_evm::parse_bytes(&format!("0x{hex}"), "address").ok())
+            .and_then(|bytes| <[u8; 20]>::try_from(bytes).ok())
+            .ok_or_else(|| bad("address: expected 0x and 40 hex digits"))?;
+        let kind = fields
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .and_then(SignerKind::of)
+            .ok_or_else(|| bad("kind: expected vault, ledger, phone or safe"))?;
+        Ok(Expect { address, kind })
+    }
+
+    /// A request's optional `expect`, from its params object.
+    pub fn of(
+        params: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<Expect>, ErrorBody> {
+        params.get("expect").map(Expect::parse).transpose()
+    }
+}
+
+/// `signer_changed` (design 0013, "The expected signer"): the account the
+/// core would sign or pay as at `index` isn't the one expected, or the
+/// index names no one account it signs as. `data` is `{ index }` alone:
+/// nothing of the account found, or of any other, is said.
+pub fn signer_changed(index: u64) -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::SignerChanged,
+        "The account that would sign isn't the one approved",
+    )
+    .with_data(json!({ "index": index }))
+}
+
+/// Checks `expect` against the account the core signs or pays as at
+/// `index` now (design 0013, "The expected signer"). Once `vault_meta` is
+/// moved the account is resolved as `accounts.resolve { index }` resolves
+/// it ([`by_index`]): `ambiguous`, `absent`, or a `reason` the core never
+/// signs for is [`signer_changed`] (a Safe's own `safe` aside, which signs
+/// through its owners); its kind must be `expect`'s, and its address too:
+/// the key's, derived now, for a vault account, the record's for a
+/// device's or a Safe. A vault account while the vault is locked is
+/// `vault_locked`: which address its key has can't be told, and nothing
+/// signs. Before the move the core reads no records: the vault's key at
+/// the index is the one that signs, and an expected vault account's
+/// address is compared with it; a device's account is main's word, as
+/// before.
+pub fn expected(
+    records: Option<&Records>,
+    state: &VaultState,
+    index: u64,
+    expect: &Expect,
+) -> Result<(), ErrorBody> {
+    let changed = || signer_changed(index);
+    let at = u32::try_from(index).map_err(|_| changed())?;
+    let (kind, address) = match records {
+        // Main's word on a device's account stands before the move, as
+        // before: the core checks what it can, the vault's key.
+        None if expect.kind != SignerKind::Vault => return Ok(()),
+        None => {
+            if index > u64::from(fc_approval::MAX_ACCOUNT) {
+                return Err(changed());
+            }
+            let key = VaultKey::Index(at)
+                .derive(state)
+                .map_err(crate::vault::locked_or_internal)?;
+            (
+                SignerKind::Vault,
+                Some(fc_evm::address_of(key.signing_key())),
+            )
+        }
+        Some(records) => {
+            records.meta()?;
+            let signer = records.signer(state, at).map_err(|_| changed())?;
+            if signer.kind == SignerKind::Vault && !state.is_unlocked() {
+                return Err(crate::vault::locked());
+            }
+            (signer.kind, signer.address)
+        }
+    };
+    if kind != expect.kind || address != Some(expect.address) {
+        return Err(changed());
+    }
+    Ok(())
+}
+
+/// `accounts.resolve { index }`'s `status`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Ok,
+    /// More than one record names the index.
+    Ambiguous,
+    /// No record at a hardware index.
+    Absent,
+}
+
+impl Status {
+    fn name(self) -> &'static str {
+        match self {
+            Status::Ok => "ok",
+            Status::Ambiguous => "ambiguous",
+            Status::Absent => "absent",
+        }
+    }
+}
+
+/// Why the core signs as no account at an index, as `accounts.resolve {
+/// index }` reports it ([`Records::signer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The snapshot can't be read now (`storage`): a vault journal holds it
+    /// back, or the OS failed its read.
+    Unread,
+    /// `ambiguous`: more than one record names the index.
+    Ambiguous,
+    /// `absent`: no record at a hardware index.
+    Absent,
+    /// `ok`, with a `reason` other than `locked`.
+    Reason(Unsigned),
+}
+
+/// Account `index` as `accounts.resolve { index }` answers it: its status
+/// and the account signing reads, the first record there. The one
+/// resolution by index: `accounts.resolve` answers it, and
+/// [`Records::signer`] refuses what it refuses for every signing path that
+/// picks an account by index.
+fn by_index(meta: &VaultMeta, state: &VaultState, index: u32) -> (Status, Resolved) {
+    let resolved = resolve_index(meta, state, index);
+    let status = if records_at(meta, f64::from(index)) > 1 {
+        Status::Ambiguous
+    } else if resolved.signs == Err(Unsigned::DeviceGone) {
+        Status::Absent
+    } else {
+        Status::Ok
+    };
+    (status, resolved)
 }
 
 /// `accounts.resolve`'s answer for `query` over `meta`, against the vault
@@ -1921,15 +2194,8 @@ fn resolve(meta: &VaultMeta, state: &VaultState, query: &Query) -> JsValue {
             return answer;
         }
         Query::Index(index) => {
-            let resolved = resolve_index(meta, state, *index);
-            let status = if records_at(meta, *index) > 1 {
-                "ambiguous"
-            } else if resolved.signs == Err(Unsigned::DeviceGone) {
-                "absent"
-            } else {
-                "ok"
-            };
-            (status, Some(resolved))
+            let (status, resolved) = by_index(meta, state, *index);
+            (status.name(), Some(resolved))
         }
         Query::Address { address, prefer } => {
             let all = resolve_all(meta, state);
@@ -2376,5 +2642,198 @@ mod tests {
             by_address.get("status").unwrap().as_str(),
             Some("ambiguous")
         );
+    }
+
+    const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    /// The `abandon` vault's account 0 and 1 at Freedom's own scheme, and
+    /// `m/44'/60'/0'/0/2`'s key.
+    const MAIN: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
+    const SECOND: &str = "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265";
+    const METAMASK: &str = "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A";
+    const DEVICE: &str = "0xA1A1a1a1A1A1A1A1A1a1a1a1a1a1A1A1a1A1a1a1";
+    const SAFE: &str = "0x1111111111111111111111111111111111111111";
+
+    fn unlocked() -> VaultState {
+        let mut state = VaultState::new();
+        let ticket = state.ticket();
+        let prepared = fc_vault::state::Prepared::new(fc_keys::Mnemonic::parse(ABANDON).unwrap());
+        state.install(ticket, prepared, 0, 0).unwrap();
+        state
+    }
+
+    fn records(wallets: serde_json::Value) -> Records {
+        let meta = json!({ "derivedWallets": wallets });
+        Records::Read(VaultMeta::load(meta.to_string().as_bytes()).unwrap())
+    }
+
+    fn bytes(text: &str) -> [u8; 20] {
+        fc_wallet_state::address_bytes(text).unwrap()
+    }
+
+    /// The signer by index is `accounts.resolve { index }`'s: `ambiguous`,
+    /// `absent` and any `reason` but `locked` refuse it; a Safe signs
+    /// through its owners, at its own address; a vault account's address is
+    /// its key's while unlocked, none while locked. Every accessor that
+    /// picks a key or a record by index refuses a shared one.
+    #[test]
+    fn the_signer_by_index_is_the_one_accounts_resolve_gives() {
+        let wallets = json!([
+            { "index": 0, "name": "Main", "address": MAIN },
+            { "index": 1, "name": "Stale", "address": SECOND, "path": "m/44'/60'/0'/0/2" },
+            { "index": 3, "name": "First" },
+            { "index": 3, "name": "Second", "address": DEVICE, "type": "remote" },
+            { "index": 5, "name": "Node path", "path": "m/44'/60'/0'/0/1" },
+            { "index": 1_000_000, "name": "Ledger", "address": DEVICE, "type": "ledger", "path": "44'/60'/0'/0/0" },
+            { "index": 1_000_002, "name": "Safe", "address": SAFE, "type": "safe", "owners": [0], "threshold": 1 },
+        ]);
+        let records = records(wallets);
+        let state = unlocked();
+        let vault = |address: &str| {
+            Ok(Signer {
+                kind: SignerKind::Vault,
+                address: Some(bytes(address)),
+            })
+        };
+        assert_eq!(records.signer(&state, 0), vault(MAIN));
+        // The key at the record's path, not its stored address.
+        assert_eq!(records.signer(&state, 1), vault(METAMASK));
+        assert_eq!(records.signer(&state, 3), Err(Refused::Ambiguous));
+        assert_eq!(
+            records.signer(&state, 4).map(|s| s.kind),
+            Ok(SignerKind::Vault)
+        );
+        assert_eq!(
+            records.signer(&state, 5),
+            Err(Refused::Reason(Unsigned::Path))
+        );
+        assert_eq!(
+            records.signer(&state, 1_000_000),
+            Ok(Signer {
+                kind: SignerKind::Ledger,
+                address: Some(bytes(DEVICE)),
+            })
+        );
+        assert_eq!(records.signer(&state, 1_000_001), Err(Refused::Absent));
+        assert_eq!(
+            records.signer(&state, 1_000_002),
+            Ok(Signer {
+                kind: SignerKind::Safe,
+                address: Some(bytes(SAFE)),
+            })
+        );
+        // Locked: the vault's address isn't known.
+        assert_eq!(
+            records.signer(&VaultState::new(), 0),
+            Ok(Signer {
+                kind: SignerKind::Vault,
+                address: None,
+            })
+        );
+        assert_eq!(Records::Pending.signer(&state, 0), Err(Refused::Unread));
+        // Each accessor by index refuses the shared one.
+        let shared = |body: ErrorBody| {
+            assert_eq!(body.code, ErrorCode::InvalidArgument);
+            assert_eq!(body.data, Some(json!({ "code": "ACCOUNT_INDEX_SHARED" })));
+        };
+        shared(records.vault_key(3).unwrap_err());
+        shared(records.ledger_account(3).unwrap_err());
+        shared(records.account(3).unwrap_err());
+        shared(records.sole_record(3.0).unwrap_err());
+        assert!(records.vault_key(0).is_ok());
+        assert!(records.sole_record(0.0).unwrap().is_some());
+    }
+
+    /// `expect` against the signer: its kind and address, compared as
+    /// bytes; `signer_changed` with the index alone for any difference or
+    /// an index that names no one account; `vault_locked` for a vault
+    /// account while locked. Before the move the vault's key at the index
+    /// is compared, and a device's account is main's word.
+    #[test]
+    fn an_expected_signer_is_the_one_found_or_signer_changed() {
+        let records = records(json!([
+            { "index": 0, "name": "Main", "address": MAIN },
+            { "index": 1, "name": "Stale", "address": SECOND, "path": "m/44'/60'/0'/0/2" },
+            { "index": 3, "name": "First" },
+            { "index": 3, "name": "Second" },
+            { "index": 1_000_000, "name": "Ledger", "address": DEVICE, "type": "ledger", "path": "44'/60'/0'/0/0" },
+            { "index": 1_000_002, "name": "Safe", "address": SAFE, "type": "safe", "owners": [0], "threshold": 1 },
+        ]));
+        let state = unlocked();
+        let expect = |address: &str, kind: &str| {
+            Expect::parse(&json!({ "address": address, "kind": kind })).unwrap()
+        };
+        let check = |records: Option<&Records>, state: &VaultState, index: u64, e: Expect| {
+            expected(records, state, index, &e)
+        };
+        let changed = |result: Result<(), ErrorBody>, index: u64| {
+            let body = result.unwrap_err();
+            assert_eq!(body.code, ErrorCode::SignerChanged, "{index}");
+            assert_eq!(body.data, Some(json!({ "index": index })));
+        };
+        assert!(check(Some(&records), &state, 0, expect(MAIN, "vault")).is_ok());
+        assert!(
+            check(
+                Some(&records),
+                &state,
+                0,
+                expect(&MAIN.to_lowercase(), "vault")
+            )
+            .is_ok()
+        );
+        changed(check(Some(&records), &state, 0, expect(MAIN, "ledger")), 0);
+        changed(check(Some(&records), &state, 0, expect(SECOND, "vault")), 0);
+        // The stored address isn't the key's: only the key's is the signer.
+        changed(check(Some(&records), &state, 1, expect(SECOND, "vault")), 1);
+        assert!(check(Some(&records), &state, 1, expect(METAMASK, "vault")).is_ok());
+        changed(check(Some(&records), &state, 3, expect(MAIN, "vault")), 3);
+        changed(
+            check(Some(&records), &state, 1_000_001, expect(DEVICE, "ledger")),
+            1_000_001,
+        );
+        assert!(check(Some(&records), &state, 1_000_000, expect(DEVICE, "ledger")).is_ok());
+        assert!(check(Some(&records), &state, 1_000_002, expect(SAFE, "safe")).is_ok());
+        changed(
+            check(Some(&records), &state, 1_000_002, expect(SAFE, "vault")),
+            1_000_002,
+        );
+        changed(
+            check(
+                Some(&records),
+                &state,
+                u64::from(u32::MAX) + 1,
+                expect(MAIN, "vault"),
+            ),
+            u64::from(u32::MAX) + 1,
+        );
+        let locked = check(Some(&records), &VaultState::new(), 0, expect(MAIN, "vault"));
+        assert_eq!(locked.unwrap_err().code, ErrorCode::VaultLocked);
+        // A device's needs no key.
+        assert!(
+            check(
+                Some(&records),
+                &VaultState::new(),
+                1_000_000,
+                expect(DEVICE, "ledger")
+            )
+            .is_ok()
+        );
+        // Before the move: the vault's key at the index.
+        assert!(check(None, &state, 0, expect(MAIN, "vault")).is_ok());
+        changed(check(None, &state, 1, expect(METAMASK, "vault")), 1);
+        assert!(check(None, &state, 1_000_000, expect(DEVICE, "ledger")).is_ok());
+        // Its shape.
+        for bad in [
+            json!({ "address": MAIN }),
+            json!({ "address": MAIN, "kind": "vault", "index": 0 }),
+            json!({ "address": MAIN, "kind": "unknown" }),
+            json!({ "address": &MAIN[2..], "kind": "vault" }),
+            json!({ "address": format!("0X{}", &MAIN[2..]), "kind": "vault" }),
+            json!({ "address": "0x12", "kind": "vault" }),
+            json!({ "address": 7, "kind": "vault" }),
+            json!("vault"),
+        ] {
+            let body = Expect::parse(&bad).unwrap_err();
+            assert_eq!(body.code, ErrorCode::InvalidArgument, "{bad}");
+        }
     }
 }

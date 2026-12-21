@@ -623,7 +623,7 @@ impl Approvals {
         let fields = object(
             params,
             &["account", "detection", "requirements", "authorization"],
-            &["accept_index", "grant", "device", "now_s"],
+            &["accept_index", "grant", "device", "now_s", "expect"],
         )?;
         if !self.grants.moved(StoreKind::X402) {
             return Err(not_moved(StoreKind::X402));
@@ -636,6 +636,13 @@ impl Approvals {
             .get("now_s")
             .map(|value| main_clock(value, device.as_ref(), wall_s))
             .transpose()?;
+        // The expected signer (design 0013, "The expected signer"): the
+        // account that pays, resolved as `accounts.resolve` resolves it and
+        // its address the key's or the record's, before anything is spent
+        // or charged.
+        if let Some(expect) = crate::accounts::Expect::of(fields)? {
+            crate::accounts::expected(self.account_records(), state, u64::from(account), &expect)?;
+        }
         // The account's own record, once `vault_meta` is moved (G20):
         // checked before anything is spent or charged. The vault pays only
         // for its own accounts (G20b): a mnemonic record in the hardware

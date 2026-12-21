@@ -1931,7 +1931,11 @@ impl Approvals {
     /// would mint it under `page`, for `page`'s document and the `handle`
     /// main's answer named, binding `account` and `payload` in the core's
     /// form. Only the caller that holds the answer spends it, on that
-    /// request's signature, at once: it never leaves the core.
+    /// request's signature, at once: it never leaves the core. `signer`,
+    /// the address the core's prompt showed for the account, is bound to
+    /// the token: whatever spends it signs or pays as that address, or is
+    /// refused `signer_changed` (design 0013, "The expected signer").
+    #[allow(clippy::too_many_arguments)]
     pub fn page_token(
         &mut self,
         page: &PageContext,
@@ -1939,6 +1943,7 @@ impl Approvals {
         kind: Kind,
         account: u32,
         payload: &Value,
+        signer: Option<[u8; 20]>,
         clocks: Clocks,
     ) -> Result<Zeroizing<String>, ErrorBody> {
         let page = Page {
@@ -1958,6 +1963,9 @@ impl Approvals {
             .tokens
             .issue_as(Minter::Page, &request, clocks.vault_ms, &mut OsRng)
             .map_err(approval_error)?;
+        if let Some(signer) = signer {
+            self.tokens.bind_signer(&issued.token, signer);
+        }
         Ok(issued.token.to_text())
     }
 
@@ -1967,11 +1975,15 @@ impl Approvals {
     /// wallet index `account`, a wallet kind minted as `shell`'s, so that
     /// main's `sign.transaction` spends it as `{ token, kind:
     /// "executor-send" }`, its nonce unbound and every other field
-    /// compared. The core's own fee check came first.
+    /// compared. The core's own fee check came first. `signer`, the
+    /// executor's address its fee and balance were quoted for, is bound to
+    /// the token: `sign.transaction` signs it only with a key of that
+    /// address, so no other key pays (design 0016, "The executor").
     pub fn executor_token(
         &mut self,
         account: u64,
         tx: &Value,
+        signer: Option<[u8; 20]>,
         clocks: Clocks,
     ) -> Result<Zeroizing<String>, ErrorBody> {
         let account = json!(account);
@@ -1986,7 +1998,25 @@ impl Approvals {
             .tokens
             .issue_as(Minter::Shell, &request, clocks.vault_ms, &mut OsRng)
             .map_err(approval_error)?;
+        if let Some(signer) = signer {
+            self.tokens.bind_signer(&issued.token, signer);
+        }
         Ok(issued.token.to_text())
+    }
+
+    /// The signer a presented token expects, read without spending it
+    /// (design 0013, "The expected signer"): the address a token the core
+    /// minted binds (the account its prompt showed, an executor's quoted
+    /// address), or an `intent-replace`'s sender, the account whose
+    /// transaction it replaces. None without a token, or for one that binds
+    /// neither.
+    pub(crate) fn token_signer(&self, authorization: Option<&Value>) -> Option<[u8; 20]> {
+        let token = authorization?.get("token")?.as_str()?;
+        self.tokens.signer(token).or_else(|| {
+            self.tokens
+                .intent_sender(token)
+                .and_then(fc_wallet_state::address_bytes)
+        })
     }
 
     /// Whether the chain's fee evidence was asked for at most
