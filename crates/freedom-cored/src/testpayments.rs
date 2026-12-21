@@ -63,7 +63,7 @@ pub fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> u8 {
             }
             _ => return 65,
         };
-        let answer = match store.request(method, params.as_deref(), now) {
+        let answer = match store.request(method, params.as_deref(), now, usize::MAX) {
             Ok(result) => format!("{{\"ok\":{}}}", result.get()),
             Err(body) => match serde_json::to_string(&body) {
                 Ok(body) => format!("{{\"error\":{body}}}"),

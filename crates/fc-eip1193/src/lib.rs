@@ -167,6 +167,13 @@ pub fn start(
     }
 }
 
+/// Whether `method` only reads: the chain id, the accounts and the RPC
+/// reads. Any other may connect, switch, sign or send, so its success too
+/// large for one frame goes bounded (freedom-core #697).
+pub fn reads_only(method: &str) -> bool {
+    matches!(method, "eth_chainId" | "net_version" | "eth_accounts") || RPC_READS.contains(&method)
+}
+
 /// Whether [`start`] may read `world`'s wallet list or active index for
 /// `method` (G20b): `eth_accounts`, `eth_requestAccounts` and the two
 /// signatures. A send reads them later, at [`send::Send::prepare`]; no

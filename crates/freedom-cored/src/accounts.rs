@@ -675,6 +675,12 @@ impl Store {
             return Err(not_moved());
         }
         let text = meta.text().ok_or_else(crate::vault::internal)?;
+        // A file past what a load reads would be set aside by the next
+        // request, every account with it: refused before it replaces the
+        // one there (#697).
+        if text.len() > vault_meta::MAX_FILE_BYTES {
+            return Err(file_too_large());
+        }
         match write_file(&self.path(), text.as_bytes(), &GrantWrite(STORE)) {
             Ok(Done::Durable) => Ok(true),
             Ok(Done::NotDurable) => {
@@ -697,6 +703,7 @@ impl Store {
     /// it clears.
     pub fn run(
         &self,
+        id: u64,
         op: Op,
         state: &VaultState,
         approvals: &mut Approvals,
@@ -704,7 +711,7 @@ impl Store {
     ) -> Result<JsValue, ErrorBody> {
         let op = match op {
             Op::LedgerChecked { accounts, checks } => {
-                return Ok(self.ledger_checked(accounts, &checks));
+                return Ok(self.ledger_checked(id, accounts, &checks));
             }
             op => op,
         };
@@ -712,6 +719,9 @@ impl Store {
             return Err(not_moved());
         }
         let (mut meta, set_aside_now) = self.load_noting()?;
+        // The answer's refusal past one frame, by the operation: a list
+        // says so (#697).
+        let list = matches!(op, Op::List | Op::Resolve { .. });
         let mut answer = JsValue::Object(Vec::new());
         let wrote = match op {
             Op::Meta => {
@@ -724,17 +734,6 @@ impl Store {
             }
             Op::Resolve { query } => {
                 answer = resolve(&meta, state, &query);
-                // A vault reply is one frame: one past it would end the
-                // daemon, so an answer whose reply, envelope included,
-                // won't fit is refused instead (the file's 1 MiB bound
-                // doesn't bound a list's answer).
-                if answer.stringify().len() > RESOLVE_REPLY_BOUND {
-                    return Err(ErrorBody::new(
-                        ErrorCode::TooLarge,
-                        "The account list is too large to answer",
-                    )
-                    .with_data(json!({ "reason": "list_too_large" })));
-                }
                 answer.set(
                     "metadata",
                     JsValue::string(self.metadata(&meta, set_aside_now)),
@@ -744,8 +743,10 @@ impl Store {
             Op::List => {
                 let listed = meta.list(|accounts| derive_all(state, accounts))?;
                 answer.set("wallets", JsValue::Array(listed.value));
-                // Before the move the default is answered, not written.
-                listed.wrote && self.moved
+                // Before the move the default is answered, not written; nor
+                // where writing it would make a file past what a load reads
+                // (a nearly full legacy file without a list).
+                listed.wrote && self.moved && fits_the_file(&meta)
             }
             Op::AddMnemonic { name } => {
                 let changed = meta
@@ -876,6 +877,19 @@ impl Store {
             }
             Op::LedgerChecked { .. } => return Err(crate::vault::internal()),
         };
+        // The whole reply measured before anything is written, with the
+        // request's own id, `durable: false` counted where a write may add
+        // it: past one frame the request is refused with nothing changed,
+        // never answered `too_large` for a write that happened (#697).
+        let durable_room = if wrote { DURABLE_FALSE.len() } else { 0 };
+        if reply_len(id, answer.stringify().len() + durable_room) > fc_protocol::frame::MAX_PAYLOAD
+        {
+            return Err(too_large(if list {
+                "list_too_large"
+            } else {
+                "reply_too_large"
+            }));
+        }
         if wrote && !self.save(&meta)? {
             answer.set("durable", JsValue::Bool(false));
         }
@@ -889,8 +903,15 @@ impl Store {
     /// `accounts.record_address_check` does, a `matched` one staying
     /// matched; the ones left `mismatched` come back. A result the store
     /// can't keep (the file unreadable and not set aside, a failed write,
-    /// the store not moved) is a failed check: logged, `mismatched` empty.
-    fn ledger_checked(&self, accounts: JsValue, checks: &[(LedgerCheck, [u8; 20])]) -> JsValue {
+    /// the store not moved), or one whose answer to request `id` won't fit
+    /// one frame (#697: measured before the write), is a failed check:
+    /// logged, nothing written, `mismatched` empty.
+    fn ledger_checked(
+        &self,
+        id: u64,
+        accounts: JsValue,
+        checks: &[(LedgerCheck, [u8; 20])],
+    ) -> JsValue {
         let kept = self.load().and_then(|mut meta| {
             let mut mismatched = Vec::new();
             let mut wrote = false;
@@ -914,6 +935,10 @@ impl Store {
                     }
                     mismatched.push(entry);
                 }
+            }
+            let answer = discovery(accounts.clone(), mismatched.clone());
+            if reply_len(id, answer.stringify().len()) > fc_protocol::frame::MAX_PAYLOAD {
+                return Err(too_large("reply_too_large"));
             }
             if wrote {
                 self.save(&meta)?;
@@ -946,11 +971,19 @@ impl Store {
         pending: &SafePending,
     ) -> Result<JsValue, ErrorBody> {
         let removal = meta.check_remove(index, swarm_origins).map_err(refused)?;
+        let address = meta
+            .record(index)
+            .and_then(|record| record.get("address").and_then(value_address_bytes));
+        // The record removed in memory, and the file that leaves measured,
+        // before any cleanup: a file past what a load reads is refused with
+        // the grants, the Safe's approvals and its pending entry as they
+        // were (#697). The cleanup still precedes the write.
+        let changed = meta.remove(index, swarm_origins).map_err(refused)?;
+        if changed.wrote && !fits_the_file(&meta) {
+            return Err(file_too_large());
+        }
         let mut durable = true;
         if removal.safe {
-            let address = meta
-                .record(index)
-                .and_then(|record| record.get("address").and_then(value_address_bytes));
             match address {
                 Some(safe) => {
                     approvals.end_safe_approvals(&safe);
@@ -975,7 +1008,6 @@ impl Store {
             Some(account) => approvals.forget_removed_account(account)?,
             None => true,
         };
-        let changed = meta.remove(index, swarm_origins).map_err(refused)?;
         if changed.wrote {
             durable &= self.save(&meta)?;
         }
@@ -1493,14 +1525,39 @@ impl account_list::Vault for Importer<'_> {
     }
 }
 
-/// The response around an answer, for the largest request id: the whole
-/// reply a vault answer becomes (`message::write_result`) is this plus the
-/// answer's own text, and must fit one frame's payload.
-const RESPONSE_ENVELOPE: &str = r#"{"type":"response","id":18446744073709551615,"result":}"#;
+/// The response around an answer: `message::write_result` writes
+/// `{"type":"response","id":` + the id + `,"result":` + the answer + `}`.
+const RESPONSE_ENVELOPE: &str = r#"{"type":"response","id":,"result":}"#;
 
-/// The largest `accounts.resolve` answer: whatever the request id, its
-/// reply fits one frame ([`fc_protocol::frame::MAX_PAYLOAD`]).
-const RESOLVE_REPLY_BOUND: usize = fc_protocol::frame::MAX_PAYLOAD - RESPONSE_ENVELOPE.len();
+/// What a write may add to an answer once it is measured.
+const DURABLE_FALSE: &str = r#","durable":false"#;
+
+/// The length of request `id`'s reply carrying an answer of `answer` bytes.
+fn reply_len(id: u64, answer: usize) -> usize {
+    RESPONSE_ENVELOPE.len() + id.to_string().len() + answer
+}
+
+/// The refusal of an answer whose reply won't fit one frame.
+fn too_large(reason: &str) -> ErrorBody {
+    ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
+        .with_data(json!({ "reason": reason }))
+}
+
+/// The refusal of a write that would leave `vault-meta.json` past what a
+/// load reads.
+fn file_too_large() -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::TooLarge,
+        "vault-meta.json would be past its size limit",
+    )
+    .with_data(json!({ "reason": "file_too_large", "file": STORE }))
+}
+
+/// Whether `meta`'s text is within what a load reads.
+fn fits_the_file(meta: &VaultMeta) -> bool {
+    meta.text()
+        .is_some_and(|text| text.len() <= vault_meta::MAX_FILE_BYTES)
+}
 
 /// `accounts.resolve`'s question (freedom-browser #1566): one account by
 /// its index, the account that signs for an address, or every record.

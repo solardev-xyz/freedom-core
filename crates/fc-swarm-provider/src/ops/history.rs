@@ -72,6 +72,15 @@ pub enum Op {
 pub(crate) const MAIN_OPS: [&str; 2] = ["add", "update"];
 
 impl Op {
+    /// Whether it only reads (freedom-core #697): `list`. Every other op
+    /// may write the history.
+    pub fn reads(&self) -> bool {
+        match self {
+            Op::List => true,
+            Op::Clear | Op::Remove { .. } | Op::Add { .. } | Op::Update { .. } => false,
+        }
+    }
+
     pub(crate) fn parse(op: String, members: Members) -> Result<Op, Refused> {
         match op.as_str() {
             "list" => {

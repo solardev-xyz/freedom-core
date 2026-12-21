@@ -632,6 +632,7 @@ pub fn run(options: &Options) -> Exit {
         credit: None,
         hello_done: false,
         last_request_id: 0,
+        changes: transport::Changes::default(),
         vault: {
             let mut vault = Vault::new(
                 gate.identity_dir.clone(),
@@ -1216,6 +1217,9 @@ struct Core {
     credit: Option<transport::Credit>,
     hello_done: bool,
     last_request_id: u64,
+    /// The changes the loop answers and hasn't yet: what a success past
+    /// one frame names back (#697).
+    changes: transport::Changes,
     vault: Vault,
     /// `serve`'s `--grant-root` and `--user-data-dir`, which the hello must
     /// match (design 0017, C1).
@@ -2068,6 +2072,13 @@ impl Core {
         if let Err(refusal) = admitted(method, context.caller, test_methods) {
             return self.error(id, refusal);
         }
+        // The loop's own answers, all through `send`: a change's success
+        // past one frame goes bounded, naming what changed (#697). The
+        // threads note the requests they answer themselves, and a page's
+        // EIP-1193 request is noted once its method is known.
+        if method.starts_with("core.") || ledger::handles(method) || Vault::handles(method) {
+            self.changes.ask(id, method, params);
+        }
         let flow = match method {
             "core.hello" => self.hello(id, params),
             "core.shutdown" => {
@@ -2267,6 +2278,11 @@ impl Core {
         let Ok(mut request) = fc_eip1193::Request::parse(params.unwrap_or("{}")) else {
             return self.error(id, invalid());
         };
+        // Its reads answer as reads; anything else may change a grant, the
+        // chain or a signature's state (#697).
+        if !fc_eip1193::reads_only(&request.method) {
+            self.changes.ask(id, "eip1193.request", params);
+        }
         let key = (!page.origin.is_empty()).then_some(page.origin.as_str());
         // Names over IPNS (APR-5f): a name-revalidated method of a document
         // whose key is a DNS name over IPNS checks the name before it first
@@ -2753,8 +2769,11 @@ impl Core {
     /// one. Past the loop's allowance it waits in the outbox, and requests
     /// wait with it.
     fn send(&mut self, payload: &[u8]) -> Flow {
-        let Some(frame) = transport::frame(payload) else {
-            return Flow::Exit(Exit::Internal);
+        // A reply past one frame goes as `too_large`, or a change's as a
+        // bounded success, and an event past it not at all: the core never
+        // ends on what it sends (#697).
+        let Some(frame) = self.changes.frame(payload) else {
+            return Flow::Continue;
         };
         self.outbox.send(frame, Instant::now(), self.vault.epoch())
     }
@@ -2764,8 +2783,8 @@ impl Core {
     /// the handoff to the writer). If that epoch has ended by the time it
     /// would go, it goes as `vault_locked` instead, in its place.
     fn send_under(&mut self, payload: &[u8], id: u64, epoch: u64) -> Flow {
-        let Some(frame) = transport::frame(payload) else {
-            return Flow::Exit(Exit::Internal);
+        let Some(frame) = self.changes.frame(payload) else {
+            return Flow::Continue;
         };
         let waiting = Waiting {
             frame,

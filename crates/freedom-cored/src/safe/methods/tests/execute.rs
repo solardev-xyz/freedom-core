@@ -422,6 +422,57 @@ fn a_nonce_past_the_safe_txs_is_superseded() {
     assert_eq!(result(&reply)["superseded"]["status"], "superseded");
 }
 
+/// A supersession whose board won't fit one frame (#697), as the longest
+/// id would carry it: a 2-of-3 Safe's entry, no signatures, its display
+/// sized so the marked file is exactly what the store writes, and the
+/// board, which shows the display and the three owners, one byte past one
+/// frame. The final writer answers it with its state unknown, naming the
+/// Safe; the entry read back is marked superseded. Executed again (the
+/// entry marked already), the same: the re-read shows it marked.
+#[test]
+fn a_supersession_too_large_to_answer_is_answered_state_unknown() {
+    const MAX: usize = 1 << 20;
+    let id = fc_protocol::message::MAX_ID;
+    let mut entry = flow("two-of-three-device-owner")["steps"][0]["pending"].clone();
+    entry.as_object_mut().unwrap().shift_remove("typedData");
+    entry["signatures"] = json!([]);
+    entry["display"] = json!({ "pad": "" });
+    let framed = |reply: &Value| {
+        let mut reply = reply.clone();
+        reply["id"] = json!(id);
+        let payload = serde_json::to_vec(&reply).unwrap();
+        let mut changes = crate::transport::Changes::default();
+        changes.ask(id, "safe.execute", Some(&json!({ "safe": S4 }).to_string()));
+        let frame = changes.frame(&payload).unwrap();
+        (
+            payload.len(),
+            serde_json::from_slice::<Value>(&frame[5..]).unwrap(),
+        )
+    };
+    let supersede = |entry: &Value| {
+        let mut h = pending(S4, 2, entry);
+        h.chain = within(chain_for(S4, 3));
+        let reply = h.execute(S4, json!({}));
+        assert_eq!(result(&reply)["superseded"]["status"], "superseded");
+        let file = std::fs::read(h.path()).unwrap().len();
+        (h, reply, file)
+    };
+    let (_, reply, file) = supersede(&entry);
+    assert!(framed(&reply).0 > file, "{} {file}", framed(&reply).0);
+    entry["display"]["pad"] = json!("d".repeat(MAX - file));
+    let (mut h, reply, file) = supersede(&entry);
+    assert_eq!(file, MAX);
+    let unknown = json!({ "type": "response", "id": id, "result": {
+        "reply_too_large": true, "state": "unknown", "reread": { "safe": S4 } } });
+    let (bytes, bounded) = framed(&reply);
+    assert!(bytes > MAX);
+    assert_eq!(bounded, unknown);
+    assert_eq!(h.entry_at(S4).unwrap()["superseded"], true, "the re-read");
+    let again = h.execute(S4, json!({}));
+    assert_eq!(framed(&again).1, unknown);
+    assert_eq!(h.entry_at(S4).unwrap()["superseded"], true, "the re-read");
+}
+
 /// A Safe nonce below the SafeTx's: `safe_nonce_behind` (deviation
 /// `nonce-behind`; the `nonce-behind` flow's `core`), nothing prepared.
 #[test]

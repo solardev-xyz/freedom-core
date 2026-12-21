@@ -115,6 +115,16 @@ impl Call {
         }
     }
 
+    /// Whether the call only reads (freedom-core #697): its answer past
+    /// what main can take is a read's refusal, not a change's.
+    pub fn reads(&self) -> bool {
+        match self {
+            Call::Identities(op) => op.reads(),
+            Call::History(op) => op.reads(),
+            Call::Manifest(op) => op.reads(),
+        }
+    }
+
     /// Whether the call takes a place among the swarm thread's running
     /// requests (design 0015, Budgets): it asks main or the vault.
     pub fn gated(&self) -> bool {

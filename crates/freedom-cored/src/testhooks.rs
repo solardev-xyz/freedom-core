@@ -1582,3 +1582,36 @@ pub fn dweb_writer_held(_held: usize) {}
 
 #[cfg(not(feature = "testhooks"))]
 pub fn swarm_mine_batch() {}
+
+/// The limit a response to request `id` is held to
+/// ([`crate::transport::frame_bounded`]): a test build's
+/// `FREEDOM_CORED_TEST_REPLY_LIMIT` for ids from
+/// `FREEDOM_CORED_TEST_REPLY_LIMIT_FROM` on, so a small reply can stand in
+/// for a large one past the handshake.
+#[cfg(feature = "testhooks")]
+pub fn reply_limit(id: u64, default: usize) -> usize {
+    let from = millis("FREEDOM_CORED_TEST_REPLY_LIMIT_FROM").unwrap_or(u64::MAX);
+    match millis("FREEDOM_CORED_TEST_REPLY_LIMIT") {
+        Some(limit) if id >= from => usize::try_from(limit).unwrap_or(default),
+        _ => default,
+    }
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn reply_limit(_id: u64, default: usize) -> usize {
+    default
+}
+
+/// The limit an event or an outbound request is held to: a test build's
+/// `FREEDOM_CORED_TEST_EVENT_LIMIT`.
+#[cfg(feature = "testhooks")]
+pub fn event_limit(default: usize) -> usize {
+    millis("FREEDOM_CORED_TEST_EVENT_LIMIT")
+        .and_then(|limit| usize::try_from(limit).ok())
+        .unwrap_or(default)
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn event_limit(default: usize) -> usize {
+    default
+}

@@ -138,6 +138,7 @@ impl Store {
         method: &str,
         raw: Option<&str>,
         now_ms: u64,
+        reply_room: usize,
     ) -> Result<Box<RawValue>, ErrorBody> {
         if !METHODS.contains(&method) {
             return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method"));
@@ -165,6 +166,9 @@ impl Store {
         let now = now_ms as f64;
         Store::checked(method, arg)?;
         let payments = Store::opened(roots, &mut self.open, || now)?;
+        // A write answers its record as `{"payment":…}`: the record may
+        // take the reply's room less that wrapper, or the write rolls back.
+        payments.set_row_room(reply_room.saturating_sub(r#"{"payment":}"#.len()));
         let answer = |key: &str, value: &JsValue| format!("{{\"{key}\":{}}}", value.stringify());
         let text = match method {
             "payments.append" => answer("payment", &payments.append(arg("entry"), now)?),
@@ -749,6 +753,10 @@ impl From<Error> for ErrorBody {
             Error::Thrown(thrown) => ErrorBody::new(ErrorCode::InvalidArgument, thrown.message)
                 .with_data(serde_json::json!({ "name": thrown.name.as_str() })),
             Error::Sqlite(e) => storage(sqlite_kind(&e)),
+            Error::TooLarge => {
+                ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
+                    .with_data(serde_json::json!({ "reason": "reply_too_large" }))
+            }
         }
     }
 }
