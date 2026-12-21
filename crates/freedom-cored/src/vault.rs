@@ -1415,14 +1415,15 @@ impl Vault {
     /// is the one `accounts.resolve { index }` gives
     /// ([`crate::accounts::Records::signer`]): never at an index more than
     /// one record names, a device's that is gone, or one the core never
-    /// signs as; and the address the core's prompt showed (`shown`, its
-    /// list's, read once) is the account's now: the key's while the vault
-    /// is unlocked, the record's for a device or a Safe. An address that
-    /// couldn't be read is never one. A vault account while the vault is
-    /// locked has no address to compare: its signature waits for the
-    /// unlock, and a token minted for it binds the shown one. Nothing shown
-    /// (a rule's request, the index alone) compares nothing. Before the
-    /// move main's word stands, as before.
+    /// signs as; and the address the core's list showed (`shown`, read
+    /// once) is the account's now: the key's while the vault is unlocked,
+    /// the record's for a device or a Safe. An address that couldn't be
+    /// read is never one. A vault account while the vault is locked has no
+    /// address to compare: its signature waits for the unlock, and a token
+    /// minted for it binds the shown one. Nothing shown compares nothing:
+    /// the index alone, before anything is shown, and a rule's request that
+    /// the rule answers with no token ([`Vault::eip1193_approver`] for one
+    /// the user approves). Before the move main's word stands, as before.
     pub fn eip1193_signer(&self, index: u32, shown: fc_eip1193::sign::Shown) -> bool {
         use fc_eip1193::sign::Shown;
         let Some(records) = self.approvals.account_records() else {
@@ -1438,41 +1439,69 @@ impl Vault {
         }
     }
 
-    /// What a page's prompt shows of the account, before it is asked, once
+    /// Whether the user may approve a page's request as account `index`
+    /// now, on the core's own prompt: [`Vault::eip1193_signer`], and once
+    /// `vault_meta` is moved, with the address the prompt showed (design
+    /// 0013, "The expected signer"). An approve the prompt showed no
+    /// address for named an index alone, and gets no token. Before the
+    /// move main's word stands, as before.
+    pub fn eip1193_approver(&self, index: u32, shown: fc_eip1193::sign::Shown) -> bool {
+        self.eip1193_signer(index, shown)
+            && (self.approvals.account_records().is_none()
+                || matches!(shown, fc_eip1193::sign::Shown::Address(_)))
+    }
+
+    /// What a page's prompt shows of the account at `index` (the grant's,
+    /// `None` when it isn't an index), before it is asked, once
     /// `vault_meta` is moved (design 0013, "The expected signer"): an
     /// address that can't be read is the account gone, the generic page
     /// error; and a prompt (`prompted`: not a rule's request, which shows
-    /// none) with no address to show, a vault account with none stored
-    /// while the vault is locked, isn't asked: the answer is the locked
-    /// vault's, so the user unlocks first and approves the account with its
-    /// address shown. None to go on. Before the move main's word stands.
+    /// the account only in its unlock) with no address to show isn't asked.
+    /// For a vault account with none stored, its key not derived while the
+    /// vault is locked, the answer is the locked vault's, so the user
+    /// unlocks first and approves the account with its address shown;
+    /// anything else without an address, a Safe whose record has none,
+    /// which no unlock gives it, is the account gone, locked or not. None to
+    /// go on. Before the move main's word stands.
     pub fn eip1193_unshown(
         &self,
+        index: Option<u32>,
         shown: fc_eip1193::sign::Shown,
         prompted: bool,
     ) -> Option<fc_eip1193::Answer> {
         use fc_eip1193::sign::Shown;
-        self.approvals.account_records()?;
+        let records = self.approvals.account_records()?;
         match shown {
             Shown::Invalid => Some(fc_eip1193::Answer::account_gone()),
-            Shown::None if prompted && self.state.is_unlocked() => {
-                Some(fc_eip1193::Answer::account_gone())
+            Shown::None if prompted => {
+                let awaiting = index
+                    .and_then(|index| records.signer(Some(&self.state), index).ok())
+                    .is_some_and(|signer| {
+                        signer.kind == crate::accounts::SignerKind::Vault
+                            && signer.address.is_none()
+                    });
+                Some(if awaiting {
+                    fc_eip1193::Answer::vault_locked()
+                } else {
+                    fc_eip1193::Answer::account_gone()
+                })
             }
-            Shown::None if prompted => Some(fc_eip1193::Answer::vault_locked()),
             Shown::None | Shown::Address(_) => None,
         }
     }
 
     /// The address a token the core mints for a page's approve binds: the
     /// one its prompt showed, once `vault_meta` is moved (design 0013, "The
-    /// expected signer"). Before, the list is main's word, and nothing is
-    /// bound, as before.
-    fn eip1193_bound(&self, shown: fc_eip1193::sign::Shown) -> Option<[u8; 20]> {
+    /// expected signer"), which every approve then has
+    /// ([`Vault::eip1193_approver`]); none refuses the mint. Before, the
+    /// list is main's word, and nothing is bound, as before.
+    fn eip1193_bound(&self, shown: fc_eip1193::sign::Shown) -> Result<Option<[u8; 20]>, ErrorBody> {
+        if self.approvals.account_records().is_none() {
+            return Ok(None);
+        }
         match shown {
-            fc_eip1193::sign::Shown::Address(address) => {
-                self.approvals.account_records().map(|_| address)
-            }
-            _ => None,
+            fc_eip1193::sign::Shown::Address(address) => Ok(Some(address)),
+            _ => Err(internal()),
         }
     }
 
@@ -1576,13 +1605,15 @@ impl Vault {
         let kind = fc_approval::Kind::from_name(approved.token_kind())
             .ok_or_else(|| internal().message)?;
         let payload = fc_evm::parse_json(approved.binds()).map_err(|_| internal().message)?;
+        let signer = self
+            .eip1193_bound(approved.shown())
+            .map_err(|body| body.message)?;
         if kind == fc_approval::Kind::SafeSend && fc_approval::is_built_safe_send(&payload) {
             self.safes
                 .keep_built(u64::from(approved.account()), &payload)
                 .map_err(|body| body.message)?;
         }
         let clocks = self.clocks();
-        let signer = self.eip1193_bound(approved.shown());
         self.approvals
             .page_token(
                 page,
@@ -1622,7 +1653,9 @@ impl Vault {
     ) -> Result<Zeroizing<String>, String> {
         let payload = fc_evm::parse_json(&prepared.payload()).map_err(|_| internal().message)?;
         let clocks = self.clocks();
-        let signer = self.eip1193_bound(prepared.shown());
+        let signer = self
+            .eip1193_bound(prepared.shown())
+            .map_err(|body| body.message)?;
         self.approvals
             .page_token(
                 page,
@@ -1659,9 +1692,9 @@ impl Vault {
             return Err(internal());
         };
         let clocks = self.clocks();
-        let bound = self.eip1193_bound(approved.shown());
         let token = match approved.handle() {
             Some(handle) => {
+                let bound = self.eip1193_bound(approved.shown()).map_err(failed)?;
                 let kind =
                     fc_approval::Kind::from_name(method.token_kind()).ok_or_else(internal)?;
                 Some(

@@ -100,7 +100,10 @@ fn step(h: &mut Harness, method: &str, params: Value, page: bool) -> Value {
 /// Every step is asked with what it needs, made while each index named one
 /// record: a pending SafeTx to execute and sign, a prepared SafeTx and its
 /// token to propose, a message's token to start, and an open session to
-/// sign. Without the second record the same steps go on.
+/// sign. The refusal comes first: with the second record gone, the pending
+/// SafeTx here would refuse the proposal for its own reason. So the steps
+/// that go on with one record at each index are shown apart, in fixtures
+/// of their own: an execution, and a proposal with no SafeTx pending.
 #[test]
 fn a_safe_or_an_owner_at_a_shared_index_is_refused_at_every_step() {
     let (entry, _) = executed_step("two-of-three-vault-owners");
@@ -154,7 +157,8 @@ fn a_safe_or_an_owner_at_a_shared_index_is_refused_at_every_step() {
         assert!(h.asked.is_empty(), "{case}: read {:?}", h.asked);
         assert!(h.entry_at(S3).is_some(), "{case}: the pending entry stays");
     }
-    // One record at each index: the same steps go on to their reads.
+    // One record at each index: an execution and a proposal, each in a
+    // fixture of its own, go on to their reads.
     let mut h = pending(S3, 4, &entry);
     let reply = h.call("safe.execute", json!({ "safe": S3 }));
     send_of(&reply);
@@ -467,6 +471,71 @@ fn a_deployment_offer_is_the_quoted_executor_s_alone() {
         h.safes.offers[&SAFE].payer,
         Payer {
             index: 1,
+            address: address(B)
+        }
+    );
+}
+
+/// The same deployment offer, its executor's index the same and its
+/// address another: the Safe's owners and setup unchanged (`A`, then `B`),
+/// owner `A` moved to a Ledger at index 1 and owner `B` the vault account
+/// at index 0, so the executor is 0/`B` where the offer was priced for
+/// 0/`A`. The offer is stale on its address alone: `fee_ack` confirms
+/// nothing, and the deployment is quoted again for 0/`B`, its estimate
+/// from `B` and its balance read at `B`.
+#[test]
+fn a_deployment_offer_is_stale_when_only_its_executor_s_address_changed() {
+    let mut h = Harness::new(meta(false), Chain::undeployed());
+    let reply = h.call("safe.deploy", json!({ "safe": SAFE }));
+    assert_eq!(result(&reply)["fee_check"]["above"], true, "{reply}");
+    assert_eq!(
+        h.safes.offers[&SAFE].payer,
+        Payer {
+            index: 0,
+            address: address(A)
+        }
+    );
+    let wallets = h.meta["derivedWallets"].as_array_mut().unwrap();
+    assert_eq!(
+        (&wallets[0]["index"], &wallets[1]["index"]),
+        (&json!(0), &json!(1))
+    );
+    wallets[0]["address"] = json!(B);
+    wallets[1] = json!({ "index": 1, "name": "Wallet 2", "address": A, "type": "ledger",
+        "path": "44'/60'/0'/0/0" });
+    let safe = wallets
+        .iter_mut()
+        .find(|record| record["index"] == SAFE)
+        .unwrap();
+    safe["owners"] = json!([1, 0]);
+    h.records();
+    h.asked.clear();
+    h.hold = true;
+    let outs = h.send("safe.deploy", json!({ "safe": SAFE, "fee_ack": true }));
+    assert!(h.drive(outs).is_none());
+    let mut from = Vec::new();
+    let reply = loop {
+        for read in &h.held {
+            let params = || serde_json::from_str::<Value>(&read.params).unwrap();
+            match name_of(read) {
+                "estimate" => from.push(address(params()[0]["from"].as_str().unwrap())),
+                "balance" => from.push(address(params()[0].as_str().unwrap())),
+                _ => {}
+            }
+        }
+        if let Some(reply) = answer_held(&mut h) {
+            break reply;
+        }
+        assert!(!h.held.is_empty(), "no reads and no answer");
+    };
+    assert_eq!(result(&reply)["fee_check"]["above"], true, "{reply}");
+    assert!(h.safes.sends.is_empty(), "nothing minted");
+    assert_eq!(h.asked, ["code", "estimate", "fee", "balance"]);
+    assert_eq!(from, [address(B), address(B)]);
+    assert_eq!(
+        h.safes.offers[&SAFE].payer,
+        Payer {
+            index: 0,
             address: address(B)
         }
     );

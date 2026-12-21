@@ -1739,3 +1739,147 @@ fn a_rule_send_asked_for_its_fee_checks_the_name_first() {
         assert_eq!(main.estimates, 1);
     }
 }
+
+/// The account [`unstored_core`]'s grants name.
+const UNSTORED: u32 = 2;
+
+/// The `ABANDON` vault's account `index`, checksummed.
+fn vault_address(index: u32) -> String {
+    let seed = fc_keys::Mnemonic::parse(ABANDON).unwrap().to_seed();
+    let key = fc_keys::freedom::derive_user_wallet(&seed, index).unwrap();
+    fc_evm::checksum_address(&fc_evm::address_of(key.signing_key()))
+}
+
+/// A core whose `vault_meta` has moved (G20b), holding `grants` with the
+/// name's grant at account [`UNSTORED`], its wall clock held at the
+/// vectors' `now`, that account's record storing no address, and the vault
+/// locked: the core's list shows no address for it until the vault is
+/// unlocked.
+fn unstored_core(grants: &Value) -> (tempfile::TempDir, tempfile::TempDir, Main) {
+    let now = load()["now"].as_u64().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let clock = root.path().join("wall");
+    std::fs::write(&clock, now.to_string()).unwrap();
+    let env = [("FREEDOM_CORED_TEST_WALL_CLOCK", clock.to_str().unwrap())];
+    let mut grants = grants.clone();
+    grants[NAME]["walletIndex"] = json!(UNSTORED);
+    let (core_root, mut main) = Main::build(&grants, &env, 5000, true, vec!["vault_meta"]);
+    let path = core_root.path().join("identity").join("vault-meta.json");
+    let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    meta["derivedWallets"] = json!([
+        { "index": 0, "name": "Main" },
+        { "index": UNSTORED, "name": "Two" },
+    ]);
+    std::fs::write(&path, meta.to_string()).unwrap();
+    let listed = main.core.call_shell(5, "accounts.list", json!({}));
+    assert!(listed["result"].is_object(), "{listed}");
+    let locked = main.core.call_shell(6, "vault.lock", json!({}));
+    assert!(locked["result"].is_object(), "{locked}");
+    (root, core_root, main)
+}
+
+/// A rule's request asked while the vault is locked, for an account with
+/// no address stored, falling back to the user at main's last recheck,
+/// after the name lookup that followed its first (design 0013, "The
+/// expected signer"). Its unlock shows no address; once unlocked the
+/// account is read again, so the prompt shows the key's. A signature: Q9's
+/// burst of five spent while that recheck is out, the user is asked, and
+/// the approve signs as the key. A send: its estimate is from the key's
+/// address, and with main's own fee reference lowered while that recheck
+/// is out, its fee needs the user.
+#[test]
+fn a_rule_falling_back_after_its_lookup_shows_the_key_s_address() {
+    let live = json!({ "live": true, "agent": false });
+    let approve = json!({ "approve": true, "choices": {} });
+    // A signature.
+    let world = plain_world();
+    let (_clock, _root, mut main) = unstored_core(&ruled());
+    main.script(&[Name::Serves; 3]);
+    main.request(
+        10,
+        &named(1),
+        "personal_sign",
+        json!(["0x68656c6c6f"]),
+        &world,
+    );
+    let unlocking = main.asked("approval.request");
+    assert_eq!(unlocking["params"]["kind"], "vault.unlock", "{unlocking}");
+    let shown = &unlocking["params"]["view"]["account"]["address"];
+    assert!(shown.is_null(), "{unlocking}");
+    let unlocked = main.core.call_shell(
+        11,
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode("testpass1") }),
+    );
+    assert!(unlocked["result"].is_object(), "{unlocked}");
+    main.script(&[Name::Serves; 2]);
+    main.respond(&unlocking, decision_for(&unlocking, &approve, 1, &world));
+    let recheck = main.asked("approval.recheck");
+    main.respond(&recheck, live.clone());
+    let last = main.asked("approval.recheck");
+    main.all_checked("before the last recheck");
+    for n in 0..5 {
+        assert!(rule_signed(&mut main, 20 + n, 2 + n, &world), "#{n}");
+    }
+    main.respond(&last, live.clone());
+    let asked = main.asked("approval.request");
+    assert_eq!(asked["params"]["kind"], "eth.sign", "{asked}");
+    let account = &asked["params"]["view"]["account"];
+    assert_eq!(account["address"], vault_address(UNSTORED), "{asked}");
+    main.script(&[Name::Serves; 2]);
+    main.respond(&asked, decision_for(&asked, &approve, 2, &world));
+    let signed: Value = serde_json::from_str(&main.answer(10)).unwrap();
+    let signature: [u8; 65] = fc_evm::parse_bytes(signed["result"].as_str().unwrap(), "signature")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let digest = fc_evm::eip191_digest(b"hello");
+    let signer = fc_evm::recover_address(&digest, &signature).unwrap();
+    assert_eq!(fc_evm::checksum_address(&signer), vault_address(UNSTORED));
+    main.all_checked("signed");
+
+    // A send.
+    let world = send_world(1);
+    let (_clock, _root, mut main) = unstored_core(&send_ruled());
+    main.script(&[Name::Serves; 3]);
+    main.request(10, &named(1), "eth_sendTransaction", send_params(), &world);
+    let unlocking = main.asked("approval.request");
+    assert_eq!(unlocking["params"]["kind"], "vault.unlock", "{unlocking}");
+    let shown = &unlocking["params"]["view"]["account"]["address"];
+    assert!(shown.is_null(), "{unlocking}");
+    let unlocked = main.core.call_shell(
+        11,
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode("testpass1") }),
+    );
+    assert!(unlocked["result"].is_object(), "{unlocked}");
+    main.estimate_params = Some(json!([
+        { "from": vault_address(UNSTORED), "to": TO, "value": "0x5", "data": APPROVE_DATA },
+    ]));
+    send_approve(&mut main, &unlocking, 1, &world);
+    let recheck = main.asked("approval.recheck");
+    assert_eq!(main.estimates, 1);
+    main.script(&[Name::Serves]);
+    main.respond(&recheck, live.clone());
+    let last = main.asked("approval.recheck");
+    main.all_checked("before the last recheck");
+    main.gas_price = 2 * GWEI;
+    main.priority = GWEI;
+    main.core.send(&json!({
+        "type": "request", "id": 30, "method": "chain.fee_reference",
+        "params": { "chain_id": 1, "deadline_ms": 30_000 },
+        "context": { "caller": "chrome" },
+    }));
+    let reference = main.next();
+    assert!(reference["result"].is_object(), "{reference}");
+    main.respond(&last, live);
+    let asked = main.asked("approval.request");
+    assert_eq!(asked["params"]["kind"], "eth.send", "{asked}");
+    let view = &asked["params"]["view"];
+    assert_eq!(view["feeCheck"]["above"], true, "{asked}");
+    assert_eq!(
+        view["account"]["address"],
+        vault_address(UNSTORED),
+        "{asked}"
+    );
+}

@@ -609,6 +609,46 @@ pub(crate) fn index_of(candidate: &JsValue) -> &JsValue {
     }
 }
 
+/// `accountView`, as main shows the account: its index, its name (or
+/// none), its address (or null) and its type (`mnemonic` when it has none).
+pub(crate) fn account_view(account: &JsValue) -> JsValue {
+    let text = |name: &str, fallback: JsValue| match account.get(name) {
+        Some(value @ JsValue::String(_)) => value.clone(),
+        _ => fallback,
+    };
+    JsValue::Object(vec![
+        prop("index", index_of(account).clone()),
+        prop("name", text("name", JsValue::string(""))),
+        prop("address", text("address", JsValue::Null)),
+        prop("type", text("type", JsValue::string("mnemonic"))),
+    ])
+}
+
+/// The account at the grant's `wallet_index` in `wallets`, as a request
+/// finds it: the first entry with that index, if it is truthy.
+pub(crate) fn account_at<'a>(
+    wallets: &'a [JsValue],
+    wallet_index: &JsValue,
+) -> Option<&'a JsValue> {
+    wallets
+        .iter()
+        .find(|candidate| strictly_equal(index_of(candidate), wallet_index))
+        .filter(|account| account.truthy())
+}
+
+/// The view's text up to the end of its account, as [`Sign::ask`] writes
+/// it, for [`Ask::show`] to put the account read again in its place.
+fn view_head(method: Method, account_view: &JsValue) -> String {
+    let mut head = JsValue::Object(vec![
+        prop("method", JsValue::string(method.name())),
+        prop("account", account_view.clone()),
+    ])
+    .stringify();
+    // The object's closing brace: the view's other members follow.
+    head.pop();
+    head
+}
+
 /// `params?.[n]`, as JavaScript reads it from what main sent.
 pub(crate) fn element(params: Option<&JsValue>, n: usize) -> JsValue {
     match params {
@@ -768,11 +808,7 @@ impl Sign {
             .cloned()
             .unwrap_or(JsValue::Undefined);
         let chain_id = world.chain_id();
-        let account = world
-            .wallets()
-            .iter()
-            .find(|candidate| strictly_equal(index_of(candidate), &wallet_index))
-            .filter(|account| account.truthy())
+        let account = account_at(world.wallets(), &wallet_index)
             .filter(|_| account_index(&wallet_index).is_none_or(signs))
             .ok_or_else(Answer::account_gone)?;
         let kind = account.get("type").and_then(JsValue::as_str);
@@ -809,30 +845,7 @@ impl Sign {
                     signed: prepared.signed.borrowed(),
                 }) == RuleNow::Covered
             });
-        let account_view = JsValue::Object(vec![
-            prop("index", index_of(account).clone()),
-            prop(
-                "name",
-                match account.get("name") {
-                    Some(name @ JsValue::String(_)) => name.clone(),
-                    _ => JsValue::string(""),
-                },
-            ),
-            prop(
-                "address",
-                match account.get("address") {
-                    Some(address @ JsValue::String(_)) => address.clone(),
-                    _ => JsValue::Null,
-                },
-            ),
-            prop(
-                "type",
-                match account.get("type") {
-                    Some(kind @ JsValue::String(_)) => kind.clone(),
-                    _ => JsValue::string("mnemonic"),
-                },
-            ),
-        ]);
+        let account_view = account_view(account);
         // `chainName(chainId) || null`.
         let name = world
             .network(chain_id)
@@ -1187,6 +1200,43 @@ impl Ask {
     /// shows, read once: the signer the core expects at the effect.
     pub fn shown(&self) -> Shown {
         self.shown
+    }
+
+    /// The account the grant exposes, by its index; `None` for a grant
+    /// whose `walletIndex` isn't an index.
+    pub fn index(&self) -> Option<u32> {
+        account_index(&self.wallet_index)
+    }
+
+    /// The account read again from `wallets`, the core's list now, where
+    /// the list gave it no address when the request was asked (a vault
+    /// account with none stored, the vault locked): a rule's request once
+    /// the vault is unlocked (design 0013, "The expected signer"). What the
+    /// prompt it may yet fall back to shows is the account now, with its
+    /// address, and the address the effect expects is that one. An address
+    /// already shown stays, for the effect to compare. `false` where the
+    /// list has no account of the request's kind at the grant's index now:
+    /// the account is gone.
+    pub fn show(&mut self, wallets: &[JsValue]) -> bool {
+        if self.shown != Shown::None {
+            return true;
+        }
+        let Some(account) = account_at(wallets, &self.wallet_index) else {
+            return false;
+        };
+        if Device::of(account.get("type").and_then(JsValue::as_str)) != self.device {
+            return false;
+        }
+        let account_view = account_view(account);
+        let old = view_head(self.method, &self.account_view);
+        let Some(rest) = self.view.strip_prefix(old.as_str()) else {
+            return false;
+        };
+        self.view = view_head(self.method, &account_view) + rest;
+        self.account_view = account_view;
+        self.address = account.get("address").cloned();
+        self.shown = Shown::of(account.get("address"));
+        true
     }
 
     /// The view's JSON text.
@@ -1670,6 +1720,55 @@ mod tests {
                 Decided::Answer(answer) => panic!("{kind}: {answer:?}"),
             }
         }
+    }
+
+    /// A request asked with no address for its account (a vault account
+    /// with none stored, the vault locked) reads the account again from the
+    /// list given: its view's account, its unlock's, and the address the
+    /// effect expects are the list's now, the rest of the view as it was.
+    /// An address already shown stays; another kind of account at the
+    /// index, or none, is the account gone.
+    #[test]
+    fn an_account_asked_with_no_address_is_read_again() {
+        const FOUR: &str = "0x4444444444444444444444444444444444444444";
+        let text = r#"{"method":"personal_sign","params":["0x68656c6c6f"],"world":{"enabled":true,"window_chain":1,"wallets":[{"index":3,"name":"Three","address":null}],"networks":{}}}"#;
+        let request = Request::parse(text).unwrap();
+        let crate::Step::Sign(sign) = crate::start(&request, Some("k"), |_| None) else {
+            panic!()
+        };
+        let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
+        let ask = sign
+            .ask(
+                Some(false),
+                grant,
+                |_| true,
+                |_| RuleNow::Covered,
+                |_| Err(String::new()),
+            )
+            .unwrap();
+        assert!(ask.ruled());
+        assert_eq!((ask.shown(), ask.index()), (Shown::None, Some(3)));
+        let list = |address: &str, kind: &str| {
+            let text =
+                format!(r#"{{"index":3,"name":"Three","address":"{address}","type":"{kind}"}}"#);
+            vec![fc_json::parse(&text).unwrap()]
+        };
+        let mut again = ask.clone();
+        assert!(again.show(&list(FOUR, "mnemonic")));
+        assert_eq!(again.shown(), Shown::Address([0x44; 20]));
+        let (before, after) = (r#""address":null"#, format!(r#""address":"{FOUR}""#));
+        assert_eq!(again.view(), ask.view().replacen(before, &after, 1));
+        assert_eq!(
+            again.unlock_view(),
+            ask.unlock_view().replacen(before, &after, 1)
+        );
+        assert!(again.show(&list(
+            "0x5555555555555555555555555555555555555555",
+            "mnemonic"
+        )));
+        assert_eq!(again.shown(), Shown::Address([0x44; 20]));
+        assert!(!ask.clone().show(&list(FOUR, "ledger")));
+        assert!(!ask.clone().show(&[]));
     }
 
     /// freedom-browser#1408: an empty message, or hex that isn't whole

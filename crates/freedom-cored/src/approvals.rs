@@ -1411,8 +1411,9 @@ impl Approvals {
                 // the intent's id, and the transaction at the intent's
                 // nonce, with the payment it keeps and its new fees (design
                 // 0012, Tokens, as amended by APR-3b). Its sender is main's
-                // word at minting, read from the token: no key is derived to
-                // compare it.
+                // word at minting, read from the token; `sign.transaction`
+                // has already compared the signing key's address with it
+                // ([`Approvals::token_signer`]), before this spend.
                 let replace = intent.map(|id| {
                     json!({
                         "intent_id": id,

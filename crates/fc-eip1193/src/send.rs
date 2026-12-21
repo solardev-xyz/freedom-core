@@ -71,8 +71,8 @@ use fc_json::{JsString, JsValue};
 use crate::connect::NO_ADDRESS;
 use crate::prompt::{Crossed, Decision, Recheck};
 use crate::sign::{
-    AGENT_CUSTODY, Device, DeviceApproval, RULE_GONE, Shown, UNDEFINED, UNLOCK_CHOICES,
-    account_index, big_int, element, failure, index_of, prop,
+    AGENT_CUSTODY, Device, DeviceApproval, RULE_GONE, Shown, UNDEFINED, UNLOCK_CHOICES, account_at,
+    account_index, account_view, big_int, element, failure, prop,
 };
 use crate::{Answer, Request, World, strictly_equal};
 
@@ -131,8 +131,12 @@ pub struct Prepare {
     /// The grant's `walletIndex`, as its file holds it.
     wallet_index: JsValue,
     account_view: JsValue,
-    /// The account's address, as main's wallet list gives it.
+    /// The account's address, as the wallet list gives it: the estimate's
+    /// `from`, and a Safe's address its token binds.
     address: JsValue,
+    /// That address read once, which the prompt shows: the signer the core
+    /// expects at the effect (design 0013, "The expected signer").
+    shown: Shown,
     chain_id: u64,
     chain_view: JsValue,
     tx: PageTx,
@@ -299,20 +303,6 @@ fn tx_of(params: Option<&JsValue>) -> Result<PageTx, &'static str> {
     Ok(PageTx { to, value, data })
 }
 
-/// `accountView`, as main shows the account.
-fn account_view(account: &JsValue) -> JsValue {
-    let text = |name: &str, fallback: JsValue| match account.get(name) {
-        Some(value @ JsValue::String(_)) => value.clone(),
-        _ => fallback,
-    };
-    JsValue::Object(vec![
-        prop("index", index_of(account).clone()),
-        prop("name", text("name", JsValue::string(""))),
-        prop("address", text("address", JsValue::Null)),
-        prop("type", text("type", JsValue::string("mnemonic"))),
-    ])
-}
-
 /// `chainView`: the registry's name, or null; its native symbol, or ETH.
 fn chain_view(world: &World, chain_id: u64) -> JsValue {
     let network = world.network(chain_id);
@@ -385,12 +375,7 @@ impl Send {
         // The chain this page reads (an onchain app's own), never the
         // grant's.
         let chain_id = self.world.chain_id();
-        let account = self
-            .world
-            .wallets()
-            .iter()
-            .find(|candidate| strictly_equal(index_of(candidate), &wallet_index))
-            .filter(|account| account.truthy())
+        let account = account_at(self.world.wallets(), &wallet_index)
             .filter(|_| account_index(&wallet_index).is_none_or(signs))
             .ok_or_else(Answer::account_gone)?;
         let device = Device::of(account.get("type").and_then(JsValue::as_str));
@@ -405,6 +390,7 @@ impl Send {
                 .get("address")
                 .cloned()
                 .unwrap_or(JsValue::Undefined),
+            shown: Shown::of(account.get("address")),
             chain_id,
             chain_view: chain_view(&self.world, chain_id),
             tx,
@@ -417,11 +403,45 @@ impl Send {
 }
 
 impl Prepare {
-    /// The account's address as the core's list gave it, which the prompt
-    /// shows: the signer the core expects at the effect (design 0013, "The
-    /// expected signer"). None where the list gave none.
+    /// The account's address as the core's list gave it, read once, which
+    /// the prompt shows: the signer the core expects at the effect (design
+    /// 0013, "The expected signer"). None where the list gave none.
     pub fn shown(&self) -> Shown {
-        Shown::of(Some(&self.address))
+        self.shown
+    }
+
+    /// The account the grant exposes, by its index; `None` for a grant
+    /// whose `walletIndex` isn't an index.
+    pub fn index(&self) -> Option<u32> {
+        account_index(&self.wallet_index)
+    }
+
+    /// The account read again from `wallets`, the core's list now, where
+    /// the list gave it no address when the request was asked (a vault
+    /// account with none stored, the vault locked): a rule's send once the
+    /// vault is unlocked, before its quote (design 0013, "The expected
+    /// signer"). The estimate's `from`, what the prompt it may yet fall
+    /// back to shows, and the address the effect expects are the account's
+    /// now. An address already shown stays, for the effect to compare.
+    /// `false` where the list has no account of the send's kind at the
+    /// grant's index now: the account is gone.
+    pub fn show(&mut self, wallets: &[JsValue]) -> bool {
+        if self.shown != Shown::None {
+            return true;
+        }
+        let Some(account) = account_at(wallets, &self.wallet_index) else {
+            return false;
+        };
+        if Device::of(account.get("type").and_then(JsValue::as_str)) != self.device {
+            return false;
+        }
+        self.account_view = account_view(account);
+        self.address = account
+            .get("address")
+            .cloned()
+            .unwrap_or(JsValue::Undefined);
+        self.shown = Shown::of(account.get("address"));
+        true
     }
 
     /// For a Safe's send (design 0016, C1): the Safe's wallet index and the
@@ -720,6 +740,16 @@ fn view(prepare: &Prepare, quoted: Option<&Quoted>, verdict: Option<&str>, again
 impl Ask {
     pub fn kind(&self) -> &'static str {
         SEND_KIND
+    }
+
+    /// The account's address the prompt shows ([`Prepare::shown`]).
+    pub fn shown(&self) -> Shown {
+        self.prepare.shown
+    }
+
+    /// The account the grant exposes ([`Prepare::index`]).
+    pub fn index(&self) -> Option<u32> {
+        self.prepare.index()
     }
 
     /// The view's JSON text.
@@ -1022,6 +1052,11 @@ impl Rule {
     /// The account the grant exposes, which pays.
     pub fn account(&self) -> u32 {
         self.account
+    }
+
+    /// [`Prepare::show`], before the quote.
+    pub fn show(&mut self, wallets: &[JsValue]) -> bool {
+        self.prepare.show(wallets)
     }
 
     /// The unlock's kind, asked while the vault is locked.
@@ -1528,6 +1563,55 @@ mod tests {
             let prepare = send.prepare(Some(false), grant, |_| true).unwrap();
             assert_eq!(prepare.shown(), Shown::Address([0x44; 20]), "{kind}");
         }
+    }
+
+    /// A rule's send asked with no address for its account reads the
+    /// account again from the list given, before its quote: the estimate's
+    /// `from`, the prompt's account and the address the effect expects are
+    /// the list's now. An address already shown stays; another kind of
+    /// account at the index, or none, is the account gone.
+    #[test]
+    fn a_send_asked_with_no_address_is_read_again() {
+        const FOUR: &str = "0x4444444444444444444444444444444444444444";
+        let text = r#"{"method":"eth_sendTransaction","params":[{"to":"0x5555555555555555555555555555555555555555","data":"0x095ea7b3"}],"world":{"enabled":true,"window_chain":1,"paused":false,"wallets":[{"index":3,"name":"Three"}],"networks":{}}}"#;
+        let request = Request::parse(text).unwrap();
+        let crate::Step::Send(send) = crate::start(&request, Some("k"), |_| None) else {
+            panic!()
+        };
+        let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
+        let prepare = send.prepare(Some(false), grant, |_| true).unwrap();
+        assert_eq!((prepare.shown(), prepare.index()), (Shown::None, Some(3)));
+        let rule = prepare.ruled().unwrap();
+        assert!(!rule.prepare().estimate_params().contains(FOUR));
+        let list = |address: &str, kind: &str| {
+            let text =
+                format!(r#"{{"index":3,"name":"Three","address":"{address}","type":"{kind}"}}"#);
+            vec![fc_json::parse(&text).unwrap()]
+        };
+        let mut again = rule.clone();
+        assert!(again.show(&list(FOUR, "mnemonic")));
+        assert_eq!(again.prepare().shown(), Shown::Address([0x44; 20]));
+        assert!(
+            again
+                .prepare()
+                .estimate_params()
+                .contains(&format!(r#""from":"{FOUR}""#))
+        );
+        assert!(
+            again
+                .unlock_view()
+                .contains(&format!(r#""address":"{FOUR}""#))
+        );
+        let ask = again.prepare().clone().ask(None, None);
+        assert_eq!(ask.shown(), Shown::Address([0x44; 20]));
+        assert!(ask.view().contains(&format!(r#""address":"{FOUR}""#)));
+        assert!(again.show(&list(
+            "0x5555555555555555555555555555555555555555",
+            "mnemonic"
+        )));
+        assert_eq!(again.prepare().shown(), Shown::Address([0x44; 20]));
+        assert!(!rule.clone().show(&list(FOUR, "ledger")));
+        assert!(!rule.clone().show(&[]));
     }
 
     /// A vault account's contract call outside custody, with D12's pause
