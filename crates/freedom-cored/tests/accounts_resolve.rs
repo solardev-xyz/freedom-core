@@ -937,3 +937,56 @@ fn one_account_near_the_frame_still_answers() {
     );
     assert_eq!(one["account"]["reason"], "locked");
 }
+
+/// `accounts.list`'s reply past one frame is refused as `accounts.resolve`'s
+/// is, and the daemon answers the next request: before, it ended the core.
+#[test]
+fn an_account_list_too_large_to_send_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    call(&mut core, &mut id, "vault.lock", json!({}));
+    let wallets: Vec<Value> = (0..30_000)
+        .map(|n| json!({ "index": n, "name": "n" }))
+        .collect();
+    let path = meta_path(root.path());
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["derivedWallets"] = Value::Array(wallets);
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() < 1 << 20);
+    let reply = call(&mut core, &mut id, "accounts.list", json!({}));
+    assert_eq!(
+        reply["error"]["code"],
+        "too_large",
+        "{}",
+        &reply.to_string()[..200]
+    );
+    assert_eq!(reply["error"]["data"]["reason"], "list_too_large");
+    let active = call(&mut core, &mut id, "accounts.active", json!({}));
+    assert_eq!(result(&active)["index"], 0, "{active}");
+}
+
+/// Every vault reply past one frame is refused, whatever the method: the
+/// file read back whole (`accounts.meta`) can be just past it.
+#[test]
+fn a_file_read_back_too_large_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    let path = meta_path(root.path());
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["derivedWallets"] = json!([{ "index": 0, "name": "Main Wallet", "address": MAIN }]);
+    let base = serde_json::to_string(&value).unwrap().len();
+    value["note"] = json!("n".repeat((1 << 20) - base - 32));
+    let text = serde_json::to_string(&value).unwrap();
+    assert!(text.len() <= 1 << 20, "{}", text.len());
+    std::fs::write(&path, text).unwrap();
+    let reply = call(&mut core, &mut id, "accounts.meta", json!({}));
+    assert_eq!(
+        reply["error"]["code"],
+        "too_large",
+        "{}",
+        &reply.to_string()[..200]
+    );
+    assert_eq!(reply["error"]["data"]["reason"], "reply_too_large");
+    let one = resolve(&mut core, &mut id, json!({ "index": 0 }));
+    assert_eq!(one["account"]["address"], MAIN, "{one}");
+}

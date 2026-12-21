@@ -728,13 +728,7 @@ impl Store {
                 // daemon, so an answer whose reply, envelope included,
                 // won't fit is refused instead (the file's 1 MiB bound
                 // doesn't bound a list's answer).
-                if answer.stringify().len() > RESOLVE_REPLY_BOUND {
-                    return Err(ErrorBody::new(
-                        ErrorCode::TooLarge,
-                        "The account list is too large to answer",
-                    )
-                    .with_data(json!({ "reason": "list_too_large" })));
-                }
+                fits_one_frame(&answer)?;
                 answer.set(
                     "metadata",
                     JsValue::string(self.metadata(&meta, set_aside_now)),
@@ -744,6 +738,11 @@ impl Store {
             Op::List => {
                 let listed = meta.list(|accounts| derive_all(state, accounts))?;
                 answer.set("wallets", JsValue::Array(listed.value));
+                // A list whose reply won't fit one frame is refused, as
+                // `accounts.resolve`'s is: the file's bound doesn't bound it.
+                // The first list's default is small, so nothing is written
+                // past a refusal.
+                fits_one_frame(&answer)?;
                 // Before the move the default is answered, not written.
                 listed.wrote && self.moved
             }
@@ -1498,9 +1497,23 @@ impl account_list::Vault for Importer<'_> {
 /// answer's own text, and must fit one frame's payload.
 const RESPONSE_ENVELOPE: &str = r#"{"type":"response","id":18446744073709551615,"result":}"#;
 
-/// The largest `accounts.resolve` answer: whatever the request id, its
-/// reply fits one frame ([`fc_protocol::frame::MAX_PAYLOAD`]).
-const RESOLVE_REPLY_BOUND: usize = fc_protocol::frame::MAX_PAYLOAD - RESPONSE_ENVELOPE.len();
+/// The largest `accounts.list` or `accounts.resolve` answer: whatever the
+/// request id, its reply fits one frame ([`fc_protocol::frame::MAX_PAYLOAD`]).
+const LIST_REPLY_BOUND: usize = fc_protocol::frame::MAX_PAYLOAD - RESPONSE_ENVELOPE.len();
+
+/// `answer` if its reply fits one frame, else `too_large` with
+/// `list_too_large`. Every vault reply is bounded at last
+/// ([`crate::vault::reply_too_large`]); the lists say which.
+fn fits_one_frame(answer: &JsValue) -> Result<(), ErrorBody> {
+    if answer.stringify().len() > LIST_REPLY_BOUND {
+        return Err(ErrorBody::new(
+            ErrorCode::TooLarge,
+            "The account list is too large to answer",
+        )
+        .with_data(json!({ "reason": "list_too_large" })));
+    }
+    Ok(())
+}
 
 /// `accounts.resolve`'s question (freedom-browser #1566): one account by
 /// its index, the account that signs for an address, or every record.

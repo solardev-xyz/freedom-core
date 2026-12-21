@@ -4076,7 +4076,20 @@ fn answered(id: u64, answer: &fc_json::JsValue) -> Option<Zeroizing<Vec<u8>>> {
 fn json_result<R: Serialize>(id: u64, result: &R) -> Option<Zeroizing<Vec<u8>>> {
     let mut payload = Zeroizing::new(Vec::with_capacity(512));
     message::write_result(&mut *payload, id, result).ok()?;
+    // A vault reply is one frame, and one past it would end the core when
+    // framed: an answer that won't fit (an account list, a store's list, a
+    // file read back) is refused instead, as an error that would is (#86).
+    if payload.len() > fc_protocol::frame::MAX_PAYLOAD {
+        payload.zeroize();
+        return Some(error_payload(id, &reply_too_large()));
+    }
     Some(payload)
+}
+
+/// The refusal of an answer whose reply won't fit one frame.
+pub(crate) fn reply_too_large() -> ErrorBody {
+    ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
+        .with_data(serde_json::json!({ "reason": "reply_too_large" }))
 }
 
 fn secret_result(
