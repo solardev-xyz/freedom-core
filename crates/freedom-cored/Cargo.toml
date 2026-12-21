@@ -188,6 +188,65 @@ required-features = ["testhooks"]
 name = "swarm_gates"
 required-features = ["testhooks"]
 
+# These drive the hooks too (the test methods, the clocks, the write
+# failures, the key-store backends, main's word): without the feature
+# they would fail, so `cargo test` with default features skips them.
+[[test]]
+name = "account_records"
+required-features = ["testhooks"]
+
+[[test]]
+name = "accounts"
+required-features = ["testhooks"]
+
+[[test]]
+name = "eip1193_connect"
+required-features = ["testhooks"]
+
+[[test]]
+name = "eip1193_names"
+required-features = ["testhooks"]
+
+[[test]]
+name = "eip1193_records"
+required-features = ["testhooks"]
+
+[[test]]
+name = "eip1193_send"
+required-features = ["testhooks"]
+
+[[test]]
+name = "eip1193_sign"
+required-features = ["testhooks"]
+
+[[test]]
+name = "intents"
+required-features = ["testhooks"]
+
+[[test]]
+name = "ledger_sign"
+required-features = ["testhooks"]
+
+[[test]]
+name = "rpc_keys"
+required-features = ["testhooks"]
+
+[[test]]
+name = "safe"
+required-features = ["testhooks"]
+
+[[test]]
+name = "safe_owners"
+required-features = ["testhooks"]
+
+[[test]]
+name = "swarm_shell"
+required-features = ["testhooks"]
+
+[[test]]
+name = "x402_ledger"
+required-features = ["testhooks"]
+
 [dependencies]
 # Response bodies from main's shell.* executors travel as base64.
 base64 = "0.22.1"

@@ -1152,7 +1152,9 @@ fn a_large_act_read_is_a_read() {
         let mut main = if fragments {
             swarm_world::main()
         } else {
-            swarm_world::main_stream_only(&["swarm"])
+            let mut main = swarm_world::main_stream_only(&["swarm"]);
+            main.too_large_read = true;
+            main
         };
         main.import_vault();
         let origin = logic::js(logic::get(case, "origin"));
