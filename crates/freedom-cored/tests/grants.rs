@@ -450,7 +450,6 @@ fn set_owner(path: &Path, sid: &str) {
 }
 
 /// The dApp store's records, as the chrome reads them.
-#[cfg(windows)]
 fn dapp_records(core: &mut Core, id: &mut u64) -> Value {
     let records = call_as(
         core,
@@ -1688,4 +1687,45 @@ fn a_forget_too_large_to_answer_is_answered_state_unknown() {
     assert_eq!(result(&records)["records"], json!([]));
     let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(stored, json!({}));
+}
+
+/// A permission file the OS won't read (its mode `000` on Unix, a handle
+/// that shares nothing on Windows) isn't an empty store: a listing of it
+/// (`approval.grants`) answers `storage` rather than nothing granted,
+/// main's file before its move as the core's own after it; a check reads
+/// nothing granted, asking again. Once the file reads, the listing answers
+/// its records.
+#[test]
+fn a_listing_says_when_a_permission_file_cant_be_read() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = start(root.path(), &[], true, &[]);
+    let mut id = 10;
+    let file = core.grant_root.join("dapp-permissions.json");
+    std::fs::write(&file, today_dapp()).unwrap();
+    assert_eq!(
+        dapp_records(&mut core, &mut id).as_array().unwrap().len(),
+        1
+    );
+    let Some(held) = Unreadable::make(&file) else {
+        return;
+    };
+    let reply = call_as(
+        &mut core,
+        &mut id,
+        &chrome(),
+        "approval.grants",
+        json!({ "store": "dapp" }),
+    );
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(
+        reply["error"]["data"],
+        json!({ "store": "dapp" }),
+        "{reply}"
+    );
+    drop(held);
+    assert_eq!(
+        dapp_records(&mut core, &mut id).as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), today_dapp());
 }

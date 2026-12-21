@@ -401,6 +401,13 @@ pub trait GrantsWriter: Send {
     fn behind(&self) -> bool {
         false
     }
+    /// Whether the Swarm grants in memory are the file's: where the OS
+    /// failed its read ([`crate::grants::Grants::unread`]), read again
+    /// first. Nothing plans or replays a manifest transaction against a
+    /// store that stands in for an unread file.
+    fn readable(&mut self, _grants: &Mutex<SwarmStore>) -> bool {
+        true
+    }
 }
 
 /// A batch claim's answer where the core can't write the Swarm grants:
@@ -3257,9 +3264,21 @@ impl Engine {
                 "swarm: swarm-feeds.json read again: the Swarm stores are back",
                 serde_json::json!({}),
             );
+            // What a user took back while the file was unread goes from
+            // the file's store before any request reads it.
+            self.take_back_queued(io);
         }
         Ok(())
     }
+}
+
+/// `storage` while `swarm-permissions.json` can't be read
+/// ([`GrantsWriter::readable`]): a manifest op's.
+pub(super) fn grants_unread() -> Answer {
+    Answer::Error(
+        ErrorBody::new(ErrorCode::Storage, "The Swarm grants could not be read")
+            .with_data(serde_json::json!({ "store": "swarm" })),
+    )
 }
 
 /// `storage` while `swarm-feeds.json` can't be read ([`Shared::feeds_unread`]).

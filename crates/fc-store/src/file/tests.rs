@@ -439,37 +439,41 @@ impl Drop for Unreadable {
 }
 
 /// A store's load waits out a short hold: a read the OS fails is tried
-/// again after each of the waits, and a hold that ends meanwhile reads the
-/// file whole; one that outlasts them is the failure, after them all, and
-/// nothing else waits.
+/// again after each of the waits, and a hold that ends during one reads
+/// the file whole; one that outlasts them is the failure, after them all;
+/// a missing or readable file asks for no wait. The waits are counted
+/// through the sleeper, never timed.
 #[test]
 fn a_patient_read_waits_out_a_short_hold() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("swarm-feeds.json");
     std::fs::write(&path, b"{}").unwrap();
-    let started = std::time::Instant::now();
+    let mut slept = Vec::new();
+    let mut sleeper = |wait| slept.push(wait);
     assert_eq!(
-        read_file_patiently(&path, 1024),
+        read_file_patiently_with(&path, 1024, &mut sleeper),
         Read::Bytes(b"{}".to_vec())
     );
     assert_eq!(
-        read_file_patiently(&dir.path().join("missing.json"), 1024),
+        read_file_patiently_with(&dir.path().join("missing.json"), 1024, &mut sleeper),
         Read::Missing
     );
-    assert!(started.elapsed() < PATIENT_WAITS[0]);
+    assert!(slept.is_empty(), "{slept:?}");
     let Some(held) = Unreadable::make(&path) else {
         return;
     };
-    let started = std::time::Instant::now();
-    assert!(matches!(read_file_patiently(&path, 1024), Read::Failed(_)));
-    assert!(started.elapsed() >= PATIENT_WAITS.iter().sum());
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        drop(held);
+    let mut slept = Vec::new();
+    let read = read_file_patiently_with(&path, 1024, &mut |wait| slept.push(wait));
+    assert!(matches!(read, Read::Failed(_)), "{read:?}");
+    assert_eq!(slept, PATIENT_WAITS);
+    // Released during the first wait: read whole after it.
+    let mut held = Some(held);
+    let mut slept = Vec::new();
+    let read = read_file_patiently_with(&path, 1024, &mut |wait| {
+        slept.push(wait);
+        held = None;
     });
-    assert_eq!(
-        read_file_patiently(&path, 1024),
-        Read::Bytes(b"{}".to_vec())
-    );
-    release.join().unwrap();
+    assert_eq!(read, Read::Bytes(b"{}".to_vec()));
+    assert_eq!(slept, PATIENT_WAITS[..1]);
+    assert!(held.is_none());
 }

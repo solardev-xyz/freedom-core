@@ -206,6 +206,14 @@ impl Engine {
             io.answer(id, answer);
             return Ok(());
         }
+        // A manifest op plans or replays a transaction against the Swarm
+        // grants: never against the empty store that stands in for an
+        // unread file, whose disconnect would change nothing and still let
+        // the record go.
+        if method == ops::MANIFEST && !self.grants_readable() {
+            io.answer(id, grants_unread());
+            return Ok(());
+        }
         let call = match params.and_then(|text| fc_json::parse(text).ok()) {
             Some(value) => ops::Call::parse(method, &value, caller),
             None => Err(Refused::Invalid("params must be a JSON object".to_owned())),
@@ -872,6 +880,48 @@ impl Engine {
 }
 
 impl Engine {
+    /// The take-backs of the users' narrowings whose detaches wait (D17),
+    /// made on a feed store just read again before anything reads it: a
+    /// revoked connection's feed grant, say, which the file still holds,
+    /// goes before a request could see it. Each detach still runs its
+    /// transaction in turn, taking it back again.
+    pub(super) fn take_back_queued(&mut self, io: &mut impl Io) {
+        let queued: Vec<(JsString, Projection, u64)> = self
+            .detaches
+            .iter()
+            .filter(|detach| detach.narrowed)
+            .map(|detach| (detach.key.clone(), detach.projection, detach.since))
+            .collect();
+        for (key, projection, since) in queued {
+            let mut changed = Vec::new();
+            with_stores(
+                &mut self.shared,
+                io,
+                &mut changed,
+                &mut None,
+                Some(since),
+                |stores| ops::close(stores, &key, projection),
+            );
+            for key in changed {
+                io.changed(key.as_str());
+            }
+        }
+        self.detach_due |= !self.detaches.is_empty();
+    }
+
+    /// Whether the Swarm grants in memory are the file's
+    /// ([`GrantsWriter::readable`], which reads an unread file again).
+    pub(super) fn grants_readable(&mut self) -> bool {
+        let Shared {
+            grants,
+            grants_writer,
+            ..
+        } = &mut self.shared;
+        grants_writer
+            .as_mut()
+            .is_none_or(|writer| writer.readable(grants))
+    }
+
     /// D17: the event loop wrote a user's change of site `key`'s Swarm
     /// grant (a revoke, a rule, the messaging grant), and the manifest
     /// store detaches `projection` from the site's record once the site's
@@ -972,7 +1022,7 @@ impl Engine {
             // While `swarm-feeds.json` can't be read, nothing reaches the
             // feed store: the detach waits as for an unread manifest store,
             // tried again on the same schedule.
-            let step = if self.stores_ready(io).is_err() {
+            let step = if self.stores_ready(io).is_err() || !self.grants_readable() {
                 DetachStep::Unread
             } else {
                 with_stores(

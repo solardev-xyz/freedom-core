@@ -170,6 +170,48 @@ impl StoreFile for SwarmStore {
     }
 }
 
+/// `S`'s moved file at `path` in `root`, read by `read`: its store; the
+/// empty store for a missing file, and for a damaged one, renamed aside
+/// once; [`Unread`] where the OS fails the read, the file left as it is.
+/// Its leftover temp files are removed first.
+fn load_file<S: StoreFile>(
+    root: &Path,
+    path: &Path,
+    wall_s: u64,
+    read: fn(&Path, usize) -> Read,
+) -> Result<S, Unread> {
+    if let Err(e) = fsx::remove_temps(root, S::KIND.file_name()) {
+        crate::log::warn(
+            "cannot remove a permission file's temp files",
+            serde_json::json!({ "store": S::KIND.name(), "kind": e.kind().to_string() }),
+        );
+    }
+    let loaded = match read(path, MAX_FILE_BYTES) {
+        Read::Missing => return Ok(S::default()),
+        Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
+        Read::Unreadable => None,
+        // The file may be whole: left where it is, and never written
+        // over while its store is unread.
+        Read::Failed(kind) => {
+            crate::log::error(
+                "a permission file can't be read: left as it is, its store grants nothing and isn't written",
+                serde_json::json!({ "store": S::KIND.name(), "kind": kind.to_string() }),
+            );
+            return Err(Unread);
+        }
+    };
+    if let Some(store) = loaded {
+        return Ok(store);
+    }
+    // Renamed aside once, and every site asks again (`file-unreadable`).
+    let renamed = set_aside(root, S::KIND.file_name());
+    crate::log::warn(
+        "a permission file can't be read: renamed aside, the store starts empty",
+        serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
+    );
+    Ok(S::default())
+}
+
 /// The wall clock in seconds (a test build's, where it sets one): x402's
 /// caps expire on it as a reread loads them.
 pub fn wall_s() -> u64 {
@@ -541,41 +583,27 @@ impl Grants {
         let (Some(root), Some(path)) = (self.root.as_ref(), self.path(S::KIND)) else {
             return Ok(S::default());
         };
-        if let Err(e) = fsx::remove_temps(root, S::KIND.file_name()) {
-            crate::log::warn(
-                "cannot remove a permission file's temp files",
-                serde_json::json!({ "store": S::KIND.name(), "kind": e.kind().to_string() }),
-            );
+        load_file(root, &path, wall_s, read)
+    }
+
+    /// Whether `S`'s file can't be read: a moved store unread
+    /// ([`Grants::unread`]), or a file main still writes whose read the OS
+    /// fails now. A listing says so rather than answer nothing granted;
+    /// a check reads nothing granted, as [`Grants::view`] answers.
+    pub fn read_failed<S: StoreFile>(&self) -> bool {
+        if self.moved(S::KIND) {
+            return self.unread(S::KIND);
         }
-        let loaded = match read(&path, MAX_FILE_BYTES) {
-            Read::Missing => return Ok(S::default()),
-            Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
-            Read::Unreadable => None,
-            // The file may be whole: left where it is, and never written
-            // over while its store is unread.
-            Read::Failed(kind) => {
-                crate::log::error(
-                    "a permission file can't be read: left as it is, its store grants nothing and isn't written",
-                    serde_json::json!({ "store": S::KIND.name(), "kind": kind.to_string() }),
-                );
-                return Err(Unread);
-            }
-        };
-        if let Some(store) = loaded {
-            return Ok(store);
-        }
-        // Renamed aside once, and every site asks again (`file-unreadable`).
-        let renamed = set_aside(root, S::KIND.file_name());
-        crate::log::warn(
-            "a permission file can't be read: renamed aside, the store starts empty",
-            serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
-        );
-        Ok(S::default())
+        self.path(S::KIND)
+            .is_some_and(|path| matches!(read_file(&path, MAX_FILE_BYTES), Read::Failed(_)))
     }
 
     /// The store as it stands: the core's own once moved, otherwise the
     /// file main last renamed into place, read now (missing or unreadable:
-    /// empty, and left where it is).
+    /// empty, and left where it is). A check that reads it so grants
+    /// nothing, and the core never writes main's file: a failed read
+    /// leaves every decision to ask or refuse, and a listing says so
+    /// ([`Grants::read_failed`]).
     pub fn view<S: StoreFile>(&self, wall_s: u64) -> Cow<'_, S> {
         if self.moved(S::KIND) {
             return S::slot(self);
@@ -858,6 +886,38 @@ pub fn write_swarm<T>(
     result
 }
 
+/// The swarm thread's read again of `swarm-permissions.json` where the OS
+/// failed its read ([`Grants::unread`]), without waiting: whether the
+/// store is the file's now. Read, the file's store is put in place under the
+/// lock, its parked claims beside it, as the loop's reread does, and the
+/// store is readable before the lock goes.
+pub fn reread_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> bool {
+    if !file.unread.load(Ordering::SeqCst) {
+        return true;
+    }
+    let Some(root) = file.path.parent() else {
+        return false;
+    };
+    let Ok(mut loaded) = load_file::<SwarmStore>(root, &file.path, 0, read_file) else {
+        return false;
+    };
+    SwarmStore::loaded(&mut loaded, root);
+    let mut store = handle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The loop may have read it meanwhile, under this lock.
+    if file.unread.load(Ordering::SeqCst) {
+        *store = loaded;
+        file.connects.lock().clear();
+        file.unread.store(false, Ordering::SeqCst);
+        crate::log::info(
+            "swarm-permissions.json reads again: its store is loaded",
+            serde_json::json!({}),
+        );
+    }
+    true
+}
+
 /// The swarm thread's write of `swarm-permissions.json` where it is behind
 /// memory (D2, D17): the store as it stands written under its lock, so the
 /// file holds what memory does before the manifest store saves
@@ -867,11 +927,13 @@ pub fn settle_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> Result<(), 
     let mut store = handle
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !file.behind.load(Ordering::SeqCst) {
-        return Ok(());
-    }
+    // Unread, the store in memory isn't the file's: a manifest store's save
+    // that settles first fails, so nothing is committed against it.
     if file.unread.load(Ordering::SeqCst) {
         return Err(WriteFailure::Io { applied: false });
+    }
+    if !file.behind.load(Ordering::SeqCst) {
+        return Ok(());
     }
     let unchanged = |_: &mut SwarmStore| Applied {
         value: (),

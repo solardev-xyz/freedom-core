@@ -2203,6 +2203,14 @@ impl Approvals {
         }
     }
 
+    /// Whether `S`'s file can't be read now: a moved store's, read again
+    /// first ([`Grants::reread`]), or the file main still writes, read as
+    /// a check reads it.
+    fn grants_unread<S: StoreFile>(&mut self) -> bool {
+        self.reread::<S>();
+        self.grants.read_failed::<S>()
+    }
+
     /// Writes a moved store; one `approval.changed` for `key` when a
     /// widening or narrowing took effect, saved or not (a neutral change,
     /// a last use or a chain, sends none, whether its write failed or not).
@@ -3005,7 +3013,7 @@ impl Approvals {
     /// shapes, most recently used first (`getAllPermissions`), or the key's
     /// alone.
     fn records(
-        &self,
+        &mut self,
         id: u64,
         params: &Value,
         clocks: Clocks,
@@ -3017,6 +3025,21 @@ impl Approvals {
             Some(_) => Some(string(fields, "key")?),
         };
         let wall_s = clocks.wall_ms / 1000;
+        // A listing of a file the OS failed to read would read as nothing
+        // granted: `storage`, the moved store's file read again first.
+        let unread = match kind {
+            StoreKind::Dapp => self.grants_unread::<DappStore>(),
+            StoreKind::Swarm => self.grants_unread::<SwarmStore>(),
+            StoreKind::Radicle => self.grants_unread::<RadicleStore>(),
+            StoreKind::X402 => self.grants_unread::<CapStore>(),
+        };
+        if unread {
+            return Err(ErrorBody::new(
+                ErrorCode::Storage,
+                "The permission file could not be read",
+            )
+            .with_data(json!({ "store": kind.name() })));
+        }
         let thrown = |_| invalid("a record can't be read as the reference reads it");
         let records: Vec<JsValue> = match kind {
             StoreKind::Dapp => {

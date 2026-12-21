@@ -128,19 +128,42 @@ enum Walked {
     File,
 }
 
-/// Unix: the file must be the user's own.
+/// Why [`DiskStore::read_checked`] read nothing: a file the store won't
+/// read for what it is (`Damaged`: not a regular file, not the user's own,
+/// past its bound), or a read the OS failed (`Io`), which says nothing
+/// about the file: it may be whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadFailure {
+    Damaged(StoreError),
+    Io(StoreError),
+}
+
+impl ReadFailure {
+    /// The store error either carries.
+    pub fn into_error(self) -> StoreError {
+        match self {
+            ReadFailure::Damaged(error) | ReadFailure::Io(error) => error,
+        }
+    }
+}
+
+/// Unix: the file must be the user's own; its owner unread is the OS's
+/// failure, not the file's.
 #[cfg(unix)]
-fn owned(path: &str, file: &File) -> Result<(), StoreError> {
+fn owned(path: &str, file: &File) -> Result<(), ReadFailure> {
     use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata().map_err(|e| io(path, &e))?;
+    let metadata = file.metadata().map_err(|e| ReadFailure::Io(io(path, &e)))?;
     if metadata.uid() != rustix::process::getuid().as_raw() {
-        return Err(error(path, "a file that isn't the user's own"));
+        return Err(ReadFailure::Damaged(error(
+            path,
+            "a file that isn't the user's own",
+        )));
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn owned(_path: &str, _file: &File) -> Result<(), StoreError> {
+fn owned(_path: &str, _file: &File) -> Result<(), ReadFailure> {
     Ok(())
 }
 
@@ -218,36 +241,49 @@ impl DiskStore<'_> {
     }
 }
 
-impl Store for DiskStore<'_> {
-    fn read(&mut self, path: &str) -> Result<Option<String>, StoreError> {
+impl DiskStore<'_> {
+    /// [`Store::read`], telling a file the store won't read for what it is
+    /// from a read the OS failed ([`ReadFailure`]): a store whose loss
+    /// matters leaves a file it couldn't read where it is. A walk on the
+    /// way that fails is the OS's failure too.
+    pub fn read_checked(&mut self, path: &str) -> Result<Option<String>, ReadFailure> {
+        let failed = |e: &std::io::Error| ReadFailure::Io(io(path, e));
         let opened = match self.place(path) {
             Place::Outside(target) => match fsx::open_regular(&target, false) {
                 // A missing directory on the way: nothing is there.
                 Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Ok(None),
-                opened => opened.map_err(|e| io(path, &e))?,
+                opened => opened.map_err(|e| failed(&e))?,
             },
             Place::Under(names) => {
                 let Some((name, parents)) = names.split_last() else {
-                    return Err(error(path, "not a regular file"));
+                    return Err(ReadFailure::Damaged(error(path, "not a regular file")));
                 };
-                match self.walk(parents, path, false)? {
-                    Walked::Dir(dir) => dir.open_regular(name, false).map_err(|e| io(path, &e))?,
+                match self.walk(parents, path, false).map_err(ReadFailure::Io)? {
+                    Walked::Dir(dir) => dir.open_regular(name, false).map_err(|e| failed(&e))?,
                     Walked::Missing | Walked::File => return Ok(None),
                 }
             }
         };
         let file = match opened {
             Regular::Missing => return Ok(None),
-            Regular::Other => return Err(error(path, "not a regular file")),
+            Regular::Other => {
+                return Err(ReadFailure::Damaged(error(path, "not a regular file")));
+            }
             Regular::File(file) => file,
         };
         owned(path, &file)?;
         let bytes = fsx::read_at_most(&file, MAX_FILE)
-            .map_err(|e| io(path, &e))?
-            .ok_or_else(|| error(path, "past its size bound"))?;
+            .map_err(|e| failed(&e))?
+            .ok_or_else(|| ReadFailure::Damaged(error(path, "past its size bound")))?;
         // As Node's `readFileSync(path, 'utf-8')`: each invalid sequence
         // is U+FFFD.
         Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+}
+
+impl Store for DiskStore<'_> {
+    fn read(&mut self, path: &str) -> Result<Option<String>, StoreError> {
+        self.read_checked(path).map_err(ReadFailure::into_error)
     }
 
     fn is_dir(&mut self, path: &str) -> Result<bool, StoreError> {

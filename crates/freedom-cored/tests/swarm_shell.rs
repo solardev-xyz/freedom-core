@@ -3913,3 +3913,63 @@ fn a_manifest_file_the_os_wont_read_never_loads_its_backup() {
     assert_eq!(std::fs::read_to_string(&bak).unwrap(), older);
     assert_eq!(record_of(&mut main, OTHER).stringify(), OTHER_RECORD);
 }
+
+/// `swarm-permissions.json` the OS won't read at the hello (its mode
+/// `000`), `swarm-manifest-grants.json` read: a manifest op answers
+/// `storage` rather than plan or replay a transaction against the empty
+/// store that stands in for the file, whose disconnect would change
+/// nothing and still let the record go. Both files stay as they are. Once
+/// the file reads, the next op reads it again first: a disconnect, or a
+/// pending journal's replay, takes the connection, and a restart finds it
+/// gone. Unix alone: on Windows a hold at the start would keep `serve`'s
+/// walk from the file.
+#[cfg(unix)]
+#[test]
+fn a_manifest_op_waits_for_an_unread_permission_file() {
+    let journal = format!(
+        r#","pending":{{"origin":"{SITE}","record":null,"operations":[{{"projection":"connection","enabled":false}}]}}"#
+    );
+    for (case, pending) in [("disconnect", ""), ("replay", journal.as_str())] {
+        let (dir, data, locks) = common::dirs();
+        let root = common::default_grant_root(&data);
+        std::fs::create_dir_all(&root).unwrap();
+        let permissions = root.join("swarm-permissions.json");
+        let manifests_file = root.join(manifests::FILE_NAME);
+        std::fs::write(&permissions, connected(&[SITE]).stringify_pretty()).unwrap();
+        let manifest_text = format!(r#"{{"version":1,"records":{{"{SITE}":{MANAGED}}}{pending}}}"#);
+        std::fs::write(&manifests_file, &manifest_text).unwrap();
+        let held = common::Unreadable::make(&permissions);
+        let mut main = swarm_world::main_in(dir, data, locks, &["swarm"], &["swarm_stores"], &[]);
+        let Some(held) = held else {
+            return;
+        };
+        let params = if case == "disconnect" {
+            op_params("disconnect", &[("origin", JsValue::string(SITE))])
+        } else {
+            op_params("get", &[("origin", JsValue::string(SITE))])
+        };
+        let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+        let refused = main.play_own(&mut own, "swarm.manifest", &params, "shell");
+        assert_eq!(refused["error"]["code"], "storage", "{case}: {refused}");
+        assert_eq!(
+            refused["error"]["data"],
+            json!({ "store": "swarm" }),
+            "{case}"
+        );
+        drop(held);
+        assert_eq!(
+            std::fs::read_to_string(&manifests_file).unwrap(),
+            manifest_text,
+            "{case}"
+        );
+        let done = main.play_own(&mut own, "swarm.manifest", &params, "shell");
+        assert!(done.get("error").is_none(), "{case}: {done}");
+        assert!(!grants_read(&mut main).contains_key(SITE), "{case}");
+        let mut main = main.restart(&[]);
+        assert!(
+            !grants_read(&mut main).contains_key(SITE),
+            "{case}: after a restart"
+        );
+        assert_eq!(record_of(&mut main, SITE), JsValue::Null, "{case}");
+    }
+}

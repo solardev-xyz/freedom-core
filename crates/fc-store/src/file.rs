@@ -72,12 +72,21 @@ pub fn read_file(path: &Path, bound: usize) -> Read {
 /// store's load, which blocks its thread for 175 ms at most, and only while
 /// the reads fail: the last answer, a failure included, is the caller's.
 pub fn read_file_patiently(path: &Path, bound: usize) -> Read {
+    read_file_patiently_with(path, bound, &mut std::thread::sleep)
+}
+
+/// [`read_file_patiently`], each wait made by `sleep`.
+fn read_file_patiently_with(
+    path: &Path,
+    bound: usize,
+    sleep: &mut dyn FnMut(std::time::Duration),
+) -> Read {
     let mut read = read_file(path, bound);
     for wait in PATIENT_WAITS {
         if !matches!(read, Read::Failed(_)) {
             break;
         }
-        std::thread::sleep(wait);
+        sleep(wait);
         read = read_file(path, bound);
     }
     read

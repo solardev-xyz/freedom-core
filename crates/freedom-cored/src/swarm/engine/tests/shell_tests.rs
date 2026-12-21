@@ -901,6 +901,43 @@ fn get_params(site: &str) -> String {
     format!(r#"{{"op":"get","origin":{{"string":"{site}"}}}}"#)
 }
 
+/// D17 with `swarm-feeds.json` unread: a user's revoke of a connection
+/// waits, its detach tried again after a second; the file reads before
+/// that, between the revoke and the first retry. The very first read of
+/// the feed store already finds the site's feed grant taken back, so a
+/// revoked connection keeps nothing it granted.
+#[test]
+fn a_feed_store_read_again_has_a_waiting_revoke_taken_back() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = managed();
+    engine.shared_mut().feeds_unread = true;
+    let mut io = Fake::default();
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert!(engine.shared_mut().feeds_unread);
+    let feeds = format!(
+        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"{SITE_BZZ}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#
+    );
+    io.reread = Some(FeedStore::load(Some(feeds.as_bytes()), 0, |_| false).store);
+    let has = format!(r#"{{"op":"hasFeedGrant","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            7,
+            ops::IDENTITIES,
+            Some(&has),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert_eq!(
+        result_of(io.answer_of(7)),
+        r#"{"result_typed":{"boolean":false}}"#
+    );
+}
+
 /// D17: a user's change of a rule detaches that projection from the site's
 /// record as `detachManaged` does (marked detached, no longer managed, the
 /// revision moved on, saved through its journal), the other projections

@@ -1655,6 +1655,10 @@ impl GrantsWriter for GrantsFile {
         }
     }
 
+    fn readable(&mut self, grants: &Mutex<SwarmStore>) -> bool {
+        crate::grants::reread_swarm(grants, &self.file)
+    }
+
     fn settle(&mut self, grants: &Mutex<SwarmStore>) -> Option<fc_json::JsString> {
         crate::grants::settle_swarm(grants, &self.file)
             .err()

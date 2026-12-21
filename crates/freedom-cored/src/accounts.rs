@@ -630,8 +630,9 @@ impl Store {
 
     /// The file as it stands. A damaged one reads as no file; once moved it
     /// is renamed aside first, and a failed rename fails the request. So
-    /// does a read the OS failed: the file may be whole, so it stays, no
-    /// write replaces it, and the next request reads it again.
+    /// does a read the OS failed, moved or not: the file may be whole, so it
+    /// stays, no write replaces it, no read answers it as no accounts, and
+    /// the next request reads it again.
     fn load(&self) -> Result<VaultMeta, ErrorBody> {
         self.load_noting().map(|(meta, _)| meta)
     }
@@ -645,7 +646,6 @@ impl Store {
                 Err(unreadable) => unreadable.reason(),
             },
             Read::Unreadable => "unreadable_file",
-            Read::Failed(_) if !self.moved => return Ok((VaultMeta::none(), false)),
             Read::Failed(kind) => {
                 let kind = crate::secrets::io_kind(&kind.into());
                 crate::log::warn(

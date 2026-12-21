@@ -188,6 +188,10 @@ pub struct Phone {
     /// no records are known, and nothing writes the file ([module
     /// docs](self)).
     unread: bool,
+    /// While unread, when the file is read again of itself, and the wait
+    /// before the next try (the rechecks' 5 s, doubling to 10 minutes), so
+    /// its records are rechecked without a payment's job to read it.
+    reread: Option<(Instant, u64)>,
 }
 
 impl Default for Phone {
@@ -360,6 +364,7 @@ impl Phone {
             first_recheck_ms: crate::testhooks::phone_recheck_ms(phone::FIRST_RECHECK_MS),
             safe_answers: Vec::new(),
             unread: false,
+            reread: None,
         }
     }
 
@@ -501,10 +506,15 @@ impl Phone {
                     );
                 }
                 self.unread = true;
+                let wait = self.reread.map_or(self.first_recheck_ms, |(_, wait)| {
+                    phone::next_recheck_in(0, Some(wait), 0, self.first_recheck_ms)
+                });
+                self.reread = Some((Instant::now() + Duration::from_millis(wait), wait));
                 return false;
             }
         };
         self.unread = false;
+        self.reread = None;
         let records = match records {
             Ok(records) => records,
             Err(()) => {
@@ -1118,6 +1128,11 @@ impl Phone {
     /// The rechecks due at `now`: each record's age first, on the wall
     /// clock, then its read.
     pub fn tick(&mut self, now: Instant, clocks: Clocks) -> Vec<Out> {
+        // An unread file read again of itself, when due: its records come
+        // due at once, rechecked below.
+        if self.reread.is_some_and(|(due, _)| due <= now) {
+            self.records_read();
+        }
         let mut out = Vec::new();
         let mut ended = Vec::new();
         let mut reading = self.waiting.iter().filter(|w| w.reading).count();
@@ -1167,14 +1182,16 @@ impl Phone {
         if !self.events.is_empty() {
             return Some(Instant::now());
         }
+        let reread = self.reread.map(|(due, _)| due);
         let reading = self.waiting.iter().filter(|w| w.reading).count();
         if reading >= MAX_RECHECK_READS {
-            return None;
+            return reread;
         }
         self.waiting
             .iter()
             .filter(|w| !w.reading)
             .map(|w| w.due)
+            .chain(reread)
             .min()
     }
 }
@@ -1256,15 +1273,22 @@ mod tests {
             fields: Fields::bound(&[0x11; 20], &payment),
             kind: "dapp-send".into(),
             site: Some("https://a.example".into()),
-            answered_at: 1,
+            answered_at: wall_ms(),
         }
+    }
+
+    fn wall_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }
 
     /// A records file the OS won't read (no permission, another program's
     /// hold) isn't a damaged one: tried again for a moment at the hello, it
     /// is left as it is, not renamed, `phone.lost` unsent, and the records
-    /// unread; nothing writes it; once it reads, its records are the
-    /// store's, due at once.
+    /// unread; nothing writes it, and the loop wakes to read it again of
+    /// itself, a payment's job or not. Once it reads at that wake, its
+    /// records are the store's, and the same tick sends each one's recheck.
     #[test]
     fn a_records_file_the_os_wont_read_is_left_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
@@ -1281,6 +1305,8 @@ mod tests {
         assert!(phone.jobs.records().is_empty());
         assert!(matches!(phone.save(), Saved::NotDurable));
         assert!(!phone.records_read());
+        let due = phone.next_wakeup().unwrap();
+        assert!(due > Instant::now(), "a wait before the next try");
         drop(held);
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -1288,10 +1314,15 @@ mod tests {
             .collect();
         assert_eq!(names, [std::ffi::OsString::from(FILE_NAME)]);
         assert_eq!(std::fs::read(&file).unwrap(), text);
-        assert!(phone.records_read());
+        let clocks = Clocks {
+            vault_ms: 0,
+            wall_ms: wall_ms(),
+        };
+        let out = phone.tick(due, clocks);
         assert!(!phone.unread);
         assert_eq!(phone.jobs.records().len(), 1);
-        assert_eq!(phone.waiting.len(), 1);
+        assert_eq!(out.len(), 1, "the record's recheck read goes");
+        assert!(phone.next_wakeup().is_none_or(|next| next > due));
         assert!(phone.take_events().is_empty());
         assert!(matches!(phone.save(), Saved::Durable));
         assert_eq!(std::fs::read(&file).unwrap(), text);
