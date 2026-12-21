@@ -310,6 +310,9 @@ pub trait Io {
     /// Store op `id` only reads (#697): its answer past what main can take
     /// is a read's refusal, not a change's.
     fn reads(&mut self, _id: u64) {}
+    /// Store op `id` inserted history row `rowid`, before its answer: the
+    /// id an answer past what main can take names (#697).
+    fn inserted(&mut self, _id: u64, _rowid: i64) {}
     /// `Date.now()`, for the machines (D14).
     fn wall_ms(&self) -> u64;
     /// Main's reply to request `core`, sent with [`Outgoing::opens`], has

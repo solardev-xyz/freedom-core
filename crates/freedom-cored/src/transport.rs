@@ -1706,6 +1706,17 @@ impl Changes {
         );
     }
 
+    /// Adds `name` to request `id`'s re-read hints: an identifier its
+    /// handler knows exactly (a history row's id, from the request or the
+    /// insert), never a secret. A long one, or a request not noted, adds
+    /// nothing.
+    pub fn hint(&mut self, id: u64, name: &'static str, value: &RawValue) {
+        if let (Some(asked), Some(value)) = (self.asked.get_mut(&id), short(value)) {
+            asked.named.retain(|(named, _)| *named != name);
+            asked.named.push((name, value));
+        }
+    }
+
     /// Forgets request `id`: answered by a writer that never bounds it (a
     /// reply that may go fragmented), or one only reading after all (a
     /// read op of a method that also writes).
@@ -1812,37 +1823,22 @@ fn unknown_state(payload: &[u8], id: u64, asked: &Asked) -> Option<Zeroizing<Vec
     Some(out)
 }
 
-/// The member at `path` of `value`, borrowed: `"change.key"` is
-/// `change`'s `key`; `"object[id]"` is the value paired with `id` in a
-/// typed object's `object` pairs (the Swarm thread's `result_typed`).
-/// None where a step isn't there.
+/// The member at `path` (`"change.key"`: `change`'s `key`) of `value`,
+/// borrowed: none where a step isn't an object or lacks it.
 fn at<'a>(value: &'a RawValue, path: &str) -> Option<&'a RawValue> {
     let mut value = value;
-    for step in path.split('.') {
-        let (name, paired) = match step.split_once('[') {
-            Some((name, pair)) => (name, Some(pair.strip_suffix(']')?)),
-            None => (step, None),
-        };
+    for name in path.split('.') {
         let object: BTreeMap<std::borrow::Cow<'a, str>, &'a RawValue> =
             serde_json::from_str(value.get()).ok()?;
         value = object.get(name).copied()?;
-        if let Some(paired) = paired {
-            let pairs: Vec<(std::borrow::Cow<'a, str>, &'a RawValue)> =
-                serde_json::from_str(value.get()).ok()?;
-            value = pairs.into_iter().find(|(key, _)| key == paired)?.1;
-        }
     }
     Some(value)
 }
 
 /// What a path's member is named in the bounded reply: its last step's
-/// name, or a typed pair's (`"result_typed.object[id]"`: `id`).
+/// name.
 fn name_of(path: &str) -> &str {
-    let last = path.rsplit('.').next().unwrap_or(path);
-    match last.split_once('[') {
-        Some((_, pair)) => pair.strip_suffix(']').unwrap_or(pair),
-        None => last,
-    }
+    path.rsplit('.').next().unwrap_or(path)
 }
 
 /// A copy of `value` if it is short enough to name back.
@@ -2007,15 +2003,22 @@ mod tests {
         );
         let refused = serde_json::json!({ "error": { "code": 4902, "message": pad } });
         too_large(&changes.frame(&result_payload(13, &refused)).unwrap());
-        // A Swarm row's id, from its typed answer; its thrown answer, a
-        // failure.
+        // A Swarm row's id, hinted by its handler (never read from the
+        // typed answer, whose number rounds past 2^53); its thrown answer,
+        // a failure.
         changes.ask(14, "swarm.history", Some(r#"{"op":"add"}"#));
+        changes.hint(
+            14,
+            "id",
+            &RawValue::from_string(r#"{"string":"9007199254740993"}"#.to_owned()).unwrap(),
+        );
+        changes.hint(99, "id", &RawValue::from_string("1".to_owned()).unwrap());
         let typed = serde_json::json!({ "result_typed": { "object": [
-            ["id", { "number": "7" }], ["name", { "string": pad }],
+            ["id", { "number": "9007199254740992" }], ["name", { "string": pad }],
         ] } });
         assert_eq!(
             unframed(&changes.frame(&result_payload(14, &typed)).unwrap())["result"],
-            unknown(serde_json::json!({ "op": "add", "id": { "number": "7" } }))
+            unknown(serde_json::json!({ "op": "add", "id": { "string": "9007199254740993" } }))
         );
         changes.ask(15, "swarm.history", Some(r#"{"op":"update"}"#));
         let thrown = serde_json::json!({ "error_typed": { "string": pad } });
@@ -2054,7 +2057,7 @@ mod tests {
         };
         assert_eq!(
             unframed(&frame)["result"],
-            unknown(serde_json::json!({ "op": "update", "id": { "number": "1" } }))
+            unknown(serde_json::json!({ "op": "update" }))
         );
         link.offer();
         changes.ask(6, "swarm.history", None);
@@ -2067,6 +2070,25 @@ mod tests {
             ),
             Some(Reply::Fragmented { id: 6, .. })
         ));
+        assert_eq!(changes.waiting(), 0);
+        // Past the message cap, fragments offered: bounded all the same,
+        // to its own id.
+        let huge = serde_json::json!({ "result_typed": "z".repeat(MAX_MESSAGE) });
+        changes.ask(7, "swarm.history", Some(r#"{"op":"update"}"#));
+        let Some(Reply::Whole(frame)) = Reply::bounded(
+            &link,
+            &mut changes,
+            7,
+            Zeroizing::new(result_payload(7, &huge)),
+        ) else {
+            panic!("a bounded frame");
+        };
+        let reply = unframed(&frame);
+        assert_eq!(reply["id"], 7);
+        assert_eq!(
+            reply["result"],
+            unknown(serde_json::json!({ "op": "update" }))
+        );
         assert_eq!(changes.waiting(), 0);
     }
 

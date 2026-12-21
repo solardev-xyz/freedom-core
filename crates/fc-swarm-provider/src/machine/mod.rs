@@ -122,9 +122,10 @@ pub const KNOWN_METHODS: [&str; 29] = [
 ];
 
 /// The page methods that only read (freedom-core #697): an answer past what
-/// main can take is a read's refusal. Every other method may publish,
-/// write a feed, grant access, add a batch or send.
+/// main can take is a read's refusal. With [`CHANGE_METHODS`], every one of
+/// [`KNOWN_METHODS`] is classed once (a test holds them to it).
 pub const READ_METHODS: [&str; 15] = [
+    "swarm_requestAccess",
     "swarm_getCapabilities",
     "swarm_getUploadStatus",
     "swarm_readFeedEntry",
@@ -136,10 +137,29 @@ pub const READ_METHODS: [&str; 15] = [
     "swarm_getEncryptionKey",
     "swarm_deriveSharedSecrets",
     "swarm_getMessagingIdentity",
-    "swarm_subscribe",
-    "swarm_unsubscribe",
+    "swarm_openAct",
     "swarm_getStorageOwner",
     "swarm_getStorageStatus",
+];
+
+/// The page methods that may change state (freedom-core #697): publish,
+/// write a feed, open or close a subscription at main, send, add a batch,
+/// sign in.
+pub const CHANGE_METHODS: [&str; 14] = [
+    "swarm_publishData",
+    "swarm_publishFiles",
+    "swarm_createFeed",
+    "swarm_updateFeed",
+    "swarm_writeFeedEntry",
+    "swarm_publishChunk",
+    "swarm_writeSingleOwnerChunk",
+    "swarm_publishSingleOwnerChunk",
+    "swarm_subscribe",
+    "swarm_unsubscribe",
+    "swarm_sendPss",
+    "swarm_sendGsoc",
+    "swarm_addBatch",
+    "swarm_signIn",
 ];
 
 pub use methods::upload_status::TagOwners;
@@ -2024,14 +2044,6 @@ mod tests {
     /// nonce fills nearly the request's 1 MiB frame (main bounds the nonce
     /// only by its grammar) is charged at least its own bytes, by the room
     /// asked before it is built (design 0015, "The swarm thread's memory").
-    /// Each read method is a method the provider knows.
-    #[test]
-    fn read_methods_are_known() {
-        for method in READ_METHODS {
-            assert!(KNOWN_METHODS.contains(&method), "{method}");
-        }
-    }
-
     #[test]
     fn a_sign_in_reserves_its_room_before_its_message() {
         use crate::sign_in::{SignIn, WebOrigin, build, len, read};
@@ -2352,5 +2364,20 @@ mod tests {
             Request::start(&call("swarm_unsubscribe", Value::Undefined), &mut w).err(),
             Some(NotBuilt("swarm_unsubscribe".into()))
         );
+    }
+
+    /// Every method the provider knows is classed once, a read or a
+    /// change (freedom-core #697), and nothing else is: a new method fails
+    /// here until it is.
+    #[test]
+    fn every_known_method_is_a_read_or_a_change() {
+        for method in KNOWN_METHODS {
+            let classed = usize::from(READ_METHODS.contains(&method))
+                + usize::from(CHANGE_METHODS.contains(&method));
+            assert_eq!(classed, 1, "{method}");
+        }
+        for method in READ_METHODS.iter().chain(CHANGE_METHODS.iter()) {
+            assert!(KNOWN_METHODS.contains(method), "{method}");
+        }
     }
 }

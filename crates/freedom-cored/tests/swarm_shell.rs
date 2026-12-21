@@ -3700,3 +3700,101 @@ fn a_history_update_too_large_to_answer_is_answered() {
     assert_eq!(updated["result"], unknown("update", "2"));
     stored(&root, 1);
 }
+
+/// History ids past JavaScript's safe range (#697's fifth look): rows A
+/// (9007199254740992) and B (A + 1), which a number can't tell apart. An
+/// update of B by its exact typed string, whose row can't go on a
+/// stream-only connection, names B as its request typed it, and that hint
+/// reaches B alone; an add after a large A, whose answer can't go either,
+/// names the row its insert made, as a decimal string, never A's rounded
+/// number. SQLite's own integers are the check.
+#[test]
+fn a_history_hint_names_the_exact_row() {
+    const A: i64 = 9_007_199_254_740_992;
+    let statuses = |root: &Path| -> Vec<(i64, String)> {
+        let conn = history_db(root);
+        let mut statement = conn
+            .prepare("SELECT id, status FROM publishes ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let seed = |root: &Path, rows: &[(i64, usize)]| {
+        let conn = history_db(root);
+        for (id, name) in rows {
+            conn.execute(
+                "INSERT INTO publishes (id, type, name, status, origin, started_at, completed_at) \
+                 VALUES (?1, 'file', ?2, 'completed', 'freedom://agent', 1, 2)",
+                rusqlite::params![id, "n".repeat(*name)],
+            )
+            .unwrap();
+        }
+    };
+    let start = || {
+        let (dir, data, locks) = common::dirs();
+        let mut core = common::spawn_env("serve", &data, &locks, &[], &[]);
+        core.grant_moved = vec!["swarm"];
+        core.store_moved = vec!["swarm_stores"];
+        assert!(core.hello()["result"].is_object());
+        // The database opened, as any op opens it.
+        let listed = core.call_shell(5, "swarm.history", json!({ "op": "list" }));
+        assert!(listed["result"].get("result_typed").is_some(), "{listed}");
+        let root = core.grant_root.clone();
+        (dir, core, root)
+    };
+    let status = |status: &str| json!({ "object": [["status", { "string": status }]] });
+    let unknown = |op: &str, id: Value| json!({ "reply_too_large": true, "state": "unknown", "reread": { "op": op, "id": id } });
+    // An update of B, named exactly.
+    let (_dir, mut core, root) = start();
+    seed(&root, &[(A, 4), (A + 1, 1_100_000)]);
+    let b = json!({ "string": (A + 1).to_string() });
+    let updated = core.call_shell(
+        10,
+        "swarm.history",
+        json!({ "op": "update", "id": b, "updates": status("failed") }),
+    );
+    assert_eq!(updated["result"], unknown("update", b.clone()));
+    assert_eq!(
+        statuses(&root),
+        [(A, "completed".to_owned()), (A + 1, "failed".to_owned())]
+    );
+    let hinted = updated["result"]["reread"]["id"].clone();
+    let again = core.call_shell(
+        11,
+        "swarm.history",
+        json!({ "op": "update", "id": hinted, "updates": status("uploading") }),
+    );
+    assert_eq!(again["result"]["state"], "unknown");
+    assert_eq!(
+        statuses(&root),
+        [(A, "completed".to_owned()), (A + 1, "uploading".to_owned())],
+        "the hint reaches B alone"
+    );
+    // An add after a large A: the insert's own row.
+    let (_dir, mut core, root) = start();
+    seed(&root, &[(A, 1_100_000)]);
+    let entry = fc_json::parse(
+        r#"{"type":"file","name":"b","status":"uploading","origin":"freedom://agent"}"#,
+    )
+    .unwrap();
+    let added = core.call_shell(12, "swarm.history", op_params("add", &[("entry", entry)]));
+    assert_eq!(
+        added["result"],
+        unknown("add", json!({ "string": (A + 1).to_string() })),
+        "{}",
+        &added.to_string()[..added.to_string().len().min(300)]
+    );
+    let hinted = added["result"]["reread"]["id"].clone();
+    core.call_shell(
+        13,
+        "swarm.history",
+        json!({ "op": "update", "id": hinted, "updates": status("failed") }),
+    );
+    assert_eq!(
+        statuses(&root),
+        [(A, "completed".to_owned()), (A + 1, "failed".to_owned())]
+    );
+}

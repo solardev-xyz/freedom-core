@@ -518,11 +518,12 @@ pub enum Reply {
     /// bounded reply `{ "reply_too_large": true, "state": "unknown",
     /// "reread": { … } }`: no claim either way about what the call changed
     /// (not an error, so no blind retry), and the members to read the
-    /// state back by. `reread` names the members at these paths
-    /// (`"change.key"`: `change`'s `key`, named `key`; `"result_typed.
-    /// object[id]"`: the value paired with `id` in a typed object) of the
+    /// state back by: hints only, since a re-read may itself be too large,
+    /// and the outcome then stays unknown. `reread` names the members at
+    /// these paths (`"change.key"`: `change`'s `key`, named `key`) of the
     /// request's `params`, then of the result that didn't fit, each where
-    /// it is present and short. A result with a member at `failure`
+    /// it is present and short, and any its handler knows exactly (a
+    /// history row's id); never a secret. A result with a member at `failure`
     /// (`eip1193.request`'s `error`, the Swarm thread's `error_typed`) is a
     /// failure, refused `too_large` as an error is.
     Change {
@@ -650,7 +651,9 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("approval.issue", CHANGE),
         ("approval.discard", CHANGE),
         ("approval.spend", CHANGE),
-        ("approval.end", named(&["safe"])),
+        // Its `safe` is the approval's id, kept as a token is (design
+        // 0012): never a hint.
+        ("approval.end", CHANGE),
         ("approval.check", READ),
         (
             "approval.grant",
@@ -737,8 +740,8 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("dweb.open", READ),
         ("dweb.verify", READ),
         ("dweb.forget", CHANGE),
-        // A page's request may publish or update a feed; its reads
-        // (`fc_swarm_provider::machine::READ_METHODS`) answer as reads. The
+        // A page's request may publish or update a feed; only its changes
+        // (`fc_swarm_provider::machine::CHANGE_METHODS`) are noted. The
         // Swarm thread's answers are typed: a thrown one (`error_typed`) is
         // a failure.
         ("swarm.request", SWARM),
@@ -758,12 +761,14 @@ pub const REPLIES: &[(&str, Reply)] = {
                 failure: Some("error_typed"),
             },
         ),
-        // A history op names its op and the row's id, an added row's too.
+        // A history op names its op; the Swarm thread adds the row's id,
+        // exact or not at all: an update's as its request typed it, an
+        // add's from its insert.
         (
             "swarm.history",
             Reply::Change {
                 params: &["op"],
-                result: &["result_typed.object[id]"],
+                result: &[],
                 failure: Some("error_typed"),
             },
         ),
@@ -862,7 +867,7 @@ mod tests {
     /// Every method is classed for its reply past one frame (#697), once,
     /// and nothing else is: a new method fails here until it is. A method
     /// that writes identity data can change state. A change names plain
-    /// members (or a typed object's pairs), each once.
+    /// members, each once.
     #[test]
     fn every_method_says_whether_it_changes_state() {
         for m in METHODS {
@@ -878,30 +883,71 @@ mod tests {
                 continue;
             };
             let mut named: Vec<&str> = Vec::new();
-            let plain = |part: &str| {
-                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            };
             for path in params.iter().chain(result.iter()) {
-                // A member, or a typed object's pair: `object[id]`.
                 assert!(
-                    path.split('.').all(|step| match step.split_once('[') {
-                        Some((member, pair)) => {
-                            plain(member) && pair.strip_suffix(']').is_some_and(plain)
-                        }
-                        None => plain(step),
-                    }),
+                    path.split('.').all(|step| !step.is_empty()
+                        && step.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
                     "{name}: {path}"
                 );
                 let last = path.rsplit('.').next().unwrap_or(path);
-                let last = match last.split_once('[') {
-                    Some((_, pair)) => pair.trim_end_matches(']'),
-                    None => last,
-                };
                 assert!(!named.contains(&last), "{name}: {last} twice");
                 named.push(last);
             }
         }
         assert_eq!(REPLIES.len(), METHODS.len());
+    }
+
+    /// A hint carries only public identifiers (#697): no path names a
+    /// secret's member (a password, a mnemonic, a key, a token, a session,
+    /// an authorization, a receipt, a signature, a prompt's handle), at any
+    /// step, and no approval's id (`approval.*`'s `safe`), which design
+    /// 0012 keeps as it keeps a token.
+    #[test]
+    fn no_hint_names_a_secret() {
+        const SECRETS: &[&str] = &[
+            "password",
+            "password_b64",
+            "new_password_b64",
+            "mnemonic",
+            "mnemonic_b64",
+            "seed",
+            "secret",
+            "secrets",
+            "private_key",
+            "private_key_hex",
+            "api_key",
+            "apiKey",
+            "token",
+            "session",
+            "authorization",
+            "receipt",
+            "signature",
+            "handle",
+            "reservation",
+            "typed_data",
+        ];
+        for (name, reply) in REPLIES {
+            let Reply::Change { params, result, .. } = reply else {
+                continue;
+            };
+            for path in params.iter().chain(result.iter()) {
+                for step in path.split('.') {
+                    assert!(!SECRETS.contains(&step), "{name}: {path}");
+                    assert!(
+                        !(name.starts_with("approval.") && step == "safe"),
+                        "{name}: an approval's id"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            reply("approval.end"),
+            Some(Reply::Change {
+                params: &[],
+                result: &[],
+                failure: None
+            })
+        );
     }
 
     #[test]

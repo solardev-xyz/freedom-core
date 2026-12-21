@@ -212,6 +212,13 @@ pub fn main_stores(
     main_in(dir, data, locks, grant_moved, store_moved, env)
 }
 
+/// [`main_with`], its hello offering streams alone: a main that takes no
+/// fragments, so an answer past one frame can't go (#697).
+pub fn main_stream_only(grant_moved: &[&'static str]) -> Main {
+    let (dir, data, locks) = dirs();
+    main_hello(dir, data, locks, grant_moved, &["swarm_stores"], &[], false)
+}
+
 /// [`main_stores`] in directories a test made (a restart reuses them).
 pub fn main_in(
     dir: tempfile::TempDir,
@@ -221,13 +228,29 @@ pub fn main_in(
     store_moved: &[&'static str],
     env: &[(&str, &str)],
 ) -> Main {
+    main_hello(dir, data, locks, grant_moved, store_moved, env, true)
+}
+
+fn main_hello(
+    dir: tempfile::TempDir,
+    data: std::path::PathBuf,
+    locks: std::path::PathBuf,
+    grant_moved: &[&'static str],
+    store_moved: &[&'static str],
+    env: &[(&str, &str)],
+    fragments: bool,
+) -> Main {
     let mut envs = vec![("FREEDOM_CORED_TEST_METHODS", "1")];
     envs.extend_from_slice(env);
     let mut core = spawn_env("serve", &data, &locks, &[], &envs);
     core.grant_moved = grant_moved.to_vec();
     core.store_moved = store_moved.to_vec();
     // Fragments, as main offers them: a read's answer can pass a frame.
-    let hello = core.hello_fragments();
+    let hello = if fragments {
+        core.hello_fragments()
+    } else {
+        core.hello()
+    };
     assert!(hello["result"].is_object(), "{hello}");
     let capabilities = hello["result"]["capabilities"].as_array().unwrap();
     assert!(capabilities.iter().any(|c| c == "swarm.request"));
@@ -291,6 +314,10 @@ pub struct Played {
     pub parts: Vec<u32>,
     /// `POST /soc` calls the node took.
     pub soc_posts: usize,
+    /// The response's protocol error, where it was one: `cancelled` (also
+    /// the outcome), or a read refused `too_large` (the outcome then
+    /// `Cancelled` in its place).
+    pub error: Option<Value>,
 }
 
 impl Played {
@@ -804,6 +831,7 @@ impl Main {
             bodies: BTreeMap::new(),
             parts: Vec::new(),
             soc_posts: 0,
+            error: None,
         };
         let mut probe = None;
         let mut pushes = BTreeSet::new();
@@ -849,7 +877,12 @@ impl Main {
                     let id = message["id"].as_u64().unwrap();
                     if id == request {
                         assert!(probe.is_none(), "one answer");
-                        played.outcome = outcome(&message);
+                        played.error = message.get("error").cloned();
+                        played.outcome = if message["error"]["code"] == "too_large" {
+                            Outcome::Cancelled
+                        } else {
+                            outcome(&message)
+                        };
                         // What the thread holds once it has handled
                         // everything before this.
                         let world = self.id();

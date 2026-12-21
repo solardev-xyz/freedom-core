@@ -1120,3 +1120,85 @@ fn a_description_reads_the_chain_through_the_chain_thread() {
     logic::check_answer("add-batch-verified", want, &ran.outcome);
     assert_eq!(stage, 3);
 }
+
+/// An approved ACT read past one frame (#697's fifth look):
+/// `swarm_openAct` only reads (`READ_METHODS`). The `open-act-granted`
+/// case, its body 768 KiB (1 MiB of Base64): with main's fragments the
+/// typed data comes whole; on a hello offering streams alone it can't go,
+/// and is refused `too_large` as a read is, never answered with its state
+/// unknown. The core answers on either way.
+#[test]
+fn a_large_act_read_is_a_read() {
+    // The case's own text (the file holds strings serde_json won't read),
+    // its body grown.
+    let all = logic::text_of("swarm.json");
+    let all_index = Index::new(&all).unwrap();
+    let raw = logic::get(all_index.root(), "methods")
+        .children()
+        .find(|c| logic::get(*c, "id").is_str("open-act-granted"))
+        .unwrap()
+        .raw()
+        .to_owned();
+    let body = r#""body": "shared with you""#;
+    assert_eq!(raw.matches(body).count(), 1);
+    let text = raw.replace(body, &format!(r#""body": "{}""#, "a".repeat(768 * 1024)));
+    let index = Index::new(&text).unwrap();
+    let case = index.root();
+    let keys_text = logic::text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = logic::keys(&keys_index);
+    let step = logic::get(case, "steps").children().next().unwrap();
+    for fragments in [true, false] {
+        let mut main = if fragments {
+            swarm_world::main()
+        } else {
+            swarm_world::main_stream_only(&["swarm"])
+        };
+        main.import_vault();
+        let origin = logic::js(logic::get(case, "origin"));
+        let mut script = Script {
+            world: logic::TestWorld::of(case),
+            node: logic::Node::of(case, &keys),
+            readiness: logic::publish_readiness(case),
+            subscribe_check: None,
+            mailbox: logic::mailbox(case),
+            subscription_id: SUBSCRIPTION_ID.to_owned(),
+            key: origin.clone(),
+            naming: None,
+            parts: std::collections::BTreeMap::new(),
+            write_node: None,
+            chain: None,
+        };
+        main.world(json!({
+            "reset": true, "clock": script.world.now, "grants": grants_json(&script.world),
+        }));
+        let handoff = logic::handoff(step, &origin, &mut script.world).unwrap();
+        main.world(json!({ "grants": grants_json(&script.world) }));
+        script.key = handoff.key.clone();
+        let request = format!(
+            r#"{{"method":{{"string":"swarm_openAct"}},"params":{},"approval":"auto"}}"#,
+            wire_typed(logic::get(step, "params"))
+        );
+        let page = page(handoff.key.as_str());
+        let ran = main.play(&mut script, &page, &request);
+        if fragments {
+            let fc_swarm_provider::machine::Outcome::Result(result) = &ran.outcome else {
+                panic!("{:?}", ran.error);
+            };
+            let fc_swarm_provider::value::Value::Object(members) = result else {
+                panic!("an object");
+            };
+            let data = members.iter().find(|(k, _)| k.as_str() == "data").unwrap();
+            let fc_swarm_provider::value::Value::String(data) = &data.1 else {
+                panic!("data");
+            };
+            assert_eq!(data.len(), 1 << 20);
+        } else {
+            let error = ran.error.as_ref().expect("an error");
+            assert_eq!(error["code"], "too_large", "{error}");
+            assert_eq!(error["data"]["reason"], "reply_too_large", "{error}");
+        }
+        // The core answers on.
+        main.world(json!({}));
+    }
+}

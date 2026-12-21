@@ -636,11 +636,12 @@ impl Thread {
                 } else {
                     wire::request_params(text)
                 };
-                // A page method that may write is a change; its reads, and
-                // a description, answer as reads (#697).
-                if let (false, Ok(read)) = (describe, &params)
-                    && !matches!(&read.method, fc_swarm_provider::value::Value::String(name)
-                        if fc_swarm_provider::machine::READ_METHODS.iter().any(|m| *name == *m))
+                // A page method that may change state is noted; its reads,
+                // one it doesn't know, and a description answer as reads
+                // (#697).
+                if let (false, Ok(asked)) = (describe, &params)
+                    && matches!(&asked.method, fc_swarm_provider::value::Value::String(name)
+                        if fc_swarm_provider::machine::CHANGE_METHODS.iter().any(|m| *name == *m))
                 {
                     self.wire.changes.ask(id, "swarm.request", text);
                 }
@@ -679,6 +680,13 @@ impl Thread {
             } => {
                 let params = params.as_deref().map(RawValue::get);
                 self.wire.changes.ask(id, method, params);
+                // A history update's row, as its request typed it, where
+                // that is exactly the row it binds (#697).
+                if method == "swarm.history"
+                    && let Some(row) = params.and_then(exact_row_id)
+                {
+                    self.wire.changes.hint(id, "id", &row);
+                }
                 match ShellMethod::from_name(method) {
                     Some(shell) => self.engine.shell_cancellable(
                         &mut self.wire,
@@ -1332,6 +1340,12 @@ impl Io for Wire {
         self.changes.forget(id);
     }
 
+    fn inserted(&mut self, id: u64, rowid: i64) {
+        if let Ok(hint) = RawValue::from_string(typed_row_id(rowid)) {
+            self.changes.hint(id, "id", &hint);
+        }
+    }
+
     fn answer(&mut self, id: u64, answer: Answer) {
         let Some(payload) = response(id, &answer) else {
             return;
@@ -1703,6 +1717,60 @@ mod tests {
         skew.set(1_001_500);
         assert_eq!(skew.by, 1_500);
     }
+}
+
+/// A history row's id in the typed form (#697): a number within
+/// JavaScript's safe range, or a decimal string past it, where a number
+/// would round to another row.
+fn typed_row_id(rowid: i64) -> String {
+    const SAFE: i64 = 9_007_199_254_740_991;
+    if (-SAFE..=SAFE).contains(&rowid) {
+        format!(r#"{{"number":"{rowid}"}}"#)
+    } else {
+        format!(r#"{{"string":"{rowid}"}}"#)
+    }
+}
+
+/// A history update's typed `id`, as its request gave it, where that is
+/// exactly the row it binds: a typed string (bound as text, compared as
+/// the integer it spells), or a typed number spelling an integer within
+/// JavaScript's safe range. A number past it, or anything else, would be
+/// a rounded or no row: none.
+fn exact_row_id(params: &str) -> Option<Box<RawValue>> {
+    #[derive(serde::Deserialize)]
+    struct Op<'a> {
+        op: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        id: Option<&'a RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Typed<'a> {
+        #[serde(borrow)]
+        string: Option<std::borrow::Cow<'a, str>>,
+        #[serde(borrow)]
+        number: Option<std::borrow::Cow<'a, str>>,
+    }
+    let op: Op<'_> = serde_json::from_str(params).ok()?;
+    if op.op.as_deref() != Some("update") {
+        return None;
+    }
+    let id = op.id?;
+    let typed: Typed<'_> = serde_json::from_str(id.get()).ok()?;
+    let exact = match (typed.string, typed.number) {
+        (Some(_), None) => true,
+        (None, Some(number)) => {
+            let digits = number.strip_prefix('-').unwrap_or(&number);
+            !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && number
+                    .parse::<i64>()
+                    .is_ok_and(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+        }
+        _ => false,
+    };
+    exact
+        .then(|| RawValue::from_string(id.get().to_owned()).ok())
+        .flatten()
 }
 
 /// `swarm.request` `id`'s response, as the writer sends it: in a buffer
