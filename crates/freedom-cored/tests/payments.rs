@@ -397,3 +397,57 @@ fn callers_and_answers() {
     );
     assert_eq!(reply["result"], json!({ "payments": [] }), "{reply}");
 }
+
+/// A write whose record won't fit its reply is rolled back: the caller is
+/// never told `too_large` for a row that was written (#697), and the core
+/// answers the next request.
+#[test]
+fn a_record_too_large_to_answer_isnt_written() {
+    let root = tempfile::tempdir().unwrap();
+    let (data, locks, grant_root, user_data) = (
+        root.path().join("identity"),
+        root.path().join("locks"),
+        root.path().join("grants"),
+        root.path().join("user"),
+    );
+    for dir in [&grant_root, &user_data] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let mut core = spawn_moved(&data, &locks, &grant_root, &user_data);
+    hello_with_user_data(&mut core, &grant_root, &user_data);
+    let count = |core: &mut common::Core| {
+        call(core, "shell", "payments.get_count", json!({}))["result"]["count"].clone()
+    };
+    let before = count(&mut core);
+    // The request fits one frame; the record answered, its sixteen fields
+    // filled in, doesn't.
+    let metadata = "m".repeat((1 << 20) - 260);
+    let entry = json!({ "kind": "wallet-send", "chainId": 1, "amount": "1", "metadata": metadata });
+    let request = json!({
+        "type": "request", "id": 99_999, "method": "payments.append",
+        "params": { "entry": entry }, "context": { "caller": "shell" },
+    });
+    assert!(serde_json::to_string(&request).unwrap().len() <= 1 << 20);
+    let reply = call(
+        &mut core,
+        "shell",
+        "payments.append",
+        json!({ "entry": entry }),
+    );
+    assert_eq!(
+        reply["error"]["code"],
+        "too_large",
+        "{}",
+        &reply.to_string()[..200]
+    );
+    assert_eq!(reply["error"]["data"]["reason"], "reply_too_large");
+    assert_eq!(count(&mut core), before, "rolled back");
+    // A small one is written, on the same connection.
+    let small = call(
+        &mut core,
+        "shell",
+        "payments.append",
+        json!({ "entry": { "kind": "wallet-send", "chainId": 1, "amount": "1" } }),
+    );
+    assert!(small["result"]["payment"]["id"].is_number(), "{small}");
+}

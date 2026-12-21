@@ -2117,7 +2117,7 @@ impl Vault {
             _ if crate::payments_store::METHODS.contains(&method) => {
                 let wall_ms = self.clocks().wall_ms;
                 self.payments
-                    .request(method, raw, wall_ms)
+                    .request(method, raw, wall_ms, reply_room(id))
                     .map(|result| json_result(id, &result))
             }
             // x402's payments (X402-1): the caps, the token and the
@@ -3070,7 +3070,7 @@ impl Vault {
         let answer = match (recovered, fallback) {
             (Ok(()), _) => {
                 self.accounts
-                    .run(op, &self.state, &mut self.approvals, &self.safe_pending)
+                    .run(id, op, &self.state, &mut self.approvals, &self.safe_pending)
             }
             (Err(error), Some(fallback)) => {
                 crate::log::warn(
@@ -3390,6 +3390,9 @@ impl Vault {
                     }
                     self.accounts
                         .run(
+                            // The core's own write, answered to no request:
+                            // measured as the longest id's would be.
+                            message::MAX_ID,
                             crate::accounts::Op::MarkSafeDeployed {
                                 index: index as f64,
                                 chain_id: fc_safe::constants::CHAIN_ID as f64,
@@ -4086,6 +4089,13 @@ fn json_result<R: Serialize>(id: u64, result: &R) -> Option<Zeroizing<Vec<u8>>> 
     Some(payload)
 }
 
+/// The room an answer to request `id` has in one frame: the payload less
+/// the response around it (`{"type":"response","id":…,"result":…}`).
+pub(crate) fn reply_room(id: u64) -> usize {
+    let envelope = r#"{"type":"response","id":,"result":}"#.len() + id.to_string().len();
+    fc_protocol::frame::MAX_PAYLOAD.saturating_sub(envelope)
+}
+
 /// The refusal of an answer whose reply won't fit one frame.
 pub(crate) fn reply_too_large() -> ErrorBody {
     ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
@@ -4640,6 +4650,11 @@ fn rpc_reply(id: u64, answer: &RpcAnswer) -> Option<Zeroizing<Vec<u8>>> {
             };
             let mut size = Counted(0);
             message::write_result(&mut size, id, &keys).ok()?;
+            // Measured before the one allocation: past one frame, the keys
+            // aren't copied at all (#697).
+            if size.0 > fc_protocol::frame::MAX_PAYLOAD {
+                return Some(error_payload(id, &reply_too_large()));
+            }
             let mut payload = Zeroizing::new(Vec::with_capacity(size.0));
             message::write_result(&mut *payload, id, &keys).ok()?;
             Some(payload)

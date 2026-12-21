@@ -990,3 +990,245 @@ fn a_file_read_back_too_large_is_refused() {
     let one = resolve(&mut core, &mut id, json!({ "index": 0 }));
     assert_eq!(one["account"]["address"], MAIN, "{one}");
 }
+
+/// Request `id` exactly, as main may number one (any id up to 2^53 − 1).
+fn call_id(core: &mut Core, id: u64, method: &str, params: Value) -> Value {
+    core.send(&json!({
+        "type": "request", "id": id, "method": method, "params": params,
+        "context": { "caller": "shell" },
+    }));
+    core.response(id)
+}
+
+/// The bytes of request `id`'s reply carrying `answer` (key order doesn't
+/// change a length).
+fn reply_bytes(id: u64, answer: &Value) -> usize {
+    r#"{"type":"response","id":,"result":}"#.len()
+        + id.to_string().len()
+        + serde_json::to_string(answer).unwrap().len()
+}
+
+/// The file with `wallets` as its list, compact.
+fn write_compact(root: &Path, wallets: &[Value]) {
+    let path = meta_path(root);
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["derivedWallets"] = Value::Array(wallets.to_vec());
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() <= 1 << 20);
+}
+
+/// The list's boundary, with the request's own id and the finished answer:
+/// a reply of exactly one frame is answered, one byte more is refused
+/// `list_too_large`, for a short id and the longest, for `accounts.list`
+/// and `accounts.resolve` (its `metadata` counted).
+#[test]
+fn the_list_boundary_is_the_reply_s_own() {
+    let frame = 1usize << 20;
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, mut id) = with_vault(root.path());
+    call(&mut core, &mut id, "vault.lock", json!({}));
+    // Each request its own id (a reused one ends the session), the pair
+    // of a case the same length: a short one, and the longest legal.
+    let mut ids = [
+        4_u64,
+        5,
+        6,
+        7,
+        9_007_199_254_740_988,
+        9_007_199_254_740_989,
+        9_007_199_254_740_990,
+        9_007_199_254_740_991,
+    ]
+    .into_iter();
+    for _ in 0..2 {
+        for method in ["accounts.list", "accounts.resolve"] {
+            let pair = [ids.next().unwrap(), ids.next().unwrap()];
+            let max_id = pair[1];
+            assert_eq!(pair[0].to_string().len(), max_id.to_string().len());
+            let rows = if method == "accounts.list" {
+                17_000
+            } else {
+                5_800
+            };
+            let names = |pad: usize| -> Vec<String> {
+                (1..=rows)
+                    .map(|n| {
+                        if n == 1 {
+                            "p".repeat(pad + 1)
+                        } else {
+                            "n".to_owned()
+                        }
+                    })
+                    .collect()
+            };
+            let answer = |pad: usize| -> Value {
+                let names = names(pad);
+                if method == "accounts.list" {
+                    json!({ "wallets": names.iter().enumerate().map(|(i, name)| json!({
+                        "index": i + 1, "name": name, "address": null, "type": "mnemonic",
+                    })).collect::<Vec<_>>() })
+                } else {
+                    json!({
+                        "unlocked": false,
+                        "accounts": names.iter().enumerate().map(|(i, name)| json!({
+                            "index": i + 1, "kind": "vault", "name": name, "address": null,
+                            "recorded_address": null, "recorded": true, "can_sign": false,
+                            "reason": "locked", "shadowed": false, "duplicate": false,
+                        })).collect::<Vec<_>>(),
+                        "active_index": 0, "metadata": "ok",
+                    })
+                }
+            };
+            let pad = frame - reply_bytes(max_id, &answer(0));
+            assert_eq!(reply_bytes(max_id, &answer(pad)), frame);
+            for (extra, fits) in [(0, true), (1, false)] {
+                let wallets: Vec<Value> = names(pad + extra)
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| json!({ "index": i + 1, "name": name }))
+                    .collect();
+                write_compact(root.path(), &wallets);
+                let reply = call_id(&mut core, pair[extra], method, json!({}));
+                let at = format!("{method} id {max_id} +{extra}");
+                if fits {
+                    assert!(
+                        reply["result"].is_object(),
+                        "{at}: {}",
+                        &reply.to_string()[..200]
+                    );
+                    assert_eq!(reply["result"], answer(pad), "{at}");
+                } else {
+                    assert_eq!(reply["error"]["code"], "too_large", "{at}");
+                    assert_eq!(reply["error"]["data"]["reason"], "list_too_large", "{at}");
+                }
+            }
+        }
+    }
+}
+
+/// A write whose answer won't fit one frame changes nothing; a write that
+/// would make the file past what a load reads is refused before it
+/// replaces it; and the first list's default isn't written where it would
+/// be (#697).
+#[test]
+fn a_write_that_can_t_be_answered_or_read_back_changes_nothing() {
+    let frame = 1usize << 20;
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, _) = with_vault(root.path());
+    let path = meta_path(root.path());
+    let before = std::fs::read(&path).unwrap();
+    // A name whose request fits exactly, and whose answer, with the new
+    // account's address, doesn't.
+    let id = 777;
+    let request_bytes = |name: &str| {
+        serde_json::to_string(&json!({
+            "type": "request", "id": id, "method": "accounts.add_mnemonic",
+            "params": { "name": name }, "context": { "caller": "shell" },
+        }))
+        .unwrap()
+        .len()
+    };
+    let name = "a".repeat(frame - request_bytes(""));
+    assert_eq!(request_bytes(&name), frame);
+    let answer =
+        json!({ "wallet": { "index": 1, "name": name, "address": SECOND, "type": "mnemonic" } });
+    assert!(reply_bytes(id, &answer) > frame);
+    let reply = call_id(
+        &mut core,
+        id,
+        "accounts.add_mnemonic",
+        json!({ "name": name }),
+    );
+    assert_eq!(
+        reply["error"]["code"],
+        "too_large",
+        "{}",
+        &reply.to_string()[..200]
+    );
+    assert_eq!(reply["error"]["data"]["reason"], "reply_too_large");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing written");
+    // A rename whose answer is small and whose file would be past 1 MiB.
+    let long = "r".repeat(frame - 200);
+    let reply = call_id(
+        &mut core,
+        778,
+        "accounts.rename",
+        json!({ "index": 0, "name": long }),
+    );
+    assert_eq!(
+        reply["error"]["code"],
+        "too_large",
+        "{}",
+        &reply.to_string()[..200]
+    );
+    assert_eq!(reply["error"]["data"]["reason"], "file_too_large");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing replaced");
+    // A nearly full file without a list: the default is answered, unwritten.
+    let mut value: Value = serde_json::from_slice(&before).unwrap();
+    value.as_object_mut().unwrap().remove("derivedWallets");
+    value.as_object_mut().unwrap().remove("activeWalletIndex");
+    let base = serde_json::to_string(&value).unwrap().len();
+    value["note"] = json!("n".repeat(frame - base - 40));
+    let legacy = serde_json::to_string(&value).unwrap();
+    assert!(legacy.len() <= frame);
+    std::fs::write(&path, &legacy).unwrap();
+    let listed = call_id(&mut core, 779, "accounts.list", json!({}));
+    assert_eq!(
+        listed["result"]["wallets"][0]["index"],
+        0,
+        "{}",
+        &listed.to_string()[..200]
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy, "unwritten");
+    let active = call_id(&mut core, 780, "accounts.active", json!({}));
+    assert_eq!(active["result"]["index"], 0, "{active}");
+}
+
+/// The final writer: any reply past the limit goes as `too_large` to its
+/// own request, any event past it is dropped, and the core answers the
+/// next request (a test build's lower limit stands in for one frame).
+#[test]
+fn nothing_the_core_sends_ends_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = spawn_env(
+        "serve",
+        &root.path().join("identity"),
+        &root.path().join("locks"),
+        &[],
+        &[
+            ("FREEDOM_CORED_TEST_REPLY_LIMIT", "200"),
+            ("FREEDOM_CORED_TEST_REPLY_LIMIT_FROM", "1000"),
+            ("FREEDOM_CORED_TEST_EVENT_LIMIT", "10"),
+        ],
+    );
+    std::fs::create_dir_all(&core.grant_root).unwrap();
+    core.store_moved = vec!["vault_meta"];
+    core.grant_moved = vec!["dapp"];
+    core.hello();
+    let mut id = 1;
+    let imported = call(
+        &mut core,
+        &mut id,
+        "vault.import",
+        json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON), "user_knows_password": true }),
+    );
+    assert_eq!(result(&imported)["addresses"]["user_wallet"], MAIN);
+    // Past the limit, the file read back (a vault reply) goes as
+    // `too_large` to its own id; replies within it are untouched.
+    let meta = call_id(&mut core, 1000, "accounts.meta", json!({}));
+    assert_eq!(meta["error"]["code"], "too_large", "{meta}");
+    assert_eq!(meta["error"]["data"]["reason"], "reply_too_large", "{meta}");
+    let listed = call_id(&mut core, 1001, "accounts.list", json!({}));
+    assert!(listed["result"].is_object(), "{listed}");
+    let grants = call_id(
+        &mut core,
+        1002,
+        "approval.grants",
+        json!({ "kind": "dapp" }),
+    );
+    assert!(grants.to_string().len() <= 200, "{grants}");
+    // An event past it (the lock's) goes nowhere; the core answers on.
+    call_id(&mut core, 1003, "vault.lock", json!({}));
+    let active = call_id(&mut core, 1004, "accounts.active", json!({}));
+    assert_eq!(active["result"]["index"], 0, "{active}");
+}

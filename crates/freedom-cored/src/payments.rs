@@ -36,6 +36,9 @@ pub enum Error {
     /// The reference throws this, before anything is written.
     Thrown(Thrown),
     Sqlite(rusqlite::Error),
+    /// The record a write answers wouldn't fit its reply: the write is
+    /// rolled back (#697).
+    TooLarge,
 }
 
 impl fmt::Display for Error {
@@ -43,6 +46,7 @@ impl fmt::Display for Error {
         match self {
             Error::Thrown(thrown) => write!(f, "{thrown}"),
             Error::Sqlite(e) => write!(f, "{e}"),
+            Error::TooLarge => f.write_str("the record is too large to answer"),
         }
     }
 }
@@ -159,11 +163,39 @@ fn update_in(
 /// One `payment-history.sqlite`, through its one connection.
 pub struct Payments {
     conn: Connection,
+    /// The most a record a write answers may take once serialized: the
+    /// room its request's reply has ([`Payments::set_row_room`]).
+    row_room: usize,
 }
 
 impl Payments {
     pub fn new(conn: Connection) -> Self {
-        Payments { conn }
+        Payments {
+            conn,
+            row_room: usize::MAX,
+        }
+    }
+
+    /// The room the next write's answered record has.
+    pub fn set_row_room(&mut self, room: usize) {
+        self.row_room = room;
+    }
+
+    /// [`Payments::write`] for a write that answers the record it wrote:
+    /// a record past the reply's room rolls the write back, so nothing is
+    /// written that the caller can't be told of (#697).
+    fn write_row(
+        &mut self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<JsValue, Error>,
+    ) -> Result<JsValue, Error> {
+        let room = self.row_room;
+        self.write(|tx| {
+            let row = f(tx)?;
+            if row.stringify().len() > room {
+                return Err(Error::TooLarge);
+            }
+            Ok(row)
+        })
     }
 
     fn write<T>(
@@ -181,7 +213,7 @@ impl Payments {
     /// `append(entry)`: the record inserted.
     pub fn append(&mut self, entry: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         let statement = codec::append(entry, now_ms)?;
-        self.write(|tx| {
+        self.write_row(|tx| {
             run(tx, &statement)?;
             #[expect(
                 clippy::cast_precision_loss,
@@ -195,7 +227,7 @@ impl Payments {
     /// `update(id, patch)`.
     pub fn update(&mut self, id: &JsValue, patch: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         codec::update(id, patch, now_ms)?;
-        self.write(|tx| update_in(tx, id, patch, now_ms))
+        self.write_row(|tx| update_in(tx, id, patch, now_ms))
     }
 
     /// `markConfirmed(id, receipt)`.
@@ -224,7 +256,7 @@ impl Payments {
     /// transaction.
     pub fn mark_dropped(&mut self, id: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         codec::by_id(id)?;
-        self.write(|tx| {
+        self.write_row(|tx| {
             let existing = row_by_id(tx, id)?;
             match codec::dropped_patch(existing.as_ref()) {
                 Some(patch) => update_in(tx, id, &patch, now_ms),
@@ -243,7 +275,7 @@ impl Payments {
         now_ms: f64,
     ) -> Result<JsValue, Error> {
         codec::by_id(id)?;
-        self.write(|tx| {
+        self.write_row(|tx| {
             let current = row_by_id(tx, id)?;
             match codec::dropped_seen_patch(current.as_ref(), seen_at) {
                 Some(patch) => update_in(tx, id, &patch, now_ms),

@@ -867,7 +867,11 @@ impl Naming {
 
     /// Queues a reply or a cancel behind any that wait for the writer.
     fn send(&mut self, payload: &[u8]) -> Flow {
-        let frame = transport::frame(payload).ok_or(Stop::Protocol("oversized_message"))?;
+        // A reply past one frame goes as `too_large`; nothing past it ends
+        // the thread (#697).
+        let Some(frame) = transport::frame_bounded(payload) else {
+            return self.pump();
+        };
         self.outbox.push_back(frame);
         self.pump()
     }

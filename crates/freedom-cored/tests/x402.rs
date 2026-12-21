@@ -1492,3 +1492,61 @@ fn a_cap_payment_is_sent_only_while_its_cap_stands() {
         false
     );
 }
+
+/// A payment whose reply won't fit one frame is refused before anything is
+/// charged or signed (#697): before, the cap's charge was written and the
+/// reply was past what the core can send.
+#[test]
+fn a_payment_too_large_to_answer_charges_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let marker = root.path().join("signs");
+    let marker_env = marker.to_string_lossy().into_owned();
+    let mut core = start(
+        root.path(),
+        &["x402"],
+        &[("FREEDOM_CORED_TEST_X402_SIGN_MARKER", &marker_env)],
+    );
+    let mut id = 10;
+    unlock(&mut core, &mut id);
+    let accept = entry(USDC, "10000");
+    let reqs = requirements(vec![accept.clone()]);
+    let tab = detection(1, &format!("{SELLER}/a"));
+    let grant = json!({ "cap_amount": "100000", "window_seconds": 3600 });
+    let t = token(&mut core, &mut id, 0, &tab, 0, &accept, Some(grant.clone()));
+    result(&pay_with_token(
+        &mut core,
+        &mut id,
+        &t,
+        0,
+        &tab,
+        &reqs,
+        0,
+        Some(grant),
+    ));
+    let _ = changed(&mut core, &mut id);
+    let (caps_before, signed_before) = (caps(&core), signs(&marker));
+    // The request fits one frame; the signed payment, which carries the
+    // resource back, and its reply around it don't.
+    let mut big = requirements(vec![accept.clone()]);
+    big["resource"]["description"] = json!("d".repeat((1 << 20) - 700));
+    let params = cap_params(&detection(2, &format!("{SELLER}/b")), &big, false, true);
+    let request = json!({ "type": "request", "id": 99, "method": "x402.authorize", "params": params, "context": shell() });
+    assert!(serde_json::to_string(&request).unwrap().len() <= 1 << 20);
+    let reply = call(&mut core, &mut id, "x402.authorize", params);
+    assert_eq!(
+        reply["error"]["code"],
+        "invalid_argument",
+        "{}",
+        &reply.to_string()[..300]
+    );
+    assert_eq!(caps(&core), caps_before, "no charge");
+    assert_eq!(signs(&marker), signed_before, "nothing signed");
+    // The cap still pays a payment that fits.
+    let paid = pay_with_cap(
+        &mut core,
+        &mut id,
+        &detection(3, &format!("{SELLER}/c")),
+        &reqs,
+    );
+    assert_eq!(result(&paid)["charged"], true, "{paid}");
+}

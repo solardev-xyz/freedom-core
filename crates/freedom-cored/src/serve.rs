@@ -2753,8 +2753,10 @@ impl Core {
     /// one. Past the loop's allowance it waits in the outbox, and requests
     /// wait with it.
     fn send(&mut self, payload: &[u8]) -> Flow {
-        let Some(frame) = transport::frame(payload) else {
-            return Flow::Exit(Exit::Internal);
+        // A reply past one frame goes as `too_large`, an event past it not
+        // at all: the core never ends on what it sends (#697).
+        let Some(frame) = transport::frame_bounded(payload) else {
+            return Flow::Continue;
         };
         self.outbox.send(frame, Instant::now(), self.vault.epoch())
     }
@@ -2764,8 +2766,8 @@ impl Core {
     /// the handoff to the writer). If that epoch has ended by the time it
     /// would go, it goes as `vault_locked` instead, in its place.
     fn send_under(&mut self, payload: &[u8], id: u64, epoch: u64) -> Flow {
-        let Some(frame) = transport::frame(payload) else {
-            return Flow::Exit(Exit::Internal);
+        let Some(frame) = transport::frame_bounded(payload) else {
+            return Flow::Continue;
         };
         let waiting = Waiting {
             frame,

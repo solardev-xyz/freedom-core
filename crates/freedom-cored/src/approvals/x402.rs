@@ -560,6 +560,23 @@ fn ledger_operation(
 }
 
 /// A reply's JSON text, as it is.
+/// Whether request `id`'s reply carrying `result` fits one frame.
+fn fits_one_frame(id: u64, result: &Value) -> bool {
+    struct Counted(usize);
+    impl std::io::Write for Counted {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut size = Counted(0);
+    fc_protocol::message::write_result(&mut size, id, result).is_ok()
+        && size.0 <= fc_protocol::frame::MAX_PAYLOAD
+}
+
 fn raw(text: String) -> Result<Box<serde_json::value::RawValue>, ErrorBody> {
     serde_json::value::RawValue::from_string(text).map_err(|_| crate::vault::internal())
 }
@@ -779,6 +796,52 @@ impl Approvals {
             Some(_) => None,
             None => Some((X402State::draw_id()?, raw(built.typed_data().to_owned())?)),
         };
+        // Every reply this payment will be answered with, measured whole
+        // before anything is charged, held or reserved: one past a frame
+        // would answer `too_large` for a charge that stands (#697). A
+        // signature's text is always 132 characters, a reservation's ID 32
+        // and a grant's reply a few fields, so the measure is the reply's.
+        {
+            let signature = format!("0x{}", "0".repeat(130));
+            let reservation = "0".repeat(32);
+            let grant = matches!(authority, Authority::Token(_))
+                .then(|| json!({ "added": false, "reason": "x".repeat(32), "durable": false }));
+            let settled = |payload: String, answered: bool| -> Result<Value, ErrorBody> {
+                let mut reply =
+                    json!({ "payload": raw(payload)?, "charged": true, "durable": false });
+                if answered {
+                    reply["reservation"] = json!(reservation);
+                    reply["accept_index"] = json!(index);
+                }
+                if let Some(grant) = &grant {
+                    reply["grant"] = grant.clone();
+                }
+                Ok(reply)
+            };
+            let fits = match &handed {
+                // The vault key's payment answers this request.
+                None => fits_one_frame(id, &settled(built.payload_with(&signature), true)?),
+                // A device's: this request's reply, and its settlement's,
+                // to a request still to come (measured as the longest id's).
+                Some((_, typed_data)) => {
+                    let first = json!({
+                        "device": { "typed_data": typed_data, "hash": fc_evm::to_hex(&[0u8; 32]) },
+                        "accept_index": index,
+                        "charged": true,
+                        "reservation": reservation,
+                        "durable": false,
+                    });
+                    fits_one_frame(id, &first)
+                        && fits_one_frame(
+                            fc_protocol::message::MAX_ID,
+                            &settled(built.payload_with(&signature), false)?,
+                        )
+                }
+            };
+            if !fits {
+                return Err(invalid("requirements: too large a payment to answer"));
+            }
+        }
         // A cap's charge is written before anything is signed or handed to
         // a device: one the file lacks is not applied, and nothing is
         // signed (`x402-at-sign`). A Ledger payment made with `now_s` only

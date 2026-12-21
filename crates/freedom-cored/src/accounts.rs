@@ -675,6 +675,16 @@ impl Store {
             return Err(not_moved());
         }
         let text = meta.text().ok_or_else(crate::vault::internal)?;
+        // A file past what a load reads would be set aside by the next
+        // request, every account with it: refused before it replaces the
+        // one there (#697).
+        if text.len() > vault_meta::MAX_FILE_BYTES {
+            return Err(ErrorBody::new(
+                ErrorCode::TooLarge,
+                "vault-meta.json would be past its size limit",
+            )
+            .with_data(json!({ "reason": "file_too_large", "file": STORE })));
+        }
         match write_file(&self.path(), text.as_bytes(), &GrantWrite(STORE)) {
             Ok(Done::Durable) => Ok(true),
             Ok(Done::NotDurable) => {
@@ -697,6 +707,7 @@ impl Store {
     /// it clears.
     pub fn run(
         &self,
+        id: u64,
         op: Op,
         state: &VaultState,
         approvals: &mut Approvals,
@@ -712,6 +723,9 @@ impl Store {
             return Err(not_moved());
         }
         let (mut meta, set_aside_now) = self.load_noting()?;
+        // The answer's refusal past one frame, by the operation: a list
+        // says so (#697).
+        let list = matches!(op, Op::List | Op::Resolve { .. });
         let mut answer = JsValue::Object(Vec::new());
         let wrote = match op {
             Op::Meta => {
@@ -724,11 +738,6 @@ impl Store {
             }
             Op::Resolve { query } => {
                 answer = resolve(&meta, state, &query);
-                // A vault reply is one frame: one past it would end the
-                // daemon, so an answer whose reply, envelope included,
-                // won't fit is refused instead (the file's 1 MiB bound
-                // doesn't bound a list's answer).
-                fits_one_frame(&answer)?;
                 answer.set(
                     "metadata",
                     JsValue::string(self.metadata(&meta, set_aside_now)),
@@ -738,13 +747,10 @@ impl Store {
             Op::List => {
                 let listed = meta.list(|accounts| derive_all(state, accounts))?;
                 answer.set("wallets", JsValue::Array(listed.value));
-                // A list whose reply won't fit one frame is refused, as
-                // `accounts.resolve`'s is: the file's bound doesn't bound it.
-                // The first list's default is small, so nothing is written
-                // past a refusal.
-                fits_one_frame(&answer)?;
-                // Before the move the default is answered, not written.
-                listed.wrote && self.moved
+                // Before the move the default is answered, not written; nor
+                // where writing it would make a file past what a load reads
+                // (a nearly full legacy file without a list).
+                listed.wrote && self.moved && fits_the_file(&meta)
             }
             Op::AddMnemonic { name } => {
                 let changed = meta
@@ -875,6 +881,19 @@ impl Store {
             }
             Op::LedgerChecked { .. } => return Err(crate::vault::internal()),
         };
+        // The whole reply measured before anything is written, with the
+        // request's own id, `durable: false` counted where a write may add
+        // it: past one frame the request is refused with nothing changed,
+        // never answered `too_large` for a write that happened (#697).
+        let durable_room = if wrote { DURABLE_FALSE.len() } else { 0 };
+        if reply_len(id, answer.stringify().len() + durable_room) > fc_protocol::frame::MAX_PAYLOAD
+        {
+            return Err(too_large(if list {
+                "list_too_large"
+            } else {
+                "reply_too_large"
+            }));
+        }
         if wrote && !self.save(&meta)? {
             answer.set("durable", JsValue::Bool(false));
         }
@@ -1492,27 +1511,28 @@ impl account_list::Vault for Importer<'_> {
     }
 }
 
-/// The response around an answer, for the largest request id: the whole
-/// reply a vault answer becomes (`message::write_result`) is this plus the
-/// answer's own text, and must fit one frame's payload.
-const RESPONSE_ENVELOPE: &str = r#"{"type":"response","id":18446744073709551615,"result":}"#;
+/// The response around an answer: `message::write_result` writes
+/// `{"type":"response","id":` + the id + `,"result":` + the answer + `}`.
+const RESPONSE_ENVELOPE: &str = r#"{"type":"response","id":,"result":}"#;
 
-/// The largest `accounts.list` or `accounts.resolve` answer: whatever the
-/// request id, its reply fits one frame ([`fc_protocol::frame::MAX_PAYLOAD`]).
-const LIST_REPLY_BOUND: usize = fc_protocol::frame::MAX_PAYLOAD - RESPONSE_ENVELOPE.len();
+/// What a write may add to an answer once it is measured.
+const DURABLE_FALSE: &str = r#","durable":false"#;
 
-/// `answer` if its reply fits one frame, else `too_large` with
-/// `list_too_large`. Every vault reply is bounded at last
-/// ([`crate::vault::reply_too_large`]); the lists say which.
-fn fits_one_frame(answer: &JsValue) -> Result<(), ErrorBody> {
-    if answer.stringify().len() > LIST_REPLY_BOUND {
-        return Err(ErrorBody::new(
-            ErrorCode::TooLarge,
-            "The account list is too large to answer",
-        )
-        .with_data(json!({ "reason": "list_too_large" })));
-    }
-    Ok(())
+/// The length of request `id`'s reply carrying an answer of `answer` bytes.
+fn reply_len(id: u64, answer: usize) -> usize {
+    RESPONSE_ENVELOPE.len() + id.to_string().len() + answer
+}
+
+/// The refusal of an answer whose reply won't fit one frame.
+fn too_large(reason: &str) -> ErrorBody {
+    ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
+        .with_data(json!({ "reason": reason }))
+}
+
+/// Whether `meta`'s text is within what a load reads.
+fn fits_the_file(meta: &VaultMeta) -> bool {
+    meta.text()
+        .is_some_and(|text| text.len() <= vault_meta::MAX_FILE_BYTES)
 }
 
 /// `accounts.resolve`'s question (freedom-browser #1566): one account by

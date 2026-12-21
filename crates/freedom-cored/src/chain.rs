@@ -1193,7 +1193,11 @@ impl Chain {
 
     /// Queues a small reply behind the control frames that wait.
     fn send(&mut self, payload: &[u8]) -> Flow {
-        let frame = transport::frame(payload).ok_or(Stop::Protocol("oversized_message"))?;
+        // A reply past one frame goes as `too_large`; nothing past it ends
+        // the thread (#697).
+        let Some(frame) = transport::frame_bounded(payload) else {
+            return self.pump();
+        };
         self.control.push_back(frame);
         self.pump()
     }

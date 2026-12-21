@@ -1618,6 +1618,54 @@ fn begin<W: Write>(
     }
 }
 
+/// Frames one outbound message, never past one frame's payload (the
+/// limit every single-frame writer shares): a response that won't fit
+/// becomes a small `too_large` error (`data.reason: "reply_too_large"`) to
+/// the same request id, and the core goes on; an event or an outbound
+/// request that won't fit is dropped and logged, nothing waiting on it.
+/// `None` for a message dropped, or one that can't be framed at all.
+pub fn frame_bounded(payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let id = response_id(payload);
+    let limit = match id {
+        Some(id) => crate::testhooks::reply_limit(id, MAX_PAYLOAD),
+        None => crate::testhooks::event_limit(MAX_PAYLOAD),
+    };
+    if payload.len() <= limit {
+        return frame(payload);
+    }
+    match id {
+        Some(id) => {
+            crate::log::warn(
+                "a reply past one frame is answered too_large",
+                serde_json::json!({ "bytes": payload.len() }),
+            );
+            frame(&crate::vault::error_payload(
+                id,
+                &crate::vault::reply_too_large(),
+            ))
+        }
+        None => {
+            crate::log::warn(
+                "an outbound message past one frame is dropped",
+                serde_json::json!({ "bytes": payload.len() }),
+            );
+            None
+        }
+    }
+}
+
+/// The request id of a response, as `message::write_result` and
+/// `write_error` begin one (`{"type":"response","id":N,`); none for an
+/// event, an outbound request, or anything else.
+fn response_id(payload: &[u8]) -> Option<u64> {
+    let rest = payload.strip_prefix(br#"{"type":"response","id":"#)?;
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || rest.get(digits) != Some(&b',') {
+        return None;
+    }
+    std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()
+}
+
 /// Frames one JSON message.
 pub fn frame(payload: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let mut out = Zeroizing::new(Vec::with_capacity(payload.len() + 5));
