@@ -1372,3 +1372,41 @@ fn a_cursor_holds_its_place_across_a_change() {
     );
     assert!(!rest.contains(&before) && !rest.contains(&lows[1]) && !rest.contains(&mids[3]));
 }
+
+/// An unknown intent's id, quoted in `INTENT_UNKNOWN`, is at most 64
+/// characters of it (design 0001, "Error replies stay small"): an id that
+/// fills a whole request frame still gets its refusal's code back, which a
+/// reply quoting it whole, past one frame, would lose.
+#[test]
+fn an_unknown_intents_id_is_quoted_short() {
+    let mut main = Main::new(&["intents"]);
+    main.start();
+    for method in ["intents.fields", "intents.hashes"] {
+        // The request is exactly one frame.
+        let empty = format!(
+            r#"{{"type":"request","id":{},"method":"{method}","params":{{"intent_id":""}},"context":{{"caller":"shell"}}}}"#,
+            main.next_id + 1
+        );
+        let id = "u".repeat((1 << 20) - empty.len());
+        let refused = main.call(method, &json!({ "intent_id": id }).to_string());
+        assert_eq!(code(&refused), "invalid_argument", "{method}");
+        assert_eq!(
+            refused["error"]["data"]["code"], "INTENT_UNKNOWN",
+            "{method}: {}",
+            refused["error"]["message"]
+        );
+        assert_eq!(
+            refused["error"]["message"],
+            format!("Unknown wallet intent {}…", "u".repeat(64)),
+            "{method}"
+        );
+        // An id of 64 characters or fewer is quoted whole.
+        let id = "v".repeat(64);
+        let refused = main.call(method, &json!({ "intent_id": id }).to_string());
+        assert_eq!(
+            refused["error"]["message"],
+            format!("Unknown wallet intent {id}"),
+            "{method}"
+        );
+    }
+}

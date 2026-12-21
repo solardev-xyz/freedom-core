@@ -558,7 +558,11 @@ fn count_arg(value: Option<&JsValue>, default: usize, most: usize) -> Result<usi
     }
 }
 
-/// `INTENT_UNKNOWN`, as `void_refusal` answers it.
+/// `INTENT_UNKNOWN`, as `void_refusal` answers it. `fields` and `hashes`,
+/// the core's own reads, give it at most 64 characters of the id they were
+/// asked for ([`fc_evm::shortened`]; design 0001, "Error replies stay
+/// small"): any string reaches them, and a reply quoting one whole past a
+/// frame would lose its code.
 fn unknown_intent(id: &str) -> ErrorBody {
     refused(Refusal {
         code: "INTENT_UNKNOWN",
@@ -608,7 +612,7 @@ fn read(state: &Intents, file: u64, method: &str, p: &Params) -> Result<String, 
                     page.next
                         .map_or_else(|| "null".to_owned(), |next| next.to_string())
                 ),
-                None => return Err(unknown_intent(p.id())),
+                None => return Err(unknown_intent(&fc_evm::shortened(p.id()))),
             }
         }
         "intents.hashes" => {
@@ -622,7 +626,7 @@ fn read(state: &Intents, file: u64, method: &str, p: &Params) -> Result<String, 
                     page.next
                         .map_or_else(|| "null".to_owned(), |next| next.to_string())
                 ),
-                None => return Err(unknown_intent(p.id())),
+                None => return Err(unknown_intent(&fc_evm::shortened(p.id()))),
             }
         }
         "intents.list" => format!(r#"{{"intents":{}}}"#, texts(state.list())),
