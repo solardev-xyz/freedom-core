@@ -861,6 +861,34 @@ pub fn open_at(parent: BorrowedHandle<'_>, name: &OsStr, how: OpenAt) -> io::Res
     nt_create(parent, &mut wide, how, SHARE_ALL)
 }
 
+/// Opens the named data stream `stream` of the file or directory `owner`
+/// is open on, as `how` says (`NtCreateFile` relative to `owner`, the name
+/// `:<stream>`): the stream of that object itself, wherever it now is,
+/// never by a path. `stream` must be a plain name (no separator, `:` or
+/// NUL): `InvalidInput` otherwise. A stream is no entry of a directory's
+/// listing.
+pub fn open_stream_at(
+    owner: BorrowedHandle<'_>,
+    stream: &OsStr,
+    how: OpenAt,
+) -> io::Result<OwnedHandle> {
+    let name: Vec<u16> = stream.encode_wide().collect();
+    if name.is_empty()
+        || name
+            .iter()
+            .any(|unit| matches!(*unit, 0x00 | 0x2f | 0x3a | 0x5c))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a plain stream name",
+        ));
+    }
+    let mut wide = Vec::with_capacity(name.len() + 1);
+    wide.push(0x3a);
+    wide.extend(name);
+    nt_create(owner, &mut wide, how, SHARE_ALL)
+}
+
 /// [`open_at`], sharing reading and writing but not deletion (no
 /// `FILE_SHARE_DELETE`): while the handle is open, no other open may ask for
 /// `DELETE`, which a rename, a move and a deletion all need, so what it is

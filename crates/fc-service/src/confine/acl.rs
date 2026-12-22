@@ -155,10 +155,18 @@
 //!   [`WalkOptions::max_entries`], counted apart; ten times as many names
 //!   listed; and half the time to the deadline, a second at most, which
 //!   every start with a large grant pays) are shared among the marked
-//!   grants, each a turn, and end a turn, not the walk. A turn starts where
-//!   the grant's last one stopped ([`WalkOptions::cursor`]), so each name
-//!   is checked within a bounded number of starts. A healthy directory
-//!   another program holds is left for a later start.
+//!   grants, each a turn, at least one check and one name listed each, and
+//!   end a turn, not the walk. A turn starts where the grant's last one
+//!   stopped ([`WalkOptions::cursor`]): the way back there (the names
+//!   listed before that place in each directory on its path, and those
+//!   directories, verified before) costs no share of the checks or names
+//!   listed anew, only time and the walk's ceiling of names listed. So
+//!   each name is checked within a bounded number of starts **where its
+//!   turn can reach it**: a place behind more names than the ceiling, or
+//!   more than the turn's time can list, isn't reached, the walk says so
+//!   ([`Walked::unreached`]), and what lies past it isn't verified while
+//!   that lasts. A healthy directory another program holds is left for a
+//!   later start.
 //! - **Resumable:** an entry that already has G's entry and the label is left
 //!   as it is, and a directory that has them is skipped whole by pass 1, so
 //!   a walk cut off (by main's hello deadline, say) keeps what it did, and
@@ -171,8 +179,14 @@
 //!   last one did), at most
 //!   [`MAX_LEVELS`] levels below each. Past either it stops, unfinished. A
 //!   grant with more entries than that is finished by later walks, which
-//!   skip what the earlier ones finished. The relaunch also gives it a
-//!   deadline ([`WalkOptions::deadline`], T14), checked at every name read,
+//!   skip what the earlier ones finished, **except** where the names a walk
+//!   takes again at every start fill the bound before it changes anything:
+//!   each name of a file with several names is counted and held at every
+//!   start until pass 2 decides it, so enough of them before the bound
+//!   stop each start at the same place. The walk says so
+//!   ([`Walked::stuck`]); it isn't resumable as that tree stands. The
+//!   relaunch also gives it a deadline ([`WalkOptions::deadline`], T14),
+//!   checked at every name read and at each linked file pass 2 takes,
 //!   which stops it the same way.
 //! - **A volume without persistent ACLs** (FAT, exFAT) is left alone and
 //!   counted ([`Walked::without_acls`]): a token protects nothing there, and
@@ -183,10 +197,15 @@
 //! cover: a file another process moves into a grant after the walk's last
 //! look at its directory (a rename keeps the file's own DACL) has no entry
 //! for G, and the relaunched service can't open it until a later walk's
-//! verification reads it (at the next start, or a later one where the
-//! grant is too large to verify in one); and a file with several names made
+//! verification reads it: a later start whose turn reaches it, which isn't
+//! promised to be the next (a grant too large to verify in one, a place
+//! its turn can't reach, [`Walked::unreached`]); so does a name whose
+//! object changed between its listing and its open, which the second
+//! listing may take for unchanged; and a file with several names made
 //! during the walk after pass 2 is left to the process that made it, as the
-//! race model leaves a link.
+//! race model leaves a link. A file with several names whose names a start
+//! didn't all reach is skipped, and reported apart from one with a name
+//! outside ([`Walked::linked_unconfirmed`]).
 
 use std::fmt;
 use std::path::Path;
@@ -198,14 +217,17 @@ use sha2::{Digest, Sha256};
 #[cfg(windows)]
 mod walk;
 
-/// The alternate data stream, on a service's own data directory (its first
-/// grant), where the relaunch keeps the verification's place in each
-/// marked grant between starts ([`WalkOptions::cursor`]): a stream, not a
-/// file, so the directory's listing, which the service and its tests read
-/// as its store, holds nothing more.
+/// The alternate data stream, on the first grant's directory (the
+/// relaunch's is the service's own data directory), where the walk keeps
+/// the verification's place in each marked grant between starts
+/// ([`WalkOptions::cursor`]): a stream, not a file, so the directory's
+/// listing, which the service and its tests read as its store, holds
+/// nothing more.
 pub const WALK_CURSOR: &str = "freedom-acl-walk";
 
-/// The path of [`WALK_CURSOR`] on the directory at `dir`.
+/// The path of [`WALK_CURSOR`] on the directory at `dir`, for a test or a
+/// tool that reads it; the walk itself opens it through the directory's
+/// handle.
 pub fn walk_cursor(dir: &Path) -> std::path::PathBuf {
     let mut text = dir.as_os_str().to_owned();
     text.push(":");
@@ -369,13 +391,33 @@ pub struct Walked {
     /// The reparse points among `skipped`.
     pub reparse_points: u64,
     /// The files with a name outside the grants among `skipped`, once per
-    /// grant each was met in.
+    /// grant each was met in: every grant's tree was read whole this start,
+    /// so each name not counted is outside them.
     pub linked_outside: u64,
+    /// The files with several names among `skipped` whose names this start
+    /// didn't all count while some grant's tree wasn't read whole (a
+    /// verification turn stopped partway, a held directory left for later,
+    /// a refusal): the rest may be inside the grants, unread, so they are
+    /// skipped as outside links are, and counted apart from them, once per
+    /// grant each was met in.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub linked_unconfirmed: u64,
     /// Entries it couldn't open, read or write, and grants whose directory
     /// it couldn't use. The first one's why is [`Walked::refusal`].
     pub refused: u64,
     /// Grants left alone because their volume keeps no ACLs (FAT, exFAT).
     pub without_acls: u64,
+    /// Marked grants whose verification couldn't reach where its last turn
+    /// stopped within this start's bounds: what lies past that place isn't
+    /// verified while that lasts (the cursor is kept).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unreached: u64,
+    /// The walk stopped at its entries bound having changed nothing: the
+    /// names it takes before the bound (files with several names, which
+    /// each start counts again) can't be done by later starts either, so
+    /// it isn't resumable as it stands.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stuck: bool,
     /// Every grant done: everything below each one walked with nothing
     /// refused, and each grant's directory then marked, or marked already.
     pub finished: bool,
@@ -386,6 +428,10 @@ pub struct Walked {
     /// path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 /// Why [`walk`] stopped before the end.
@@ -426,13 +472,16 @@ pub struct WalkOptions {
     /// fails too: the test seam for that refusal.
     #[doc(hidden)]
     pub fail_restore: bool,
-    /// Where the verification of the marked grants keeps, between starts,
-    /// the place in each grant it got to ([`walk`]'s module docs): read at
-    /// the walk's start, written at its end only while a place is kept,
-    /// removed once none is. `None`: each walk verifies from the start.
-    /// The relaunch keeps it in a stream on the service's own data
-    /// directory, its first grant ([`walk_cursor`]).
-    pub cursor: Option<std::path::PathBuf>,
+    /// Whether the verification of the marked grants keeps, between
+    /// starts, the place in each grant it got to ([`walk`]'s module docs),
+    /// in the stream [`WALK_CURSOR`] on the first grant's directory, opened
+    /// through the handle the walk accepted that directory by: read at the
+    /// walk's start, bounded, written at its end only while a place is
+    /// kept, removed once none is. Nothing is read or written where the
+    /// first grant is refused. `false`: each walk verifies from the start.
+    /// The relaunch keeps it: the first grant is the service's own data
+    /// directory.
+    pub cursor: bool,
 }
 
 impl Default for WalkOptions {
@@ -444,7 +493,7 @@ impl Default for WalkOptions {
             stop_after: None,
             fail_readback: None,
             fail_restore: false,
-            cursor: None,
+            cursor: false,
         }
     }
 }
@@ -486,6 +535,15 @@ pub enum Hook {
     /// label (or a file with several names), and is about to take it as
     /// pass 1 takes it: its names, the name last.
     Repair,
+}
+
+/// The line the cursor stream ([`WALK_CURSOR`]) keeps for `grant`, its
+/// verification's place the names `at`: a test seam, for a stream a test
+/// writes.
+#[doc(hidden)]
+#[cfg(windows)]
+pub fn cursor_line(grant: &Grant<'_>, at: &[&std::ffi::OsStr]) -> String {
+    walk::cursor_line(grant, at)
 }
 
 /// [`walk_with`], calling `hook` at each [`Hook`] point with the grant's

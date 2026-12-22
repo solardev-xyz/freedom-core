@@ -1719,7 +1719,7 @@ fn a_moved_in_file_in_a_directory_made_under_a_premark_gains_the_entry_at_the_ne
 
 /// A marked grant's verification has bounds of its own, which end it and
 /// not the walk: with `max_entries` of 2 it checks two names of the grant's
-/// directory, and the walk finishes; the cursor file keeps where it
+/// directory, and the walk finishes; the cursor stream keeps where it
 /// stopped, so the next walk checks the next two, the name lacking G's
 /// entry among them, and gives it the entry.
 #[test]
@@ -1735,7 +1735,7 @@ fn a_verification_ends_at_its_bounds_and_the_next_resumes_there() {
     let g = g_for(&top);
     let options = WalkOptions {
         max_entries: 2,
-        cursor: Some(tmp.path().join("cursor")),
+        cursor: true,
         ..WalkOptions::default()
     };
     let only_the_top = Walked {
@@ -1755,10 +1755,11 @@ fn a_verification_ends_at_its_bounds_and_the_next_resumes_there() {
     assert!(has_mark(&late, &g), "{}", sddl(&late));
 }
 
-/// The relaunch's cursor, a stream on the service's own data directory
-/// (`acl::walk_cursor`): kept while a verification has stopped partway,
-/// it adds nothing to the directory's listing, which a service reads as its
-/// store; once a walk reads every marked grant to the end, it is removed.
+/// The cursor, a stream on the first grant's directory (`acl::walk_cursor`
+/// spells its path; the walk opens it through its handle): kept while a
+/// verification has stopped partway, it adds nothing to the directory's
+/// listing, which a service reads as its store; once a walk reads every
+/// marked grant to the end, it is removed.
 #[test]
 fn the_cursor_stream_adds_no_name_and_goes_once_done() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1778,14 +1779,14 @@ fn the_cursor_stream_adds_no_name_and_goes_once_done() {
     let stream = acl::walk_cursor(&top);
     let partway = WalkOptions {
         max_entries: 1,
-        cursor: Some(stream.clone()),
+        cursor: true,
         ..WalkOptions::default()
     };
     assert!(acl::walk_with(&[grant(&top)], &partway).finished);
     assert!(fs::read_to_string(&stream).is_ok(), "kept while partway");
     assert_eq!(names(&top), before);
     let whole = WalkOptions {
-        cursor: Some(stream.clone()),
+        cursor: true,
         ..WalkOptions::default()
     };
     assert!(acl::walk_with(&[grant(&top)], &whole).finished);
@@ -1795,7 +1796,7 @@ fn the_cursor_stream_adds_no_name_and_goes_once_done() {
 
 /// Two marked grants and a small budget their verification shares: each
 /// gets its turn at every walk, from where its last stopped (the cursor
-/// file), so a name lacking G's entry at the end of either is reached in a
+/// stream), so a name lacking G's entry at the end of either is reached in a
 /// bounded number of walks, the second grant's as surely as the first's.
 #[test]
 fn each_marked_grant_gets_a_turn_and_resumes_there() {
@@ -1812,7 +1813,7 @@ fn each_marked_grant_gets_a_turn_and_resumes_there() {
     }
     let options = WalkOptions {
         max_entries: 4,
-        cursor: Some(tmp.path().join("cursor")),
+        cursor: true,
         ..WalkOptions::default()
     };
     let both = [grant(&tops[0]), grant(&tops[1])];
@@ -2090,4 +2091,309 @@ fn a_failed_write_back_is_refused_and_the_next_walk_finishes() {
     for path in every_path(&top) {
         assert!(has_mark(&path, &g), "{}: {}", path.display(), sddl(&path));
     }
+}
+
+/// A name lacking G's entry or the label, `protect`ed so, in the grant.
+fn late(path: &Path) {
+    fs::write(path, b"late").unwrap();
+    protect(path, &format!("D:PAI(A;;FA;;;{})(A;;FA;;;SY)", user()));
+}
+
+/// A turn stopped inside two nested marked directories: the next walks
+/// back through them to its place without checking them again, so its two
+/// checks reach the file in the inner one, which lacks G's entry.
+#[test]
+fn a_resume_walks_back_through_its_place_s_directories_free() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["d1/", "d1/d2/"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let file = top.join("d1").join("d2").join("f");
+    late(&file);
+    let g = g_for(&top);
+    let options = WalkOptions {
+        max_entries: 2,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    assert!(acl::walk_with(&[grant(&top)], &options).finished);
+    assert!(!has_mark(&file, &g), "both checks spent on the way in");
+    let walked = acl::walk_with(&[grant(&top)], &options);
+    assert!(walked.finished, "{walked:?}");
+    assert!(has_mark(&file, &g), "{}", sddl(&file));
+}
+
+/// Three marked grants and a single check to share: each still gets one,
+/// so each grant's turn moves its place on.
+#[test]
+fn every_marked_grant_gets_at_least_one_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let tops = [root.join("one"), root.join("two"), root.join("three")];
+    for top in &tops {
+        fs::create_dir(top).unwrap();
+        make(top, &["a", "b"]);
+        assert!(acl::walk(&[grant(top)]).finished);
+    }
+    let grants = [grant(&tops[0]), grant(&tops[1]), grant(&tops[2])];
+    let options = WalkOptions {
+        max_entries: 1,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    assert!(acl::walk_with(&grants, &options).finished);
+    let kept = fs::read_to_string(acl::walk_cursor(&tops[0])).unwrap();
+    for grant in &grants {
+        let line = acl::cursor_line(grant, &[std::ffi::OsStr::new("b")]);
+        assert!(kept.contains(&line), "{line:?} in {kept:?}");
+    }
+}
+
+/// With one check a start (`max_entries` 1), the walk's ceiling of names
+/// listed is ten: the way back to a turn's place passes the names before
+/// it, so the tenth name is the first a turn can't reach. Each of the first
+/// nine starts repairs the name it reaches; the tenth reaches none, says
+/// so (`unreached`), and still finishes.
+#[test]
+fn the_first_name_a_turn_can_t_reach_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["seed"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    fs::remove_file(top.join("seed")).unwrap();
+    let names: Vec<PathBuf> = (0..15).map(|n| top.join(format!("n{n:02}"))).collect();
+    for name in &names {
+        late(name);
+    }
+    let g = g_for(&top);
+    let options = WalkOptions {
+        max_entries: 1,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    for (start, name) in names.iter().take(9).enumerate() {
+        let walked = acl::walk_with(&[grant(&top)], &options);
+        assert!(walked.finished, "{start}: {walked:?}");
+        assert_eq!(walked.changed, 1, "{start}: {walked:?}");
+        assert!(has_mark(name, &g), "{start}");
+    }
+    let tenth = acl::walk_with(&[grant(&top)], &options);
+    assert!(tenth.finished, "{tenth:?}");
+    assert_eq!((tenth.changed, tenth.unreached), (0, 1), "{tenth:?}");
+    assert!(!has_mark(&names[9], &g));
+}
+
+/// A hard-linked pair before an ordinary file, and an entries bound of two:
+/// the pair takes both (its names are counted at every start), so the walk
+/// stops having changed nothing, and says it isn't resumable as it stands.
+#[test]
+fn a_walk_its_linked_names_alone_stop_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a1", "b"]);
+    fs::hard_link(top.join("a1"), top.join("a2")).unwrap();
+    let options = WalkOptions {
+        max_entries: 2,
+        ..WalkOptions::default()
+    };
+    for start in 0..2 {
+        let walked = acl::walk_with(&[grant(&top)], &options);
+        assert_eq!(walked.stopped, Some(Stop::Entries), "{start}: {walked:?}");
+        assert_eq!(walked.changed, 0, "{start}: {walked:?}");
+        assert!(walked.stuck, "{start}: {walked:?}");
+    }
+}
+
+/// A marked directory at the levels bound that gains a name: its names are
+/// past the bound, so the verification can't read them, and the walk stops
+/// unfinished (`Levels`), as pass 1 would.
+#[test]
+fn a_marked_directory_past_the_levels_bound_with_names_stops_the_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a/", "a/b/"]);
+    let options = WalkOptions {
+        max_levels: 2,
+        ..WalkOptions::default()
+    };
+    assert!(acl::walk_with(&[grant(&top)], &options).finished);
+    assert!(
+        acl::walk_with(&[grant(&top)], &options).finished,
+        "still empty"
+    );
+    fs::write(top.join("a").join("b").join("deep"), b"deep").unwrap();
+    let walked = acl::walk_with(&[grant(&top)], &options);
+    assert_eq!(walked.stopped, Some(Stop::Levels), "{walked:?}");
+    assert!(!walked.finished);
+}
+
+/// The cursor stream as written by something else: only a whole record (one
+/// that ends with its newline) of a grant given is followed, from a stream
+/// within its bound. A record pointing at the name lacking G's entry is
+/// followed, and that start repairs it; cut off, after garbage, or past the
+/// bound, it isn't, and the start begins at the grant's start instead.
+#[test]
+fn the_cursor_stream_is_followed_only_whole_and_within_its_bound() {
+    let line_for = |top: &Path| acl::cursor_line(&grant(top), &[std::ffi::OsStr::new("c")]);
+    let cases: [(&str, fn(&str) -> String, bool); 4] = [
+        ("whole", |line| line.to_owned(), true),
+        (
+            "cut off",
+            |line| line.trim_end_matches('\n').to_owned(),
+            false,
+        ),
+        ("garbage", |_| "garbage\n".to_owned(), false),
+        (
+            "past the bound",
+            |line| format!("{line}{}\n", "z".repeat(100_000)),
+            false,
+        ),
+    ];
+    for (case, stream, followed) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = profile_like(&tmp).join("grant");
+        fs::create_dir(&top).unwrap();
+        make(&top, &["a", "b", "d"]);
+        assert!(acl::walk(&[grant(&top)]).finished);
+        let c = top.join("c");
+        late(&c);
+        fs::write(acl::walk_cursor(&top), stream(&line_for(&top))).unwrap();
+        let walked = acl::walk_with(
+            &[grant(&top)],
+            &WalkOptions {
+                max_entries: 1,
+                cursor: true,
+                ..WalkOptions::default()
+            },
+        );
+        assert!(walked.finished, "{case}: {walked:?}");
+        assert_eq!(has_mark(&c, &g_for(&top)), followed, "{case}: {walked:?}");
+    }
+}
+
+/// A first grant the walk refuses (a file, not a directory): no cursor is
+/// read or written, the stream another program left on it untouched; the
+/// marked grant after it is verified from its start.
+#[test]
+fn a_refused_first_grant_keeps_no_cursor() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (bad, top) = (root.join("bad"), root.join("grant"));
+    fs::write(&bad, b"a file").unwrap();
+    let stream = acl::walk_cursor(&bad);
+    fs::write(&stream, b"sentinel").unwrap();
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a", "b"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let walked = acl::walk_with(
+        &[grant(&bad), grant(&top)],
+        &WalkOptions {
+            max_entries: 1,
+            cursor: true,
+            ..WalkOptions::default()
+        },
+    );
+    assert_eq!(walked.refused, 1, "{walked:?}");
+    assert_eq!(fs::read_to_string(&stream).unwrap(), "sentinel");
+    assert!(fs::read_to_string(acl::walk_cursor(&top)).is_err());
+}
+
+/// A directory with a refused name and a file with two names below it, the
+/// file's other name elsewhere in the grant: the directory is refused, not
+/// marked, but the file is pass 2's, so the directory stays held until the
+/// walk ends. Moved out of the grant just before pass 2 (the walk's hook),
+/// the rename is refused, and nothing outside the grant gains G.
+#[test]
+fn a_refused_directory_holding_a_counted_link_stays_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["d/", "d/a-locked", "d/b-one"]);
+    fs::hard_link(top.join("d").join("b-one"), top.join("two")).unwrap();
+    let user = user();
+    protect(
+        &top.join("d").join("a-locked"),
+        &format!("D:P(A;;FR;;;{user})"),
+    );
+    // Whether a file open without delete sharing alone keeps its
+    // directory's name in place: if so, this test can't tell the held
+    // directory from the file's own pin.
+    let probe = root.join("probe");
+    make(&root, &["probe/", "probe/file"]);
+    let pinned = OpenOptions::new()
+        .read(true)
+        .share_mode(0x1 | 0x2)
+        .open(probe.join("file"))
+        .unwrap();
+    if fs::rename(&probe, root.join("probe-moved")).is_err() {
+        let _ = writeln!(
+            io::stderr(),
+            "a_refused_directory: a file open without delete sharing keeps its directory in place here, so the held directory isn't isolated"
+        );
+    }
+    drop(pinned);
+    let mut moved: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, _| {
+            if hook == Hook::Linked && moved.is_none() {
+                moved = Some(fs::rename(top.join("d"), outside.join("d")));
+            }
+        },
+    );
+    assert_eq!(walked.refused, 1, "{walked:?}");
+    let g = g_for(&top);
+    assert_eq!(
+        entries_with_g(&outside, &g),
+        Vec::<PathBuf>::new(),
+        "G outside the grant: {walked:?}, the rename {moved:?}"
+    );
+    assert!(
+        matches!(moved, Some(Err(_))),
+        "the rename went through: {moved:?}"
+    );
+    let locked = if top.join("d").exists() {
+        top.join("d").join("a-locked")
+    } else {
+        outside.join("d").join("a-locked")
+    };
+    protect(&locked, &format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)"));
+}
+
+/// A file with one name in each of two marked grants, the second's behind
+/// names its turn doesn't reach this start: its names aren't all counted,
+/// so it is skipped, and reported apart from a file shown to have a name
+/// outside the grants.
+#[test]
+fn a_link_a_turn_doesn_t_reach_is_unconfirmed_not_outside() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (one, two) = (root.join("one"), root.join("two"));
+    fs::create_dir(&one).unwrap();
+    fs::create_dir(&two).unwrap();
+    make(&one, &["x"]);
+    make(&two, &["a", "b", "c", "d", "e"]);
+    assert!(acl::walk(&[grant(&one)]).finished);
+    assert!(acl::walk(&[grant(&two)]).finished);
+    fs::hard_link(one.join("x"), two.join("y")).unwrap();
+    let walked = acl::walk_with(
+        &[grant(&one), grant(&two)],
+        &WalkOptions {
+            max_entries: 2,
+            ..WalkOptions::default()
+        },
+    );
+    assert!(walked.finished, "{walked:?}");
+    assert_eq!(
+        (walked.linked_outside, walked.linked_unconfirmed),
+        (0, 1),
+        "{walked:?}"
+    );
 }
