@@ -21,8 +21,11 @@
 //!   vault locked again or a path refused meanwhile reads and asks nothing.
 //!   A Safe with none is gone, locked or not, and so is one that loses its
 //!   address while its prompt is open.
-//! - **A rule's `{ send }`** signs under `{ standing }` only as the address
-//!   the vault confirmed when the core answered it.
+//! - **A rule's `{ send }`** carries the sender the vault confirmed for it
+//!   as `expect`, and main's signature under `{ standing }`, passing it on,
+//!   signs only as that address, however the transaction is spelled and
+//!   with two answers live at once.
+//! - **A grant past the account range** is the account gone at once.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -104,6 +107,15 @@ fn core(wallets: Value) -> (tempfile::TempDir, Core, u64) {
 /// [`core`], chain 1 read from `endpoints` (two give fee evidence that
 /// isn't one endpoint's word, which a rule's send needs).
 fn core_on(wallets: Value, endpoints: &[&str]) -> (tempfile::TempDir, Core, u64) {
+    core_holding(wallets, endpoints, &grants())
+}
+
+/// [`core_on`], holding `grants` in place of [`grants`].
+fn core_holding(
+    wallets: Value,
+    endpoints: &[&str],
+    grants: &Value,
+) -> (tempfile::TempDir, Core, u64) {
     let (root, data, locks) = dirs();
     let (wall, clock) = (root.path().join("wall"), root.path().join("approval"));
     std::fs::write(&wall, NOW.to_string()).unwrap();
@@ -114,7 +126,7 @@ fn core_on(wallets: Value, endpoints: &[&str]) -> (tempfile::TempDir, Core, u64)
     ];
     let mut core = spawn_env("serve", &data, &locks, &[], &env);
     std::fs::create_dir_all(&core.grant_root).unwrap();
-    let text = serde_json::to_string_pretty(&grants()).unwrap();
+    let text = serde_json::to_string_pretty(grants).unwrap();
     std::fs::write(core.grant_root.join("dapp-permissions.json"), text).unwrap();
     core.grant_moved = vec!["dapp"];
     core.store_moved = vec!["vault_meta"];
@@ -782,27 +794,76 @@ fn a_rule_send_asked_for_its_fee_after_the_unlock_shows_the_key_s_address() {
 }
 
 /// `sign.transaction` as main calls it on a rule's `{ send }`, under
-/// `{ standing }`, the nonce added.
+/// `{ standing }`, the nonce added, and the reply's `expect` passed on as
+/// it came. The transaction as main's signer spells it once ethers has
+/// read it: `to` checksummed, `data` in lowercase.
 fn sign_standing(core: &mut Core, id: &mut u64, send: &Value) -> Value {
     let mut tx = send["tx"].clone();
     tx["nonce"] = json!("7");
+    let to = fc_evm::parse_address(tx["to"].as_str().unwrap()).unwrap();
+    tx["to"] = json!(fc_evm::checksum_address(&to));
+    tx["data"] = json!(tx["data"].as_str().unwrap().to_lowercase());
+    let mut params = json!({
+        "key": { "kind": "account", "index": send["account"] }, "tx": tx,
+        "authorization": { "standing": { "paused": false } },
+    });
+    if let Some(expect) = send.get("expect") {
+        params["expect"] = expect.clone();
+    }
     *id += 1;
     core.send(&json!({
         "type": "request", "id": *id, "method": "sign.transaction",
-        "params": {
-            "key": { "kind": "account", "index": send["account"] }, "tx": tx,
-            "authorization": { "standing": { "paused": false } },
-        },
-        "context": page(RULED),
+        "params": params, "context": page(RULED),
     }));
     core.until_response(*id)
 }
 
-/// A rule's `{ send }` carries the index and the transaction, no token:
-/// main's signature of it under `{ standing }` signs only as the address
-/// the vault confirmed when the core answered it. With the record at the
-/// index unchanged it signs as that key; moved to another key in between,
-/// it is refused `signer_changed`, nothing signed.
+/// A signed transaction's sender, checksummed.
+fn sender(signed: &Value) -> String {
+    let text = signed["result"]["raw"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{signed}"));
+    let raw = fc_evm::parse_bytes(text, "raw").unwrap();
+    let sender = fc_evm::decode_signed(&raw).unwrap().signer().unwrap();
+    fc_evm::checksum_address(&sender)
+}
+
+/// The record at [`INDEX`] given account `key`'s path, or its own (none)
+/// for [`INDEX`].
+fn move_key(core: &mut Core, id: &mut u64, root: &Path, key: u32) {
+    let mut six = json!({ "index": INDEX, "name": "Six" });
+    if key != INDEX {
+        six["path"] = json!(format!("m/44'/60'/{key}'/0/0"));
+    }
+    write_wallets(
+        core,
+        id,
+        root,
+        json!([{ "index": 0, "name": "Main", "address": address(0) }, six]),
+    );
+}
+
+/// A rule's `{ send }` for `body` from `RULED`, its rule answering it.
+fn standing(core: &mut Core, id: &mut u64, body: Value) -> Value {
+    let (mut reads, mut rechecks) = (0, 0);
+    let sent = ask_body(core, id, RULED, body);
+    let reply = next(core, sent, &mut reads, &mut rechecks);
+    let send = reply["result"]["send"].clone();
+    assert_eq!(send["standing"], true, "{reply}");
+    send
+}
+
+/// The `expect` a rule's `{ send }` carries for account `key`'s address.
+fn expect_of(key: u32) -> Value {
+    json!({ "address": address(key), "kind": "vault" })
+}
+
+/// A rule's `{ send }` carries the index and the transaction, no token,
+/// and the sender the vault confirmed for it as `expect: { address, kind:
+/// "vault" }`, which main passes on with its signature under
+/// `{ standing }`. With the record at the index unchanged it signs as that
+/// key; with the record moved to another key between the answer and the
+/// signature, it is refused `signer_changed`, nothing signed.
 #[test]
 fn a_rule_s_send_signs_only_as_the_address_confirmed() {
     let (root, mut core, mut id) = core_on(
@@ -812,33 +873,116 @@ fn a_rule_s_send_signs_only_as_the_address_confirmed() {
         ]),
         &["e1", "e1b"],
     );
-    let (mut reads, mut rechecks) = (0, 0);
-    let mut standing = || {
-        let sent = ask_body(&mut core, &mut id, RULED, rule_send());
-        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
-        let send = reply["result"]["send"].clone();
-        assert_eq!(send["standing"], true, "{reply}");
-        send
-    };
-    let first = standing();
-    let second = standing();
-    let signed = sign_standing(&mut core, &mut id, &first);
-    let raw = fc_evm::parse_bytes(signed["result"]["raw"].as_str().unwrap(), "raw").unwrap();
-    let sender = fc_evm::decode_signed(&raw).unwrap().signer().unwrap();
-    assert_eq!(fc_evm::checksum_address(&sender), address(INDEX));
-    // The record at the index moved to account 11's key.
-    write_wallets(
-        &mut core,
-        &mut id,
-        root.path(),
-        json!([
-            { "index": 0, "name": "Main", "address": address(0) },
-            { "index": INDEX, "name": "Six", "path": "m/44'/60'/11'/0/0" },
-        ]),
+    let first = standing(&mut core, &mut id, rule_send());
+    let second = standing(&mut core, &mut id, rule_send());
+    assert_eq!(first["expect"], expect_of(INDEX), "{first}");
+    assert_eq!(second["expect"], first["expect"], "{second}");
+    assert_eq!(
+        sender(&sign_standing(&mut core, &mut id, &first)),
+        address(INDEX)
     );
+    move_key(&mut core, &mut id, root.path(), 11);
     let signed = sign_standing(&mut core, &mut id, &second);
     assert_eq!(signed["error"]["code"], "signer_changed", "{signed}");
     assert_eq!(signed["error"]["data"], json!({ "index": INDEX }));
+}
+
+/// The sender a rule's `{ send }` carries doesn't depend on how the page
+/// spelled its transaction: a lowercase `to` and mixed-case `data` give
+/// the same `expect`, and main's signer, which checksums `to` and
+/// lowercases `data`, signs as it, and is refused `signer_changed` once
+/// the record at the index is another key's.
+#[test]
+fn a_rule_s_send_signer_does_not_depend_on_its_spelling() {
+    let (root, mut core, mut id) = core_on(
+        json!([
+            { "index": 0, "name": "Main", "address": address(0) },
+            { "index": INDEX, "name": "Six", "address": address(INDEX) },
+        ]),
+        &["e1", "e1b"],
+    );
+    let mut body = rule_send();
+    let mixed = APPROVE_DATA
+        .replacen("5555", "5A5a", 1)
+        .replacen("3e8", "3E8", 1);
+    body["params"][0]["to"] = json!(TO.to_lowercase());
+    body["params"][0]["data"] = json!(mixed);
+    let first = standing(&mut core, &mut id, body.clone());
+    let second = standing(&mut core, &mut id, body);
+    assert_eq!(first["tx"]["data"], mixed, "{first}");
+    assert_eq!(first["expect"], expect_of(INDEX), "{first}");
+    assert_eq!(second["expect"], expect_of(INDEX), "{second}");
+    assert_eq!(
+        sender(&sign_standing(&mut core, &mut id, &first)),
+        address(INDEX)
+    );
+    move_key(&mut core, &mut id, root.path(), 11);
+    let signed = sign_standing(&mut core, &mut id, &second);
+    assert_eq!(signed["error"]["code"], "signer_changed", "{signed}");
+}
+
+/// Two rule `{ send }`s live at once for the same document, account and
+/// transaction, answered for different keys (the record at the index moved
+/// between them): each signs only as its own, in either order of
+/// completion, never as the other's.
+#[test]
+fn two_live_rule_sends_each_sign_only_as_their_own() {
+    let (root, mut core, mut id) = core_on(
+        json!([
+            { "index": 0, "name": "Main", "address": address(0) },
+            { "index": INDEX, "name": "Six", "address": address(INDEX) },
+        ]),
+        &["e1", "e1b"],
+    );
+    let for_six = standing(&mut core, &mut id, rule_send());
+    move_key(&mut core, &mut id, root.path(), 11);
+    let for_eleven = standing(&mut core, &mut id, rule_send());
+    assert_eq!(for_six["expect"], expect_of(INDEX), "{for_six}");
+    assert_eq!(for_eleven["expect"], expect_of(11), "{for_eleven}");
+    assert_eq!(for_six["tx"], for_eleven["tx"]);
+    // Account 11's key at the index: only its own signs.
+    let signed = sign_standing(&mut core, &mut id, &for_six);
+    assert_eq!(signed["error"]["code"], "signer_changed", "{signed}");
+    assert_eq!(
+        sender(&sign_standing(&mut core, &mut id, &for_eleven)),
+        address(11)
+    );
+    // The index's own key again: only its own signs.
+    move_key(&mut core, &mut id, root.path(), INDEX);
+    assert_eq!(
+        sender(&sign_standing(&mut core, &mut id, &for_six)),
+        address(INDEX)
+    );
+    let signed = sign_standing(&mut core, &mut id, &for_eleven);
+    assert_eq!(signed["error"]["code"], "signer_changed", "{signed}");
+}
+
+/// A grant whose index is past the largest account index (2^31 − 1), with
+/// a device's record at that index: no account can be at it, so a
+/// signature and a send are the account gone at once, nothing shown, read
+/// or rechecked.
+#[test]
+fn a_grant_past_the_account_range_is_gone_at_once() {
+    const FAR: u64 = 2_147_483_648;
+    let mut grants = grants();
+    grants[PLAIN]["walletIndex"] = json!(FAR);
+    let (_root, mut core, mut id) = core_holding(
+        json!([
+            { "index": 0, "name": "Main", "address": address(0) },
+            { "index": FAR, "name": "Far", "address": "0x6666666666666666666666666666666666666666",
+              "type": "ledger", "path": "m/44'/60'/0'/0/0" },
+        ]),
+        &["e1"],
+        &grants,
+    );
+    for method in ["personal_sign", "eth_sendTransaction"] {
+        let sent = ask(&mut core, &mut id, PLAIN, method);
+        assert_eq!(
+            answered_at_once(&mut core, sent).to_string(),
+            GONE,
+            "{method}"
+        );
+    }
 }
 
 /// A Safe at the granted index whose record stores no address: no unlock
@@ -876,13 +1020,21 @@ fn an_addressless_safe_is_gone_locked_or_not() {
 /// whose record loses that address while the prompt is open: a Safe has no
 /// key for an unlock to derive one from, so the approve is the account
 /// gone, a signature's and a send's alike, with no device token returned.
+/// So is one whose record becomes a vault account's while the vault is
+/// locked: the prompt was for the Safe, and a vault account's lock is no
+/// Safe's.
 #[test]
 fn a_safe_that_loses_its_address_while_asked_gets_no_token() {
     const TEAM: &str = "0x4444444444444444444444444444444444444444";
     let mut gnosis = world();
     gnosis["window_chain"] = json!(100);
     gnosis["networks"]["100"] = json!({ "name": "Gnosis", "available": true, "symbol": "xDAI" });
-    for method in ["personal_sign", "eth_sendTransaction"] {
+    for (method, vault_now) in [
+        ("personal_sign", false),
+        ("eth_sendTransaction", false),
+        ("personal_sign", true),
+        ("eth_sendTransaction", true),
+    ] {
         let (root, mut core, mut id) = core(json!([
             { "index": 0, "name": "Main", "address": address(0) },
             { "index": INDEX, "name": "Team", "address": TEAM, "type": "safe" },
@@ -895,15 +1047,20 @@ fn a_safe_that_loses_its_address_while_asked_gets_no_token() {
         assert_eq!(asked["method"], "approval.request", "{method}: {asked}");
         let account = &asked["params"]["view"]["account"];
         assert_eq!(account["address"], TEAM, "{method}: {asked}");
+        let replaced = if vault_now {
+            json!({ "index": INDEX, "name": "Team" })
+        } else {
+            json!({ "index": INDEX, "name": "Team", "type": "safe" })
+        };
         write_wallets(
             &mut core,
             &mut id,
             root.path(),
-            json!([
-                { "index": 0, "name": "Main", "address": address(0) },
-                { "index": INDEX, "name": "Team", "type": "safe" },
-            ]),
+            json!([{ "index": 0, "name": "Main", "address": address(0) }, replaced]),
         );
+        if vault_now {
+            lock(&mut core, &mut id);
+        }
         let handle = format!("{:064x}", 1000 + asked["id"].as_u64().unwrap());
         respond(
             &mut core,
@@ -914,6 +1071,10 @@ fn a_safe_that_loses_its_address_while_asked_gets_no_token() {
         let reply = next(&mut core, sent, &mut reads, &mut rechecks);
         assert_eq!(reply["type"], "response", "{method}: {reply}");
         assert!(reply["result"].get("device").is_none(), "{method}: {reply}");
-        assert_eq!(reply["result"].to_string(), GONE, "{method}");
+        assert_eq!(
+            reply["result"].to_string(),
+            GONE,
+            "{method}, vault: {vault_now}"
+        );
     }
 }

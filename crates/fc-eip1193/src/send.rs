@@ -354,14 +354,15 @@ impl Send {
     /// (APR-7). `signs` says whether the core signs or pays as the account
     /// at a grant's index now, as `accounts.resolve { index }` answers it
     /// (G20b; design 0013, "The expected signer"): one it doesn't is gone,
-    /// as one the list lacks is, before anything is quoted or asked. An
-    /// index that is no account's is left to the approve, which refuses
-    /// it.
+    /// as one the list lacks is, before anything is quoted or asked. It
+    /// gets `None` for a grant whose `walletIndex` is no account index: the
+    /// daemon refuses it once `vault_meta` is moved, and before leaves it
+    /// to the approve, which refuses it.
     pub fn prepare(
         &self,
         agent: Option<bool>,
         grant: impl FnOnce(&str) -> Option<JsValue>,
-        signs: impl FnOnce(u32) -> bool,
+        signs: impl FnOnce(Option<u32>) -> bool,
     ) -> Result<Prepare, Answer> {
         let tx = tx_of(self.params.as_ref())
             .map_err(|message| Answer::error(INVALID_PARAMS, message))?;
@@ -376,7 +377,7 @@ impl Send {
         // grant's.
         let chain_id = self.world.chain_id();
         let account = account_at(self.world.wallets(), &wallet_index)
-            .filter(|_| account_index(&wallet_index).is_none_or(signs))
+            .filter(|_| signs(account_index(&wallet_index)))
             .ok_or_else(Answer::account_gone)?;
         let device = Device::of(account.get("type").and_then(JsValue::as_str));
         if device == Some(Device::Safe) && chain_id != GNOSIS_CHAIN_ID {
@@ -1127,7 +1128,19 @@ impl Rule {
     /// `{ send: { kind, account, tx, standing: true } }` (*inferred*): main
     /// takes the site's turn without waiting (D12), adds the nonce, and
     /// signs under `{ standing }`, which the core decides again and counts.
-    pub fn rechecked(self, recheck: &Recheck, now: RuleNow, verdict: &str) -> RuleRechecked {
+    /// `expect` is the sender the core confirmed for this answer, once
+    /// `vault_meta` is moved (design 0013, "The expected signer"): the
+    /// `{ send }` carries it as `expect: { address, kind: "vault" }`, in
+    /// `sign.transaction`'s own `expect` shape, which main passes on with
+    /// its signature, so that it signs only as that address. None before,
+    /// and the answer is as before.
+    pub fn rechecked(
+        self,
+        recheck: &Recheck,
+        now: RuleNow,
+        verdict: &str,
+        expect: Option<[u8; 20]>,
+    ) -> RuleRechecked {
         if recheck.agent {
             return RuleRechecked::Answer(Answer::raw(AGENT_CUSTODY));
         }
@@ -1146,12 +1159,25 @@ impl Rule {
         let Ok(tx) = fc_json::parse(&quoted.tx(&self.prepare)) else {
             return RuleRechecked::Answer(failure("", "Transaction failed"));
         };
-        let send = JsValue::Object(vec![
+        let mut send = vec![
             prop("kind", JsValue::string(TOKEN_KIND)),
             prop("account", JsValue::Number(f64::from(self.account))),
             prop("tx", tx),
             prop("standing", JsValue::Bool(true)),
-        ]);
+        ];
+        if let Some(address) = expect {
+            send.push(prop(
+                "expect",
+                JsValue::Object(vec![
+                    prop(
+                        "address",
+                        JsValue::string(fc_evm::checksum_address(&address)),
+                    ),
+                    prop("kind", JsValue::string("vault")),
+                ]),
+            ));
+        }
+        let send = JsValue::Object(send);
         RuleRechecked::Send(Answer::raw(
             JsValue::Object(vec![prop("send", send)]).stringify(),
         ))
@@ -1555,7 +1581,7 @@ mod tests {
             let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
             let mut asked = None;
             let gone = send.prepare(Some(false), grant, |index| {
-                asked = Some(index);
+                asked = index;
                 false
             });
             assert_eq!(gone.unwrap_err(), Answer::account_gone(), "{kind}");
@@ -1612,6 +1638,55 @@ mod tests {
         assert_eq!(again.prepare().shown(), Shown::Address([0x44; 20]));
         assert!(!rule.clone().show(&list(FOUR, "ledger")));
         assert!(!rule.clone().show(&[]));
+    }
+
+    /// A rule's `{ send }` carries the sender the core confirmed as
+    /// `expect: { address, kind: "vault" }`, `sign.transaction`'s own
+    /// shape, the address checksummed; without one the answer is as
+    /// before.
+    #[test]
+    fn a_rule_s_send_carries_the_sender_confirmed() {
+        let text = r#"{"method":"eth_sendTransaction","params":[{"to":"0x5555555555555555555555555555555555555555","value":"0x5","data":"0x095ea7b3"}],"world":{"enabled":true,"window_chain":1,"paused":false,"wallets":[{"index":3,"address":"0x4444444444444444444444444444444444444444"}],"networks":{}}}"#;
+        let request = Request::parse(text).unwrap();
+        let crate::Step::Send(send) = crate::start(&request, Some("k"), |_| None) else {
+            panic!()
+        };
+        let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
+        let rule = send
+            .prepare(Some(false), grant, |_| true)
+            .unwrap()
+            .ruled()
+            .unwrap();
+        let quoted = rule.prepare().quote(
+            Ok(&JsValue::string("0x5208")),
+            Ok(&fc_json::parse(r#"{"gasPrice":"0x1"}"#).unwrap()),
+        );
+        let Ruled::Recheck(rule) = rule.judged(quoted, |_| r#"{"autoApprove":true}"#.to_owned())
+        else {
+            panic!()
+        };
+        let recheck = Recheck {
+            live: true,
+            agent: false,
+        };
+        let answer = |expect: Option<[u8; 20]>| {
+            let RuleRechecked::Send(answer) =
+                rule.clone()
+                    .rechecked(&recheck, RuleNow::Covered, "{}", expect)
+            else {
+                panic!()
+            };
+            fc_json::parse(answer.as_str()).unwrap()
+        };
+        let confirmed = answer(Some([0xab; 20]));
+        let send = confirmed.get("send").unwrap();
+        assert_eq!(
+            send.get("expect").unwrap().stringify(),
+            r#"{"address":"0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB","kind":"vault"}"#
+        );
+        assert_eq!(send.get("standing"), Some(&JsValue::Bool(true)));
+        let before = answer(None);
+        assert_eq!(before.get("send").unwrap().get("expect"), None);
     }
 
     /// A vault account's contract call outside custody, with D12's pause

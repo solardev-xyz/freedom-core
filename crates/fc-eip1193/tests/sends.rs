@@ -563,6 +563,7 @@ fn every_device_and_rule_send_replays() {
                             &Recheck { live: true, agent },
                             RuleNow::Covered,
                             &verdict,
+                            None,
                         );
                         // Custody refuses it; otherwise the rule answers.
                         let answer = match rechecked {

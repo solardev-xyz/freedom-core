@@ -1475,39 +1475,68 @@ impl Vault {
         }
     }
 
-    /// A rule's `{ send }` answered to `page` for account `index`, its
-    /// transaction (`tx`, without its nonce) decided for the address the
-    /// vault confirmed (`shown`), once `vault_meta` is moved: main's
-    /// `sign.transaction` of it under `{ standing }` must sign as that
-    /// address ([`Approvals::standing_signer`]; design 0013, "The expected
-    /// signer"). Nothing before the move.
-    pub fn eip1193_standing_send(
-        &mut self,
-        page: &message::PageContext,
-        index: u32,
-        tx: Option<&str>,
-        shown: fc_eip1193::sign::Shown,
-    ) {
-        let (Some(_), fc_eip1193::sign::Shown::Address(signer), Some(tx)) =
-            (self.approvals.account_records(), shown, tx)
-        else {
-            return;
-        };
-        let vault_ms = self.clocks().vault_ms;
-        self.approvals
-            .remember_standing_send(page, index, tx, signer, vault_ms);
+    /// The sender a rule's `{ send }` carries as `expect` (design 0013,
+    /// "The expected signer"): the address shown, which the vault has just
+    /// confirmed ([`Vault::eip1193_confirmed`]), once `vault_meta` is moved.
+    /// None before: the answer is as before.
+    pub fn eip1193_expect(&self, shown: fc_eip1193::sign::Shown) -> Option<[u8; 20]> {
+        match (self.approvals.account_records(), shown) {
+            (Some(_), fc_eip1193::sign::Shown::Address(address)) => Some(address),
+            _ => None,
+        }
+    }
+
+    /// Whether a page's request may go on for the grant's account by its
+    /// index alone, before anything is shown (`index`, `None` for a grant
+    /// whose `walletIndex` is no account index): once `vault_meta` is
+    /// moved, an index the core signs or pays as ([`Vault::eip1193_signer`]),
+    /// and never one that is no account index, which no account can be
+    /// (design 0013, "The expected signer"). Before, main's word stands,
+    /// and the approve refuses an index that is none.
+    pub fn eip1193_signs(&self, index: Option<u32>) -> bool {
+        match index {
+            Some(index) => self.eip1193_signer(index, fc_eip1193::sign::Shown::None),
+            None => self.approvals.account_records().is_none(),
+        }
     }
 
     /// Whether the user may approve a page's request as account `index`
-    /// now, on the core's own prompt: [`Vault::eip1193_signer`], and once
-    /// `vault_meta` is moved, with the address the prompt showed (design
-    /// 0013, "The expected signer"). An approve the prompt showed no
-    /// address for named an index alone, and gets no token. Before the
-    /// move main's word stands, as before.
-    pub fn eip1193_approver(&self, index: u32, shown: fc_eip1193::sign::Shown) -> bool {
-        self.eip1193_signer(index, shown)
-            && (self.approvals.account_records().is_none()
-                || matches!(shown, fc_eip1193::sign::Shown::Address(_)))
+    /// now, on the core's own prompt, once `vault_meta` is moved (design
+    /// 0013, "The expected signer"): the account at the index is the kind
+    /// the prompt was for (`device`: none for a vault account) and has the
+    /// address the prompt showed: the key's, or for a vault account while
+    /// the vault is locked, none yet (its token binds the address shown,
+    /// which `sign.*` compares with the key); a device's or a Safe's
+    /// record's. An approve the prompt showed no address for named an index
+    /// alone, and gets no token. Before the move main's word stands, as
+    /// before.
+    pub fn eip1193_approver(
+        &self,
+        index: u32,
+        shown: fc_eip1193::sign::Shown,
+        device: Option<fc_eip1193::sign::Device>,
+    ) -> bool {
+        use crate::accounts::SignerKind;
+        use fc_eip1193::sign::{Device, Shown};
+        let Some(records) = self.approvals.account_records() else {
+            return true;
+        };
+        let Shown::Address(shown) = shown else {
+            return false;
+        };
+        let Ok(signer) = records.signer(Some(&self.state), index) else {
+            return false;
+        };
+        let kind = match device {
+            None => SignerKind::Vault,
+            Some(Device::Ledger) => SignerKind::Ledger,
+            Some(Device::Phone) => SignerKind::Phone,
+            Some(Device::Safe) => SignerKind::Safe,
+        };
+        signer.kind == kind
+            && signer
+                .address
+                .map_or(kind == SignerKind::Vault, |actual| actual == shown)
     }
 
     /// What a page's prompt shows of the account at `index` (the grant's,

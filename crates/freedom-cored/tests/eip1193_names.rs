@@ -149,6 +149,19 @@ impl Main {
         uncached: bool,
         store_moved: Vec<&'static str>,
     ) -> (tempfile::TempDir, Main) {
+        Main::build_with(grants, env, timeout_ms, uncached, store_moved, false)
+    }
+
+    /// As [`Main::build`], the hello declaring SAFE-3's field when `safe3`
+    /// (design 0016, C1).
+    fn build_with(
+        grants: &Value,
+        env: &[(&str, &str)],
+        timeout_ms: u64,
+        uncached: bool,
+        store_moved: Vec<&'static str>,
+        safe3: bool,
+    ) -> (tempfile::TempDir, Main) {
         let (root, data, locks) = dirs();
         let mut all = Vec::new();
         if uncached {
@@ -164,7 +177,21 @@ impl Main {
         core.grant_moved = vec!["dapp"];
         let moved = !store_moved.is_empty();
         core.store_moved = store_moved;
-        assert_eq!(core.hello_fragments()["result"]["protocol"], 2);
+        if safe3 {
+            let hello = core.call_shell(
+                1,
+                "core.hello",
+                json!({
+                    "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                    "frames": ["fragment", "stream"],
+                    "grant_root": core.grant_root, "grant_moved": core.grant_moved,
+                    "store_moved": core.store_moved, "safe3": true,
+                }),
+            );
+            assert_eq!(hello["result"]["safe3"], true, "{hello}");
+        } else {
+            assert_eq!(core.hello_fragments()["result"]["protocol"], 2);
+        }
         let mut import = json!({ "password_b64": STANDARD.encode("testpass1"), "mnemonic_b64": STANDARD.encode(ABANDON) });
         if moved {
             import["user_knows_password"] = json!(true);
@@ -1881,5 +1908,77 @@ fn a_rule_falling_back_after_its_lookup_shows_the_key_s_address() {
         view["account"]["address"],
         vault_address(UNSTORED),
         "{asked}"
+    );
+}
+
+/// A name-keyed page's Safe send under SAFE-3's field (design 0016, C1),
+/// whose Safe record is replaced at the same index by another Safe (the
+/// same owners, another salt, so another address) while the name's check
+/// before the Safe's reads is out. The prompt would show the first Safe,
+/// so the core builds no SafeTx for the second: the account gone, with no
+/// Safe read made.
+#[test]
+fn a_safe_replaced_during_the_name_check_reads_nothing() {
+    const SAFE: u64 = 1_000_000;
+    let safe_of = |salt: u64| {
+        let owners = vec![
+            fc_wallet_state::address_bytes(&vault_address(0)).unwrap(),
+            fc_wallet_state::address_bytes(&vault_address(1)).unwrap(),
+        ];
+        let address = fc_safe::Setup::new(owners, 1)
+            .unwrap()
+            .address(&fc_evm::U256::from_u64(salt));
+        json!({ "index": SAFE, "name": "Team Safe", "address": fc_evm::checksum_address(&address),
+            "type": "safe", "owners": [0, 1], "threshold": 1, "saltNonce": salt.to_string(),
+            "deployed": { "100": { "verified": true } } })
+    };
+    let mut grants = send_grants(SAFE);
+    grants[NAME]["chainId"] = json!(100);
+    let (core_root, mut main) = Main::build_with(
+        &grants,
+        &[],
+        5000,
+        true,
+        vec!["vault_meta", "safe_pending"],
+        true,
+    );
+    let path = core_root.path().join("identity").join("vault-meta.json");
+    let write = |main: &mut Main, id: u64, safe: Value| {
+        let mut meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        meta["derivedWallets"] = json!([
+            { "index": 0, "name": "Main", "address": vault_address(0) },
+            { "index": 1, "name": "Two", "address": vault_address(1) },
+            safe,
+        ]);
+        std::fs::write(&path, meta.to_string()).unwrap();
+        let listed = main.core.call_shell(id, "accounts.list", json!({}));
+        assert!(listed["result"].is_object(), "{listed}");
+    };
+    write(&mut main, 5, safe_of(0));
+    let world = send_world(100);
+    let params = json!([{ "to": TO, "value": "0x5", "data": "0x" }]);
+    main.request(10, &named(1), "eth_sendTransaction", params, &world);
+    // The checks before the grant is read, honest; then the one after
+    // the account is read, held while the record changes.
+    for _ in 0..2 {
+        let check = main.held_call();
+        main.node(&check, &resolve_body(IPNS_CONTENTHASH));
+    }
+    let held = main.held_call();
+    write(&mut main, 11, safe_of(1));
+    main.node(&held, &resolve_body(IPNS_CONTENTHASH));
+    let answer = loop {
+        let message = main.core.recv();
+        match (message["type"].as_str(), message["method"].as_str()) {
+            (Some("event"), _) => {}
+            (Some("request"), Some("shell.rpc")) => panic!("read: {message}"),
+            _ => break message,
+        }
+    };
+    assert_eq!(answer["id"], 10, "{answer}");
+    assert_eq!(
+        answer["result"].to_string(),
+        r#"{"error":{"code":-32603,"message":"The connected account is no longer available"}}"#
     );
 }

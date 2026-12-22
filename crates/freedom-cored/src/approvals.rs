@@ -185,29 +185,7 @@ pub struct Approvals {
     records: Option<crate::accounts::Records>,
     /// SAFE-3's field (design 0016, C1): main's hello declared `safe3`.
     safe3: bool,
-    /// The rules' `{ send }`s the dispatcher answered pages with once
-    /// `vault_meta` is moved, oldest first ([`Approvals::standing_signer`]).
-    standing_sends: VecDeque<StandingSend>,
 }
-
-/// A rule's `{ send }` answered to a page once `vault_meta` is moved
-/// (design 0013, "The expected signer"): the document, the account, the
-/// transaction without its nonce, and the address the vault confirmed for
-/// it, which main's `sign.transaction` of it under `{ standing }` must
-/// sign as. Kept for [`fc_approval::TOKEN_TTL_MS`] of the vault's clock, at
-/// most [`MAX_STANDING_SENDS`].
-struct StandingSend {
-    origin: String,
-    frame: u64,
-    navigation: u64,
-    account: u32,
-    tx: Value,
-    signer: [u8; 20],
-    at_ms: u64,
-}
-
-/// The most rule `{ send }`s kept for their signature's check.
-const MAX_STANDING_SENDS: usize = 64;
 
 impl std::fmt::Debug for Approvals {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -802,7 +780,6 @@ impl Approvals {
             x402: x402::X402State::default(),
             records: None,
             safe3: false,
-            standing_sends: VecDeque::new(),
         }
     }
 
@@ -2039,69 +2016,6 @@ impl Approvals {
                 .intent_sender(token)
                 .and_then(fc_wallet_state::address_bytes)
         })
-    }
-
-    /// A rule's `{ send }` answered to `page` for `account`, its
-    /// transaction (`tx`, JSON text without a nonce) decided for `signer`,
-    /// the address the vault confirmed ([`StandingSend`]).
-    pub(crate) fn remember_standing_send(
-        &mut self,
-        page: &PageContext,
-        account: u32,
-        tx: &str,
-        signer: [u8; 20],
-        vault_ms: u64,
-    ) {
-        let Ok(tx) = serde_json::from_str::<Value>(tx) else {
-            return;
-        };
-        self.standing_sends
-            .retain(|send| vault_ms.saturating_sub(send.at_ms) < fc_approval::TOKEN_TTL_MS);
-        while self.standing_sends.len() >= MAX_STANDING_SENDS {
-            self.standing_sends.pop_front();
-        }
-        self.standing_sends.push_back(StandingSend {
-            origin: page.origin.clone(),
-            frame: page.frame,
-            navigation: page.navigation,
-            account,
-            tx,
-            signer,
-            at_ms: vault_ms,
-        });
-    }
-
-    /// The address a page's `sign.transaction` of a rule's `{ send }` under
-    /// `{ standing }` (`fields`, its params) must sign as account `account`:
-    /// the one the vault confirmed when the dispatcher answered that
-    /// document's request with this transaction, its nonce aside, newest
-    /// first (design 0013, "The expected signer"). The `{ send }` carries
-    /// the index alone, so without this a record changed at the index
-    /// between the answer and the signature would sign as another key.
-    /// None for any other request, or one the dispatcher didn't answer.
-    pub(crate) fn standing_signer(
-        &self,
-        context: &Context,
-        account: u32,
-        fields: &Map<String, Value>,
-        vault_ms: u64,
-    ) -> Option<[u8; 20]> {
-        let page = context.page.as_ref()?;
-        fields.get("authorization")?.get("standing")?;
-        let mut tx = fields.get("tx")?.clone();
-        tx.as_object_mut()?.remove("nonce");
-        self.standing_sends
-            .iter()
-            .rev()
-            .find(|send| {
-                vault_ms.saturating_sub(send.at_ms) < fc_approval::TOKEN_TTL_MS
-                    && send.origin == page.origin
-                    && send.frame == page.frame
-                    && send.navigation == page.navigation
-                    && send.account == account
-                    && send.tx == tx
-            })
-            .map(|send| send.signer)
     }
 
     /// Whether the chain's fee evidence was asked for at most

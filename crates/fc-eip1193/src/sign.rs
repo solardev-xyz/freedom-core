@@ -789,13 +789,14 @@ impl Sign {
     /// account at a grant's index now, as `accounts.resolve { index }`
     /// answers it (G20b; design 0013, "The expected signer"): one it
     /// doesn't is gone, as one the list lacks is, before anything is shown
-    /// or a rule judged. An index that is no account's is left to the
-    /// approve, which refuses it.
+    /// or a rule judged. It gets `None` for a grant whose `walletIndex` is
+    /// no account index: the daemon refuses it once `vault_meta` is moved,
+    /// and before leaves it to the approve, which refuses it.
     pub fn ask(
         &self,
         agent: Option<bool>,
         grant: impl FnOnce(&str) -> Option<JsValue>,
-        signs: impl FnOnce(u32) -> bool,
+        signs: impl FnOnce(Option<u32>) -> bool,
         rule: impl FnOnce(&RuleQuery<'_>) -> RuleNow,
         view: impl FnOnce(&str) -> Result<TypedView, String>,
     ) -> Result<Ask, Answer> {
@@ -809,7 +810,7 @@ impl Sign {
             .unwrap_or(JsValue::Undefined);
         let chain_id = world.chain_id();
         let account = account_at(world.wallets(), &wallet_index)
-            .filter(|_| account_index(&wallet_index).is_none_or(signs))
+            .filter(|_| signs(account_index(&wallet_index)))
             .ok_or_else(Answer::account_gone)?;
         let kind = account.get("type").and_then(JsValue::as_str);
         let device = Device::of(kind);
@@ -1691,7 +1692,7 @@ mod tests {
                 Some(false),
                 grant,
                 |index| {
-                    asked = Some(index);
+                    asked = index;
                     false
                 },
                 |_| panic!("no rule is judged"),
@@ -1718,6 +1719,37 @@ mod tests {
                 Decided::Sign(approved) => assert_eq!(approved.shown(), shown),
                 Decided::Device(approved) => assert_eq!(approved.shown(), shown),
                 Decided::Answer(answer) => panic!("{kind}: {answer:?}"),
+            }
+        }
+    }
+
+    /// A grant whose `walletIndex` is no account index (past 2^31 − 1)
+    /// gives `signs` no index: the daemon's answer decides, gone once it
+    /// refuses, and otherwise left to the approve, which refuses it.
+    #[test]
+    fn a_grant_past_the_account_range_is_the_daemon_s_to_refuse() {
+        let text = r#"{"method":"personal_sign","params":["0x68656c6c6f"],"world":{"enabled":true,"window_chain":1,"wallets":[{"index":2147483648,"address":"0x4444444444444444444444444444444444444444","type":"ledger"}],"networks":{}}}"#;
+        let request = Request::parse(text).unwrap();
+        let crate::Step::Sign(sign) = crate::start(&request, Some("k"), |_| None) else {
+            panic!()
+        };
+        let grant = |_: &str| fc_json::parse(r#"{"walletIndex":2147483648}"#).ok();
+        for refused in [true, false] {
+            let mut asked = Some(0);
+            let ask = sign.ask(
+                Some(false),
+                grant,
+                |index| {
+                    asked = index;
+                    !refused
+                },
+                |_| RuleNow::NotCovered,
+                |_| Err(String::new()),
+            );
+            assert_eq!(asked, None, "{refused}");
+            assert_eq!(ask.is_err(), refused, "{refused}");
+            if refused {
+                assert_eq!(ask.unwrap_err(), Answer::account_gone());
             }
         }
     }

@@ -357,10 +357,7 @@ pub(crate) fn device_refusal(refusal: fc_ledger::Refusal) -> ErrorBody {
 /// `accounts.resolve { index }` resolves it ([`crate::accounts::expected`]),
 /// then, once the key is known, the address a presented token binds (one
 /// the core minted for the account its prompt showed, an executor's
-/// quoted address, an `intent-replace`'s sender), or for a page's rule
-/// `{ send }` signed under `{ standing }`, the address the vault confirmed
-/// when the dispatcher answered it ([`Approvals::standing_signer`]),
-/// compared with the key's:
+/// quoted address, an `intent-replace`'s sender), compared with the key's:
 /// a vault key derived for its address alone, a Ledger's record. Either
 /// differing is `signer_changed`, before the authorization is checked or
 /// spent, so nothing is signed or counted.
@@ -386,14 +383,6 @@ fn signing(
                 )?;
             }
             let (index, key) = vault_account(checks, key)?;
-            let bound = bound.or_else(|| {
-                checks.approvals.standing_signer(
-                    checks.context,
-                    index,
-                    fields,
-                    checks.clocks.vault_ms,
-                )
-            });
             if let Some(bound) = bound {
                 let derived = key
                     .derive(state)
