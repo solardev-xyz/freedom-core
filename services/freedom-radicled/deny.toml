@@ -49,11 +49,11 @@ ignore = [
     # ed25519-dalek with it.
     { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 has the AVX-512 backend on nightly only, and every build here is on the pinned stable toolchain; [bans] refuses 5.0.0" },
     # git2 0.21.0, this service's own and libradicle's and heartwood's
-    # (radicle, radicle-cob, radicle-core, radicle-git-metadata,
-    # radicle-node, radicle-oid, radicle-surf): `DiffBinaryFile::data()`
-    # passes a null pointer to `slice::from_raw_parts` when a binary diff
-    # carries no data. Only 0.22.0 fixes it, on libgit2-sys 0.19 (libgit2
-    # 2.0). Nothing here calls it. git2 makes a `DiffBinaryFile` only from a
+    # (radicle, radicle-cob, radicle-core, radicle-git-metadata, radicle-node,
+    # radicle-oid, radicle-surf): `DiffBinaryFile::data()` passes a null
+    # pointer to `slice::from_raw_parts` when a binary diff carries no data.
+    # Only 0.22.0 fixes it, on libgit2-sys 0.19 (libgit2 2.0). Nothing here
+    # calls it. Through git2's safe API, a `DiffBinaryFile` comes only from a
     # `DiffBinary` (`old_file`, `new_file`), and a `DiffBinary` only for the
     # binary callback of `Diff::foreach` or `Repository::diff_blobs`; git2
     # itself calls `data()` only in its tests. No code here passes that
@@ -62,15 +62,17 @@ ignore = [
     # libgit2's binary detection, and gives a binary file
     # `DiffContent::Binary`, with no content, from its delta's `is_binary()`;
     # libradicle's `Embedded::diff_fits`, `commit_bounded`'s charge for a
-    # diff, passes `None` for it; and nothing calls `diff_blobs`. No other
-    # crate in Cargo.lock names `DiffBinary`, `DiffBinaryFile` or a binary
-    # callback, and this service's own git2 use is the object cache
-    # (src/reads.rs). A bump of libradicle's or heartwood's pin checks this
-    # again. Remove this entry when git2 0.21.0 leaves the lock: heartwood
-    # upstream is on 0.22 (a0ed9285, "cargo/git2: 0.21 → 0.22"), and it
-    # leaves once the heartwood fork and libradicle take that, with
-    # Cargo.toml's libgit2-sys patch moved to 0.19 and this service's git2
-    # to 0.22.
+    # diff, passes `None` for it; and nothing calls `diff_blobs`. No consumer
+    # of git2 in this build constructs either wrapper directly (git2's unsafe
+    # `Binding::from_raw`) or supplies a binary diff callback; this service's
+    # own git2 use is the object cache (src/reads.rs), whose probe uses
+    # `Binding::raw` only to compare tree pointers, plus radicle's re-exports
+    # of git2's errors and object ids. A bump of libradicle's or heartwood's
+    # pin checks this again. Remove this entry when git2 0.21.0 leaves the
+    # lock: heartwood upstream is on 0.22 (a0ed9285, "cargo/git2: 0.21 →
+    # 0.22"), and it leaves once the heartwood fork and libradicle take that,
+    # with Cargo.toml's libgit2-sys patch moved to 0.19 and this service's
+    # git2 to 0.22.
     { id = "RUSTSEC-2026-0706", reason = "DiffBinaryFile::data() is never called: git2 hands a DiffBinary only to the binary callback of Diff::foreach or Repository::diff_blobs, and radicle-surf's and libradicle's foreach calls pass none, and nothing calls diff_blobs" },
 ]
 
