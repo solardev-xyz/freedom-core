@@ -2231,6 +2231,10 @@ fn a_marked_directory_past_the_levels_bound_with_names_stops_the_walk() {
     assert!(!walked.finished);
 }
 
+/// A cursor stream case: its name, the stream made from the whole record,
+/// and whether the walk follows it.
+type StreamCase = (&'static str, fn(&str) -> String, bool);
+
 /// The cursor stream as written by something else: only a whole record (one
 /// that ends with its newline) of a grant given is followed, from a stream
 /// within its bound. A record pointing at the name lacking G's entry is
@@ -2239,7 +2243,7 @@ fn a_marked_directory_past_the_levels_bound_with_names_stops_the_walk() {
 #[test]
 fn the_cursor_stream_is_followed_only_whole_and_within_its_bound() {
     let line_for = |top: &Path| acl::cursor_line(&grant(top), &[std::ffi::OsStr::new("c")]);
-    let cases: [(&str, fn(&str) -> String, bool); 4] = [
+    let cases: [StreamCase; 4] = [
         ("whole", |line| line.to_owned(), true),
         (
             "cut off",
