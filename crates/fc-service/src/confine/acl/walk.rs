@@ -253,7 +253,7 @@ pub(super) fn walk(
         // Only the grants given keep a place, each the one it reached.
         let mut kept = cursors;
         kept.extend(reached);
-        write_cursors(owner, &kept);
+        write_cursors(owner, &kept, options.fail_cursor_write);
     }
     walker.walked
 }
@@ -368,7 +368,7 @@ fn read_cursors(owner: BorrowedHandle<'_>, grants: &[Grant<'_>], levels: usize) 
 /// removed, so a walk that finishes leaves nothing behind. A write that
 /// fails removes it too: a stream cut off reads as no cursor, and so does
 /// none, and the next start verifies from each grant's start.
-fn write_cursors(owner: BorrowedHandle<'_>, cursors: &Cursors) {
+fn write_cursors(owner: BorrowedHandle<'_>, cursors: &Cursors, fail: bool) {
     use std::io::Write as _;
     use std::os::windows::ffi::OsStrExt as _;
     let remove = || {
@@ -409,6 +409,9 @@ fn write_cursors(owner: BorrowedHandle<'_>, cursors: &Cursors) {
     };
     let written =
         win::open_stream_at(owner, OsStr::new(super::WALK_CURSOR), how).and_then(|stream| {
+            if fail {
+                return Err(io::Error::other("the test seam: the cursor's write failed"));
+            }
             let mut file = std::fs::File::from(stream);
             file.set_len(0)?;
             file.write_all(text.as_bytes())

@@ -482,6 +482,9 @@ pub struct WalkOptions {
     /// The relaunch keeps it: the first grant is the service's own data
     /// directory.
     pub cursor: bool,
+    /// The cursor's write fails: the test seam for a stream left behind.
+    #[doc(hidden)]
+    pub fail_cursor_write: bool,
 }
 
 impl Default for WalkOptions {
@@ -494,6 +497,7 @@ impl Default for WalkOptions {
             fail_readback: None,
             fail_restore: false,
             cursor: false,
+            fail_cursor_write: false,
         }
     }
 }

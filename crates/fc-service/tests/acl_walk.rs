@@ -2397,3 +2397,98 @@ fn a_link_a_turn_doesn_t_reach_is_unconfirmed_not_outside() {
         "{walked:?}"
     );
 }
+
+/// A cursor kept, then a write of the next that fails: the stream is
+/// removed, not left with the older place, and the next start verifies
+/// from the grant's start.
+#[test]
+fn a_cursor_write_that_fails_leaves_no_stream() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a", "b", "c", "d"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let stream = acl::walk_cursor(&top);
+    let partway = WalkOptions {
+        max_entries: 1,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    assert!(acl::walk_with(&[grant(&top)], &partway).finished);
+    assert!(fs::read_to_string(&stream).is_ok(), "kept while partway");
+    let failing = WalkOptions {
+        fail_cursor_write: true,
+        ..partway
+    };
+    assert!(acl::walk_with(&[grant(&top)], &failing).finished);
+    assert!(fs::read_to_string(&stream).is_err(), "removed");
+}
+
+/// Two marked grants that share one G: each keeps a place of its own, so
+/// the second, finished, doesn't wipe the first's, and the first's late
+/// name is reached on the third start.
+#[test]
+fn grants_sharing_a_g_keep_places_of_their_own() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (one, two) = (root.join("one"), root.join("two"));
+    fs::create_dir(&one).unwrap();
+    fs::create_dir(&two).unwrap();
+    make(&one, &["a", "b", "c", "d", "e"]);
+    make(&two, &["x"]);
+    let g = g_for(&one);
+    let both = [Grant { path: &one, sid: g }, Grant { path: &two, sid: g }];
+    assert!(acl::walk(&both[..1]).finished);
+    assert!(acl::walk(&both[1..]).finished);
+    let f = one.join("f");
+    late(&f);
+    let options = WalkOptions {
+        max_entries: 4,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    for start in 0..2 {
+        let walked = acl::walk_with(&both, &options);
+        assert!(walked.finished, "{start}: {walked:?}");
+        assert!(!has_mark(&f, &g), "{start}");
+    }
+    let third = acl::walk_with(&both, &options);
+    assert!(third.finished, "{third:?}");
+    assert!(has_mark(&f, &g), "{}", sddl(&f));
+}
+
+/// Two healthy files with two names each in a marked grant, and a deadline
+/// that passes while pass 2 takes the first: the second is not read past
+/// it, and the walk stops unfinished (`Budget`).
+#[test]
+fn pass_two_stops_at_the_deadline_without_a_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a1", "b1"]);
+    fs::hard_link(top.join("a1"), top.join("a2")).unwrap();
+    fs::hard_link(top.join("b1"), top.join("b2")).unwrap();
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let mut linked = 0;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions {
+            deadline: Some(deadline),
+            ..WalkOptions::default()
+        },
+        &mut |hook, _, _| {
+            if hook == Hook::Linked {
+                linked += 1;
+                if linked == 1 {
+                    while std::time::Instant::now() <= deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
+            }
+        },
+    );
+    assert_eq!(linked, 1, "{walked:?}");
+    assert_eq!(walked.stopped, Some(Stop::Budget), "{walked:?}");
+    assert!(!walked.finished);
+}
