@@ -477,18 +477,20 @@ impl Phone {
                 json!({ "kind": e.kind().to_string() }),
             );
         }
-        self.load(file::read_file_patiently);
+        self.load(file::read_file_patiently, Instant::now());
     }
 
     /// Whether the records are read: where the OS failed the file's read,
-    /// it is read again now, without waiting.
-    fn records_read(&mut self) -> bool {
-        !self.unread || self.load(file::read_file)
+    /// it is read again now (`now`), without waiting.
+    fn records_read(&mut self, now: Instant) -> bool {
+        !self.unread || self.load(file::read_file, now)
     }
 
-    /// The file read by `read` and its records taken: whether it read. A
-    /// read the OS fails leaves the file as it is and the records unread.
-    fn load(&mut self, read: fn(&Path, usize) -> FileRead) -> bool {
+    /// The file read by `read` at `now` and its records taken: whether it
+    /// read; its records come due at `now`, so the tick that read it sends
+    /// their rechecks. A read the OS fails leaves the file as it is and the
+    /// records unread, read again a wait after `now`.
+    fn load(&mut self, read: fn(&Path, usize) -> FileRead, now: Instant) -> bool {
         let Some(path) = self.path.clone() else {
             return true;
         };
@@ -509,7 +511,7 @@ impl Phone {
                 let wait = self.reread.map_or(self.first_recheck_ms, |(_, wait)| {
                     phone::next_recheck_in(0, Some(wait), 0, self.first_recheck_ms)
                 });
-                self.reread = Some((Instant::now() + Duration::from_millis(wait), wait));
+                self.reread = Some((now + Duration::from_millis(wait), wait));
                 return false;
             }
         };
@@ -532,7 +534,6 @@ impl Phone {
             }
         };
         self.jobs.load(records);
-        let now = Instant::now();
         self.waiting = self
             .jobs
             .records()
@@ -634,7 +635,7 @@ impl Phone {
         // its read, it is read again first, and the job refused while it
         // still fails, before anything is spent.
         if fields.get("method").and_then(Value::as_str) == Some("transaction")
-            && !self.records_read()
+            && !self.records_read(Instant::now())
         {
             return Err(ErrorBody::new(ErrorCode::Storage, RECORDS_UNREAD)
                 .with_data(json!({ "store": STORE })));
@@ -1131,7 +1132,7 @@ impl Phone {
         // An unread file read again of itself, when due: its records come
         // due at once, rechecked below.
         if self.reread.is_some_and(|(due, _)| due <= now) {
-            self.records_read();
+            self.records_read(now);
         }
         let mut out = Vec::new();
         let mut ended = Vec::new();
@@ -1288,7 +1289,9 @@ mod tests {
     /// is left as it is, not renamed, `phone.lost` unsent, and the records
     /// unread; nothing writes it, and the loop wakes to read it again of
     /// itself, a payment's job or not. Once it reads at that wake, its
-    /// records are the store's, and the same tick sends each one's recheck.
+    /// records are the store's, and the same tick sends each one's recheck:
+    /// they come due at the tick's own instant, which the loop takes as it
+    /// wakes, before the read.
     #[test]
     fn a_records_file_the_os_wont_read_is_left_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
@@ -1304,9 +1307,12 @@ mod tests {
         assert!(phone.take_events().is_empty());
         assert!(phone.jobs.records().is_empty());
         assert!(matches!(phone.save(), Saved::NotDurable));
-        assert!(!phone.records_read());
+        let tried = Instant::now();
+        assert!(!phone.records_read(tried));
         let due = phone.next_wakeup().unwrap();
-        assert!(due > Instant::now(), "a wait before the next try");
+        assert!(due > tried, "a wait before the next try");
+        // The wait run out, as the loop's wake finds it: due now.
+        phone.reread = phone.reread.map(|(_, wait)| (Instant::now(), wait));
         drop(held);
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -1318,11 +1324,12 @@ mod tests {
             vault_ms: 0,
             wall_ms: wall_ms(),
         };
-        let out = phone.tick(due, clocks);
+        let woke = Instant::now();
+        let out = phone.tick(woke, clocks);
         assert!(!phone.unread);
         assert_eq!(phone.jobs.records().len(), 1);
         assert_eq!(out.len(), 1, "the record's recheck read goes");
-        assert!(phone.next_wakeup().is_none_or(|next| next > due));
+        assert!(phone.next_wakeup().is_none_or(|next| next > woke));
         assert!(phone.take_events().is_empty());
         assert!(matches!(phone.save(), Saved::Durable));
         assert_eq!(std::fs::read(&file).unwrap(), text);

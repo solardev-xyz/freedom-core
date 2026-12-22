@@ -58,7 +58,7 @@
 //!   behind the vault's jobs, so no write meets a vault create's or
 //!   import's.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fc_approval::standing::AccountKind;
 use fc_evm::checksum_address;
@@ -411,12 +411,26 @@ impl Store {
     /// the file as it stands, read and never written. The loop takes it
     /// where no vault job is running ([`Records`]).
     pub fn snapshot(&self) -> Option<Records> {
+        self.snapshot_with(crate::vault_meta_journal::remaining)
+    }
+
+    /// [`Store::snapshot`], whether a vault journal remains told by
+    /// `remaining`.
+    fn snapshot_with(&self, remaining: fn(&Path) -> std::io::Result<bool>) -> Option<Records> {
         if !self.moved {
             return None;
         }
-        // While a vault journal remains the file may be a replaced vault's.
-        if !matches!(crate::vault_meta_journal::remaining(&self.dir), Ok(false)) {
-            return Some(Records::Pending);
+        match remaining(&self.dir) {
+            Ok(false) => {}
+            // While a vault journal remains the file may be a replaced
+            // vault's.
+            Ok(true) => return Some(Records::Pending),
+            // The directory couldn't say whether one does: no answer about
+            // the journal, as a read the OS failed is none about the file,
+            // so the snapshot is taken again while no vault job runs, where
+            // a journal there would hold it back until a vault job or an
+            // `accounts.*` request.
+            Err(_) => return Some(Records::Unread),
         }
         let meta = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
@@ -1100,7 +1114,8 @@ pub enum Records {
     /// replaced vault's. Every check answers `storage`, as the vault's
     /// reads do, until recovery finishes it and the next snapshot is taken.
     Pending,
-    /// The OS failed the file's read. Every check answers `storage`, and
+    /// The OS failed the file's read, or the look for a vault journal
+    /// beside it. Every check answers `storage`, and
     /// the loop takes the snapshot again before the next request while no
     /// vault job runs. It says nothing about the accounts, so what the core
     /// holds for a Safe stays ([`crate::safe::methods::Safes::records_changed`]).
@@ -2084,6 +2099,26 @@ mod tests {
         assert!(signing_addresses(&none, &state, None, unread).is_err());
         // Records a journal holds back are no list at all.
         assert!(Records::Pending.meta().is_err() && Records::Unread.meta().is_err());
+    }
+
+    /// A look for a vault journal the OS fails says nothing about one:
+    /// the snapshot is unread, taken again while no vault job runs, never
+    /// held back as a journal there is until a vault job ends.
+    #[test]
+    fn a_failed_look_for_a_journal_is_an_unread_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::new(dir.path().to_path_buf());
+        store.configure_moved();
+        let failed = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(matches!(store.snapshot_with(failed), Some(Records::Unread)));
+        assert!(matches!(
+            store.snapshot_with(|_| Ok(true)),
+            Some(Records::Pending)
+        ));
+        assert!(matches!(
+            store.snapshot_with(|_| Ok(false)),
+            Some(Records::Read(_))
+        ));
     }
 
     #[test]
