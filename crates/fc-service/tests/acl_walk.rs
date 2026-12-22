@@ -135,18 +135,32 @@ fn assert_merged(before: &Acl, after: &Acl, ace: &str, label: &str, what: &str) 
     assert_eq!(after.labels, [label.to_owned()], "{what}");
 }
 
-/// `after` is `before` pre-marked and not yet marked: G's inherit-only
-/// entry merged last into its DACL, its flags kept, and the inherit-only
-/// label its only one, as the walk leaves a directory it has listed but
-/// whose mark hasn't come. No entry for G that the directory itself is
-/// granted by.
+/// `after` is `before` pre-marked and not yet marked: every entry it had,
+/// as it had it (explicit or inherited, in order), G's inherit-only entry
+/// merged last, marked inherited as every entry the walk writes is, its
+/// flags kept, and the inherit-only label its only one, as the walk leaves
+/// a directory it has listed but whose mark hasn't come. No entry for G
+/// that the directory itself is granted by.
 fn assert_premarked(before: &Acl, after: &Acl, g: &GrantSid, what: &str) {
     let mut expected = before.dacl.clone();
-    expected.push(ace("OICIIO", g));
+    expected.push(ace("OICIIOID", g));
     assert_eq!(after.dacl, expected, "{what}: {before:?} -> {after:?}");
     assert_eq!(after.flags, before.flags, "{what}: {before:?} -> {after:?}");
-    assert_eq!(after.labels, [label("OICIIO")], "{what}");
+    assert_eq!(after.labels, [label("OICIIOID")], "{what}");
     assert!(!after.dacl.contains(&ace("OICIID", g)), "{what}: {after:?}");
+}
+
+/// Writes `sddl`'s DACL to `path` through its handle as given, without
+/// asking for auto-inheritance, so its entries stay as written.
+fn write_dacl(path: &Path, sddl: &str) {
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC)
+        .share_mode(7)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(path)
+        .unwrap();
+    let descriptor = SecurityDescriptor::from_sddl(sddl).unwrap();
+    set_kernel_object(file.as_handle(), &descriptor, info::DACL).unwrap();
 }
 
 /// Each of `before`'s paths as `assert_merged` has it, for `g`.
@@ -1520,4 +1534,66 @@ fn a_marked_grant_s_name_without_the_entry_gains_it_at_the_next_walk() {
     for (path, then) in &others {
         assert_eq!(&sddl(path), then, "{}", path.display());
     }
+}
+
+/// A directory whose DACL holds only explicit entries and no `AI`, as in
+/// the runner's temporary directory: three its parent would give too, a
+/// deny and an allow its parent doesn't. Its pre-mark keeps every one of
+/// them as written, explicit as explicit and in order, the flags as they
+/// were, adding only G's inherit-only entry, marked inherited, and the
+/// label; its mark then drops that entry and adds G's own, the rest as it
+/// was. Written unmarked, the pre-mark's entry let Windows take the DACL
+/// for one to convert, and the entries its parent gives came back marked
+/// inherited, after it.
+#[test]
+fn a_directory_s_own_entries_survive_its_premark_and_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = tmp.path().join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a"]);
+    let given = acl_of(&top);
+    write_dacl(
+        &top,
+        &format!(
+            "D:(D;OICI;FW;;;BG){}(A;OICI;FR;;;BU)",
+            given
+                .dacl
+                .iter()
+                .map(|entry| entry.replace(";OICIID;", ";OICI;"))
+                .collect::<String>()
+        ),
+    );
+    let before = acl_of(&top);
+    assert!(
+        before.dacl.iter().all(|entry| !entry.contains("ID;")),
+        "explicit only: {before:?}"
+    );
+    assert!(!before.flags.contains("AI"), "{before:?}");
+    assert_eq!(
+        before.dacl.first().map(String::as_str),
+        Some("(D;OICI;FW;;;BG)")
+    );
+    assert_eq!(
+        before.dacl.last().map(String::as_str),
+        Some("(A;OICI;FR;;;BU)")
+    );
+    let g = g_for(&top);
+    let stopped = acl::walk_with(
+        &[grant(&top)],
+        &WalkOptions {
+            stop_after: Some(1),
+            ..WalkOptions::default()
+        },
+    );
+    assert_eq!(stopped.stopped, Some(Stop::Seam), "{stopped:?}");
+    assert_premarked(&before, &acl_of(&top), &g, "pre-marked");
+    let finished = acl::walk(&[grant(&top)]);
+    assert!(finished.finished, "{finished:?}");
+    assert_merged(
+        &before,
+        &acl_of(&top),
+        &ace("OICIID", &g),
+        &label("OICIID"),
+        "marked",
+    );
 }

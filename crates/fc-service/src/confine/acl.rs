@@ -132,10 +132,10 @@
 //! - **Pre-marked before it is listed:** a name made in a directory after
 //!   the walk listed it but before its mark would inherit nothing for G. So
 //!   before the walk lists a directory it pre-marks it: G's entry and the
-//!   label, each inherit-only (`IO`), so whatever is made in it from then
-//!   on inherits both in their final forms, while the directory itself
-//!   stays unmarked until everything below it is done, and a walk cut off
-//!   anywhere leaves it to the next. Just before its mark it is listed
+//!   label, each inherit-only (`IO`) and marked inherited as T10's are,
+//!   so whatever is made in it from then on inherits both in their final
+//!   forms, while the directory itself stays unmarked until everything
+//!   below it is done, and a walk cut off anywhere leaves it to the next. Just before its mark it is listed
 //!   again, comparing names and file IDs with the first listing: a name
 //!   moved in meanwhile keeps its own descriptor, and is taken as any
 //!   other; the rest aren't opened. Its mark drops the pre-mark's entry.
@@ -467,7 +467,11 @@ struct Forms {
     /// A directory's pre-mark, written before the walk lists it: G's entry
     /// and the label, each inherit-only (`IO`), so everything made in it
     /// from then on inherits them in the forms above, while the directory
-    /// itself isn't marked ([`premarking`]).
+    /// itself isn't marked ([`premarking`]). Marked inherited (`ID`), as
+    /// every entry the walk writes is: a DACL written with no entry so
+    /// marked and without `AI` isn't kept as written, its entries that
+    /// match the parent's inheritable ones marked inherited (seen on
+    /// windows-latest, in the runner's temporary directory).
     premark: Form,
 }
 
@@ -481,7 +485,7 @@ impl Forms {
             label: format!("(ML;{flags};NW;;;LW)"),
             premark: None,
         };
-        let premark = form("OICIIO");
+        let premark = form("OICIIOID");
         Forms {
             directory: Form {
                 premark: Some(premark.ace.clone()),
@@ -977,21 +981,21 @@ mod tests {
     #[test]
     fn a_directory_s_premark_goes_with_its_mark() {
         let forms = Forms::spelled(&g());
-        let io = format!("(A;OICIIO;0x1301df;;;{G})");
+        let io = format!("(A;OICIIOID;0x1301df;;;{G})");
         assert_eq!(forms.premark.ace, io);
-        assert_eq!(forms.premark.label, "(ML;OICIIO;NW;;;LW)");
+        assert_eq!(forms.premark.label, "(ML;OICIIOID;NW;;;LW)");
         assert_eq!(forms.directory.premark.as_deref(), Some(io.as_str()));
         assert_eq!(forms.file.premark, None);
         let current = "D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)";
         assert_eq!(
             premarking(current, &forms.premark),
             Ok(write(
-                format!("{}{io}S:(ML;OICIIO;NW;;;LW)", ar(current)),
+                format!("{}{io}S:(ML;OICIIOID;NW;;;LW)", ar(current)),
                 true,
                 true
             ))
         );
-        let premarked = format!("{current}{io}S:(ML;OICIIO;NW;;;LW)");
+        let premarked = format!("{current}{io}S:(ML;OICIIOID;NW;;;LW)");
         assert_eq!(premarking(&premarked, &forms.premark), Ok(Plan::Done));
         let mark = format!("(A;OICIID;0x1301df;;;{G})");
         assert_eq!(

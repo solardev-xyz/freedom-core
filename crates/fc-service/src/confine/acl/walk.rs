@@ -17,9 +17,10 @@
 //! walk listed it but before it marked it would inherit nothing for G, and
 //! the confined process couldn't open it. So before the walk lists a
 //! directory it pre-marks it ([`Walker::premark`]): G's entry and the label,
-//! each inherit-only, so whatever is made in it from then on inherits both
-//! in their final forms, while the directory itself isn't marked until
-//! everything below it is done. A walk cut off anywhere leaves it unmarked,
+//! each inherit-only and marked inherited, so whatever is made in it from
+//! then on inherits both in their final forms, while the directory itself
+//! isn't marked until everything below it is done. A walk cut off
+//! anywhere leaves it unmarked,
 //! listed again by the next. Once its names are done, and just before its
 //! mark, it is listed again ([`Walker::sweep`]), comparing each name and the
 //! file ID the first listing gave it: a name moved in meanwhile keeps its
