@@ -141,20 +141,24 @@
 //!   other; the rest aren't opened. Its mark drops the pre-mark's entry.
 //! - **A grant's directory marked by an earlier walk** has its tree
 //!   verified at each walk, at every level: each name opened only to read
-//!   its descriptor (no other program's hold refuses that), each directory
-//!   so found marked read in turn. One lacking G's entry or the label
-//!   (moved in with a descriptor of its own, into the grant or a directory
-//!   in it, during an earlier walk or since; or left by an earlier walk's
-//!   gap) is taken as any other. The rest are read and not counted. A
-//!   directory's entries prove what was done below it when it was marked,
-//!   never that nothing was moved in since, nor, for one made under a
-//!   pre-mark, which inherits them, anything at all: the verification is
-//!   what reaches what such a directory holds. Its own bounds end it, not
-//!   the walk: [`WalkOptions::max_entries`] names read, counted apart, and
-//!   half the time to the deadline, a second at most, which every start
-//!   with a large grant pays. It begins in each directory at a name
-//!   drawn at random, so a grant too large to verify in one start is
-//!   verified from elsewhere at the next.
+//!   its descriptor, each directory so found marked opened pinned, as pass
+//!   1 opens one, and read in turn, held while anything below it is
+//!   changed. One lacking G's entry or the label (moved in with a
+//!   descriptor of its own, into the grant or a directory in it, during an
+//!   earlier walk or since; or left by an earlier walk's gap), and every
+//!   file with several names, are taken as any other, under the walk's
+//!   bounds. The rest are read and not counted. A directory's entries prove
+//!   what was done below it when it was marked, never that nothing was
+//!   moved in since, nor, for one made under a pre-mark, which inherits
+//!   them, anything at all: the verification is what reaches what such a
+//!   directory holds. Its own bounds (the names it checks,
+//!   [`WalkOptions::max_entries`], counted apart; ten times as many names
+//!   listed; and half the time to the deadline, a second at most, which
+//!   every start with a large grant pays) are shared among the marked
+//!   grants, each a turn, and end a turn, not the walk. A turn starts where
+//!   the grant's last one stopped ([`WalkOptions::cursor`]), so each name
+//!   is checked within a bounded number of starts. A healthy directory
+//!   another program holds is left for a later start.
 //! - **Resumable:** an entry that already has G's entry and the label is left
 //!   as it is, and a directory that has them is skipped whole by pass 1, so
 //!   a walk cut off (by main's hello deadline, say) keeps what it did, and
@@ -162,7 +166,9 @@
 //!   once it is done, and verified from then on.
 //! - **Bounded** as main's walk is (0010, "The recommendation"): at most
 //!   [`MAX_ENTRIES`] names taken below the grants' directories together (a
-//!   name a second listing reads again isn't taken again), at most
+//!   name a second listing reads again isn't taken again, nor one found
+//!   done already, so a walk resuming a wide directory goes past what the
+//!   last one did), at most
 //!   [`MAX_LEVELS`] levels below each. Past either it stops, unfinished. A
 //!   grant with more entries than that is finished by later walks, which
 //!   skip what the earlier ones finished. The relaunch also gives it a
@@ -191,6 +197,11 @@ use sha2::{Digest, Sha256};
 
 #[cfg(windows)]
 mod walk;
+
+/// The file, in a service's own data directory (its first grant), where
+/// the relaunch keeps the verification's place in each marked grant
+/// between starts ([`WalkOptions::cursor`]).
+pub const WALK_CURSOR: &str = ".freedom-acl-walk";
 
 /// G's first hash input, its domain: a new derivation would change it.
 pub const GRANT_DOMAIN: &str = "freedom-sandbox/1";
@@ -405,11 +416,12 @@ pub struct WalkOptions {
     /// fails too: the test seam for that refusal.
     #[doc(hidden)]
     pub fail_restore: bool,
-    /// The name a marked grant's verification begins at in each directory,
-    /// in place of one drawn at random: the test seam for where its bounds
-    /// end it.
-    #[doc(hidden)]
-    pub verify_from: Option<std::ffi::OsString>,
+    /// Where the verification of the marked grants keeps, between starts,
+    /// the place in each grant it got to ([`walk`]'s module docs): read at
+    /// the walk's start, written at its end. `None`: each walk verifies
+    /// from the start. The relaunch keeps it in the service's own data
+    /// directory, its first grant.
+    pub cursor: Option<std::path::PathBuf>,
 }
 
 impl Default for WalkOptions {
@@ -421,7 +433,7 @@ impl Default for WalkOptions {
             stop_after: None,
             fail_readback: None,
             fail_restore: false,
-            verify_from: None,
+            cursor: None,
         }
     }
 }
@@ -459,6 +471,10 @@ pub enum Hook {
     /// A file with several names: its write is next (pass 2), its link count
     /// read again.
     LinkedWrite,
+    /// A marked grant's verification found a name lacking G's entry or the
+    /// label (or a file with several names), and is about to take it as
+    /// pass 1 takes it: its names, the name last.
+    Repair,
 }
 
 /// [`walk_with`], calling `hook` at each [`Hook`] point with the grant's

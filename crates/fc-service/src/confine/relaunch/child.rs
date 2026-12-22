@@ -263,6 +263,12 @@ pub(super) fn confine(
         &grants,
         &WalkOptions {
             deadline: relaunched.started.checked_add(budget),
+            // The service's own data directory, its first grant, keeps
+            // where each marked grant's verification got to.
+            cursor: relaunched
+                .grants
+                .first()
+                .map(|(path, _)| path.join(acl::WALK_CURSOR)),
             ..WalkOptions::default()
         },
     );
