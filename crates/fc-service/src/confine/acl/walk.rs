@@ -127,7 +127,11 @@ pub(super) fn walk(
         };
         if top.marked {
             walker.heal(parent, &mut Vec::new());
-        } else if walker.premark(parent.handle, None, parent.forms) {
+            continue;
+        }
+        (walker.hook)(Hook::Premark, index, &[]);
+        if walker.premark(parent.handle, None, parent.forms) {
+            (walker.hook)(Hook::Listing, index, &[]);
             let (_, listing) = walker.list(parent, &mut Vec::new());
             top.listing = Some(listing);
         }
@@ -148,6 +152,7 @@ pub(super) fn walk(
                 level: 1,
             };
             if walker.sweep(parent, listing, &mut Vec::new()) == Below::Done {
+                (walker.hook)(Hook::Mark, index, &[]);
                 walker.change(top.handle.as_handle(), None, &top.forms.directory);
             }
             if walker.walked.stopped.is_some() {
@@ -608,14 +613,17 @@ impl Walker<'_> {
             }
             // Pre-marked before it is listed, so what is made in it from
             // now on inherits G's entry and the label.
+            path.push(name);
+            (self.hook)(Hook::Premark, parent.grant, path);
             if !self.premark(handle.as_handle(), denied.as_ref(), parent.forms) {
+                path.pop();
                 return if self.walked.stopped.is_some() {
                     ControlFlow::Break(())
                 } else {
                     ControlFlow::Continue(())
                 };
             }
-            path.push(name);
+            (self.hook)(Hook::Listing, parent.grant, path);
             let child = Parent {
                 grant: parent.grant,
                 forms: parent.forms,
@@ -633,6 +641,7 @@ impl Walker<'_> {
             };
             match below {
                 Below::Done => {
+                    (self.hook)(Hook::Mark, parent.grant, path);
                     self.change(handle.as_handle(), denied.as_ref(), &parent.forms.directory);
                 }
                 // A file with several names below it, met after pass 2: one

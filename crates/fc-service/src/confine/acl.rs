@@ -420,8 +420,15 @@ pub fn walk_with(grants: &[Grant<'_>], options: &WalkOptions) -> Walked {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hook {
-    /// Everything below a directory is done, and its own write is next.
+    /// A directory's pre-mark is next.
+    Premark,
+    /// A directory is pre-marked, and its listing is next.
+    Listing,
+    /// Everything below a directory is done, and its second listing and
+    /// then its own write are next.
     DirectoryWrite,
+    /// A directory's second listing is done, and its own write is next.
+    Mark,
     /// A pending directory's write is next (pass 3).
     PendingWrite,
     /// Pass 2 reaches a file with several names, held since pass 1.
