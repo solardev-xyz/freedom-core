@@ -538,9 +538,9 @@ fn a_junction_and_a_hard_link_out_are_left_alone() {
 }
 
 /// A second walk changes nothing: every descriptor reads back as the first
-/// left it, and only the grant's directory is read. With its mark taken
-/// away, the next walk skips what is in it (a directory whole) and writes
-/// it alone.
+/// left it; the marked grant's tree is verified, every descriptor read and
+/// none counted. With its mark taken away, the next walk skips what is in
+/// it (a directory whole) and writes it alone.
 #[test]
 fn a_second_walk_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1339,8 +1339,11 @@ fn a_mark_not_read_back_is_written_back_and_the_next_walk_marks_it() {
 }
 
 /// A walk stopped (the test seam) at the write of a name moved in during
-/// the walk, which only the second listing finds: `sub` isn't marked, and
-/// the next walk changes the name and marks it.
+/// the walk, which only the second listing finds: the stop comes at that
+/// write, `sub`'s own never reached (no `Mark` for it), so `sub` is left
+/// pre-marked and unmarked, and the next walk changes the name and marks
+/// it. Without the second listing the walk would reach `sub`'s mark next,
+/// and stop there.
 #[test]
 fn a_stop_at_a_second_listing_s_write_leaves_the_directory_to_the_next_walk() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1351,6 +1354,7 @@ fn a_stop_at_a_second_listing_s_write_leaves_the_directory_to_the_next_walk() {
     make(&top, &["sub/", "sub/file"]);
     make(&outside, &["moved"]);
     let moved = top.join("sub").join("moved");
+    let mut marks: Vec<Vec<OsString>> = Vec::new();
     let walked = acl::walk_with_hook(
         &[grant(&top)],
         &WalkOptions {
@@ -1361,12 +1365,22 @@ fn a_stop_at_a_second_listing_s_write_leaves_the_directory_to_the_next_walk() {
             if hook == Hook::DirectoryWrite && names == [OsString::from("sub")] {
                 fs::rename(outside.join("moved"), &moved).unwrap();
             }
+            if hook == Hook::Mark {
+                marks.push(names.to_vec());
+            }
         },
     );
     assert_eq!(walked.stopped, Some(Stop::Seam), "{walked:?}");
+    assert_eq!(walked.changed, 1, "{walked:?}");
+    assert_eq!(marks, Vec::<Vec<OsString>>::new(), "no mark was next");
     let g = g_for(&top);
     assert!(!has_mark(&moved, &g));
     assert!(!has_mark(&top.join("sub"), &g));
+    assert!(
+        sddl(&top.join("sub")).contains("OICIIO"),
+        "still pre-marked: {}",
+        sddl(&top.join("sub"))
+    );
     let again = acl::walk(&[grant(&top)]);
     assert!(again.finished, "{again:?}");
     assert!(has_mark(&moved, &g), "{}", sddl(&moved));
@@ -1376,8 +1390,9 @@ fn a_stop_at_a_second_listing_s_write_leaves_the_directory_to_the_next_walk() {
 /// The walk's bounds hold for what a second listing finds: a name made in
 /// `sub` during the walk at a level past `max_levels` stops the walk
 /// (`Levels`), as the first listing would have; and a marked grant's
-/// outstanding directory counts against the same entries as everything
-/// else, so a bound of one stops it at the directory's first name.
+/// outstanding directory, which its verification finds, counts against the
+/// same entries as everything else, so a bound of one stops it at the
+/// directory's first name.
 #[test]
 fn a_second_listing_and_a_heal_keep_the_walk_s_bounds() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1596,4 +1611,241 @@ fn a_directory_s_own_entries_survive_its_premark_and_mark() {
         &label("OICIID"),
         "marked",
     );
+}
+
+/// A file moved into `sub` from outside the grant after `sub`'s second
+/// listing, just before its mark (the walk's hook at `sub`'s `Mark`), keeps
+/// its own descriptor: `sub` is marked over it, and the grant's directory
+/// too, so pass 1 never lists `sub` again. The next walk verifies the
+/// marked grant at every level, finds the file without G's entry in `sub`,
+/// and gives it; the one after finds nothing to do.
+#[test]
+fn a_name_moved_in_after_the_second_listing_gains_the_entry_at_the_next_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["sub/", "sub/file"]);
+    make(&outside, &["moved"]);
+    let moved = top.join("sub").join("moved");
+    let mut done: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, names| {
+            if hook == Hook::Mark && names == [OsString::from("sub")] && done.is_none() {
+                done = Some(fs::rename(outside.join("moved"), &moved));
+            }
+        },
+    );
+    assert!(matches!(done, Some(Ok(()))), "{done:?}");
+    assert!(walked.finished, "{walked:?}");
+    let g = g_for(&top);
+    assert!(has_mark(&top.join("sub"), &g));
+    assert!(has_mark(&top, &g));
+    assert!(!has_mark(&moved, &g), "the gap: {}", sddl(&moved));
+    let next = acl::walk(&[grant(&top)]);
+    assert_eq!(
+        next,
+        Walked {
+            changed: 1,
+            skipped: 1,
+            finished: true,
+            ..Walked::default()
+        }
+    );
+    assert!(has_mark(&moved, &g), "{}", sddl(&moved));
+    assert_eq!(
+        acl::walk(&[grant(&top)]),
+        Walked {
+            skipped: 1,
+            finished: true,
+            ..Walked::default()
+        }
+    );
+}
+
+/// A directory made in the grant's directory while the walk lists it
+/// inherits G's entry and the label from the pre-mark, in their final
+/// forms, and an older file moved into it keeps its own descriptor: the
+/// walk takes the directory for done without listing it, and marks the
+/// grant. Its entries prove nothing of what it holds: the next walk
+/// verifies the marked grant at every level, reads the directory, and
+/// gives the file G's entry.
+#[test]
+fn a_moved_in_file_in_a_directory_made_under_a_premark_gains_the_entry_at_the_next_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["a"]);
+    make(&outside, &["old"]);
+    let made = top.join("made");
+    let old = made.join("old");
+    let mut done: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, names| {
+            if hook == Hook::Listing && names.is_empty() && done.is_none() {
+                done = Some(
+                    fs::create_dir(&made).and_then(|()| fs::rename(outside.join("old"), &old)),
+                );
+            }
+        },
+    );
+    assert!(matches!(done, Some(Ok(()))), "{done:?}");
+    assert!(walked.finished, "{walked:?}");
+    let g = g_for(&top);
+    assert!(has_mark(&made, &g), "inherited: {}", sddl(&made));
+    assert!(has_mark(&top, &g));
+    assert!(!has_mark(&old, &g), "the gap: {}", sddl(&old));
+    let next = acl::walk(&[grant(&top)]);
+    assert_eq!(
+        next,
+        Walked {
+            changed: 1,
+            skipped: 1,
+            finished: true,
+            ..Walked::default()
+        }
+    );
+    assert!(has_mark(&old, &g), "{}", sddl(&old));
+}
+
+/// A marked grant's verification has bounds of its own, which end it and
+/// not the walk: with `max_entries` of 2 it reads two names of the grant's
+/// directory, from where it begins (the test seam's name; at a start, one
+/// drawn at random), and the walk finishes. A name lacking G's entry past
+/// those two isn't read at that walk; a walk that begins elsewhere, as the
+/// next start's draw does, reads it and gives it G's entry.
+#[test]
+fn a_verification_ends_at_its_bounds_and_the_next_begins_elsewhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a", "b", "c", "d"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let late = top.join("c-late");
+    fs::write(&late, b"late").unwrap();
+    protect(&late, &format!("D:PAI(A;;FA;;;{})(A;;FA;;;SY)", user()));
+    let g = g_for(&top);
+    let from = |name: &str| WalkOptions {
+        max_entries: 2,
+        verify_from: Some(OsString::from(name)),
+        ..WalkOptions::default()
+    };
+    let walked = acl::walk_with(&[grant(&top)], &from("a"));
+    assert_eq!(
+        walked,
+        Walked {
+            skipped: 1,
+            finished: true,
+            ..Walked::default()
+        }
+    );
+    assert!(!has_mark(&late, &g), "past the bound: {}", sddl(&late));
+    let walked = acl::walk_with(&[grant(&top)], &from("c"));
+    assert_eq!(
+        walked,
+        Walked {
+            changed: 1,
+            skipped: 1,
+            finished: true,
+            ..Walked::default()
+        }
+    );
+    assert!(has_mark(&late, &g), "{}", sddl(&late));
+}
+
+/// A directory moved into the grant during pass 2 (the hook at the counted
+/// file's turn), holding a file with two names, both inside it and older
+/// than the walk: only the grant's second listing, after pass 2, meets it.
+/// Its links can't be told from links made during the walk, so it stays
+/// unmarked, and the grant's directory with it: the walk is unfinished, and
+/// the next one counts the links, changes the file, and marks both.
+#[test]
+fn a_directory_with_a_linked_file_met_after_pass_2_stays_unmarked_for_the_next_walk() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let (top, outside) = (root.join("grant"), root.join("outside"));
+    fs::create_dir(&top).unwrap();
+    fs::create_dir(&outside).unwrap();
+    make(&top, &["x"]);
+    fs::hard_link(top.join("x"), top.join("y")).unwrap();
+    make(&outside, &["moved/", "moved/one"]);
+    fs::hard_link(
+        outside.join("moved").join("one"),
+        outside.join("moved").join("two"),
+    )
+    .unwrap();
+    let mut done: Option<io::Result<()>> = None;
+    let walked = acl::walk_with_hook(
+        &[grant(&top)],
+        &WalkOptions::default(),
+        &mut |hook, _, _| {
+            if hook == Hook::Linked && done.is_none() {
+                done = Some(fs::rename(outside.join("moved"), top.join("moved")));
+            }
+        },
+    );
+    assert!(matches!(done, Some(Ok(()))), "{done:?}");
+    assert!(!walked.finished, "{walked:?}");
+    assert_eq!(walked.refused, 1, "{walked:?}");
+    let g = g_for(&top);
+    assert!(
+        !has_mark(&top.join("moved"), &g),
+        "{}",
+        sddl(&top.join("moved"))
+    );
+    assert!(!has_mark(&top, &g));
+    let next = acl::walk(&[grant(&top)]);
+    assert!(next.finished, "{next:?}");
+    assert_eq!(next.refused, 0, "{next:?}");
+    for name in ["moved", "moved/one", "moved/two", "x", "y"] {
+        assert!(
+            has_mark(&top.join(name), &g),
+            "{name}: {}",
+            sddl(&top.join(name))
+        );
+    }
+    assert!(has_mark(&top, &g));
+}
+
+/// A write that doesn't read back, whose write back fails too (the test
+/// seams): the entry is refused, with why, so the walk is unfinished and
+/// nothing above it is marked; the next walk finishes, and everything in
+/// the grant has G's entry.
+#[test]
+fn a_failed_write_back_is_refused_and_the_next_walk_finishes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["sub/", "sub/file"]);
+    let walked = acl::walk_with(
+        &[grant(&top)],
+        &WalkOptions {
+            fail_readback: Some(0),
+            fail_restore: true,
+            ..WalkOptions::default()
+        },
+    );
+    assert!(!walked.finished, "{walked:?}");
+    assert_eq!((walked.changed, walked.refused), (0, 1), "{walked:?}");
+    assert!(
+        walked.refusal.as_deref().is_some_and(
+            |why| why.starts_with("writing back an entry whose write didn't read back")
+        ),
+        "{walked:?}"
+    );
+    let g = g_for(&top);
+    assert!(!has_mark(&top.join("sub"), &g));
+    assert!(!has_mark(&top, &g));
+    let again = acl::walk(&[grant(&top)]);
+    assert!(again.finished, "{again:?}");
+    for path in every_path(&top) {
+        assert!(has_mark(&path, &g), "{}: {}", path.display(), sddl(&path));
+    }
 }

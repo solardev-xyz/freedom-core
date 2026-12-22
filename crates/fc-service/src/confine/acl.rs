@@ -139,36 +139,48 @@
 //!   again, comparing names and file IDs with the first listing: a name
 //!   moved in meanwhile keeps its own descriptor, and is taken as any
 //!   other; the rest aren't opened. Its mark drops the pre-mark's entry.
-//! - **A grant's directory marked by an earlier walk** has its names read at
-//!   each walk, each opened only to read its descriptor (no other program's
-//!   hold refuses that): one lacking G's entry or the label (moved in with
-//!   a descriptor of its own, or left by an earlier walk's gap) is taken as
-//!   any other. The rest are read and not counted.
+//! - **A grant's directory marked by an earlier walk** has its tree
+//!   verified at each walk, at every level: each name opened only to read
+//!   its descriptor (no other program's hold refuses that), each directory
+//!   so found marked read in turn. One lacking G's entry or the label
+//!   (moved in with a descriptor of its own, into the grant or a directory
+//!   in it, during an earlier walk or since; or left by an earlier walk's
+//!   gap) is taken as any other. The rest are read and not counted. A
+//!   directory's entries prove what was done below it when it was marked,
+//!   never that nothing was moved in since, nor, for one made under a
+//!   pre-mark, which inherits them, anything at all: the verification is
+//!   what reaches what such a directory holds. Its own bounds end it, not
+//!   the walk: [`WalkOptions::max_entries`] names read, counted apart, and
+//!   half the time to the deadline, a second at most, which every start
+//!   with a large grant pays. It begins in each directory at a name
+//!   drawn at random, so a grant too large to verify in one start is
+//!   verified from elsewhere at the next.
 //! - **Resumable:** an entry that already has G's entry and the label is left
-//!   as it is, and a directory that has them is skipped whole, so a walk cut
-//!   off (by main's hello deadline, say) keeps what it did, and the next
-//!   walks only what is left (T14). A walk of a grant whose directory has
-//!   them reads that directory and the names in it, opening each only to
-//!   read its descriptor.
+//!   as it is, and a directory that has them is skipped whole by pass 1, so
+//!   a walk cut off (by main's hello deadline, say) keeps what it did, and
+//!   the next walks only what is left (T14), its grant's directory marked
+//!   once it is done, and verified from then on.
 //! - **Bounded** as main's walk is (0010, "The recommendation"): at most
-//!   [`MAX_ENTRIES`] names read below the grants' directories together, at
-//!   most [`MAX_LEVELS`] levels below each. Past either it stops,
-//!   unfinished. A grant with more entries than that is finished by later
-//!   walks, which skip what the earlier ones finished. The relaunch also
-//!   gives it a deadline ([`WalkOptions::deadline`], T14), which stops it
-//!   the same way.
+//!   [`MAX_ENTRIES`] names taken below the grants' directories together (a
+//!   name a second listing reads again isn't taken again), at most
+//!   [`MAX_LEVELS`] levels below each. Past either it stops, unfinished. A
+//!   grant with more entries than that is finished by later walks, which
+//!   skip what the earlier ones finished. The relaunch also gives it a
+//!   deadline ([`WalkOptions::deadline`], T14), checked at every name read,
+//!   which stops it the same way.
 //! - **A volume without persistent ACLs** (FAT, exFAT) is left alone and
 //!   counted ([`Walked::without_acls`]): a token protects nothing there, and
 //!   the report says so under `files`' gap `acl_grants` (T11).
 //!
 //! It returns a [`Walked`] for the report, and changes nothing else. Each
 //! write is read back, and counts only if it then has both. What it can't
-//! cover: a file another process moves into a grant after its walk (a rename
-//! keeps the file's own DACL) has no entry for G, and the relaunched service
-//! can't open it until a later walk reads it (at the next start, where it
-//! sits in a grant's directory), and a file with several names made during
-//! the walk after pass 2 is left to the process that made it, as the race
-//! model leaves a link.
+//! cover: a file another process moves into a grant after the walk's last
+//! look at its directory (a rename keeps the file's own DACL) has no entry
+//! for G, and the relaunched service can't open it until a later walk's
+//! verification reads it (at the next start, or a later one where the
+//! grant is too large to verify in one); and a file with several names made
+//! during the walk after pass 2 is left to the process that made it, as the
+//! race model leaves a link.
 
 use std::fmt;
 use std::path::Path;
@@ -322,8 +334,8 @@ pub struct Grant<'a> {
 /// What [`walk`] did, for the report (T11). Each entry it lists is counted
 /// once, as changed, skipped or refused: each grant's directory, each name
 /// below it, and a file with several names once per grant it is met in.
-/// A marked grant's directory's names, and those a second listing finds
-/// new, count only where they are changed or refused.
+/// The names a marked grant's verification reads, and those a second
+/// listing finds new, count only where they are changed or refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Walked {
     /// Entries this walk wrote: each gained G's entry, the Low label, or
@@ -389,6 +401,15 @@ pub struct WalkOptions {
     /// written fails: the test seam for a write that doesn't read back.
     #[doc(hidden)]
     pub fail_readback: Option<u64>,
+    /// Writing back what an entry held before a write that didn't read back
+    /// fails too: the test seam for that refusal.
+    #[doc(hidden)]
+    pub fail_restore: bool,
+    /// The name a marked grant's verification begins at in each directory,
+    /// in place of one drawn at random: the test seam for where its bounds
+    /// end it.
+    #[doc(hidden)]
+    pub verify_from: Option<std::ffi::OsString>,
 }
 
 impl Default for WalkOptions {
@@ -399,6 +420,8 @@ impl Default for WalkOptions {
             deadline: None,
             stop_after: None,
             fail_readback: None,
+            fail_restore: false,
+            verify_from: None,
         }
     }
 }

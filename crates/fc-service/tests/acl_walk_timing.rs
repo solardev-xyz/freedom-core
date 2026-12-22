@@ -4,10 +4,12 @@
 //! walks: a first one cut off halfway (by the test seam, as main's deadline
 //! would cut it), and the next, which finishes it, skipping the directories
 //! the first finished; one after the grant's mark is taken away, which
-//! skips every directory whole; and one with the mark, which reads the
-//! grant's directory and opens each name in it (every later start). The
-//! times go to the job log and the job summary. Nothing here fails on
-//! time: the numbers are the result.
+//! skips every directory whole; and two with the mark (every later start),
+//! which verify the grant's tree, each name opened to read its descriptor:
+//! one unbounded, which reads all of it, and one with a start's budget of
+//! 6 s, whose verification ends after a second. The times go to the job log
+//! and the job summary. Nothing here fails on time: the numbers are the
+//! result.
 //!
 //! A binary of its own, so no other test runs beside it. The test build
 //! leaves `fc-service` unoptimized (its dependencies are optimized), so a
@@ -35,6 +37,9 @@ const FILES_EACH: u64 = 399;
 
 /// Main's hello deadline, from spawn (freedom-browser's service client).
 const HELLO_DEADLINE: Duration = Duration::from_secs(10);
+
+/// The relaunched child's walk budget, from its start (`WALK_BUDGET`).
+const WALK_BUDGET: Duration = Duration::from_secs(6);
 
 const READ_CONTROL: u32 = 0x0002_0000;
 const WRITE_DAC: u32 = 0x0004_0000;
@@ -234,6 +239,25 @@ fn a_walk_of_100_000_entries_is_timed() {
             ..Walked::default()
         }
     );
+    // As a start walks it: its verification ends after a second, and the
+    // walk finishes all the same.
+    let started = Instant::now();
+    let budgeted = acl::walk_with(
+        &grant,
+        &WalkOptions {
+            deadline: Some(started + WALK_BUDGET),
+            ..WalkOptions::default()
+        },
+    );
+    let budgeted_time = started.elapsed();
+    assert_eq!(
+        budgeted,
+        Walked {
+            skipped: 1,
+            finished: true,
+            ..Walked::default()
+        }
+    );
 
     let fits = |time: Duration| match HELLO_DEADLINE.checked_sub(time) {
         Some(left) => format!("fits, {:.1} s left", left.as_secs_f64()),
@@ -266,9 +290,14 @@ fn a_walk_of_100_000_entries_is_timed() {
             unmarked_time,
         ),
         (
-            "marked: the grant's directory and its names",
+            "marked: the grant's tree verified, every name",
             0,
             marked_time,
+        ),
+        (
+            "marked, with a start's 6 s budget: verified for a second",
+            0,
+            budgeted_time,
         ),
     ] {
         text.push_str(&format!(
@@ -306,7 +335,8 @@ fn a_walk_of_100_000_entries_is_timed() {
     fs::create_dir(&bench).unwrap();
     let g = GrantSid::of_path("acl-walk-timing-bench", &bench);
     let mut costs = [Duration::ZERO; 2];
-    for round in 0..4 {
+    const ROUNDS: u64 = 4;
+    for round in 0..ROUNDS {
         for premark in [round % 2 == 0, round % 2 != 0] {
             let dir = bench.join(format!("{round}-{premark}"));
             fs::create_dir(&dir).unwrap();
@@ -316,7 +346,9 @@ fn a_walk_of_100_000_entries_is_timed() {
             costs[usize::from(premark)] += child_writes(&dir, &g, premark);
         }
     }
-    let files = 2 * FILES_EACH;
+    // Each round writes one directory of each kind: a kind's time covers
+    // every round's directory of it.
+    let files = ROUNDS * FILES_EACH;
     text.push_str(&format!(
         "\nA file's open, read, write and read back, {files} files each: in a plain directory {:.1} µs, in a pre-marked one {:.1} µs.\n",
         per_entry(costs[0], files),
