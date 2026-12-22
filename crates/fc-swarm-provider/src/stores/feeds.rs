@@ -258,6 +258,29 @@ impl FeedStore {
         file_text(&self.root, MAX_FILE_BYTES)
     }
 
+    /// A narrowing (`change`, a revoke of a feed grant) made in memory where
+    /// its text passes the bound ([`StoreError::Full`]: a store at the
+    /// bound whose `true` becomes `false`): whether it took a grant away.
+    /// The file can't hold it; memory does, so nothing reads the grant it
+    /// took ([`crate::machine::keeper::Keeper::apply_through`]). Any other
+    /// change makes nothing.
+    pub fn narrow_past_bound(&mut self, change: &FeedChange) -> bool {
+        let FeedChange::RevokeFeedAccess { key, .. } = change else {
+            return false;
+        };
+        if !self.has_feed_grant(key) {
+            return false;
+        }
+        let Ok(origins) = origins_mut(&mut self.root) else {
+            return false;
+        };
+        let Some(entry) = get_mut(origins, key) else {
+            return false;
+        };
+        entry.set("feedGranted", JsValue::Bool(false));
+        true
+    }
+
     fn origins(&self) -> &JsValue {
         self.root.get("origins").unwrap_or(&UNDEFINED)
     }

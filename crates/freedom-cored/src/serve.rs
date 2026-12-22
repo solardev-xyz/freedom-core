@@ -2079,6 +2079,10 @@ impl Core {
         if method.starts_with("core.") || ledger::handles(method) || Vault::handles(method) {
             self.changes.ask(id, method, params);
         }
+        // A permission file the OS failed to read is read again before any
+        // request reads its store: a check's first request after the hold
+        // ends reads the file's grants.
+        self.vault.recover_grants();
         let flow = match method {
             "core.hello" => self.hello(id, params),
             "core.shutdown" => {

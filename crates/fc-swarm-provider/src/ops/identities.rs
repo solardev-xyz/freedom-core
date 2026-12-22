@@ -564,7 +564,13 @@ impl Run {
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
-            super::manifest::detach(stores, key, projection);
+            // A user's revoke is a narrowing: a journal the detach replays
+            // first came before it, and gives back nothing it took.
+            if matches!(self.op, Op::RevokeFeedAccess { .. }) {
+                super::manifest::detach_narrowed(stores, key, projection);
+            } else {
+                super::manifest::detach(stores, key, projection);
+            }
         }
         match &self.op {
             Op::CreateAppScopedIdentity { .. }

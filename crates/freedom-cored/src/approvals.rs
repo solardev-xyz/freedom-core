@@ -1916,6 +1916,9 @@ impl Approvals {
     /// `account`, as the reference writes it only then. A failed write is
     /// ignored: the signature stands. On success one `approval.changed`.
     pub fn page_allow_signing(&mut self, key: &str, account: u32, wall_ms: u64) {
+        // Read again first: an unread file's stand-in exposes nothing, and
+        // the write that follows would be refused.
+        self.reread::<DappStore>();
         if !self
             .grants
             .view::<DappStore>(wall_ms / 1000)
@@ -2192,6 +2195,22 @@ impl Approvals {
         }
     }
 
+    /// Each moved store whose file the OS failed to read, read again
+    /// without waiting ([`Self::reread`]): at each request, before anything
+    /// reads a store, so the end of another program's hold alone brings a
+    /// store's grants back to the checks that read them (a standing rule's,
+    /// `approval.radicle_write`, a page's `eth_accounts`), with no write or
+    /// listing first. While a file still can't be read, its store grants
+    /// nothing: a check asks or refuses, as for no grant, which is the
+    /// availability an unread file costs, never a grant read from it; and
+    /// nothing writes it.
+    pub fn recover_grants(&mut self) {
+        self.reread::<DappStore>();
+        self.reread::<SwarmStore>();
+        self.reread::<RadicleStore>();
+        self.reread::<CapStore>();
+    }
+
     /// A moved store whose file the OS failed to read, read again before a
     /// write to it, without waiting ([`Grants::reread`]); x402's caps it
     /// gives are the loop's from then on, as at the hello.
@@ -2201,14 +2220,6 @@ impl Approvals {
             let caps = self.grants.view::<CapStore>(wall_s).into_owned();
             self.x402.loaded(&caps);
         }
-    }
-
-    /// Whether `S`'s file can't be read now: a moved store's, read again
-    /// first ([`Grants::reread`]), or the file main still writes, read as
-    /// a check reads it.
-    fn grants_unread<S: StoreFile>(&mut self) -> bool {
-        self.reread::<S>();
-        self.grants.read_failed::<S>()
     }
 
     /// Writes a moved store; one `approval.changed` for `key` when a
@@ -3026,32 +3037,34 @@ impl Approvals {
         };
         let wall_s = clocks.wall_ms / 1000;
         // A listing of a file the OS failed to read would read as nothing
-        // granted: `storage`, the moved store's file read again first.
-        let unread = match kind {
-            StoreKind::Dapp => self.grants_unread::<DappStore>(),
-            StoreKind::Swarm => self.grants_unread::<SwarmStore>(),
-            StoreKind::Radicle => self.grants_unread::<RadicleStore>(),
-            StoreKind::X402 => self.grants_unread::<CapStore>(),
+        // granted: `storage`, the moved store's file read again first, and
+        // main's read once, the listing built from that read.
+        let unread = |_| {
+            ErrorBody::new(ErrorCode::Storage, "The permission file could not be read")
+                .with_data(json!({ "store": kind.name() }))
         };
-        if unread {
-            return Err(ErrorBody::new(
-                ErrorCode::Storage,
-                "The permission file could not be read",
-            )
-            .with_data(json!({ "store": kind.name() })));
-        }
         let thrown = |_| invalid("a record can't be read as the reference reads it");
         let records: Vec<JsValue> = match kind {
             StoreKind::Dapp => {
-                site_records(&*self.grants.view::<DappStore>(wall_s), key).map_err(thrown)?
+                self.reread::<DappStore>();
+                let store = self.grants.listed::<DappStore>(wall_s).map_err(unread)?;
+                site_records(&*store, key).map_err(thrown)?
             }
             StoreKind::Swarm => {
-                site_records(&*self.grants.view::<SwarmStore>(wall_s), key).map_err(thrown)?
+                self.reread::<SwarmStore>();
+                let store = self.grants.listed::<SwarmStore>(wall_s).map_err(unread)?;
+                site_records(&*store, key).map_err(thrown)?
             }
             StoreKind::Radicle => {
-                site_records(&*self.grants.view::<RadicleStore>(wall_s), key).map_err(thrown)?
+                self.reread::<RadicleStore>();
+                let store = self.grants.listed::<RadicleStore>(wall_s).map_err(unread)?;
+                site_records(&*store, key).map_err(thrown)?
             }
-            StoreKind::X402 => cap_records(&self.grants.view::<CapStore>(wall_s), key, wall_s),
+            StoreKind::X402 => {
+                self.reread::<CapStore>();
+                let store = self.grants.listed::<CapStore>(wall_s).map_err(unread)?;
+                cap_records(&store, key, wall_s)
+            }
         };
         let records = records.iter().map(js_json).collect::<Result<Vec<_>, _>>()?;
         json_reply(id, &json!({ "records": records }))
@@ -3190,6 +3203,13 @@ impl Approvals {
             return refused("not_moved");
         }
         let key = remember.key;
+        // Read again first, the device's receipt taken: an unread file's
+        // stand-in exposes nothing, which isn't the file's answer. Still
+        // unread, the rule can't be saved.
+        self.reread::<DappStore>();
+        if self.grants.unread(StoreKind::Dapp) {
+            return refused("not_saved");
+        }
         if !self
             .grants
             .view::<DappStore>(clocks.wall_ms / 1000)

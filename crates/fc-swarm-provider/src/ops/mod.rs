@@ -177,6 +177,15 @@ pub trait Grants {
     fn settle(&mut self) -> Result<(), JsString> {
         Ok(())
     }
+    /// Whether a user's narrowing of site `key` that takes `projection`
+    /// back waits to detach (design 0015, D17): a journal replayed
+    /// meanwhile leaves it taken back
+    /// ([`crate::stores::manifests::Reads::narrowed`]).
+    /// None by default.
+    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
+        let _ = (key, projection);
+        false
+    }
 }
 
 /// The stores' files, their randomness and the history's database: the

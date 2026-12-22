@@ -202,16 +202,11 @@ impl Engine {
             io.answer(id, grants_not_moved());
             return Ok(());
         }
+        // The stores read, the Swarm grants among them: a manifest op plans
+        // or replays a transaction against those, and any op's detach can
+        // replay one ([`Engine::stores_ready`]).
         if let Err(answer) = self.stores_ready(io) {
             io.answer(id, answer);
-            return Ok(());
-        }
-        // A manifest op plans or replays a transaction against the Swarm
-        // grants: never against the empty store that stands in for an
-        // unread file, whose disconnect would change nothing and still let
-        // the record go.
-        if method == ops::MANIFEST && !self.grants_readable() {
-            io.answer(id, grants_unread());
             return Ok(());
         }
         let call = match params.and_then(|text| fc_json::parse(text).ok()) {
@@ -883,7 +878,11 @@ impl Engine {
     /// The take-backs of the users' narrowings whose detaches wait (D17),
     /// made on a feed store just read again before anything reads it: a
     /// revoked connection's feed grant, say, which the file still holds,
-    /// goes before a request could see it. Each detach still runs its
+    /// goes before a request could see it. A pending manifest journal is
+    /// replayed first, as each detach's own try replays it before its
+    /// take-back, leaving what those narrowings took
+    /// ([`Shared::narrowings`]); one that can't be replayed now is
+    /// replayed later the same way. Each detach still runs its
     /// transaction in turn, taking it back again.
     pub(super) fn take_back_queued(&mut self, io: &mut impl Io) {
         let queued: Vec<(JsString, Projection, u64)> = self
@@ -892,6 +891,20 @@ impl Engine {
             .filter(|detach| detach.narrowed)
             .map(|detach| (detach.key.clone(), detach.projection, detach.since))
             .collect();
+        if !queued.is_empty() {
+            let mut changed = Vec::new();
+            with_stores(
+                &mut self.shared,
+                io,
+                &mut changed,
+                &mut None,
+                None,
+                ops::recover,
+            );
+            for key in changed {
+                io.changed(key.as_str());
+            }
+        }
         for (key, projection, since) in queued {
             let mut changed = Vec::new();
             with_stores(
@@ -969,8 +982,20 @@ impl Engine {
                 });
             }
             self.detach_due = true;
+            self.note_narrowings();
         }
         self.drive(io, now)
+    }
+
+    /// The narrowings whose detaches wait, as the replay of a manifest
+    /// journal reads them ([`Shared::narrowings`]).
+    fn note_narrowings(&mut self) {
+        self.shared.narrowings = self
+            .detaches
+            .iter()
+            .filter(|detach| detach.narrowed)
+            .map(|detach| (detach.key.clone(), detach.projection))
+            .collect();
     }
 
     /// Whether a `swarm.manifest` op of site `key` that came before `seq`
@@ -1022,7 +1047,7 @@ impl Engine {
             // While `swarm-feeds.json` can't be read, nothing reaches the
             // feed store: the detach waits as for an unread manifest store,
             // tried again on the same schedule.
-            let step = if self.stores_ready(io).is_err() || !self.grants_readable() {
+            let step = if self.stores_ready(io).is_err() {
                 DetachStep::Unread
             } else {
                 with_stores(
@@ -1107,6 +1132,7 @@ impl Engine {
                 );
             }
             self.detaches.remove(at);
+            self.note_narrowings();
             moved = true;
         }
         let mut blocked: Vec<(u64, u64)> = self
@@ -1214,6 +1240,7 @@ fn with_stores<R>(
         now_ms,
         connects: &shared.connects,
         detach,
+        narrowings: &shared.narrowings,
     };
     let mut files = OpIo { io, inserted };
     let mut stores = ops::Stores {
@@ -1305,6 +1332,8 @@ struct GrantsWorld<'a> {
     /// In a user's change's detach (D17): the number of the loop's last
     /// connect when the change stood.
     detach: Option<u64>,
+    /// The users' narrowings whose detaches wait ([`Shared::narrowings`]).
+    narrowings: &'a [(JsString, Projection)],
 }
 
 impl GrantsWorld<'_> {
@@ -1318,6 +1347,14 @@ impl GrantsWorld<'_> {
 impl ops::Grants for GrantsWorld<'_> {
     fn connected(&self, key: &JsString) -> bool {
         self.store().entry(key.as_str()).is_some()
+    }
+
+    /// A disconnect takes back every projection, as its detach's
+    /// [`ops::close`] does.
+    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
+        self.narrowings.iter().any(|(narrowed_key, narrowed)| {
+            narrowed_key == key && (*narrowed == projection || *narrowed == Projection::Connection)
+        })
     }
 
     fn messaging(&self, key: &JsString) -> bool {

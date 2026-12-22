@@ -158,6 +158,45 @@ fn a_v1_file_is_kept_aside_and_migrated() {
     );
 }
 
+/// Every write a load makes fails where its target is the feed file: the
+/// v1 file's migration.
+fn no_migration(path: &Path, bytes: &[u8]) -> bool {
+    path.file_name() != Some(std::ffi::OsStr::new(feeds::FILE_NAME))
+        && std::fs::write(path, bytes).is_ok()
+}
+
+/// Every copy a load makes fails.
+fn no_copy(path: &Path, bytes: &[u8]) -> bool {
+    path.file_name() == Some(std::ffi::OsStr::new(feeds::FILE_NAME))
+        && std::fs::write(path, bytes).is_ok()
+}
+
+/// A v1 file whose migration can't be written is whole still: it is left
+/// as it is, the copy made for it taken away again, and the store unread,
+/// never an empty store a later write would put over the file. A copy
+/// that fails keeps nothing aside, and leaves it so too. The next read
+/// migrates it.
+#[test]
+fn a_v1_file_whose_migration_fails_is_left_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(feeds::FILE_NAME);
+    let v1 = r#"{"version":1,"nextPublisherKeyIndex":0,"origins":{"https://a.example":{"identityMode":"bee-wallet","feedGranted":true,"grantedAt":5,"feeds":{"blog":{"topic":"t"}}}}}"#;
+    std::fs::write(&file, v1).unwrap();
+    for write in [no_migration as fn(&Path, &[u8]) -> bool, no_copy] {
+        assert_eq!(
+            load_feeds_with(root, NOW, read_file, write).err(),
+            Some(Unread)
+        );
+        assert_eq!(read(&file), v1);
+        assert_eq!(names(root), ["swarm-feeds.json"]);
+    }
+    let store = load_feeds_with(root, NOW, read_file, durable_write).unwrap();
+    assert!(store.has_feed_grant(&JsString::from("https://a.example")));
+    assert_eq!(read(&root.join("swarm-feeds.v1-backup.json")), v1);
+    assert_eq!(read(&file), store.text().unwrap());
+}
+
 #[test]
 fn the_feed_stores_writes_are_durable_and_whole() {
     let dir = tempfile::tempdir().unwrap();

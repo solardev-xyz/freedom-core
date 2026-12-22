@@ -191,7 +191,19 @@ impl Keeper {
         write: &mut impl FnMut(&str) -> Result<(), JsString>,
     ) -> Result<ChangeAnswer, ChangeError> {
         let mut next = self.store.clone();
-        let changed = change.apply(&mut next, now_ms)?;
+        let changed = match change.apply(&mut next, now_ms) {
+            Ok(changed) => changed,
+            // A store at its bound, whose narrowing's text is a byte past
+            // it: the narrowing stands in memory all the same, as one whose
+            // write fails does, and the file is behind until a write fits.
+            Err(StoreError::Full) => {
+                if self.store.narrow_past_bound(change) {
+                    self.behind = true;
+                }
+                return Err(ChangeError::Store(StoreError::Full));
+            }
+            Err(error) => return Err(ChangeError::Store(error)),
+        };
         let written = match &changed.write {
             Some(text) => write(text).map_err(ChangeError::Write),
             None => Ok(()),
@@ -494,6 +506,64 @@ mod tests {
             Some(js(r#""bee-wallet""#))
         );
         assert_eq!((k.holds(), k.deferred()), (0, 0));
+    }
+
+    /// A store whose text is exactly the bound, site `a`'s feed grant
+    /// given: its revoke's text (`false` for `true`) is a byte past it.
+    fn full_world() -> Keeper {
+        let text = |label: usize| {
+            format!(
+                r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"a":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"label":"{}"}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#,
+                "x".repeat(label)
+            )
+        };
+        let short = store(&text(1)).text().unwrap().len();
+        let full = store(&text(1 + crate::stores::feeds::MAX_FILE_BYTES - short));
+        assert_eq!(
+            full.text().unwrap().len(),
+            crate::stores::feeds::MAX_FILE_BYTES
+        );
+        assert!(full.has_feed_grant(&key("a")));
+        Keeper::new(full)
+    }
+
+    /// A narrowing whose text passes the store's bound (the store exactly
+    /// at it, `false` a byte longer than `true`) is refused as `Full` and
+    /// stands in memory all the same, as one whose write fails does:
+    /// nothing reads the grant it took away, and the file is behind, which
+    /// a write can't settle while it doesn't fit. A widening past the bound
+    /// makes nothing.
+    #[test]
+    fn a_narrowing_past_the_bound_stands_in_memory() {
+        let mut k = full_world();
+        let mut written = Vec::new();
+        let revoke = FeedChange::RevokeFeedAccess {
+            key: key("a"),
+            source: Source::Manifest,
+        };
+        let refused = k.apply_through(&revoke, NOW, &mut |text: &str| {
+            written.push(text.len());
+            Ok(())
+        });
+        assert!(
+            matches!(refused, Err(ChangeError::Store(StoreError::Full))),
+            "{refused:?}"
+        );
+        assert!(written.is_empty());
+        assert!(!k.store().has_feed_grant(&key("a")));
+        assert!(k.behind());
+        assert!(matches!(
+            k.settle(&mut ok),
+            Err(ChangeError::Store(StoreError::Full))
+        ));
+        assert!(k.behind());
+        // Revoked already: nothing more to take.
+        assert!(!k.store().clone().narrow_past_bound(&revoke));
+        let grant = FeedChange::GrantFeedAccess {
+            key: key("a"),
+            source: Source::User,
+        };
+        assert!(!k.store().clone().narrow_past_bound(&grant));
     }
 
     /// A narrowing made through a hold stands in memory even when its write

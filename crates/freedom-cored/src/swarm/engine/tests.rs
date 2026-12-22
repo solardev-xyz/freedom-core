@@ -1565,6 +1565,10 @@ impl GrantsWriter for FileWriter {
             },
         }
     }
+
+    fn readable(&mut self, grants: &Mutex<SwarmStore>) -> bool {
+        crate::grants::reread_swarm(grants, &self.0)
+    }
 }
 
 /// The add's stages a cancel lands at.

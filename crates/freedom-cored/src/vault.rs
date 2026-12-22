@@ -1393,6 +1393,12 @@ impl Vault {
         })
     }
 
+    /// Each moved permission store whose file the OS failed to read, read
+    /// again ([`Approvals::recover_grants`]): the loop's, at each request.
+    pub fn recover_grants(&mut self) {
+        self.approvals.recover_grants();
+    }
+
     /// The key's entry in the dApp store, for a page's `eth_accounts`
     /// (design 0012, APR-5b).
     pub fn dapp_entry(&self, key: &str) -> Option<fc_json::JsValue> {

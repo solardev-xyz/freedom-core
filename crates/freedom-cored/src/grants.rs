@@ -521,7 +521,28 @@ impl Grants {
     /// hello's answer for a file now missing or damaged). Nothing while it
     /// isn't unread.
     pub fn reread<S: StoreFile>(&mut self, wall_s: u64) -> bool {
-        if !self.unread(S::KIND) || !self.load::<S>(wall_s, read_file) {
+        self.reread_with::<S>(wall_s, read_file)
+    }
+
+    /// [`Grants::reread`], the file read by `read`. The Swarm store's
+    /// retry is the swarm thread's too ([`recover_swarm`]).
+    fn reread_with<S: StoreFile>(&mut self, wall_s: u64, read: fn(&Path, usize) -> Read) -> bool {
+        if S::KIND == StoreKind::Swarm {
+            // Before the move the store is main's file, read at each check.
+            let (true, Some(path)) = (self.moved(StoreKind::Swarm), self.path(StoreKind::Swarm))
+            else {
+                return false;
+            };
+            let recovered = recover_swarm(
+                &self.swarm,
+                &path,
+                &self.swarm_unread,
+                &self.swarm_connects,
+                read,
+            );
+            return recovered == Recovery::Loaded;
+        }
+        if !self.unread(S::KIND) || !self.load::<S>(wall_s, read) {
             return false;
         }
         crate::log::info(
@@ -586,16 +607,36 @@ impl Grants {
         load_file(root, &path, wall_s, read)
     }
 
-    /// Whether `S`'s file can't be read: a moved store unread
-    /// ([`Grants::unread`]), or a file main still writes whose read the OS
-    /// fails now. A listing says so rather than answer nothing granted;
-    /// a check reads nothing granted, as [`Grants::view`] answers.
-    pub fn read_failed<S: StoreFile>(&self) -> bool {
+    /// The store a listing answers: as [`Grants::view`], from one read of
+    /// a file main still writes, or [`Unread`] where that read failed, or
+    /// where a moved store is unread ([`Grants::unread`]). A listing says
+    /// so rather than answer nothing granted; a check reads nothing
+    /// granted, as [`Grants::view`] answers.
+    pub fn listed<S: StoreFile>(&self, wall_s: u64) -> Result<Cow<'_, S>, Unread> {
+        self.listed_with(wall_s, read_file)
+    }
+
+    /// [`Grants::listed`], main's file read by `read`.
+    fn listed_with<S: StoreFile>(
+        &self,
+        wall_s: u64,
+        read: fn(&Path, usize) -> Read,
+    ) -> Result<Cow<'_, S>, Unread> {
         if self.moved(S::KIND) {
-            return self.unread(S::KIND);
+            if self.unread(S::KIND) {
+                return Err(Unread);
+            }
+            return Ok(S::slot(self));
         }
-        self.path(S::KIND)
-            .is_some_and(|path| matches!(read_file(&path, MAX_FILE_BYTES), Read::Failed(_)))
+        let Some(path) = self.path(S::KIND) else {
+            return Ok(Cow::Owned(S::default()));
+        };
+        let store = match read(&path, MAX_FILE_BYTES) {
+            Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).unwrap_or_default(),
+            Read::Missing | Read::Unreadable => S::default(),
+            Read::Failed(_) => return Err(Unread),
+        };
+        Ok(Cow::Owned(store))
     }
 
     /// The store as it stands: the core's own once moved, otherwise the
@@ -603,7 +644,7 @@ impl Grants {
     /// empty, and left where it is). A check that reads it so grants
     /// nothing, and the core never writes main's file: a failed read
     /// leaves every decision to ask or refuse, and a listing says so
-    /// ([`Grants::read_failed`]).
+    /// ([`Grants::listed`]).
     pub fn view<S: StoreFile>(&self, wall_s: u64) -> Cow<'_, S> {
         if self.moved(S::KIND) {
             return S::slot(self);
@@ -888,34 +929,67 @@ pub fn write_swarm<T>(
 
 /// The swarm thread's read again of `swarm-permissions.json` where the OS
 /// failed its read ([`Grants::unread`]), without waiting: whether the
-/// store is the file's now. Read, the file's store is put in place under the
-/// lock, its parked claims beside it, as the loop's reread does, and the
-/// store is readable before the lock goes.
+/// store is the file's now ([`recover_swarm`], the loop's retry too).
 pub fn reread_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> bool {
-    if !file.unread.load(Ordering::SeqCst) {
-        return true;
-    }
-    let Some(root) = file.path.parent() else {
-        return false;
-    };
-    let Ok(mut loaded) = load_file::<SwarmStore>(root, &file.path, 0, read_file) else {
-        return false;
-    };
-    SwarmStore::loaded(&mut loaded, root);
+    recover_swarm(handle, &file.path, &file.unread, &file.connects, read_file) != Recovery::Unread
+}
+
+/// How a retry of `swarm-permissions.json` went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    /// The store was the file's already: nothing was read.
+    Current,
+    /// The file read, and its store is in place.
+    Loaded,
+    /// The OS failed the read again: the store and its flag are as they
+    /// stood.
+    Unread,
+}
+
+/// The one retry of `swarm-permissions.json` where the OS failed its read
+/// ([`Grants::unread`]), or of its parked claims' file
+/// (`swarm-storage-claims.json`), the event loop's ([`Grants::reread`])
+/// and the swarm thread's ([`reread_swarm`]) alike: the unread check, the temp
+/// files' removal, the read of the file and of its parked claims, and the
+/// store put in place, all under the store's lock, as every write of it
+/// is. A retry that finds the other's has loaded the file reads nothing;
+/// one whose read fails leaves the store and its flag as they stand, so
+/// it never puts the empty stand-in back over a store just loaded, nor
+/// marks a store unread that the other's retry has made the file's; and
+/// no write comes between a read and its store standing.
+fn recover_swarm(
+    handle: &Mutex<SwarmStore>,
+    path: &Path,
+    unread: &AtomicBool,
+    connects: &LoopConnects,
+    read: fn(&Path, usize) -> Read,
+) -> Recovery {
     let mut store = handle
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // The loop may have read it meanwhile, under this lock.
-    if file.unread.load(Ordering::SeqCst) {
-        *store = loaded;
-        file.connects.lock().clear();
-        file.unread.store(false, Ordering::SeqCst);
-        crate::log::info(
-            "swarm-permissions.json reads again: its store is loaded",
-            serde_json::json!({}),
-        );
+    let Some(root) = path.parent() else {
+        return Recovery::Unread;
+    };
+    if !unread.load(Ordering::SeqCst) {
+        // Parked claims whose file couldn't be read are read again too,
+        // so a lookup of a parked batch's site (`swarm.stamps`'s
+        // `fundedBy`) finds it once the file reads, with no change first.
+        SwarmStore::refresh_claims(&mut store, root);
+        return Recovery::Current;
     }
-    true
+    let Ok(mut loaded) = load_file::<SwarmStore>(root, path, 0, read) else {
+        return Recovery::Unread;
+    };
+    SwarmStore::loaded(&mut loaded, root);
+    *store = loaded;
+    // None of the loop's connects stands in a store just loaded.
+    connects.lock().clear();
+    unread.store(false, Ordering::SeqCst);
+    crate::log::info(
+        "a permission file reads again: its store is loaded",
+        serde_json::json!({ "store": StoreKind::Swarm.name() }),
+    );
+    Recovery::Loaded
 }
 
 /// The swarm thread's write of `swarm-permissions.json` where it is behind
@@ -968,6 +1042,144 @@ mod tests {
         grants
             .write::<SwarmStore, _>(|s| s.record_storage_batch(SITE, batch, None, 3))
             .unwrap();
+    }
+
+    thread_local! {
+        static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// The file's first read answers it; every later one fails, as an
+    /// antivirus's hold taken between two reads would.
+    fn once_then_held(path: &Path, bound: usize) -> Read {
+        let reads = READS.with(|reads| {
+            reads.set(reads.get() + 1);
+            reads.get()
+        });
+        if reads == 1 {
+            read_file(path, bound)
+        } else {
+            Read::Failed(std::io::ErrorKind::PermissionDenied)
+        }
+    }
+
+    /// A listing of a file main still writes is built from one read: a
+    /// read that answers lists the records even where the next read
+    /// fails, and a failed read is [`Unread`], never an empty store.
+    #[test]
+    fn a_listing_of_main_s_file_reads_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut grants = swarm_grants(dir.path());
+        grants
+            .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+            .unwrap();
+        let mut main_s = Grants::new();
+        main_s.configure(dir.path().to_path_buf(), Vec::new(), 0);
+        READS.with(|reads| reads.set(0));
+        let listed = main_s.listed_with::<SwarmStore>(0, once_then_held).unwrap();
+        assert!(listed.entry(SITE).is_some());
+        assert_eq!(READS.with(std::cell::Cell::get), 1);
+        assert_eq!(
+            main_s.listed_with::<SwarmStore>(0, once_then_held).err(),
+            Some(Unread)
+        );
+    }
+
+    /// The pause a retry's read takes, once: it says it has read, and goes
+    /// on when the test says so.
+    type Pause = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+    static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
+
+    fn paused(read: Read) -> Read {
+        let pause = PAUSE.lock().unwrap().take();
+        if let Some((has_read, go)) = pause {
+            has_read.send(()).unwrap();
+            go.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        }
+        read
+    }
+
+    /// The loop's retry reads the file, and pauses.
+    fn paused_read(path: &Path, bound: usize) -> Read {
+        paused(read_file(path, bound))
+    }
+
+    /// The loop's retry fails, just before the file reads, and pauses.
+    fn paused_failure(_path: &Path, _bound: usize) -> Read {
+        paused(Read::Failed(std::io::ErrorKind::PermissionDenied))
+    }
+
+    /// The loop's retry of an unread Swarm store, paused by `loop_read`,
+    /// and the swarm thread's retry and disconnect of `SITE` meanwhile: the
+    /// disconnect stands, the store is the file's, and an unrelated
+    /// connect after them keeps every entry the file held, in memory and
+    /// after a restart.
+    fn overlapping_retries(loop_read: fn(&Path, usize) -> Read) {
+        const OTHER: &str = "https://other.example";
+        const THIRD: &str = "https://third.example";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("swarm-permissions.json");
+        let mut seeded = swarm_grants(dir.path());
+        for (site, at) in [(SITE, 1), (OTHER, 2)] {
+            seeded
+                .write::<SwarmStore, _>(|s| s.connect(site, at))
+                .unwrap();
+        }
+        let Some(held) = crate::unreadable::Unreadable::make(&path) else {
+            return;
+        };
+        let mut grants = swarm_grants(dir.path());
+        assert!(grants.unread(StoreKind::Swarm));
+        drop(held);
+        let (file, handle) = (grants.swarm_file().unwrap(), grants.swarm_handle());
+        let (has_read, read) = std::sync::mpsc::channel();
+        let (go, went) = std::sync::mpsc::channel();
+        *PAUSE.lock().unwrap() = Some((has_read, went));
+        std::thread::scope(|scope| {
+            let looped = scope.spawn(|| grants.reread_with::<SwarmStore>(0, loop_read));
+            read.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            let (done, finished) = std::sync::mpsc::channel();
+            let thread = scope.spawn(move || {
+                let readable = reread_swarm(&handle, &file);
+                let revoked = write_swarm(&handle, &file, |s| s.revoke(SITE));
+                let _ = done.send(());
+                (readable, revoked.is_ok())
+            });
+            // Two retries of their own: the thread's is done before the
+            // loop's goes on. One retry under the store's lock: it waits.
+            let _ = finished.recv_timeout(std::time::Duration::from_millis(300));
+            go.send(()).unwrap();
+            looped.join().unwrap();
+            assert_eq!(thread.join().unwrap(), (true, true));
+        });
+        grants
+            .write::<SwarmStore, _>(|s| s.connect(THIRD, 3))
+            .unwrap();
+        let entries = |grants: &Grants| {
+            let store = grants.view::<SwarmStore>(0);
+            [SITE, OTHER, THIRD].map(|site| store.entry(site).is_some())
+        };
+        assert!(!grants.unread(StoreKind::Swarm));
+        assert_eq!(entries(&grants), [false, true, true]);
+        assert_eq!(entries(&swarm_grants(dir.path())), [false, true, true]);
+    }
+
+    /// The loop's and the swarm thread's retries of an unread Swarm store
+    /// overlap, both reading the file (D2): one retry, under the store's
+    /// lock, puts the file's store in place, and the thread's disconnect
+    /// that follows it isn't undone by the loop's older read.
+    #[test]
+    fn two_retries_that_read_keep_the_disconnect_made_between_them() {
+        overlapping_retries(paused_read);
+    }
+
+    /// The loop's retry fails just before the file reads, and the swarm
+    /// thread's reads: the failure leaves the store and its flag as they
+    /// stand, never the empty stand-in marked readable over the file's
+    /// store, nor that store marked unread.
+    #[test]
+    fn a_failed_retry_leaves_the_store_another_retry_loaded() {
+        overlapping_retries(paused_failure);
     }
 
     /// #1416's parked claims: a disconnect parks a site's claims in

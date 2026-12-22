@@ -1729,3 +1729,47 @@ fn a_listing_says_when_a_permission_file_cant_be_read() {
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), today_dapp());
 }
+
+/// A moved dApp file the OS won't read at the hello (its mode `000`) is
+/// unread: its store grants nothing, and a standing check asks. Once the
+/// hold ends, the first request is the check itself, with no listing or
+/// write before it: it reads the file again and answers its rule, the file
+/// as it was. Unix alone: on Windows a hold at the start would keep
+/// `serve`'s walk from the file.
+#[cfg(unix)]
+#[test]
+fn a_check_first_after_a_hold_ends_reads_the_permission_file() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = default_grant_root(&root.path().join("identity"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("dapp-permissions.json");
+    let granted = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        - 600_000;
+    let text = json!({ SITE: {
+        "origin": SITE, "connectedAt": 1_762_000_000_000_u64, "lastUsed": 1_762_000_000_000_u64,
+        "walletIndex": 0, "chainId": 100,
+        "autoApprove": { "signing": false, "transactions": [],
+            "limited": { "signing": { "grantedAt": granted }, "transactions": [] } },
+    } })
+    .to_string();
+    std::fs::write(&file, &text).unwrap();
+    let Some(held) = Unreadable::make(&file) else {
+        return;
+    };
+    let mut core = start(root.path(), &["dapp"], true, &[]);
+    assert_eq!(core.grant_root, dir);
+    let mut id = 10;
+    assert_eq!(
+        check_message(&mut core, &mut id, &site()),
+        not_covered("no_rule")
+    );
+    drop(held);
+    assert_eq!(
+        check_message(&mut core, &mut id, &site()),
+        json!({ "covered": true })
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+}

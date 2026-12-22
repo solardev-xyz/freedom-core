@@ -614,6 +614,10 @@ pub struct Shared {
     /// leaves alone (D17): the loop's own once the grants have moved, read,
     /// and forgotten with a site's entry, under the grants' lock.
     pub connects: crate::grants::LoopConnects,
+    /// The users' narrowings whose detaches wait (D17), each site's and
+    /// projection's: a manifest journal replayed meanwhile, by any site's
+    /// op, came before them, and gives back nothing they took.
+    pub narrowings: Vec<(JsString, fc_swarm_provider::stores::manifests::Projection)>,
 }
 
 impl Shared {
@@ -631,6 +635,7 @@ impl Shared {
             tags: TagOwners::new(),
             grants_writer: None,
             connects: crate::grants::LoopConnects::default(),
+            narrowings: Vec::new(),
         }
     }
 }
@@ -1333,6 +1338,12 @@ impl Engine {
             );
             return Ok(());
         }
+        // `swarm-permissions.json` unread is read again at each request, and
+        // its parked claims' file, so the end of another program's hold
+        // alone brings its grants back; while it still can't be read, a
+        // check reads nothing granted (the page is asked, or refused), and
+        // nothing writes it.
+        let _ = self.grants_readable();
         let (params, page) = match (params, page) {
             (Ok(params), Some(page)) => (params, page),
             (Err(message), _) => {
@@ -1449,6 +1460,9 @@ impl Engine {
         cancelled: Cancelled,
     ) -> Result<(), Fault> {
         self.deadlines(io, now)?;
+        // The Swarm grants, or their parked claims, unread: read again
+        // first, as at a page's request ([`Engine::request_cancellable`]).
+        let _ = self.grants_readable();
         let parsed = params
             .ok_or_else(|| shell::Invalid("params: missing".to_owned()))
             .and_then(|text| {
@@ -3253,6 +3267,14 @@ impl Engine {
     pub(crate) fn stores_ready(&mut self, io: &mut impl Io) -> Result<(), Answer> {
         if !self.shared.stores_moved {
             return Err(stores_not_moved());
+        }
+        // Every store op can replay a manifest journal (a manifest op's
+        // own, a user's feed revoke's detach), which writes the Swarm
+        // grants: never against the empty store that stands in for an
+        // unread file, whose disconnect would change nothing and still let
+        // the record go. The file is read again first.
+        if !self.grants_readable() {
+            return Err(grants_unread());
         }
         if self.shared.feeds_unread {
             let Some(store) = io.reread_feeds() else {

@@ -436,8 +436,29 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
 /// reference's, it doesn't fail its caller: a store that can't be read or
 /// written keeps its record. Whether its transaction ran.
 pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    detach_after(stores, key, projection, None)
+}
+
+/// [`detach`] after the user's narrowing of `projection` just made (a
+/// feed revoke's): a journal it replays first came before that narrowing,
+/// and gives back nothing it took ([`manifests::Reads::narrowed`]).
+pub(crate) fn detach_narrowed(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+) -> bool {
+    detach_after(stores, key, projection, Some((key.clone(), projection)))
+}
+
+fn detach_after(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    narrowing: Option<(JsString, Projection)>,
+) -> bool {
     ensure_loaded(stores).is_ok() && {
         let (store, mut world) = split(stores);
+        world.narrowing = narrowing;
         store.detach_managed(key, projection, &mut world).is_ok()
     }
 }
@@ -550,8 +571,15 @@ fn split<'s>(stores: &'s mut Stores<'_>) -> (&'s mut ManifestStore, World<'s>) {
             grants: &mut *stores.grants,
             io: &mut *stores.io,
             through_hold: false,
+            narrowing: None,
         },
     )
+}
+
+/// Whether a narrowing of `narrowed` takes `projection` back: its own, or
+/// every projection for a disconnect ([`close`]).
+fn takes_back(narrowed: Projection, projection: Projection) -> bool {
+    narrowed == projection || narrowed == Projection::Connection
 }
 
 /// A manifest change's world: the Swarm grants, and the feed store through
@@ -564,6 +592,8 @@ struct World<'s> {
     /// A narrowing's feed-store change is made through SW-1's hold rather
     /// than deferred: its wait has run out, or it fails a detach closed.
     through_hold: bool,
+    /// The user's narrowing a detach runs after ([`detach_narrowed`]).
+    narrowing: Option<(JsString, Projection)>,
 }
 
 impl manifests::Reads for World<'_> {
@@ -585,6 +615,15 @@ impl manifests::Reads for World<'_> {
 
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
+    }
+
+    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
+        self.narrowing
+            .as_ref()
+            .is_some_and(|(narrowed_key, narrowed)| {
+                narrowed_key == key && takes_back(*narrowed, projection)
+            })
+            || self.grants.narrowed(key, projection)
     }
 }
 
@@ -694,6 +733,10 @@ impl manifests::Reads for Probe<'_> {
 
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
+    }
+
+    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
+        self.grants.narrowed(key, projection)
     }
 }
 

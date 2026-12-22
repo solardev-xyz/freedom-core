@@ -337,6 +337,14 @@ pub trait Reads {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// The feed store, as it stands.
     fn feeds(&self) -> &FeedStore;
+    /// Whether a user's narrowing of site `key` takes `projection` back
+    /// and hasn't detached yet (design 0015, D17): a journal replayed now
+    /// came before it, so its enabling of that projection stays taken back
+    /// ([`ManifestStore::recover_pending`]). None by default.
+    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
+        let _ = (key, projection);
+        false
+    }
 }
 
 /// Where a manifest change's effects go: the store's file, and each
@@ -866,6 +874,11 @@ impl ManifestStore {
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
         }
+        // The core's own (design 0015, D17): a user's narrowing whose
+        // detach waits came after the decision this journal records, so
+        // the journal gives back nothing it took. In the reference the
+        // detach runs inside the user's change, after any replay.
+        operations.retain(|op| !(op.enabled && world.narrowed(&origin, op.projection)));
         for operation in operations {
             apply_operation(world, &origin, operation)?;
         }
