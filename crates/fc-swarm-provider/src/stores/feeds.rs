@@ -126,7 +126,9 @@ pub enum LoadWrite {
     /// The migrated store's text, written over the file. Where that write
     /// fails, the reference keeps the file aside again as one that doesn't
     /// load (`swarm-feeds.corrupt.json`, [`backup_name`]) and starts empty
-    /// ([`FeedStore::empty`]); the daemon does the same.
+    /// ([`FeedStore::empty`]). The daemon leaves the file as it is and the
+    /// store unread instead, the copies it made taken away again, so no
+    /// later write puts an empty store over the v1 file.
     Write(String),
 }
 
@@ -135,6 +137,11 @@ pub enum LoadWrite {
 pub struct Loaded {
     pub store: FeedStore,
     pub writes: Vec<LoadWrite>,
+    /// A v1 file whose migration's text passes the bound: the reference
+    /// keeps it aside twice and starts empty (`writes`, `store`). The
+    /// daemon leaves it as it is, the store unread, as the file is whole
+    /// and no store the core can write holds it.
+    pub unrepresentable: bool,
 }
 
 /// Where the reference asks the identity core (identity-manager.js) for the
@@ -224,6 +231,7 @@ impl FeedStore {
             return Loaded {
                 store: FeedStore::empty(),
                 writes: Vec::new(),
+                unrepresentable: false,
             };
         };
         let backup = |suffix: &str| LoadWrite::Backup {
@@ -233,22 +241,26 @@ impl FeedStore {
             Ok(Parsed::V2(root)) => Loaded {
                 store: FeedStore { root },
                 writes: Vec::new(),
+                unrepresentable: false,
             },
             Ok(Parsed::V1(root)) => match file_text(&root, MAX_FILE_BYTES) {
                 Ok(text) => Loaded {
                     store: FeedStore { root },
                     writes: vec![backup("v1-backup"), LoadWrite::Write(text)],
+                    unrepresentable: false,
                 },
                 // `saveFeeds` threw inside the load: kept aside again, as
                 // one that doesn't load.
                 Err(_) => Loaded {
                     store: FeedStore::empty(),
                     writes: vec![backup("v1-backup"), backup(Unloadable::Corrupt.suffix())],
+                    unrepresentable: true,
                 },
             },
             Err(why) => Loaded {
                 store: FeedStore::empty(),
                 writes: vec![backup(why.suffix())],
+                unrepresentable: false,
             },
         }
     }
@@ -256,6 +268,25 @@ impl FeedStore {
     /// The store's text, as `saveFeeds` writes it.
     pub fn text(&self) -> Result<String, StoreError> {
         file_text(&self.root, MAX_FILE_BYTES)
+    }
+
+    /// The store's text as a narrowing writes it: `saveFeeds`' where that
+    /// fits the bound, else the same JSON without its spacing, which every
+    /// reader parses alike (the core's own: a store at the bound, whose
+    /// revoke's `false` is a byte longer than its `true`, so the revoke is
+    /// on disk and a restart can't give the grant back); [`StoreError::Full`]
+    /// past both.
+    pub fn narrowing_text(&self) -> Result<String, StoreError> {
+        match file_text(&self.root, MAX_FILE_BYTES) {
+            Err(StoreError::Full) => {
+                let text = self.root.stringify();
+                if text.len() > MAX_FILE_BYTES {
+                    return Err(StoreError::Full);
+                }
+                Ok(text)
+            }
+            other => other,
+        }
     }
 
     /// A narrowing (`change`, a revoke of a feed grant) made in memory where

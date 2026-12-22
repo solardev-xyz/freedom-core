@@ -2081,8 +2081,11 @@ impl Core {
         }
         // A permission file the OS failed to read is read again before any
         // request reads its store: a check's first request after the hold
-        // ends reads the file's grants.
-        self.vault.recover_grants();
+        // ends reads the file's grants. The swarm thread's methods read
+        // theirs on that thread, once per request.
+        if !method.starts_with("swarm.") {
+            self.vault.recover_grants();
+        }
         let flow = match method {
             "core.hello" => self.hello(id, params),
             "core.shutdown" => {
@@ -2721,6 +2724,7 @@ impl Core {
                                 projection: change.projection,
                                 since: change.since,
                                 narrowed: change.narrowed,
+                                generation: change.generation,
                             },
                             None,
                         ) =>

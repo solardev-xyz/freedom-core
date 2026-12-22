@@ -147,6 +147,9 @@ pub(super) struct Detach {
     /// The manifest store couldn't be read, or its journal replayed, for
     /// it: it waits for the thread's next try ([`Engine::reread`]).
     unread: bool,
+    /// The latest of the loop's noted narrowings it covers
+    /// ([`crate::grants::LoopNarrowings`]), forgotten once it has run.
+    generation: u64,
 }
 
 /// The detaches the swarm thread works on in one turn, at most: one site's
@@ -876,22 +879,37 @@ impl Engine {
 
 impl Engine {
     /// The take-backs of the users' narrowings whose detaches wait (D17),
-    /// made on a feed store just read again before anything reads it: a
+    /// to make on a feed store just read again before anything reads it: a
     /// revoked connection's feed grant, say, which the file still holds,
     /// goes before a request could see it. A pending manifest journal is
     /// replayed first, as each detach's own try replays it before its
     /// take-back, leaving what those narrowings took
-    /// ([`Shared::narrowings`]); one that can't be replayed now is
-    /// replayed later the same way. Each detach still runs its
+    /// ([`crate::grants::LoopNarrowings`]); one that can't be replayed now
+    /// is replayed later the same way. Each detach still runs its
     /// transaction in turn, taking it back again.
-    pub(super) fn take_back_queued(&mut self, io: &mut impl Io) {
-        let queued: Vec<(JsString, Projection, u64)> = self
+    pub(super) fn queue_take_backs(&mut self) {
+        self.take_backs = self
             .detaches
             .iter()
             .filter(|detach| detach.narrowed)
             .map(|detach| (detach.key.clone(), detach.projection, detach.since))
             .collect();
-        if !queued.is_empty() {
+        self.replay_first = !self.take_backs.is_empty();
+    }
+
+    /// Whether take-backs on a feed store just read again are still to
+    /// make.
+    pub(super) fn take_backs_pending(&self) -> bool {
+        self.replay_first || !self.take_backs.is_empty()
+    }
+
+    /// A bounded share of those take-backs ([`DETACH_STEPS`]: the journal's
+    /// replay counting as one), so a burst of narrowings doesn't make one
+    /// turn of the thread write the feed store as many times; the thread
+    /// comes back to the rest at once.
+    pub(super) fn take_back_some(&mut self, io: &mut impl Io) {
+        let mut steps = 0;
+        if std::mem::take(&mut self.replay_first) {
             let mut changed = Vec::new();
             with_stores(
                 &mut self.shared,
@@ -904,8 +922,12 @@ impl Engine {
             for key in changed {
                 io.changed(key.as_str());
             }
+            steps += 1;
         }
-        for (key, projection, since) in queued {
+        while steps < DETACH_STEPS {
+            let Some((key, projection, since)) = self.take_backs.pop_front() else {
+                break;
+            };
             let mut changed = Vec::new();
             with_stores(
                 &mut self.shared,
@@ -918,21 +940,29 @@ impl Engine {
             for key in changed {
                 io.changed(key.as_str());
             }
+            steps += 1;
         }
         self.detach_due |= !self.detaches.is_empty();
     }
 
     /// Whether the Swarm grants in memory are the file's
     /// ([`GrantsWriter::readable`], which reads an unread file again).
+    /// Looked at once per event: a request that needs them several times
+    /// (its admission, then the stores) reads the file once.
     pub(super) fn grants_readable(&mut self) -> bool {
+        if let Some(known) = self.grants_known {
+            return known;
+        }
         let Shared {
             grants,
             grants_writer,
             ..
         } = &mut self.shared;
-        grants_writer
+        let readable = grants_writer
             .as_mut()
-            .is_none_or(|writer| writer.readable(grants))
+            .is_none_or(|writer| writer.readable(grants));
+        self.grants_known = Some(readable);
+        readable
     }
 
     /// D17: the event loop wrote a user's change of site `key`'s Swarm
@@ -944,6 +974,7 @@ impl Engine {
     /// numbered `since`, as the reference's detach, run inside the user's
     /// change, comes before that connect. Nothing is answered. Before the
     /// stores move, main holds the manifest store.
+    #[cfg(test)]
     pub fn grant_changed(
         &mut self,
         io: &mut impl Io,
@@ -953,8 +984,32 @@ impl Engine {
         since: u64,
         narrowed: bool,
     ) -> Result<(), Fault> {
+        self.grant_changed_numbered(io, now, key, projection, since, narrowed, None)
+    }
+
+    /// [`Engine::grant_changed`], with the generation the loop noted the
+    /// change under ([`crate::grants::LoopNarrowings`]); a narrowing that
+    /// comes with none (a test's) is noted now.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grant_changed_numbered(
+        &mut self,
+        io: &mut impl Io,
+        now: Ms,
+        key: &str,
+        projection: Projection,
+        since: u64,
+        narrowed: bool,
+        generation: Option<u64>,
+    ) -> Result<(), Fault> {
         self.deadlines(io, now)?;
         if self.shared.stores_moved {
+            let generation = generation.unwrap_or_else(|| {
+                if narrowed {
+                    self.shared.narrowings.generation_of(key, projection, since)
+                } else {
+                    0
+                }
+            });
             let key = JsString::from(key);
             // One pending detach per site and projection: a later change of
             // the same projection is folded into it, the latest change's
@@ -969,6 +1024,7 @@ impl Engine {
                 pending.narrowed = narrowed;
                 pending.settling = false;
                 pending.unread = false;
+                pending.generation = pending.generation.max(generation);
             } else {
                 self.next_ticket += 1;
                 self.detaches.push_back(Detach {
@@ -979,23 +1035,12 @@ impl Engine {
                     narrowed,
                     settling: false,
                     unread: false,
+                    generation,
                 });
             }
             self.detach_due = true;
-            self.note_narrowings();
         }
         self.drive(io, now)
-    }
-
-    /// The narrowings whose detaches wait, as the replay of a manifest
-    /// journal reads them ([`Shared::narrowings`]).
-    fn note_narrowings(&mut self) {
-        self.shared.narrowings = self
-            .detaches
-            .iter()
-            .filter(|detach| detach.narrowed)
-            .map(|detach| (detach.key.clone(), detach.projection))
-            .collect();
     }
 
     /// Whether a `swarm.manifest` op of site `key` that came before `seq`
@@ -1025,6 +1070,15 @@ impl Engine {
         let mut at = 0;
         let mut steps = 0;
         self.detach_backlog = false;
+        // A feed store just read again has its take-backs made first, a
+        // share per turn ([`Engine::take_back_some`]).
+        if self.take_backs_pending() {
+            self.take_back_some(io);
+            if self.take_backs_pending() {
+                self.detach_backlog = true;
+                return Ok(true);
+            }
+        }
         while let Some(detach) = self.detaches.get(at).cloned() {
             if waiting.contains(&detach.key)
                 || self.manifest_op_before(&detach.key, detach.seq)
@@ -1131,8 +1185,13 @@ impl Engine {
                     serde_json::json!({ "projection": detach.projection.key() }),
                 );
             }
-            self.detaches.remove(at);
-            self.note_narrowings();
+            if let Some(done) = self.detaches.remove(at) {
+                // Run: no decision older than the changes it covers is left
+                // to replay.
+                self.shared
+                    .narrowings
+                    .settled(done.key.as_str(), done.projection, done.generation);
+            }
             moved = true;
         }
         let mut blocked: Vec<(u64, u64)> = self
@@ -1241,6 +1300,7 @@ fn with_stores<R>(
         connects: &shared.connects,
         detach,
         narrowings: &shared.narrowings,
+        replaying: false,
     };
     let mut files = OpIo { io, inserted };
     let mut stores = ops::Stores {
@@ -1332,8 +1392,27 @@ struct GrantsWorld<'a> {
     /// In a user's change's detach (D17): the number of the loop's last
     /// connect when the change stood.
     detach: Option<u64>,
-    /// The users' narrowings whose detaches wait ([`Shared::narrowings`]).
-    narrowings: &'a [(JsString, Projection)],
+    /// The loop's narrowings whose detaches haven't run
+    /// ([`Shared::narrowings`]).
+    narrowings: &'a crate::grants::LoopNarrowings,
+    /// A manifest journal's replay is applying its effects.
+    replaying: bool,
+}
+
+/// The projection an effect turns on, if it turns one on: what a noted
+/// narrowing holds back from a replay.
+fn enabled(effect: Projected) -> Option<Projection> {
+    match effect {
+        Projected::Connect => Some(Projection::Connection),
+        Projected::Flag {
+            capability,
+            enabled: true,
+        } => Some(Projection::AutoApprove(capability)),
+        Projected::Messaging(true) => Some(Projection::MessagingGrant),
+        Projected::Storage(true) => Some(Projection::StorageGrant),
+        Projected::FeedGrant(true) => Some(Projection::FeedGrant),
+        _ => None,
+    }
 }
 
 impl GrantsWorld<'_> {
@@ -1349,12 +1428,19 @@ impl ops::Grants for GrantsWorld<'_> {
         self.store().entry(key.as_str()).is_some()
     }
 
-    /// A disconnect takes back every projection, as its detach's
-    /// [`ops::close`] does.
+    /// What each takes back as its detach's [`ops::close`] does
+    /// ([`Projection::takes_back`]).
     fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
-        self.narrowings.iter().any(|(narrowed_key, narrowed)| {
-            narrowed_key == key && (*narrowed == projection || *narrowed == Projection::Connection)
-        })
+        self.narrowings.takes_back(key.as_str(), projection)
+    }
+
+    fn replaying(&mut self, replaying: bool) {
+        self.replaying = replaying;
+    }
+
+    /// The grants are the core's once they have moved: there is a writer.
+    fn ready(&self) -> bool {
+        self.writer.is_some()
     }
 
     fn messaging(&self, key: &JsString) -> bool {
@@ -1384,7 +1470,19 @@ impl ops::Grants for GrantsWorld<'_> {
         };
         let site = key.as_str();
         let now = self.now_ms;
-        let (connects, detach) = (self.connects, self.detach);
+        // The loop's number when the site's disconnect waiting to detach
+        // stood, if one does: a journal replayed by any op leaves a
+        // connection the loop made after it, as that detach does.
+        let detach = self.narrowings.disconnected_since(site).or(self.detach);
+        let connects = self.connects;
+        // Read under the store's lock with the change: a decision older
+        // than a narrowing the loop noted gives none of it back, whether
+        // the replay chose its operations before the note or after.
+        let held_back = self
+            .replaying
+            .then(|| enabled(effect))
+            .flatten()
+            .map(|projection| (self.narrowings, projection));
         let project = |store: &mut SwarmStore| -> GrantEffect {
             match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
@@ -1410,6 +1508,14 @@ impl ops::Grants for GrantsWorld<'_> {
             }
         };
         let mut change = |store: &mut SwarmStore| -> Applied<()> {
+            if held_back
+                .is_some_and(|(narrowings, projection)| narrowings.takes_back(site, projection))
+            {
+                return Applied {
+                    value: (),
+                    effect: GrantEffect::Unchanged,
+                };
+            }
             // D17: the reference's detach runs inside the user's change, so
             // a site the loop connected after it (a page's connect that
             // came next) keeps that connection, and nothing is widened on

@@ -264,6 +264,34 @@ impl Projection {
         .chain(Capability::ALL.map(Projection::AutoApprove))
     }
 
+    /// Whether a user's narrowing of `self` takes `projection` back: its
+    /// own; every projection for a disconnect; and for a messaging or a
+    /// storage revoke, its rule too, as the revoke turns that off with the
+    /// grant (0012).
+    pub fn takes_back(self, projection: Projection) -> bool {
+        self == projection
+            || self == Projection::Connection
+            || matches!(
+                (self, projection),
+                (
+                    Projection::MessagingGrant,
+                    Projection::AutoApprove(Capability::Messaging)
+                ) | (
+                    Projection::StorageGrant,
+                    Projection::AutoApprove(Capability::Storage)
+                )
+            )
+    }
+
+    /// The projections a user's narrowing of `self` takes back
+    /// ([`Projection::takes_back`]), the feed grant first.
+    pub fn taken_back(self) -> Vec<Projection> {
+        std::iter::once(Projection::FeedGrant)
+            .chain(Projection::all().filter(|p| *p != Projection::FeedGrant))
+            .filter(|p| self.takes_back(*p))
+            .collect()
+    }
+
     /// `IDENTITY_PROJECTIONS`: the ones that mean something only with a
     /// usable publisher identity.
     fn needs_identity(self) -> bool {
@@ -357,6 +385,11 @@ pub trait World: Reads {
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<Self::Error>>;
     /// Writes the store's file (`saveStore`).
     fn save(&mut self, save: &Save) -> Result<(), Self::Error>;
+    /// A pending journal's replay begins applying its effects, or ends
+    /// ([`ManifestStore::recover_pending`]). Nothing by default.
+    fn replaying(&mut self, replaying: bool) {
+        let _ = replaying;
+    }
 }
 
 /// One write of the store's file.
@@ -722,6 +755,15 @@ impl ManifestStore {
         self.doc.is_some()
     }
 
+    /// Whether the loaded store holds a pending journal
+    /// ([`ManifestStore::recover_pending`] replays it).
+    pub fn pending_journal(&self) -> bool {
+        self.doc
+            .as_ref()
+            .and_then(|doc| doc.get("pending"))
+            .is_some_and(JsValue::truthy)
+    }
+
     /// `loadStore()`: the file (missing: an empty store, its backup unread),
     /// or where it doesn't read as a store its backup, which `backup` reads
     /// (`None` when there is none). A read the OS failed loads nothing and
@@ -879,9 +921,12 @@ impl ManifestStore {
         // the journal gives back nothing it took. In the reference the
         // detach runs inside the user's change, after any replay.
         operations.retain(|op| !(op.enabled && world.narrowed(&origin, op.projection)));
-        for operation in operations {
-            apply_operation(world, &origin, operation)?;
-        }
+        world.replaying(true);
+        let applied = operations
+            .into_iter()
+            .try_for_each(|operation| apply_operation(world, &origin, operation));
+        world.replaying(false);
+        applied?;
         self.commit(&origin, record)?;
         self.save(world)
     }

@@ -234,6 +234,9 @@ pub enum In {
         since: u64,
         /// It took access away.
         narrowed: bool,
+        /// Its generation among the loop's noted narrowings
+        /// ([`crate::grants::LoopNarrowings`]).
+        generation: u64,
     },
     /// `test.swarm_world` (D11).
     #[cfg(feature = "testhooks")]
@@ -378,6 +381,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             let mut shared = Shared::new(grants, bindings);
             if let Some(file) = grants_file {
                 shared.connects = file.connects.clone();
+                shared.narrowings = file.narrowings.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
@@ -743,9 +747,16 @@ impl Thread {
                 projection,
                 since,
                 narrowed,
-            } => self
-                .engine
-                .grant_changed(&mut self.wire, now, &key, projection, since, narrowed),
+                generation,
+            } => self.engine.grant_changed_numbered(
+                &mut self.wire,
+                now,
+                &key,
+                projection,
+                since,
+                narrowed,
+                Some(generation),
+            ),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]

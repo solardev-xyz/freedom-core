@@ -69,6 +69,14 @@ use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
 use crate::stores::{Thrown, spread};
 use crate::value::Value;
 
+/// A user's feed revoke refused while the manifest store's pending journal,
+/// older than it, can't be replayed: its message.
+pub const MANIFEST_UNSETTLED: &str =
+    "The Swarm manifest store could not be read or settled; the feed access was not revoked";
+
+/// Its code.
+pub const MANIFEST_UNSETTLED_CODE: &str = "manifest_unsettled";
+
 /// `FEED_GRANT_REFUSED`: the chrome's feed grant, refused for every site.
 pub const FEED_GRANT_REFUSED: &str = "Swarm feed access is granted only from its own prompt";
 
@@ -514,6 +522,19 @@ impl Run {
             });
         }
         if let Some(change) = self.op.change() {
+            // The core's own (design 0015, D17): a user's feed revoke is a
+            // narrowing, and a pending manifest journal holds a decision
+            // older than it. That journal is replayed and committed first,
+            // so nothing it gives back can come after the revoke, whether
+            // the revoke's detach then runs or fails; while it can't be (the
+            // store unread, its commit failing), the revoke is refused,
+            // nothing changed, rather than answered and later undone.
+            if matches!(self.op, Op::RevokeFeedAccess { .. }) && !super::manifest::recover(stores) {
+                return Step::Done(Outcome::Thrown(Thrown::coded(
+                    MANIFEST_UNSETTLED,
+                    MANIFEST_UNSETTLED_CODE,
+                )));
+            }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
             return match stores

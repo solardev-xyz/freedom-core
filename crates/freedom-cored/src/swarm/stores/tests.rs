@@ -197,6 +197,40 @@ fn a_v1_file_whose_migration_fails_is_left_unread() {
     assert_eq!(read(&file), store.text().unwrap());
 }
 
+/// A v1 file within the read's bound whose migration's text passes the
+/// store's: whole, and no store the core writes can hold it. It is left as
+/// it is, no copy made, and the store unread, never an empty store a later
+/// write would put over it.
+#[test]
+fn a_v1_file_whose_migration_passes_the_bound_is_left_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(feeds::FILE_NAME);
+    let origins: Vec<String> = (0..60_000)
+        .map(|n| {
+            format!(
+                r#""https://s{n}.example":{{"identityMode":"bee-wallet","feedGranted":true,"grantedAt":5,"feeds":{{}}}}"#
+            )
+        })
+        .collect();
+    let v1 = format!(
+        r#"{{"version":1,"nextPublisherKeyIndex":0,"origins":{{{}}}}}"#,
+        origins.join(",")
+    );
+    assert!(v1.len() <= feeds::MAX_FILE_BYTES, "{}", v1.len());
+    assert!(
+        FeedStore::load(Some(v1.as_bytes()), NOW, |_| false).unrepresentable,
+        "the fixture's migration passes the bound"
+    );
+    std::fs::write(&file, &v1).unwrap();
+    assert_eq!(
+        load_feeds_with(root, NOW, read_file, durable_write).err(),
+        Some(Unread)
+    );
+    assert_eq!(read(&file), v1);
+    assert_eq!(names(root), ["swarm-feeds.json"]);
+}
+
 #[test]
 fn the_feed_stores_writes_are_durable_and_whole() {
     let dir = tempfile::tempdir().unwrap();

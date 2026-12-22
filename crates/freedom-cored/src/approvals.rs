@@ -750,6 +750,10 @@ pub struct SwarmChange {
     /// whatever a manifest decision that came before it and ran after it
     /// projected (D17).
     pub narrowed: bool,
+    /// Its generation among the loop's noted narrowings
+    /// ([`crate::grants::LoopNarrowings`]): its detach forgets those up to
+    /// it.
+    pub generation: u64,
 }
 
 /// A Swarm rule's projection (`autoApprove.<rule>`): every rule is one a
@@ -857,6 +861,20 @@ impl Approvals {
             "approval.grants" => self.records(id, params, clocks),
             "approval.forget_account" => self.forget_account(id, params),
             "approval.remember" => {
+                // A moved dApp file the OS still fails to read can't take
+                // the rule: a page's presentation is answered so before its
+                // receipt is taken, which stays for the page to present
+                // again once the file reads.
+                self.reread::<DappStore>();
+                if context.caller == CallerKind::Page
+                    && self.grants.moved(StoreKind::Dapp)
+                    && self.grants.unread(StoreKind::Dapp)
+                {
+                    return json_reply(
+                        id,
+                        &json!({ "rule": { "added": false, "reason": "not_saved" } }),
+                    );
+                }
                 // Taken at its presentation, whatever the outcome: a
                 // malformed request's too.
                 let presented = presented_receipt(params);
@@ -1915,18 +1933,28 @@ impl Approvals {
     /// cleared in the same write, while the key's grant still exposes
     /// `account`, as the reference writes it only then. A failed write is
     /// ignored: the signature stands. On success one `approval.changed`.
-    pub fn page_allow_signing(&mut self, key: &str, account: u32, wall_ms: u64) {
+    pub fn page_allow_signing(
+        &mut self,
+        key: &str,
+        account: u32,
+        wall_ms: u64,
+    ) -> Result<(), &'static str> {
         // Read again first: an unread file's stand-in exposes nothing, and
         // the write that follows would be refused.
         self.reread::<DappStore>();
+        if self.grants.moved(StoreKind::Dapp) && self.grants.unread(StoreKind::Dapp) {
+            return Err("not_saved");
+        }
         if !self
             .grants
             .view::<DappStore>(wall_ms / 1000)
             .exposes(key, account)
         {
-            return;
+            return Err("not_exposed");
         }
-        let _ = self.write::<DappStore, _>(key, |store| store.allow_signing(key, wall_ms));
+        self.write::<DappStore, _>(key, |store| store.allow_signing(key, wall_ms))
+            .map(drop)
+            .map_err(|_| "not_saved")
     }
 
     /// The page-kind token for a signature the user approved on the core's
@@ -2288,7 +2316,19 @@ impl Approvals {
     ) -> Result<Written<bool>, ErrorBody> {
         let found = std::cell::Cell::new(false);
         let narrowed = std::cell::Cell::new(false);
-        self.write_then::<SwarmStore, _>(
+        let stood = std::cell::Cell::new(false);
+        // A user's change is noted before its write (D17's
+        // [`crate::grants::LoopNarrowings`]): a manifest decision older
+        // than it, replayed on the swarm thread meanwhile, gives back
+        // nothing it takes, before the thread hears of it.
+        let since = self.grants.swarm_connected();
+        let noted = report.map(|projection| {
+            (
+                projection,
+                self.grants.swarm_narrowings().note(key, projection, since),
+            )
+        });
+        let written = self.write_then::<SwarmStore, _>(
             key,
             |store| {
                 let applied = change(store);
@@ -2297,16 +2337,27 @@ impl Approvals {
                 applied
             },
             |this| {
-                if let Some(projection) = report.filter(|_| found.get()) {
+                stood.set(true);
+                if let Some((projection, generation)) = noted.filter(|_| found.get()) {
                     this.swarm_changes.push(SwarmChange {
                         key: key.to_owned(),
                         projection,
-                        since: this.grants.swarm_connected(),
+                        since,
                         narrowed: narrowed.get(),
+                        generation,
                     });
                 }
             },
-        )
+        );
+        // Not a narrowing that stands: nothing is held back for it.
+        if let Some((projection, generation)) = noted
+            && !(stood.get() && found.get() && narrowed.get())
+        {
+            self.grants
+                .swarm_narrowings()
+                .forget(key, projection, generation);
+        }
+        written
     }
 
     /// Site `key`'s connect in the Swarm store, written as [`Self::write`]
@@ -3329,6 +3380,15 @@ mod tests {
 
     use super::*;
 
+    /// The user's changes as reported, their generations (D17's noted
+    /// narrowings, which count every change noted) left out.
+    fn unnumbered(mut changes: Vec<SwarmChange>) -> Vec<SwarmChange> {
+        for change in &mut changes {
+            change.generation = 0;
+        }
+        changes
+    }
+
     const CLOCKS: Clocks = Clocks {
         vault_ms: 10_000,
         wall_ms: 1_700_000_000_000,
@@ -3916,11 +3976,12 @@ mod tests {
             projection,
             since: 1,
             narrowed,
+            generation: 0,
         };
         let grant = Projection::StorageGrant;
         let rule = Projection::AutoApprove(Capability::Storage);
         assert_eq!(
-            approvals.take_swarm_changes(),
+            unnumbered(approvals.take_swarm_changes()),
             [
                 (grant, false),
                 (rule, false),
@@ -3967,7 +4028,7 @@ mod tests {
             approvals
                 .request(1, method, &params, context, CLOCKS)
                 .unwrap();
-            approvals.take_swarm_changes()
+            unnumbered(approvals.take_swarm_changes())
         };
         let change = |projection, since, narrowed| {
             vec![SwarmChange {
@@ -3975,6 +4036,7 @@ mod tests {
                 projection,
                 since,
                 narrowed,
+                generation: 0,
             }]
         };
         let grant = |change: Value| json!({ "store": "swarm", "change": change });
@@ -4082,7 +4144,7 @@ mod tests {
                 assert_eq!(error.code, ErrorCode::Storage, "{method}");
                 (
                     error.data.unwrap()["applied"].clone(),
-                    approvals.take_swarm_changes(),
+                    unnumbered(approvals.take_swarm_changes()),
                 )
             };
         let flag = json!({ "store": "swarm", "change": { "op": "flag", "flag": "feeds" } });
@@ -4098,5 +4160,124 @@ mod tests {
         // Each revoke took the site's number with its entry, the one whose
         // write failed too: it stands in memory.
         assert_eq!(approvals.grants.swarm_connects().len(), 0);
+    }
+
+    /// A device send's receipt presented while the moved dApp file is
+    /// unread: the rule can't be saved (`not_saved`), and the receipt isn't
+    /// taken, so the page presents it again once the file reads, and its
+    /// rule is written then.
+    #[test]
+    fn a_receipt_presented_while_the_dapp_file_is_unread_stays() {
+        let site = "https://app.example";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dapp-permissions.json");
+        let mut seeded = Approvals::new();
+        seeded.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Dapp],
+            CLOCKS.wall_ms,
+        );
+        assert!(seeded.page_connect(site, 0, 100, CLOCKS.wall_ms));
+        let Some(held) = crate::unreadable::Unreadable::make(&file) else {
+            return;
+        };
+        let mut approvals = Approvals::new();
+        approvals.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Dapp],
+            CLOCKS.wall_ms,
+        );
+        assert!(approvals.grants.unread(StoreKind::Dapp));
+        let document = Document {
+            origin: site.to_owned(),
+            frame: 1,
+            navigation: 1,
+        };
+        let id = approvals
+            .receipts
+            .record(
+                Receipt {
+                    document,
+                    account: 0,
+                    rule: ProposedRule {
+                        to: Some([0x22; 20]),
+                        selector: Some([0x09, 0x5e, 0xa7, 0xb3]),
+                        chain_id: Some(100),
+                        value: U256::from_u64(3),
+                    },
+                },
+                CLOCKS.vault_ms,
+                &mut OsRng,
+            )
+            .unwrap();
+        let page = Context {
+            caller: CallerKind::Page,
+            page: Some(PageContext {
+                origin: site.into(),
+                top_origin: site.into(),
+                frame: 1,
+                navigation: 1,
+                agent: Some(false),
+                transport_key: None,
+            }),
+        };
+        let params = json!({ "receipt": id.to_text().as_str() });
+        let present = |approvals: &mut Approvals| {
+            reply(
+                &approvals
+                    .request(1, "approval.remember", &params, &page, CLOCKS)
+                    .unwrap(),
+            )["result"]
+                .clone()
+        };
+        assert_eq!(
+            present(&mut approvals),
+            json!({ "rule": { "added": false, "reason": "not_saved" } })
+        );
+        assert_eq!(approvals.receipts.len(), 1, "the receipt stays");
+        drop(held);
+        assert_eq!(
+            present(&mut approvals),
+            json!({ "rule": { "added": true } })
+        );
+        assert!(approvals.receipts.is_empty());
+    }
+
+    /// "Always allow" on a page's signature while the moved dApp file is
+    /// unread isn't saved, and says so; once the file reads, it is.
+    #[test]
+    fn always_allow_while_the_dapp_file_is_unread_says_not_saved() {
+        let site = "https://app.example";
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("dapp-permissions.json");
+        let mut seeded = Approvals::new();
+        seeded.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Dapp],
+            CLOCKS.wall_ms,
+        );
+        assert!(seeded.page_connect(site, 0, 100, CLOCKS.wall_ms));
+        let Some(held) = crate::unreadable::Unreadable::make(&file) else {
+            return;
+        };
+        let mut approvals = Approvals::new();
+        approvals.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Dapp],
+            CLOCKS.wall_ms,
+        );
+        assert_eq!(
+            approvals.page_allow_signing(site, 0, CLOCKS.wall_ms),
+            Err("not_saved")
+        );
+        drop(held);
+        assert_eq!(
+            approvals.page_allow_signing(site, 0, CLOCKS.wall_ms),
+            Ok(())
+        );
+        assert_eq!(
+            approvals.page_allow_signing(site, 1, CLOCKS.wall_ms),
+            Err("not_exposed")
+        );
     }
 }

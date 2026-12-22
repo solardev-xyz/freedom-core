@@ -456,7 +456,9 @@ fn detach_after(
     projection: Projection,
     narrowing: Option<(JsString, Projection)>,
 ) -> bool {
-    ensure_loaded(stores).is_ok() && {
+    // Nothing runs against the grants' stand-in before they are the
+    // core's ([`super::Grants::ready`]).
+    stores.grants.ready() && ensure_loaded(stores).is_ok() && {
         let (store, mut world) = split(stores);
         world.narrowing = narrowing;
         store.detach_managed(key, projection, &mut world).is_ok()
@@ -467,27 +469,27 @@ fn detach_after(
 /// whether it stands, or there was none.
 pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
     ensure_loaded(stores).is_ok() && {
+        // A journal waits until the grants its projections write are the
+        // core's: replayed against the stand-in, a disconnect would find
+        // nothing to remove and still commit.
+        if stores.manifests.pending_journal() && !stores.grants.ready() {
+            return false;
+        }
         let (store, mut world) = split(stores);
         store.recover_pending(&mut world).is_ok()
     }
 }
 
 /// The user's narrowing that a detach of `projection` makes sure of
-/// ([`super::close`]), made again wherever it still grants: the
-/// projection taken back as a manifest's own `enabled: false` takes it
-/// back. A disconnect takes back every projection a manifest can manage
-/// (the feed grant first), so all but a connection the caller keeps goes.
+/// ([`super::close`]), made again wherever it still grants: each
+/// projection it takes back ([`Projection::taken_back`]: its own, a
+/// messaging or storage revoke's rule with it, every projection for a
+/// disconnect, the feed grant first), as a manifest's own `enabled: false`
+/// takes it back, so all but a connection the caller keeps goes.
 pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
     let (_, mut world) = split(stores);
     world.through_hold = true;
-    let projections: Vec<Projection> = if projection == Projection::Connection {
-        std::iter::once(Projection::FeedGrant)
-            .chain(Projection::all().filter(|p| *p != Projection::FeedGrant))
-            .collect()
-    } else {
-        vec![projection]
-    };
-    for projection in projections {
+    for projection in projection.taken_back() {
         // Only where it still grants: one that finds nothing writes
         // nothing. One whose write fails stands in memory all the same,
         // its file left behind for the caller's settlement.
@@ -572,14 +574,9 @@ fn split<'s>(stores: &'s mut Stores<'_>) -> (&'s mut ManifestStore, World<'s>) {
             io: &mut *stores.io,
             through_hold: false,
             narrowing: None,
+            replaying: false,
         },
     )
-}
-
-/// Whether a narrowing of `narrowed` takes `projection` back: its own, or
-/// every projection for a disconnect ([`close`]).
-fn takes_back(narrowed: Projection, projection: Projection) -> bool {
-    narrowed == projection || narrowed == Projection::Connection
 }
 
 /// A manifest change's world: the Swarm grants, and the feed store through
@@ -594,6 +591,8 @@ struct World<'s> {
     through_hold: bool,
     /// The user's narrowing a detach runs after ([`detach_narrowed`]).
     narrowing: Option<(JsString, Projection)>,
+    /// A pending journal's replay is applying its effects.
+    replaying: bool,
 }
 
 impl manifests::Reads for World<'_> {
@@ -621,7 +620,7 @@ impl manifests::Reads for World<'_> {
         self.narrowing
             .as_ref()
             .is_some_and(|(narrowed_key, narrowed)| {
-                narrowed_key == key && takes_back(*narrowed, projection)
+                narrowed_key == key && narrowed.takes_back(projection)
             })
             || self.grants.narrowed(key, projection)
     }
@@ -637,6 +636,14 @@ impl manifests::World for World<'_> {
                 .apply(key, effect)
                 .map_err(|text| ManifestError::World(WorldError::Write(text)));
         };
+        // A replayed enabling of the feed grant a user's narrowing took
+        // back since the operations were chosen: held back as it applies.
+        if self.replaying
+            && matches!(effect, Effect::FeedGrant(true))
+            && manifests::Reads::narrowed(self, key, Projection::FeedGrant)
+        {
+            return Ok(());
+        }
         if self.through_hold && matches!(change, FeedChange::RevokeFeedAccess { .. }) {
             let io = &mut *self.io;
             let mut write = |text: &str| io.write_feeds(text);
@@ -679,6 +686,11 @@ impl manifests::World for World<'_> {
     /// failed write left them behind memory ([`Grants::settle`],
     /// [`Keeper::settle`]): the manifest store never commits a change while
     /// a file still holds a grant memory no longer does.
+    fn replaying(&mut self, replaying: bool) {
+        self.replaying = replaying;
+        self.grants.replaying(replaying);
+    }
+
     fn save(&mut self, save: &manifests::Save) -> Result<(), WorldError> {
         self.grants.settle().map_err(WorldError::Write)?;
         let io = &mut *self.io;

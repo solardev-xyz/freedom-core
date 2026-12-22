@@ -186,6 +186,18 @@ pub trait Grants {
         let _ = (key, projection);
         false
     }
+    /// A manifest journal's replay begins applying its effects, or ends:
+    /// while it does, an enabling a user's narrowing takes back is held
+    /// back as it applies, under the grants' lock. Nothing by default.
+    fn replaying(&mut self, replaying: bool) {
+        let _ = replaying;
+    }
+    /// Whether the grants a journal's projections write are the core's to
+    /// write (`swarm` in `grant_moved`): until they are, no journal is
+    /// replayed or detach run against the stand-in. Yes by default.
+    fn ready(&self) -> bool {
+        true
+    }
 }
 
 /// The stores' files, their randomness and the history's database: the
@@ -526,8 +538,10 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// caller's to write again ([`Keeper::settle`], [`Grants::settle`]); a
 /// crash before it is written reloads the file as it was.
 ///
-/// A disconnect takes back every projection a manifest can manage
-/// ([`Projection::all`]), each as a manifest's own `enabled: false` would,
+/// A messaging or storage revoke takes back its rule with its grant, as
+/// the revoke turns both off. A disconnect takes back every projection a
+/// manifest can manage ([`Projection::all`]), each as a manifest's own
+/// `enabled: false` would,
 /// wherever the stores find it granting, without asking the manifest store
 /// what the record lists: the event loop may have connected the site again
 /// after the user's disconnect, a connection the caller keeps (D17's

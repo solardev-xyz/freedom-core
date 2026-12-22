@@ -39,7 +39,7 @@ use std::collections::VecDeque;
 use fc_json::{JsString, JsValue};
 
 use crate::stores::StoreError;
-use crate::stores::feeds::{APP_SCOPED, FeedChange, FeedStore};
+use crate::stores::feeds::{APP_SCOPED, FeedChange, FeedStore, Source};
 use crate::stores::manifests::Projection;
 
 /// What a caller reads for a change past the feed store's bound (design
@@ -194,13 +194,37 @@ impl Keeper {
         let changed = match change.apply(&mut next, now_ms) {
             Ok(changed) => changed,
             // A store at its bound, whose narrowing's text is a byte past
-            // it: the narrowing stands in memory all the same, as one whose
-            // write fails does, and the file is behind until a write fits.
+            // it: the narrowing is made in memory and written without the
+            // text's spacing ([`FeedStore::narrowing_text`]), so a restart
+            // can't give the grant back; a write that fails leaves it in
+            // memory, the file behind, as any narrowing's.
             Err(StoreError::Full) => {
-                if self.store.narrow_past_bound(change) {
-                    self.behind = true;
+                if !self.store.narrow_past_bound(change) {
+                    return Err(ChangeError::Store(StoreError::Full));
                 }
-                return Err(ChangeError::Store(StoreError::Full));
+                let text = match self.store.narrowing_text() {
+                    Ok(text) => text,
+                    Err(error) => {
+                        self.behind = true;
+                        return Err(ChangeError::Store(error));
+                    }
+                };
+                if let Err(error) = write(&text) {
+                    self.behind = true;
+                    return Err(ChangeError::Write(error));
+                }
+                self.behind = false;
+                let user = matches!(
+                    change,
+                    FeedChange::RevokeFeedAccess {
+                        source: Source::User,
+                        ..
+                    }
+                );
+                return Ok(ChangeAnswer {
+                    value: JsValue::Undefined,
+                    detach: user.then_some(Projection::FeedGrant),
+                });
             }
             Err(error) => return Err(ChangeError::Store(error)),
         };
@@ -235,7 +259,8 @@ impl Keeper {
         if !self.behind {
             return Ok(());
         }
-        let text = self.store.text().map_err(ChangeError::Store)?;
+        // What only a narrowing leaves behind: written as it writes.
+        let text = self.store.narrowing_text().map_err(ChangeError::Store)?;
         write(&text).map_err(ChangeError::Write)?;
         self.behind = false;
         Ok(())
@@ -350,7 +375,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
-    use crate::stores::feeds::Source;
 
     const NOW: u64 = 1_767_225_600_123;
 
@@ -528,37 +552,43 @@ mod tests {
     }
 
     /// A narrowing whose text passes the store's bound (the store exactly
-    /// at it, `false` a byte longer than `true`) is refused as `Full` and
-    /// stands in memory all the same, as one whose write fails does:
-    /// nothing reads the grant it took away, and the file is behind, which
-    /// a write can't settle while it doesn't fit. A widening past the bound
-    /// makes nothing.
+    /// at it, `false` a byte longer than `true`) is made in memory and
+    /// written without the text's spacing, within the bound: on disk, so a
+    /// store loaded from it again reads the grant gone. A widening past the
+    /// bound makes nothing.
     #[test]
-    fn a_narrowing_past_the_bound_stands_in_memory() {
+    fn a_narrowing_past_the_bound_is_written_compact() {
         let mut k = full_world();
         let mut written = Vec::new();
         let revoke = FeedChange::RevokeFeedAccess {
             key: key("a"),
             source: Source::Manifest,
         };
-        let refused = k.apply_through(&revoke, NOW, &mut |text: &str| {
-            written.push(text.len());
+        let answer = k.apply_through(&revoke, NOW, &mut |text: &str| {
+            written.push(text.to_owned());
             Ok(())
         });
-        assert!(
-            matches!(refused, Err(ChangeError::Store(StoreError::Full))),
-            "{refused:?}"
-        );
-        assert!(written.is_empty());
+        assert!(answer.is_ok(), "{answer:?}");
+        assert!(!k.store().has_feed_grant(&key("a")));
+        assert!(!k.behind());
+        assert_eq!(written.len(), 1);
+        assert!(written[0].len() <= crate::stores::feeds::MAX_FILE_BYTES);
+        assert!(written[0].contains(r#""feedGranted":false"#));
+        assert!(!store(&written[0]).has_feed_grant(&key("a")));
+        // A write that fails leaves it in memory, the file behind.
+        let mut k = full_world();
+        let mut fail = |_: &str| Err(JsString::from("disk full"));
+        assert!(k.apply_through(&revoke, NOW, &mut fail).is_err());
         assert!(!k.store().has_feed_grant(&key("a")));
         assert!(k.behind());
-        assert!(matches!(
-            k.settle(&mut ok),
-            Err(ChangeError::Store(StoreError::Full))
-        ));
-        assert!(k.behind());
-        // Revoked already: nothing more to take.
-        assert!(!k.store().clone().narrow_past_bound(&revoke));
+        let mut settled = Vec::new();
+        k.settle(&mut |text: &str| {
+            settled.push(text.len());
+            Ok(())
+        })
+        .unwrap();
+        assert!(!k.behind());
+        assert!(settled[0] <= crate::stores::feeds::MAX_FILE_BYTES);
         let grant = FeedChange::GrantFeedAccess {
             key: key("a"),
             source: Source::User,

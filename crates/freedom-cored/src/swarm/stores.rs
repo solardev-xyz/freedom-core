@@ -12,8 +12,9 @@
 //!   (`swarm-feeds.corrupt.json`, the first free `-<n>`), and the empty store
 //!   that replaces it is written at the next change, as the reference does;
 //!   a v1 file is copied aside (`swarm-feeds.v1-backup.json`) and its
-//!   migration written over it (one whose text passes the bound is kept
-//!   aside again as one that doesn't load, as the reference keeps it). A
+//!   migration written over it; one whose migration's text passes the
+//!   bound is left as it is and the store unread, where the reference keeps
+//!   it aside again and starts empty. A
 //!   file `read_file` refuses (not a regular file the user owns, or past
 //!   the bound by more) can't be copied: it is renamed aside under that
 //!   backup name instead. A read the OS fails (no permission, another
@@ -559,6 +560,16 @@ fn load_feeds_with(
         }
     };
     let loaded = FeedStore::load(Some(&bytes), now_ms, taken(root));
+    // A v1 file whose migration passes the bound is whole, and no store the
+    // core writes can hold it: left as it is, the store unread, where the
+    // reference keeps it aside twice and starts empty.
+    if loaded.unrepresentable {
+        crate::log::error(
+            "swarm: swarm-feeds.json is a v1 file whose migration passes the bound: left as it is, the Swarm stores refuse",
+            serde_json::json!({}),
+        );
+        return Err(Unread);
+    }
     // The copies this load made: a write that fails after them leaves the
     // file as it was, and takes them away again, so tries that fail don't
     // pile copies up.

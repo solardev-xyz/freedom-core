@@ -1491,7 +1491,14 @@ impl Vault {
     /// 0012, APR-5d-2): Q9's limited rule, and its `approval.changed`.
     pub fn eip1193_allow_signing(&mut self, key: &str, account: u32) -> Vec<Out> {
         let wall_ms = self.clocks().wall_ms;
-        self.approvals.page_allow_signing(key, account, wall_ms);
+        // The page's answer, its signature, has gone: a rule that couldn't
+        // be saved is told in the log, as the reference's save logs it.
+        if let Err(reason) = self.approvals.page_allow_signing(key, account, wall_ms) {
+            crate::log::warn(
+                "\"Always allow\" for a page's signature wasn't saved",
+                serde_json::json!({ "reason": reason }),
+            );
+        }
         self.approvals
             .take_events()
             .into_iter()

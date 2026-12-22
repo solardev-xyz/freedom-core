@@ -614,10 +614,11 @@ pub struct Shared {
     /// leaves alone (D17): the loop's own once the grants have moved, read,
     /// and forgotten with a site's entry, under the grants' lock.
     pub connects: crate::grants::LoopConnects,
-    /// The users' narrowings whose detaches wait (D17), each site's and
-    /// projection's: a manifest journal replayed meanwhile, by any site's
-    /// op, came before them, and gives back nothing they took.
-    pub narrowings: Vec<(JsString, fc_swarm_provider::stores::manifests::Projection)>,
+    /// The loop's narrowings whose detaches haven't run, shared with the
+    /// loop (D17, [`crate::grants::LoopNarrowings`]): a manifest journal
+    /// replayed meanwhile, by any site's op, came before them, and gives
+    /// back nothing they took.
+    pub narrowings: crate::grants::LoopNarrowings,
 }
 
 impl Shared {
@@ -635,7 +636,7 @@ impl Shared {
             tags: TagOwners::new(),
             grants_writer: None,
             connects: crate::grants::LoopConnects::default(),
-            narrowings: Vec::new(),
+            narrowings: crate::grants::LoopNarrowings::default(),
         }
     }
 }
@@ -1184,6 +1185,19 @@ pub struct Engine {
     /// More detaches can go than one turn works on: the thread comes back
     /// to them at once.
     detach_backlog: bool,
+    /// The take-backs of the users' waiting narrowings still to make on a
+    /// feed store just read again, a bounded share per turn, with whether
+    /// a pending manifest journal is still to replay before them: until
+    /// they stand, nothing reads the stores ([`Engine::stores_ready`]).
+    take_backs: VecDeque<(
+        JsString,
+        fc_swarm_provider::stores::manifests::Projection,
+        u64,
+    )>,
+    replay_first: bool,
+    /// Whether the Swarm grants are the file's, as this event's first look
+    /// found them ([`Engine::grants_readable`]): one read again per event.
+    grants_known: Option<bool>,
     /// A file a failed write left behind memory (the feed store's, the
     /// grants'): when the thread writes it again, and how many times it
     /// has failed (D17).
@@ -1259,6 +1273,9 @@ impl Engine {
             op_ready: VecDeque::new(),
             detaches: VecDeque::new(),
             detach_backlog: false,
+            take_backs: VecDeque::new(),
+            replay_first: false,
+            grants_known: None,
             settle_due: None,
             reread: None,
             reread_tries: 0,
@@ -1931,6 +1948,8 @@ impl Engine {
     /// it had it turned first. So a name check that fails then ends no
     /// binding: a deadline ends nothing.
     fn deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
+        // Each event looks at the Swarm grants' file afresh, once.
+        self.grants_known = None;
         let wait = self.bounds.wait_ms;
         let due: Vec<u64> = self
             .slots
@@ -2374,6 +2393,9 @@ impl Engine {
     /// the machine checked it in the step before. While main writes the
     /// grants (not in `grant_moved`) nothing is claimed.
     fn claim(&mut self, change: &ClaimChange) -> Result<bool, JsString> {
+        // An in-flight claim's write comes after its admission: a hold that
+        // ended meanwhile is read past first, as at a request.
+        let _ = self.grants_readable();
         let Shared {
             grants,
             grants_writer,
@@ -3288,7 +3310,14 @@ impl Engine {
             );
             // What a user took back while the file was unread goes from
             // the file's store before any request reads it.
-            self.take_back_queued(io);
+            self.queue_take_backs();
+        }
+        if self.take_backs_pending() {
+            self.take_back_some(io);
+            if self.take_backs_pending() {
+                self.detach_backlog = true;
+                return Err(stores_settling());
+            }
         }
         Ok(())
     }
@@ -3300,6 +3329,18 @@ pub(super) fn grants_unread() -> Answer {
     Answer::Error(
         ErrorBody::new(ErrorCode::Storage, "The Swarm grants could not be read")
             .with_data(serde_json::json!({ "store": "swarm" })),
+    )
+}
+
+/// `storage` while the take-backs on a feed store just read again are made,
+/// a share per turn ([`Engine::take_back_some`]): a moment's.
+fn stores_settling() -> Answer {
+    Answer::Error(
+        ErrorBody::new(
+            ErrorCode::Storage,
+            "The Swarm stores were just read again; try again in a moment",
+        )
+        .with_data(serde_json::json!({ "store": "swarm_stores" })),
     )
 }
 

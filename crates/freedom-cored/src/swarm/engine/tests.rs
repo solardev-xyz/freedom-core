@@ -2719,3 +2719,51 @@ fn sixty_four_sign_ins_near_a_frame_never_pass_the_pool() {
     assert_eq!(core.memory_used(), running * BASE + fit * room);
     assert!(core.memory.most() <= memory::POOL);
 }
+
+/// A batch claim whose write comes after the hold on `swarm-permissions.json`
+/// ended, with no request in between to read the file again: the claim
+/// reads it first, so it writes on the file's store rather than fail on
+/// the stand-in.
+#[test]
+fn a_claim_after_a_hold_ends_reads_the_grants_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let moved = || {
+        let mut grants = crate::grants::Grants::new();
+        grants.configure(
+            dir.path().to_path_buf(),
+            vec![fc_approval::stores::StoreKind::Swarm],
+            0,
+        );
+        grants
+    };
+    let mut seeded = moved();
+    seeded
+        .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+        .unwrap();
+    seeded
+        .write::<SwarmStore, _>(|s| s.grant_storage(SITE, 1))
+        .unwrap();
+    let Some(held) =
+        crate::unreadable::Unreadable::make(&dir.path().join("swarm-permissions.json"))
+    else {
+        return;
+    };
+    let grants = moved();
+    assert!(grants.unread(fc_approval::stores::StoreKind::Swarm));
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.grants_writer = Some(Box::new(FileWriter(grants.swarm_file().unwrap())));
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    drop(held);
+    let claim = fc_swarm_provider::machine::ClaimChange::Record {
+        key: JsString::from(SITE),
+        batch: ADD_BATCH.to_owned(),
+        relay: None,
+        added_at: 2,
+    };
+    assert_eq!(engine.claim(&claim), Ok(true));
+    let origin = grants
+        .view::<SwarmStore>(0)
+        .storage_batch_origin(ADD_BATCH)
+        .map(|key| key.as_str().to_owned());
+    assert_eq!(origin.as_deref(), Some(SITE));
+}
