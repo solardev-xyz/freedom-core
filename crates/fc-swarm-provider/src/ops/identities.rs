@@ -529,7 +529,13 @@ impl Run {
             // the revoke's detach then runs or fails; while it can't be (the
             // store unread, its commit failing), the revoke is refused,
             // nothing changed, rather than answered and later undone.
-            if matches!(self.op, Op::RevokeFeedAccess { .. }) && !super::manifest::recover(stores) {
+            if let Op::RevokeFeedAccess { origin } = &self.op
+                && !super::manifest::recover_narrowed(
+                    stores,
+                    origin,
+                    crate::stores::manifests::Projection::FeedGrant,
+                )
+            {
                 return Step::Done(Outcome::Thrown(Thrown::coded(
                     MANIFEST_UNSETTLED,
                     MANIFEST_UNSETTLED_CODE,
@@ -585,10 +591,15 @@ impl Run {
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
-            // A user's revoke is a narrowing: a journal the detach replays
-            // first came before it, and gives back nothing it took.
+            // A user's revoke is a narrowing: the caller that takes its
+            // detach holds it back from every journal replayed until the
+            // detach has run, deferred or not, failed or not; otherwise a
+            // journal the detach replays first came before it, and gives
+            // back nothing it took.
             if matches!(self.op, Op::RevokeFeedAccess { .. }) {
-                super::manifest::detach_narrowed(stores, key, projection);
+                if !stores.grants.narrowed_by_user(key, projection) {
+                    super::manifest::detach_narrowed(stores, key, projection);
+                }
             } else {
                 super::manifest::detach(stores, key, projection);
             }

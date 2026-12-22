@@ -257,6 +257,36 @@ fn load_file<S: StoreFile>(
     taken(root, found)
 }
 
+/// The projections site `key`'s Swarm entry grants, as the loop's noted
+/// narrowings name them: none without an entry.
+fn granted(store: &SwarmStore, key: &str) -> Vec<Projection> {
+    use fc_approval::stores::SwarmFlag;
+    use fc_swarm_provider::stores::manifests::Capability;
+    if store.entry(key).is_none() {
+        return Vec::new();
+    }
+    let mut on = vec![Projection::Connection];
+    if store.has_messaging(key) {
+        on.push(Projection::MessagingGrant);
+    }
+    if store.has_storage(key) {
+        on.push(Projection::StorageGrant);
+    }
+    for capability in Capability::ALL {
+        let flag = match capability {
+            Capability::Publish => SwarmFlag::Publish,
+            Capability::Feeds => SwarmFlag::Feeds,
+            Capability::Signing => SwarmFlag::Signing,
+            Capability::Messaging => SwarmFlag::Messaging,
+            Capability::Storage => SwarmFlag::Storage,
+        };
+        if store.flag(key, flag) {
+            on.push(Projection::AutoApprove(capability));
+        }
+    }
+    on
+}
+
 /// The wall clock in seconds (a test build's, where it sets one): x402's
 /// caps expire on it as a reread loads them.
 pub fn wall_s() -> u64 {
@@ -273,15 +303,23 @@ pub fn wall_s() -> u64 {
 /// (an I/O error, not a regular file the user owns, past the bound), left
 /// where it is and unreadable.
 fn load_parked(dir: &Path) -> Parked {
-    load_parked_noting(dir, true)
+    taken_parked(dir, parked_found(dir, read_file, true))
 }
 
-/// [`load_parked`], a file that can't be read logged only if `log` (a
-/// read again of one that couldn't be is quiet).
-fn load_parked_noting(dir: &Path, log: bool) -> Parked {
+/// What one read of the claims file found, nothing changed for it.
+enum ParkedFound {
+    Read(Parked),
+    /// A text that gives no object: moved aside once its turn comes.
+    Malformed,
+}
+
+/// The claims file in `dir`, read by `read`, nothing changed: a file that
+/// can't be read logged only if `log` (a read again of one that couldn't
+/// be is quiet).
+fn parked_found(dir: &Path, read: fn(&Path, usize) -> Read, log: bool) -> ParkedFound {
     let path = dir.join(STORAGE_CLAIMS_FILE);
-    let bytes = match read_file(&path, MAX_FILE_BYTES) {
-        Read::Missing => return Parked::default(),
+    let bytes = match read(&path, MAX_FILE_BYTES) {
+        Read::Missing => return ParkedFound::Read(Parked::default()),
         Read::Bytes(bytes) => bytes,
         Read::Unreadable | Read::Failed(_) => {
             if log {
@@ -290,12 +328,23 @@ fn load_parked_noting(dir: &Path, log: bool) -> Parked {
                     serde_json::json!({}),
                 );
             }
-            return Parked::Unreadable;
+            return ParkedFound::Read(Parked::Unreadable);
         }
     };
-    if let Ok(parked) = Parked::read(&bytes) {
+    match Parked::read(&bytes) {
+        Ok(parked) => ParkedFound::Read(parked),
+        Err(_) => ParkedFound::Malformed,
+    }
+}
+
+/// What a read of the claims file found, taken: a malformed file moved
+/// aside. Only a reader whose read is put in place takes it, under the
+/// store's lock, so a reader that lost can't move a file written since.
+fn taken_parked(dir: &Path, found: ParkedFound) -> Parked {
+    if let ParkedFound::Read(parked) = found {
         return parked;
     }
+    let path = dir.join(STORAGE_CLAIMS_FILE);
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -452,10 +501,62 @@ impl LoopNarrowings {
         }
     }
 
-    /// The detach of site `key`'s `projection` has run, covering the
-    /// changes up to `generation`: those are forgotten, a later one kept.
+    /// The detach of site `key`'s `projection` has run, its journal settled,
+    /// covering the changes up to `generation`: what that projection's
+    /// narrowing takes back ([`Projection::taken_back`]) is forgotten, a
+    /// later change kept.
     pub fn settled(&self, key: &str, projection: Projection, generation: u64) {
-        self.forget(key, projection, generation);
+        for taken in projection.taken_back() {
+            self.forget(key, taken, generation);
+        }
+    }
+
+    /// A user's change of site `key` standing, as the store's lock still
+    /// holds it, the projections the site granted `before` and `after`
+    /// it, the loop's last connect numbered `since`: each it turned off is
+    /// noted (its connect number and a new generation), and each it turned
+    /// on, but the connection, is no longer held back. A change that turned
+    /// nothing off notes nothing, and leaves what earlier changes noted: a
+    /// repeated revoke, a failed or empty request, or a grant of one
+    /// effect of an earlier revoke takes nothing else back. The
+    /// generation, where it noted one.
+    pub fn publish(
+        &self,
+        key: &str,
+        since: u64,
+        before: &[Projection],
+        after: &[Projection],
+    ) -> Option<u64> {
+        let mut narrowings = self.lock();
+        for on in after.iter().filter(|p| !before.contains(p)) {
+            if *on != Projection::Connection {
+                narrowings.entries.remove(&(key.to_owned(), *on));
+            }
+        }
+        let off: Vec<Projection> = before
+            .iter()
+            .filter(|p| !after.contains(p))
+            .copied()
+            .collect();
+        if off.is_empty() {
+            return None;
+        }
+        narrowings.generation += 1;
+        let generation = narrowings.generation;
+        for projection in off {
+            narrowings
+                .entries
+                .insert((key.to_owned(), projection), (since, generation));
+        }
+        Some(generation)
+    }
+
+    /// Whether site `key`'s narrowing of `projection` is noted.
+    #[cfg(test)]
+    pub fn noted(&self, key: &str, projection: Projection) -> bool {
+        self.lock()
+            .entries
+            .contains_key(&(key.to_owned(), projection))
     }
 
     /// The generation of site `key`'s noted narrowing of `projection`,
@@ -632,6 +733,7 @@ impl Grants {
     }
 
     /// The loop's narrowings whose detaches haven't run ([`LoopNarrowings`]).
+    #[cfg(test)]
     pub fn swarm_narrowings(&self) -> &LoopNarrowings {
         &self.swarm_narrowings
     }
@@ -700,6 +802,7 @@ impl Grants {
                 &self.swarm_unread,
                 &self.swarm_connects,
                 read,
+                read_file,
             );
             return recovered == Recovery::Loaded;
         }
@@ -855,6 +958,42 @@ impl Grants {
             false,
             || connects.connected(key, number),
         )
+    }
+
+    /// A user's change of site `key` in the Swarm store, written as
+    /// [`Grants::write`] writes; with `publish`, once it stands, the
+    /// projections it turned off and on are published to the loop's noted
+    /// narrowings ([`LoopNarrowings::publish`]) under the store's lock, in
+    /// the same critical section as the change, `since` the loop's last
+    /// connect number then. The generation it noted, if any.
+    pub fn write_swarm_published<T>(
+        &mut self,
+        key: &str,
+        since: u64,
+        publish: bool,
+        change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
+    ) -> (Result<Written<T>, WriteFailure>, Option<u64>) {
+        let diff: std::cell::RefCell<Option<(Vec<Projection>, Vec<Projection>)>> =
+            std::cell::RefCell::new(None);
+        let published = std::cell::Cell::new(None);
+        let narrowings = self.swarm_narrowings.clone();
+        let result = self.write_change(
+            |store: &mut SwarmStore| {
+                let before = granted(store, key);
+                let applied = change(store);
+                if publish {
+                    *diff.borrow_mut() = Some((before, granted(store, key)));
+                }
+                applied
+            },
+            false,
+            || {
+                if let Some((before, after)) = diff.borrow_mut().take() {
+                    published.set(narrowings.publish(key, since, &before, &after));
+                }
+            },
+        );
+        (result, published.get())
     }
 
     /// As [`Grants::write`], except that a change that leaves the store as
@@ -1098,7 +1237,14 @@ pub fn write_swarm<T>(
 /// failed its read ([`Grants::unread`]), without waiting: whether the
 /// store is the file's now ([`recover_swarm`], the loop's retry too).
 pub fn reread_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> bool {
-    recover_swarm(handle, &file.path, &file.unread, &file.connects, read_file) != Recovery::Unread
+    recover_swarm(
+        handle,
+        &file.path,
+        &file.unread,
+        &file.connects,
+        read_file,
+        read_file,
+    ) != Recovery::Unread
 }
 
 /// How a retry of `swarm-permissions.json` went.
@@ -1134,6 +1280,7 @@ fn recover_swarm(
     unread: &AtomicBool,
     connects: &LoopConnects,
     read: fn(&Path, usize) -> Read,
+    claims_read: fn(&Path, usize) -> Read,
 ) -> Recovery {
     let lock = || {
         handle
@@ -1148,11 +1295,13 @@ fn recover_swarm(
         // so a lookup of a parked batch's site (`swarm.stamps`'s
         // `fundedBy`) finds it once the file reads, with no change first.
         if *lock().parked() == Parked::Unreadable {
-            let parked = load_parked_noting(root, false);
-            if parked != Parked::Unreadable {
+            let found = parked_found(root, claims_read, false);
+            if !matches!(found, ParkedFound::Read(Parked::Unreadable)) {
                 let mut store = lock();
+                // Only the retry whose read goes in place moves a malformed
+                // file aside: one that lost could move a file written since.
                 if *store.parked() == Parked::Unreadable {
-                    store.set_parked(parked);
+                    store.set_parked(taken_parked(root, found));
                 }
             }
         }
@@ -1162,7 +1311,7 @@ fn recover_swarm(
     if matches!(found, Found::Failed(_)) {
         return Recovery::Unread;
     }
-    let parked = load_parked(root);
+    let parked = parked_found(root, claims_read, true);
     let mut store = lock();
     // The other thread's retry put the file's store in place meanwhile.
     if !unread.load(Ordering::SeqCst) {
@@ -1178,7 +1327,7 @@ fn recover_swarm(
     let Ok(mut loaded) = taken::<SwarmStore>(root, found) else {
         return Recovery::Unread;
     };
-    loaded.set_parked(parked);
+    loaded.set_parked(taken_parked(root, parked));
     *store = loaded;
     // None of the loop's connects stands in a store just loaded.
     connects.lock().clear();
@@ -1396,6 +1545,70 @@ mod tests {
         assert!(grants.reread::<SwarmStore>(0));
         assert!(!temp.exists(), "removed once the file read");
         assert!(grants.view::<SwarmStore>(0).entry(SITE).is_some());
+    }
+
+    /// The loop's retry reads the claims file, and pauses.
+    fn paused_claims(path: &Path, bound: usize) -> Read {
+        paused(read_file(path, bound))
+    }
+
+    /// Parked claims whose file couldn't be read at the hello, malformed
+    /// once it reads, and two retries that read it: the swarm thread's,
+    /// which wins, moves it aside and starts the claims empty, and a
+    /// disconnect then parks a site's claim, writing the file anew. The
+    /// loop's, which read the malformed text before that and lost, moves
+    /// nothing: the new file stays, and a restart reads the site's claim.
+    #[test]
+    fn a_losing_claims_retry_moves_nothing_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let claims = dir.path().join(STORAGE_CLAIMS_FILE);
+        let batch = "3c".repeat(32);
+        let mut seeded = swarm_grants(dir.path());
+        claimed(&mut seeded, &batch);
+        std::fs::write(&claims, b"not json").unwrap();
+        let Some(held) = crate::unreadable::Unreadable::make(&claims) else {
+            return;
+        };
+        let mut grants = swarm_grants(dir.path());
+        drop(held);
+        assert_eq!(
+            *grants.swarm_handle().lock().unwrap().parked(),
+            Parked::Unreadable
+        );
+        let (file, handle) = (grants.swarm_file().unwrap(), grants.swarm_handle());
+        let (has_read, read) = std::sync::mpsc::channel();
+        let (go, went) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let (file, handle) = (&file, &handle);
+            let looped = scope.spawn(move || {
+                PAUSE.with(|pause| *pause.borrow_mut() = Some((has_read, went)));
+                recover_swarm(
+                    handle,
+                    &file.path,
+                    &file.unread,
+                    &file.connects,
+                    read_file,
+                    paused_claims,
+                )
+            });
+            read.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            assert!(reread_swarm(handle, file));
+            write_swarm(handle, file, |s| s.revoke(SITE)).unwrap();
+            go.send(()).unwrap();
+            assert_eq!(looped.join().unwrap(), Recovery::Current);
+        });
+        let parked = std::fs::read_to_string(&claims).unwrap();
+        assert!(parked.contains(&batch), "{parked}");
+        let origin = |grants: &Grants| {
+            grants
+                .view::<SwarmStore>(0)
+                .storage_batch_origin(&batch)
+                .map(|key| key.as_str().to_owned())
+        };
+        assert_eq!(origin(&grants).as_deref(), Some(SITE));
+        grants = swarm_grants(dir.path());
+        assert_eq!(origin(&grants).as_deref(), Some(SITE), "after a restart");
     }
 
     /// The loop's and the swarm thread's retries of an unread Swarm store

@@ -2314,50 +2314,41 @@ impl Approvals {
         report: Option<Projection>,
         change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
     ) -> Result<Written<bool>, ErrorBody> {
+        self.reread::<SwarmStore>();
         let found = std::cell::Cell::new(false);
-        let narrowed = std::cell::Cell::new(false);
-        let stood = std::cell::Cell::new(false);
-        // A user's change is noted before its write (D17's
-        // [`crate::grants::LoopNarrowings`]): a manifest decision older
-        // than it, replayed on the swarm thread meanwhile, gives back
-        // nothing it takes, before the thread hears of it.
+        let effect = std::cell::Cell::new(Effect::Unchanged);
+        // A user's change publishes what it actually turned off and on to
+        // the loop's noted narrowings with the store's change, under its
+        // lock (D17's [`crate::grants::LoopNarrowings`]): a manifest
+        // decision older than it, replayed on the swarm thread, gives back
+        // nothing it took, before the thread hears of it.
         let since = self.grants.swarm_connected();
-        let noted = report.map(|projection| {
-            (
-                projection,
-                self.grants.swarm_narrowings().note(key, projection, since),
-            )
-        });
-        let written = self.write_then::<SwarmStore, _>(
-            key,
-            |store| {
-                let applied = change(store);
-                found.set(applied.value);
-                narrowed.set(applied.effect == Effect::Narrowing);
-                applied
-            },
-            |this| {
-                stood.set(true);
-                if let Some((projection, generation)) = noted.filter(|_| found.get()) {
-                    this.swarm_changes.push(SwarmChange {
-                        key: key.to_owned(),
-                        projection,
-                        since,
-                        narrowed: narrowed.get(),
-                        generation,
-                    });
-                }
-            },
-        );
-        // Not a narrowing that stands: nothing is held back for it.
-        if let Some((projection, generation)) = noted
-            && !(stood.get() && found.get() && narrowed.get())
-        {
+        let (result, generation) =
             self.grants
-                .swarm_narrowings()
-                .forget(key, projection, generation);
+                .write_swarm_published(key, since, report.is_some(), |store| {
+                    let applied = change(store);
+                    found.set(applied.value);
+                    effect.set(applied.effect);
+                    applied
+                });
+        // In memory: written, or a narrowing (or neutral change) whose write
+        // failed, which stands all the same.
+        let stood = matches!(result, Ok(_) | Err(WriteFailure::Io { applied: true }));
+        if stood {
+            if matches!(effect.get(), Effect::Widening | Effect::Narrowing) {
+                self.changed(StoreKind::Swarm, key);
+            }
+            if let Some(projection) = report.filter(|_| found.get()) {
+                self.swarm_changes.push(SwarmChange {
+                    key: key.to_owned(),
+                    projection,
+                    since,
+                    narrowed: generation.is_some(),
+                    generation: generation.unwrap_or(0),
+                });
+            }
         }
-        written
+        result.map_err(|failure| write_error(StoreKind::Swarm, failure))
     }
 
     /// Site `key`'s connect in the Swarm store, written as [`Self::write`]
@@ -4279,5 +4270,123 @@ mod tests {
             approvals.page_allow_signing(site, 1, CLOCKS.wall_ms),
             Err("not_exposed")
         );
+    }
+
+    /// D17's noted narrowings follow what each user change of the Swarm
+    /// grants actually did, published with its write: a repeated revoke, a
+    /// request whose write fails, and a grant of messaging alone leave
+    /// noted what an earlier revoke took (the messaging rule's off with the
+    /// grant's); a grant of the rule takes its note back. A repeated
+    /// disconnect leaves the first's noted.
+    #[test]
+    fn the_noted_narrowings_follow_what_each_change_did() {
+        use fc_swarm_provider::stores::manifests::Projection;
+        let dir = tempfile::tempdir().unwrap();
+        let mut approvals = Approvals::new();
+        approvals.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Swarm],
+            CLOCKS.wall_ms,
+        );
+        let site = "https://app.example";
+        let page = Context {
+            caller: CallerKind::Page,
+            page: Some(PageContext {
+                origin: site.into(),
+                top_origin: site.into(),
+                frame: 1,
+                navigation: 1,
+                agent: Some(false),
+                transport_key: None,
+            }),
+        };
+        let grant = |change: Value| json!({ "store": "swarm", "change": change });
+        let revoke = |what: Value| json!({ "store": "swarm", "key": site, "what": what });
+        let run = |approvals: &mut Approvals, method: &str, params: Value, context: &Context| {
+            approvals.request(1, method, &params, context, CLOCKS)
+        };
+        for change in [
+            json!({ "op": "connect" }),
+            json!({ "op": "messaging" }),
+            json!({ "op": "flag", "flag": "messaging" }),
+        ] {
+            run(&mut approvals, "approval.grant", grant(change), &page).unwrap();
+        }
+        let rule = Projection::AutoApprove(Capability::Messaging);
+        let noted = |approvals: &Approvals, projection| {
+            approvals.grants.swarm_narrowings().noted(site, projection)
+        };
+        assert!(!noted(&approvals, Projection::MessagingGrant));
+        run(
+            &mut approvals,
+            "approval.revoke",
+            revoke(json!("messaging")),
+            &Context::chrome(),
+        )
+        .unwrap();
+        assert!(noted(&approvals, Projection::MessagingGrant));
+        assert!(noted(&approvals, rule), "the rule went with the grant");
+        // Again: it finds nothing to revoke, and takes nothing back.
+        let _ = run(
+            &mut approvals,
+            "approval.revoke",
+            revoke(json!("messaging")),
+            &Context::chrome(),
+        );
+        assert!(noted(&approvals, Projection::MessagingGrant));
+        assert!(noted(&approvals, rule));
+        // Messaging alone given again: the rule's off stays noted.
+        run(
+            &mut approvals,
+            "approval.grant",
+            grant(json!({ "op": "messaging" })),
+            &page,
+        )
+        .unwrap();
+        assert!(!noted(&approvals, Projection::MessagingGrant));
+        assert!(noted(&approvals, rule));
+        // A request whose write fails changes nothing it notes.
+        let file = dir.path().join("swarm-permissions.json");
+        let text = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("in-the-way"), b"").unwrap();
+        assert!(
+            run(
+                &mut approvals,
+                "approval.grant",
+                grant(json!({ "op": "flag", "flag": "messaging" })),
+                &page
+            )
+            .is_err()
+        );
+        assert!(noted(&approvals, rule), "a failed grant takes nothing back");
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::write(&file, text).unwrap();
+        // The rule given again: its note goes.
+        run(
+            &mut approvals,
+            "approval.grant",
+            grant(json!({ "op": "flag", "flag": "messaging" })),
+            &page,
+        )
+        .unwrap();
+        assert!(!noted(&approvals, rule));
+        // A disconnect, then another that finds nothing: the first's stays.
+        run(
+            &mut approvals,
+            "approval.revoke",
+            revoke(json!("grant")),
+            &Context::chrome(),
+        )
+        .unwrap();
+        assert!(noted(&approvals, Projection::Connection));
+        let _ = run(
+            &mut approvals,
+            "approval.revoke",
+            revoke(json!("grant")),
+            &Context::chrome(),
+        );
+        assert!(noted(&approvals, Projection::Connection));
     }
 }

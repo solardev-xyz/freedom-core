@@ -193,39 +193,9 @@ impl Keeper {
         let mut next = self.store.clone();
         let changed = match change.apply(&mut next, now_ms) {
             Ok(changed) => changed,
-            // A store at its bound, whose narrowing's text is a byte past
-            // it: the narrowing is made in memory and written without the
-            // text's spacing ([`FeedStore::narrowing_text`]), so a restart
-            // can't give the grant back; a write that fails leaves it in
-            // memory, the file behind, as any narrowing's.
-            Err(StoreError::Full) => {
-                if !self.store.narrow_past_bound(change) {
-                    return Err(ChangeError::Store(StoreError::Full));
-                }
-                let text = match self.store.narrowing_text() {
-                    Ok(text) => text,
-                    Err(error) => {
-                        self.behind = true;
-                        return Err(ChangeError::Store(error));
-                    }
-                };
-                if let Err(error) = write(&text) {
-                    self.behind = true;
-                    return Err(ChangeError::Write(error));
-                }
-                self.behind = false;
-                let user = matches!(
-                    change,
-                    FeedChange::RevokeFeedAccess {
-                        source: Source::User,
-                        ..
-                    }
-                );
-                return Ok(ChangeAnswer {
-                    value: JsValue::Undefined,
-                    detach: user.then_some(Projection::FeedGrant),
-                });
-            }
+            // A store at its bound: one size policy for every path
+            // ([`Keeper::narrow_past_bound`]).
+            Err(StoreError::Full) => return self.narrow_past_bound(change, write),
             Err(error) => return Err(ChangeError::Store(error)),
         };
         let written = match &changed.write {
@@ -316,7 +286,11 @@ impl Keeper {
         write: &mut impl FnMut(&str) -> Result<(), JsString>,
     ) -> Result<ChangeAnswer, ChangeError> {
         let mut next = self.store.clone();
-        let changed = change.apply(&mut next, now_ms)?;
+        let changed = match change.apply(&mut next, now_ms) {
+            Ok(changed) => changed,
+            Err(StoreError::Full) => return self.narrow_past_bound(change, write),
+            Err(error) => return Err(ChangeError::Store(error)),
+        };
         if let Some(text) = &changed.write {
             write(text).map_err(ChangeError::Write)?;
             // The whole store written: whatever was behind is on disk.
@@ -326,6 +300,46 @@ impl Keeper {
         Ok(ChangeAnswer {
             value: changed.value,
             detach: changed.detach,
+        })
+    }
+
+    /// A feed revoke whose text passes the store's bound (a store at it,
+    /// whose `false` is a byte longer than its `true`), on every path alike
+    /// (made now, deferred and released, through a hold, a journal's
+    /// replay): made in memory and written without the text's spacing
+    /// ([`FeedStore::narrowing_text`]), so a restart can't give the grant
+    /// back. One already off is made again by writing nothing, unless a
+    /// narrowing's failed write left the file behind: a replayed revoke
+    /// never grows the file, and never fails on its size. Any other change
+    /// past the bound is refused ([`StoreError::Full`]), as the reference
+    /// refuses it. Where even the compact text passes the bound, or its
+    /// write fails, the revoke stands in memory, the file behind.
+    fn narrow_past_bound(
+        &mut self,
+        change: &FeedChange,
+        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+    ) -> Result<ChangeAnswer, ChangeError> {
+        let FeedChange::RevokeFeedAccess { source, .. } = change else {
+            return Err(ChangeError::Store(StoreError::Full));
+        };
+        let took = self.store.narrow_past_bound(change);
+        if took || self.behind {
+            let text = match self.store.narrowing_text() {
+                Ok(text) => text,
+                Err(error) => {
+                    self.behind = true;
+                    return Err(ChangeError::Store(error));
+                }
+            };
+            if let Err(error) = write(&text) {
+                self.behind = true;
+                return Err(ChangeError::Write(error));
+            }
+            self.behind = false;
+        }
+        Ok(ChangeAnswer {
+            value: JsValue::Undefined,
+            detach: (*source == Source::User).then_some(Projection::FeedGrant),
         })
     }
 }
@@ -594,6 +608,43 @@ mod tests {
             source: Source::User,
         };
         assert!(!k.store().clone().narrow_past_bound(&grant));
+    }
+
+    /// A user's feed revoke made at once, not through a hold, on a store at
+    /// the bound: written compact, as through a hold, and answered with
+    /// its detach. A journal's replay then turning the grant off again
+    /// (the store's text now a byte past the bound, as `saveFeeds` spells
+    /// it) is made by writing nothing, and never fails on its size.
+    #[test]
+    fn a_revoke_past_the_bound_goes_through_every_path() {
+        let mut k = full_world();
+        let mut written = Vec::new();
+        let revoke = |source| FeedChange::RevokeFeedAccess {
+            key: key("a"),
+            source,
+        };
+        let ran = k.change(Ticket(1), revoke(Source::User), NOW, &mut |text: &str| {
+            written.push(text.len());
+            Ok(())
+        });
+        let Ran::Applied(Ok(answer)) = ran else {
+            panic!("made: {ran:?}")
+        };
+        assert_eq!(answer.detach, Some(Projection::FeedGrant));
+        assert!(!k.store().has_feed_grant(&key("a")));
+        assert_eq!(written.len(), 1);
+        assert!(written[0] <= crate::stores::feeds::MAX_FILE_BYTES);
+        let ran = k.change(
+            Ticket(2),
+            revoke(Source::Manifest),
+            NOW,
+            &mut |text: &str| {
+                written.push(text.len());
+                Ok(())
+            },
+        );
+        assert!(matches!(ran, Ran::Applied(Ok(_))), "{ran:?}");
+        assert_eq!(written.len(), 1, "nothing more written");
     }
 
     /// A narrowing made through a hold stands in memory even when its write

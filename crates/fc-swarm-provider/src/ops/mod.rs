@@ -198,6 +198,15 @@ pub trait Grants {
     fn ready(&self) -> bool {
         true
     }
+    /// A user's narrowing of site `key`'s `projection` made on the feed
+    /// store (a feed revoke): whether the caller takes its detach, holding
+    /// the narrowing back from every journal replayed until that detach has
+    /// run (the core's queue of detaches, design 0015's D17). By default it
+    /// doesn't, and the detach runs at once, as `detachManagedLater` does.
+    fn narrowed_by_user(&mut self, key: &JsString, projection: Projection) -> bool {
+        let _ = (key, projection);
+        false
+    }
 }
 
 /// The stores' files, their randomness and the history's database: the

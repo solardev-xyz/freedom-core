@@ -468,6 +468,22 @@ fn detach_after(
 /// A pending journal replayed and committed ([`super::recover`]):
 /// whether it stands, or there was none.
 pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
+    recover_after(stores, None)
+}
+
+/// [`recover`] ahead of the user's narrowing of site `key`'s `projection`
+/// (a feed revoke's, at its admission): the journal, older than it, gives
+/// none of it back even where its commit then fails, so a refused revoke
+/// leaves the grant as it was rather than turned on.
+pub(crate) fn recover_narrowed(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+) -> bool {
+    recover_after(stores, Some((key.clone(), projection)))
+}
+
+fn recover_after(stores: &mut Stores<'_>, narrowing: Option<(JsString, Projection)>) -> bool {
     ensure_loaded(stores).is_ok() && {
         // A journal waits until the grants its projections write are the
         // core's: replayed against the stand-in, a disconnect would find
@@ -476,6 +492,7 @@ pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
             return false;
         }
         let (store, mut world) = split(stores);
+        world.narrowing = narrowing;
         store.recover_pending(&mut world).is_ok()
     }
 }

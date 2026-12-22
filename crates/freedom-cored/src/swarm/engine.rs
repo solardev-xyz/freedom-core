@@ -619,6 +619,14 @@ pub struct Shared {
     /// replayed meanwhile, by any site's op, came before them, and gives
     /// back nothing they took.
     pub narrowings: crate::grants::LoopNarrowings,
+    /// The users' narrowings a store op made on the feed store (a feed
+    /// revoke), noted, whose detaches the engine queues once the op's step
+    /// returns ([`Engine::queue_detach`]).
+    pub queued: Vec<(
+        JsString,
+        fc_swarm_provider::stores::manifests::Projection,
+        u64,
+    )>,
 }
 
 impl Shared {
@@ -637,6 +645,7 @@ impl Shared {
             grants_writer: None,
             connects: crate::grants::LoopConnects::default(),
             narrowings: crate::grants::LoopNarrowings::default(),
+            queued: Vec::new(),
         }
     }
 }
@@ -1181,7 +1190,7 @@ pub struct Engine {
     /// made, a hold's end).
     op_ready: VecDeque<(u64, OpInput)>,
     /// The user's Swarm grant changes waiting to detach (D17), in order.
-    detaches: VecDeque<store_ops::Detach>,
+    detaches: store_ops::DetachQueue,
     /// More detaches can go than one turn works on: the thread comes back
     /// to them at once.
     detach_backlog: bool,
@@ -1189,12 +1198,12 @@ pub struct Engine {
     /// feed store just read again, a bounded share per turn, with whether
     /// a pending manifest journal is still to replay before them: until
     /// they stand, nothing reads the stores ([`Engine::stores_ready`]).
-    take_backs: VecDeque<(
-        JsString,
-        fc_swarm_provider::stores::manifests::Projection,
-        u64,
-    )>,
+    take_backs: VecDeque<u64>,
     replay_first: bool,
+    /// What is left of this event's allowance for the detaches and the
+    /// take-backs ([`store_ops::DETACH_STEPS`]): the rest waits for the next
+    /// turn.
+    steps_left: usize,
     /// Whether the Swarm grants are the file's, as this event's first look
     /// found them ([`Engine::grants_readable`]): one read again per event.
     grants_known: Option<bool>,
@@ -1271,10 +1280,11 @@ impl Engine {
             tickets: BTreeMap::new(),
             ops: BTreeMap::new(),
             op_ready: VecDeque::new(),
-            detaches: VecDeque::new(),
+            detaches: store_ops::DetachQueue::default(),
             detach_backlog: false,
             take_backs: VecDeque::new(),
             replay_first: false,
+            steps_left: store_ops::DETACH_STEPS,
             grants_known: None,
             settle_due: None,
             reread: None,
@@ -1948,8 +1958,10 @@ impl Engine {
     /// it had it turned first. So a name check that fails then ends no
     /// binding: a deadline ends nothing.
     fn deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
-        // Each event looks at the Swarm grants' file afresh, once.
+        // Each event looks at the Swarm grants' file afresh, once, and has
+        // its own allowance of detach work.
         self.grants_known = None;
+        self.steps_left = store_ops::DETACH_STEPS;
         let wait = self.bounds.wait_ms;
         let due: Vec<u64> = self
             .slots
@@ -2106,7 +2118,7 @@ impl Engine {
         let written = store_ops::settle_with(&mut self.shared, io, &mut changed);
         if written {
             // A detach whose take-back waited for it goes on (D17).
-            self.detach_due |= self.detaches.iter().any(|detach| detach.settling);
+            self.detach_due |= self.detaches.any_settling();
             return;
         }
         let tries = tries.saturating_add(1);
