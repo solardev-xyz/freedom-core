@@ -452,6 +452,13 @@ pub const METHODS: &[Method] = &[
     row("intents.held_nonces", SHELL, false, NOW),
     row("intents.usage", SHELL, false, NOW),
     row("intents.void_refusal", SHELL, false, NOW),
+    // #700: the core's own bounded reads, with no reference counterpart:
+    // the held intents as summaries in pages, and one intent's latest
+    // fields (its calldata in pages: arbitrary calldata, which can hold
+    // embedded Safe owner signatures, not for a log) and its hash history.
+    row("intents.held_page", SHELL, false, NOW),
+    row("intents.fields", SHELL, false, NOW),
+    row("intents.hashes", SHELL, false, NOW),
     // Design 0012, "fc-eip1193 and approval.request" (APR-5): a page's
     // EIP-1193 request, run by the core's dispatcher; no other caller
     // reaches it.
@@ -725,6 +732,9 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("intents.held_nonces", READ),
         ("intents.usage", READ),
         ("intents.void_refusal", READ),
+        ("intents.held_page", READ),
+        ("intents.fields", READ),
+        ("intents.hashes", READ),
         // A page's request may connect, switch, sign or send; its reads
         // (`fc_eip1193::reads_only`) the core answers as reads, and an
         // answer that is the page's error (`error`) is a failure.
@@ -1249,13 +1259,14 @@ mod tests {
             }
         }
         // Design 0013, "Callers of the store methods": `intents.*` is
-        // main's alone (its send paths), every write and read.
+        // main's alone (its send paths), every write and read, the core's
+        // own bounded reads (#700) included.
         let intents: Vec<&str> = METHODS
             .iter()
             .map(|m| m.name)
             .filter(|name| name.starts_with("intents."))
             .collect();
-        assert_eq!(intents.len(), 16, "{intents:?}");
+        assert_eq!(intents.len(), 19, "{intents:?}");
         for name in intents {
             assert_eq!(method(name).unwrap().callers, SHELL, "{name}");
             for (caller, allowed) in [

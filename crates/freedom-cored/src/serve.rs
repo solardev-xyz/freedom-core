@@ -382,6 +382,9 @@ const CAPABILITIES: &[&str] = &[
     "intents.held_nonces",
     "intents.usage",
     "intents.void_refusal",
+    "intents.held_page",
+    "intents.fields",
+    "intents.hashes",
     // Design 0012: a page's EIP-1193 request, run by the core (APR-5).
     "eip1193.request",
     "dweb.open",
