@@ -45,8 +45,9 @@
 //!   does, so a signature that presented the approval has finished before
 //!   the end is read.
 //! - `sign.*`'s `authorization`: `{ token, handle? }`, `{ safe }`, or `{
-//!   standing }`, checked after the request's public work and before any
-//!   key is derived. `sign.transaction`'s token names the kind it expects,
+//!   standing }`, checked after the request's public work and before the
+//!   key is derived to sign (the expected signer's check before it may
+//!   derive a vault key for its address alone, and drop it; design 0013). `sign.transaction`'s token names the kind it expects,
 //!   `{ token, kind, handle? }` (`wallet-send`, `executor-send` or
 //!   `dapp-send`), or an `intent-replace`'s intent, `{ token, intent: { id }
 //!   }`: a token of another kind, or one naming neither, is a `mismatch`,
@@ -54,9 +55,9 @@
 //!   needs a page-kind token for its `PageContext` and the request, a
 //!   standing rule or a Safe approval; the chrome's needs a wallet-kind
 //!   token, which it presents as any token. Anything else is refused with
-//!   `not_authorized` before a key is touched. Main's own signature, under
-//!   `shell`, signs on main's word without one, and has one checked when
-//!   it comes. **A Safe's signature** (APR-4b), typed data declaring a
+//!   `not_authorized` before a key is derived to sign. Main's own
+//!   signature, under `shell`, signs on main's word without one, and has
+//!   one checked when it comes. **A Safe's signature** (APR-4b), typed data declaring a
 //!   `SafeTx` or a `SafeMessage` or a transaction calling
 //!   `execTransaction`, needs under any caller a token that binds it or a
 //!   Safe approval of the caller's own kind: a page's under `page` with its
@@ -380,7 +381,9 @@ pub fn page_context(context: &Context) -> Result<Option<&PageContext>, ErrorBody
 /// APR-4a requires one): main's own, under `shell`, signs on main's word,
 /// but for a Safe's (APR-4b, APR-4d) and a 32-byte message (APR-4d); a
 /// page's needs a token or a rule the core checks, and the chrome's a
-/// wallet-kind token, so both are refused before a key is touched.
+/// wallet-kind token, so both are refused before a key is derived to
+/// sign (an `expect` is checked before, against a key derived for its
+/// address alone).
 pub fn without_authorization(context: &Context, signed: &Signed<'_>) -> Result<(), ErrorBody> {
     match context.caller {
         CallerKind::Shell if signed.is_safes() => Err(safe_needs_approval()),
@@ -1202,8 +1205,10 @@ impl Approvals {
             .map_err(refusal)
     }
 
-    /// Checks `sign.*`'s `authorization` for what it signs, before any key
-    /// is derived (design 0012, API). The token it presents is burnt
+    /// Checks `sign.*`'s `authorization` for what it signs, before the key
+    /// is derived to sign (design 0012, API): only the expected signer's
+    /// check comes before it, which may derive a vault key for its address
+    /// alone and drop it (design 0013, "The expected signer"). The token it presents is burnt
     /// whatever the outcome; [`Approvals::burn`] burns one a request
     /// presented and never got this far with.
     pub fn authorize(

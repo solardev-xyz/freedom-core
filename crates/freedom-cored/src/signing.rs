@@ -14,7 +14,12 @@
 //! `sign.transaction`, `sign.message` and `sign.typed_data` take an
 //! `authorization` (design 0012, API): a token, a Safe approval or a
 //! standing rule, checked by [`crate::approvals`] once the public work is
-//! done and before the key is derived. A token is burnt however the
+//! done and before the key is derived to sign. The expected signer comes
+//! before it (design 0013, "The expected signer"): with `expect` or a token
+//! that binds an address, a vault key is derived briefly for its address
+//! alone, compared, and dropped; then the authorization is checked, and the
+//! key derived again to sign. A standing rule's signature while the vault
+//! is locked is refused before the authorization, so it counts no use. A token is burnt however the
 //! request ends. A page's signature and the chrome's need one (Q8,
 //! APR-4a), and are refused with `not_authorized` without it; main's own,
 //! under `shell`, signs as before, but for a Safe's: typed data declaring a
@@ -383,6 +388,15 @@ fn signing(
                 )?;
             }
             let (index, key) = vault_account(checks, key)?;
+            // A standing rule counts its use as it authorizes (Q9): a vault
+            // key that can't be derived now, the vault locked, is refused
+            // first, so a signature the lock refuses counts nothing.
+            let standing = fields
+                .get("authorization")
+                .is_some_and(|authorization| authorization.get("standing").is_some());
+            if standing && !state.is_unlocked() {
+                return Err(crate::vault::locked());
+            }
             if let Some(bound) = bound {
                 let derived = key
                     .derive(state)

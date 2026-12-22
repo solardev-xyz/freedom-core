@@ -1078,3 +1078,37 @@ fn a_safe_that_loses_its_address_while_asked_gets_no_token() {
         );
     }
 }
+
+/// A rule's signature whose vault is locked while main's recheck is out,
+/// after the vault confirmed its account: the signature is refused "Vault
+/// is locked" before the rule's use is counted, so once unlocked Q9's
+/// burst still has all five, each signed under the rule with no prompt.
+#[test]
+fn a_rule_signature_the_lock_refuses_counts_no_use() {
+    const LOCKED: &str = r#"{"error":{"code":-32603,"message":"Vault is locked"}}"#;
+    let (_root, mut core, mut id) = core(json!([
+        { "index": 0, "name": "Main", "address": address(0) },
+        { "index": INDEX, "name": "Six", "address": address(INDEX) },
+    ]));
+    let sent = ask(&mut core, &mut id, RULED, "personal_sign");
+    let recheck = loop {
+        let message = core.recv();
+        match (message["type"].as_str(), message["method"].as_str()) {
+            (Some("event"), _) => {}
+            (Some("request"), Some("approval.recheck")) => break message,
+            _ => panic!("unexpected {message}"),
+        }
+    };
+    lock(&mut core, &mut id);
+    respond(&mut core, &recheck, json!({ "live": true, "agent": false }));
+    let (mut reads, mut rechecks) = (0, 0);
+    let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+    assert_eq!(reply["result"].to_string(), LOCKED, "{reply}");
+    unlock(&mut core, &mut id);
+    for n in 0..5 {
+        let sent = ask(&mut core, &mut id, RULED, "personal_sign");
+        let reply = next(&mut core, sent, &mut reads, &mut rechecks);
+        assert_eq!(reply["type"], "response", "#{n} asked: {reply}");
+        assert_eq!(signer(&reply["result"]), address(INDEX), "#{n}");
+    }
+}
