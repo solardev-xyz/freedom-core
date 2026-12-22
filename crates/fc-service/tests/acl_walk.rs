@@ -1755,6 +1755,44 @@ fn a_verification_ends_at_its_bounds_and_the_next_resumes_there() {
     assert!(has_mark(&late, &g), "{}", sddl(&late));
 }
 
+/// The relaunch's cursor, a stream on the service's own data directory
+/// (`acl::walk_cursor`): kept while a verification has stopped partway,
+/// it adds nothing to the directory's listing, which a service reads as its
+/// store; once a walk reads every marked grant to the end, it is removed.
+#[test]
+fn the_cursor_stream_adds_no_name_and_goes_once_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a", "b", "c"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let names = |dir: &Path| -> Vec<OsString> {
+        let mut names: Vec<OsString> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = names(&top);
+    let stream = acl::walk_cursor(&top);
+    let partway = WalkOptions {
+        max_entries: 1,
+        cursor: Some(stream.clone()),
+        ..WalkOptions::default()
+    };
+    assert!(acl::walk_with(&[grant(&top)], &partway).finished);
+    assert!(fs::read_to_string(&stream).is_ok(), "kept while partway");
+    assert_eq!(names(&top), before);
+    let whole = WalkOptions {
+        cursor: Some(stream.clone()),
+        ..WalkOptions::default()
+    };
+    assert!(acl::walk_with(&[grant(&top)], &whole).finished);
+    assert!(fs::read_to_string(&stream).is_err(), "gone once done");
+    assert_eq!(names(&top), before);
+}
+
 /// Two marked grants and a small budget their verification shares: each
 /// gets its turn at every walk, from where its last stopped (the cursor
 /// file), so a name lacking G's entry at the end of either is reached in a

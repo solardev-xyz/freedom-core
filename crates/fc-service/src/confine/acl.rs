@@ -198,10 +198,20 @@ use sha2::{Digest, Sha256};
 #[cfg(windows)]
 mod walk;
 
-/// The file, in a service's own data directory (its first grant), where
-/// the relaunch keeps the verification's place in each marked grant
-/// between starts ([`WalkOptions::cursor`]).
-pub const WALK_CURSOR: &str = ".freedom-acl-walk";
+/// The alternate data stream, on a service's own data directory (its first
+/// grant), where the relaunch keeps the verification's place in each
+/// marked grant between starts ([`WalkOptions::cursor`]): a stream, not a
+/// file, so the directory's listing, which the service and its tests read
+/// as its store, holds nothing more.
+pub const WALK_CURSOR: &str = "freedom-acl-walk";
+
+/// The path of [`WALK_CURSOR`] on the directory at `dir`.
+pub fn walk_cursor(dir: &Path) -> std::path::PathBuf {
+    let mut text = dir.as_os_str().to_owned();
+    text.push(":");
+    text.push(WALK_CURSOR);
+    std::path::PathBuf::from(text)
+}
 
 /// G's first hash input, its domain: a new derivation would change it.
 pub const GRANT_DOMAIN: &str = "freedom-sandbox/1";
@@ -418,9 +428,10 @@ pub struct WalkOptions {
     pub fail_restore: bool,
     /// Where the verification of the marked grants keeps, between starts,
     /// the place in each grant it got to ([`walk`]'s module docs): read at
-    /// the walk's start, written at its end. `None`: each walk verifies
-    /// from the start. The relaunch keeps it in the service's own data
-    /// directory, its first grant.
+    /// the walk's start, written at its end only while a place is kept,
+    /// removed once none is. `None`: each walk verifies from the start.
+    /// The relaunch keeps it in a stream on the service's own data
+    /// directory, its first grant ([`walk_cursor`]).
     pub cursor: Option<std::path::PathBuf>,
 }
 
@@ -952,6 +963,15 @@ mod tests {
         ] {
             assert_eq!(GrantSid::parse(refused), None, "{refused:?}");
         }
+    }
+
+    /// The relaunch's cursor is a stream on the directory it names.
+    #[test]
+    fn the_walk_cursor_is_a_stream_on_its_directory() {
+        assert_eq!(
+            walk_cursor(Path::new("C:\\data\\colibri")),
+            Path::new("C:\\data\\colibri:freedom-acl-walk")
+        );
     }
 
     /// A random G reads its 16 bytes as four little-endian words.

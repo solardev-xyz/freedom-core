@@ -268,7 +268,7 @@ pub(super) fn confine(
             cursor: relaunched
                 .grants
                 .first()
-                .map(|(path, _)| path.join(acl::WALK_CURSOR)),
+                .map(|(path, _)| acl::walk_cursor(path)),
             ..WalkOptions::default()
         },
     );

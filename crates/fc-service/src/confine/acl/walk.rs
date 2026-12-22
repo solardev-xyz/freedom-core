@@ -54,7 +54,7 @@
 //! ([`Verifying`]: names checked, names listed, and time) are shared out
 //! among the marked grants, each a turn, and reaching them ends a turn, not
 //! the walk. Each turn starts where the grant's last one stopped, kept
-//! between starts in a small file ([`WalkOptions::cursor`]), passing over
+//! between starts in a small stream ([`WalkOptions::cursor`]), passing over
 //! the names before it in each listing, so every name is checked within a
 //! bounded number of starts.
 //!
@@ -269,10 +269,17 @@ fn read_cursors(path: &Path) -> Cursors {
         .collect()
 }
 
-/// `cursors`, written to `path` whole (a temp file renamed over it). A write
-/// that fails is no cursor: the next start verifies from each grant's start.
+/// `cursors`, written to `path` (a stream, [`super::walk_cursor`], or a
+/// file); where every grant's place is its start, nothing is kept: the
+/// stream or file is removed, so a walk that finishes leaves nothing
+/// behind. A write that fails, or one cut off, reads as no cursor: the next
+/// start verifies from each grant's start.
 fn write_cursors(path: &Path, cursors: &Cursors) {
     use std::os::windows::ffi::OsStrExt as _;
+    if cursors.values().all(Vec::is_empty) {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
     let mut text = String::new();
     for (sid, names) in cursors {
         text.push_str(sid);
@@ -288,12 +295,7 @@ fn write_cursors(path: &Path, cursors: &Cursors) {
         text.push_str(&spelled.join(","));
         text.push('\n');
     }
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    let temp = std::path::PathBuf::from(temp);
-    if std::fs::write(&temp, text).is_err() || std::fs::rename(&temp, path).is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
+    let _ = std::fs::write(path, text);
 }
 
 /// A name spelled as [`write_cursors`] spells it.
