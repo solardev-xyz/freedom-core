@@ -353,11 +353,22 @@ impl Thrown {
     }
 
     /// A node's own reason, with its code, for not running a call: too little
-    /// money, say. What it says the contract did isn't one, since only enough
-    /// providers' word counts for that.
+    /// money, say. Nothing that anyone could take for what the contract did,
+    /// since only enough providers' word counts for that: no data, and no
+    /// word of a revert.
     pub(crate) fn is_node_refusal(&self) -> bool {
-        let has_code = self.code().is_some_and(|code| code.parse::<i64>().is_ok());
-        self.origin == Origin::Node && has_code && !self.reverted && !self.is_revert()
+        let has_code = self
+            .code()
+            .is_some_and(|code| code != "3" && code.parse::<i64>().is_ok());
+        let data = self.prop("data").and_then(Prop::json);
+        self.origin == Origin::Node
+            && has_code
+            && data.is_none_or(|data| data == "null")
+            && !self
+                .message
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("revert")
     }
 
     /// What a node said the contract reverted with; `None` for any other

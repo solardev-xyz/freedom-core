@@ -3913,17 +3913,30 @@ fn what_the_members_said_is_the_error_when_nobody_answers() {
         status: 200,
         body: exact(r#"{"jsonrpc":"2.0","id":1,"error":true}"#.to_owned()),
     };
-    for (other, code) in [
-        (node_error(-32000, &long), "none"),
-        (broken(), "none"),
-        (node_error(3, "execution reverted"), "none"),
-    ] {
+    let with_data = |data: &str| Answer::Rpc {
+        status: 200,
+        body: exact(format!(
+            r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32000,"message":"no","data":{data}}}}}"#
+        )),
+    };
+    let others = || {
+        [
+            node_error(-32000, &long),
+            broken(),
+            node_error(3, "no"),
+            node_error(-32000, "missing Revert data"),
+            // Escaped, it isn't the hex that providers can agree on.
+            with_data(r#""0x08c379\u00610""#),
+            with_data("{}"),
+        ]
+    };
+    for other in others() {
         let answers = vec![down(), down(), other];
-        let (text, seen) = thrown(every, &["a", "b", "c"], answers);
+        let (text, code) = thrown(every, &["a", "b", "c"], answers);
         assert!(text.starts_with("All chain sources failed"), "{text}");
-        assert_eq!(seen, code);
+        assert_eq!(code, "none");
     }
-    for other in [broken(), node_error(3, "execution reverted")] {
+    for other in others() {
         let answers = vec![poor(), poor(), other];
         assert_eq!(
             thrown(every, &["a", "b", "c"], answers),

@@ -249,8 +249,8 @@ async fn round(
                     errors.push(kind);
                     if is_call
                         && fulfilled.is_empty()
-                        && error.is_node_refusal()
                         && error.bytes() <= REFUSAL_BYTES
+                        && error.is_node_refusal()
                         && refusal.as_ref().is_none_or(|(at, _)| *at < i)
                     {
                         refusal = Some((i, error.clone()));
