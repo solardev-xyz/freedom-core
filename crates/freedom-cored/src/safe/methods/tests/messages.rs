@@ -78,7 +78,7 @@ fn personal(index: u64, text: &str) -> Value {
 impl Harness {
     /// The `safe-message` token `eip1193.request` mints for `request` to
     /// the Safe at `index`, under the harness's page with its handle.
-    fn message_token(&mut self, index: u64, request: &Value) -> String {
+    pub(super) fn message_token(&mut self, index: u64, request: &Value) -> String {
         let params = json!({
             "kind": "safe-message", "account": index, "handle": HANDLE,
             "payload": {
@@ -97,7 +97,7 @@ impl Harness {
 
     /// `safe.message_start` of `request` with `token`, under the harness's
     /// page.
-    fn message_start(&mut self, index: u64, request: &Value, token: &str) -> Value {
+    pub(super) fn message_start(&mut self, index: u64, request: &Value, token: &str) -> Value {
         self.call(
             "safe.message_start",
             json!({

@@ -294,6 +294,7 @@ macro_rules! ctx {
             clocks: $h.clocks,
             now: $h.now,
             unlocked: $h.state.is_unlocked(),
+            state: &$h.state,
             phone: &mut $h.phone,
         }
     };
@@ -1483,3 +1484,7 @@ mod owners;
 // --- SAFE-3's C2: a phone owner, through its job ----------------------------
 
 mod phones;
+
+// --- The expected signer: a Safe, its owners and its executor --------------
+
+mod signer;

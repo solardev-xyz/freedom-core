@@ -6,7 +6,9 @@
 //!   ([`crate::start`]).
 //! - **Then, in the reference's order:** the key's grant (`4100` "Not
 //!   connected" without one); the account it exposes, from main's wallet
-//!   list (`-32603` once gone); a Safe off Gnosis refused; and what is
+//!   list (`-32603` once gone, and as gone for one the core doesn't sign
+//!   as by index once it owns the records: G20b, design 0013's "The
+//!   expected signer"); a Safe off Gnosis refused; and what is
 //!   signed, before any prompt: the message's bytes, or the core's view of
 //!   the typed data against the page's chain. One that can't be shown
 //!   answers `-32603` with the reference's message.
@@ -74,7 +76,6 @@ pub(crate) const UNLOCK_CANCELLED: (i64, &str) = (4001, "User cancelled unlock")
 pub(crate) const AGENT_CUSTODY: &str = r#"{"error":{"code":4100,"message":"The origin is not authorized for this operation","data":{"reason":"agent_custody"}}}"#;
 pub(crate) const RULE_GONE: &str =
     "Signing was not confirmed: this request is not covered by the site's auto-approve rules";
-const ACCOUNT_GONE: &str = "The connected account is no longer available";
 const SAFE_OFF_GNOSIS: &str = "This multi-owner account can only sign on Gnosis Chain \u{2014} switch the app to Gnosis first.";
 /// `getSigner`'s refusal of an index no account can have (*inferred*: a
 /// grant's index past fc-approval's `MAX_ACCOUNT`).
@@ -173,6 +174,34 @@ impl Device {
             Device::Ledger => "ledger",
             Device::Phone => "remote",
             Device::Safe => "safe",
+        }
+    }
+}
+
+/// The account's address as the core's list gives it, which its prompt
+/// shows, read once (design 0013, "The expected signer"): what an approve
+/// binds, and the account must still have at the effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// The list gives none (a vault account with none stored, while the
+    /// vault is locked): nothing to bind.
+    None,
+    /// An address, in any form a record may hold, as 20 bytes.
+    Address([u8; 20]),
+    /// Something that isn't an address: never bound, never signed as.
+    Invalid,
+}
+
+impl Shown {
+    /// `address` as the list holds it: missing, `null` or `undefined` is
+    /// none; anything else is an address in a form `isAddress` takes, or
+    /// invalid.
+    pub fn of(address: Option<&JsValue>) -> Shown {
+        match address {
+            None | Some(JsValue::Null | JsValue::Undefined) => Shown::None,
+            Some(value) => {
+                fc_wallet_state::value_address_bytes(value).map_or(Shown::Invalid, Shown::Address)
+            }
         }
     }
 }
@@ -281,6 +310,9 @@ pub struct Ask {
     custody: bool,
     /// A Safe's address, which its `safe-message` token binds.
     address: Option<JsValue>,
+    /// The account's address as the core's list gave it, which the prompt
+    /// shows: the signer the core expects at the effect.
+    shown: Shown,
     params: Option<JsValue>,
     chain_id: u64,
     signed: RuleSigned,
@@ -322,6 +354,9 @@ pub struct Approved {
     payload: String,
     expected_hash: Option<String>,
     always_allow: bool,
+    /// The account's address as the prompt showed it, or as the core's
+    /// list gave it to a rule's request.
+    shown: Shown,
 }
 
 impl Approved {
@@ -338,6 +373,13 @@ impl Approved {
     /// for a request the rule answers, which signs under `{ standing }`.
     pub fn handle(&self) -> Option<&str> {
         self.handle.as_deref()
+    }
+
+    /// The account's address as the prompt showed it (the core's list's,
+    /// for a rule's request): the signer the core expects at the effect
+    /// (design 0013, "The expected signer"). None where it showed none.
+    pub fn shown(&self) -> Shown {
+        self.shown
     }
 
     /// The token's payload in the core's form, which is also what the core
@@ -393,11 +435,14 @@ pub struct DeviceApproval {
     binds: Option<String>,
     /// The refusal's text when the token can't be written.
     fallback: &'static str,
+    /// The account's address as the prompt showed it.
+    shown: Shown,
 }
 
 impl DeviceApproval {
     /// A device's approved send (APR-5e-2): its token kind, the payload
-    /// main spends it with, and what the token binds.
+    /// main spends it with, what the token binds, and the account's
+    /// address the prompt showed.
     pub(crate) fn send(
         device: Device,
         account: u32,
@@ -405,6 +450,7 @@ impl DeviceApproval {
         kind: &'static str,
         payload: String,
         binds: Option<String>,
+        shown: Shown,
     ) -> DeviceApproval {
         DeviceApproval {
             device,
@@ -415,7 +461,15 @@ impl DeviceApproval {
             expected_hash: None,
             binds,
             fallback: "Transaction failed",
+            shown,
         }
+    }
+
+    /// The account's address as the prompt showed it: the signer the core
+    /// expects of whatever spends the token (design 0013, "The expected
+    /// signer"). None where it showed none.
+    pub fn shown(&self) -> Shown {
+        self.shown
     }
 
     /// What the token binds, as JSON text: the payload, or a device send's
@@ -555,6 +609,46 @@ pub(crate) fn index_of(candidate: &JsValue) -> &JsValue {
     }
 }
 
+/// `accountView`, as main shows the account: its index, its name (or
+/// none), its address (or null) and its type (`mnemonic` when it has none).
+pub(crate) fn account_view(account: &JsValue) -> JsValue {
+    let text = |name: &str, fallback: JsValue| match account.get(name) {
+        Some(value @ JsValue::String(_)) => value.clone(),
+        _ => fallback,
+    };
+    JsValue::Object(vec![
+        prop("index", index_of(account).clone()),
+        prop("name", text("name", JsValue::string(""))),
+        prop("address", text("address", JsValue::Null)),
+        prop("type", text("type", JsValue::string("mnemonic"))),
+    ])
+}
+
+/// The account at the grant's `wallet_index` in `wallets`, as a request
+/// finds it: the first entry with that index, if it is truthy.
+pub(crate) fn account_at<'a>(
+    wallets: &'a [JsValue],
+    wallet_index: &JsValue,
+) -> Option<&'a JsValue> {
+    wallets
+        .iter()
+        .find(|candidate| strictly_equal(index_of(candidate), wallet_index))
+        .filter(|account| account.truthy())
+}
+
+/// The view's text up to the end of its account, as [`Sign::ask`] writes
+/// it, for [`Ask::show`] to put the account read again in its place.
+fn view_head(method: Method, account_view: &JsValue) -> String {
+    let mut head = JsValue::Object(vec![
+        prop("method", JsValue::string(method.name())),
+        prop("account", account_view.clone()),
+    ])
+    .stringify();
+    // The object's closing brace: the view's other members follow.
+    head.pop();
+    head
+}
+
 /// `params?.[n]`, as JavaScript reads it from what main sent.
 pub(crate) fn element(params: Option<&JsValue>, n: usize) -> JsValue {
     match params {
@@ -691,11 +785,18 @@ impl Sign {
     /// the core's view of typed data from `typed_data.hash`'s params as
     /// JSON text, or its error's message when it refuses them), and the
     /// rule, which `rule` judges with the core's own grant. `agent` is
-    /// `PageContext.agent`.
+    /// `PageContext.agent`. `signs` says whether the core signs as the
+    /// account at a grant's index now, as `accounts.resolve { index }`
+    /// answers it (G20b; design 0013, "The expected signer"): one it
+    /// doesn't is gone, as one the list lacks is, before anything is shown
+    /// or a rule judged. It gets `None` for a grant whose `walletIndex` is
+    /// no account index: the daemon refuses it once `vault_meta` is moved,
+    /// and before leaves it to the approve, which refuses it.
     pub fn ask(
         &self,
         agent: Option<bool>,
         grant: impl FnOnce(&str) -> Option<JsValue>,
+        signs: impl FnOnce(Option<u32>) -> bool,
         rule: impl FnOnce(&RuleQuery<'_>) -> RuleNow,
         view: impl FnOnce(&str) -> Result<TypedView, String>,
     ) -> Result<Ask, Answer> {
@@ -708,12 +809,9 @@ impl Sign {
             .cloned()
             .unwrap_or(JsValue::Undefined);
         let chain_id = world.chain_id();
-        let account = world
-            .wallets()
-            .iter()
-            .find(|candidate| strictly_equal(index_of(candidate), &wallet_index))
-            .filter(|account| account.truthy())
-            .ok_or_else(|| Answer::error(INTERNAL_ERROR_CODE, ACCOUNT_GONE))?;
+        let account = account_at(world.wallets(), &wallet_index)
+            .filter(|_| signs(account_index(&wallet_index)))
+            .ok_or_else(Answer::account_gone)?;
         let kind = account.get("type").and_then(JsValue::as_str);
         let device = Device::of(kind);
         if device == Some(Device::Safe) && chain_id != GNOSIS_CHAIN_ID {
@@ -748,30 +846,7 @@ impl Sign {
                     signed: prepared.signed.borrowed(),
                 }) == RuleNow::Covered
             });
-        let account_view = JsValue::Object(vec![
-            prop("index", index_of(account).clone()),
-            prop(
-                "name",
-                match account.get("name") {
-                    Some(name @ JsValue::String(_)) => name.clone(),
-                    _ => JsValue::string(""),
-                },
-            ),
-            prop(
-                "address",
-                match account.get("address") {
-                    Some(address @ JsValue::String(_)) => address.clone(),
-                    _ => JsValue::Null,
-                },
-            ),
-            prop(
-                "type",
-                match account.get("type") {
-                    Some(kind @ JsValue::String(_)) => kind.clone(),
-                    _ => JsValue::string("mnemonic"),
-                },
-            ),
-        ]);
+        let account_view = account_view(account);
         // `chainName(chainId) || null`.
         let name = world
             .network(chain_id)
@@ -802,6 +877,7 @@ impl Sign {
             device,
             custody: agent != Some(false),
             address: account.get("address").cloned(),
+            shown: Shown::of(account.get("address")),
             params: self.params.clone(),
             chain_id,
             signed: prepared.signed,
@@ -1121,6 +1197,49 @@ impl Ask {
         SIGN_KIND
     }
 
+    /// The account's address as the core's list gave it, which the prompt
+    /// shows, read once: the signer the core expects at the effect.
+    pub fn shown(&self) -> Shown {
+        self.shown
+    }
+
+    /// The account the grant exposes, by its index; `None` for a grant
+    /// whose `walletIndex` isn't an index.
+    pub fn index(&self) -> Option<u32> {
+        account_index(&self.wallet_index)
+    }
+
+    /// The account read again from `wallets`, the core's list now, where
+    /// the list gave it no address when the request was asked (a vault
+    /// account with none stored, the vault locked): a rule's request once
+    /// the vault is unlocked (design 0013, "The expected signer"). What the
+    /// prompt it may yet fall back to shows is the account now, with its
+    /// address, and the address the effect expects is that one. An address
+    /// already shown stays, for the effect to compare. `false` where the
+    /// list has no account of the request's kind at the grant's index now:
+    /// the account is gone.
+    pub fn show(&mut self, wallets: &[JsValue]) -> bool {
+        if self.shown != Shown::None {
+            return true;
+        }
+        let Some(account) = account_at(wallets, &self.wallet_index) else {
+            return false;
+        };
+        if Device::of(account.get("type").and_then(JsValue::as_str)) != self.device {
+            return false;
+        }
+        let account_view = account_view(account);
+        let old = view_head(self.method, &self.account_view);
+        let Some(rest) = self.view.strip_prefix(old.as_str()) else {
+            return false;
+        };
+        self.view = view_head(self.method, &account_view) + rest;
+        self.account_view = account_view;
+        self.address = account.get("address").cloned();
+        self.shown = Shown::of(account.get("address"));
+        true
+    }
+
     /// The view's JSON text.
     pub fn view(&self) -> &str {
         &self.view
@@ -1234,6 +1353,7 @@ impl Ask {
             payload: self.payload.clone(),
             expected_hash: self.expected_hash.clone(),
             always_allow,
+            shown: self.shown,
         }))
     }
 
@@ -1264,6 +1384,7 @@ impl Ask {
             expected_hash,
             binds: None,
             fallback: "Signing failed",
+            shown: self.shown,
         }
     }
 
@@ -1336,6 +1457,7 @@ impl Ask {
             payload: self.payload.clone(),
             expected_hash: self.expected_hash.clone(),
             always_allow: false,
+            shown: self.shown,
         })
     }
 }
@@ -1423,6 +1545,7 @@ mod tests {
             expected_hash: Some(format!("0x{}", "11".repeat(32))),
             binds: None,
             fallback: "Signing failed",
+            shown: Shown::None,
         };
         let answer = approval.answer(MARKER).unwrap();
         let decided = Decided::Device(approval.clone());
@@ -1485,6 +1608,7 @@ mod tests {
             sign.ask(
                 agent,
                 grant,
+                |_| true,
                 |_| RuleNow::NotCovered,
                 |_| Err(String::new()),
             )
@@ -1527,6 +1651,158 @@ mod tests {
         }
     }
 
+    /// The shown address, read once: none for a missing or nullish one, its
+    /// bytes for any form a record may hold, and invalid for anything else.
+    #[test]
+    fn a_shown_address_is_read_once() {
+        let of = |text: &str| Shown::of(Some(&fc_json::parse(text).unwrap()));
+        assert_eq!(Shown::of(None), Shown::None);
+        assert_eq!(of("null"), Shown::None);
+        assert_eq!(Shown::of(Some(&JsValue::Undefined)), Shown::None);
+        let bytes = Shown::Address([0x44; 20]);
+        for form in [
+            r#""0x4444444444444444444444444444444444444444""#,
+            r#""4444444444444444444444444444444444444444""#,
+        ] {
+            assert_eq!(of(form), bytes, "{form}");
+        }
+        for bad in [r#""""#, r#""0x12""#, r#""not an address""#, "7", "[]", "{}"] {
+            assert_eq!(of(bad), Shown::Invalid, "{bad}");
+        }
+    }
+
+    /// An account the core doesn't sign as by index (G20b: two records at
+    /// it, a device gone, one it never signs as) is gone, as one the list
+    /// lacks is: `-32603` before what is signed is read or a rule judged,
+    /// for every kind of account, the index the one asked about. One it
+    /// signs as goes on, its address the one the list gave.
+    #[test]
+    fn an_account_the_core_does_not_sign_as_is_gone() {
+        for kind in ["mnemonic", "ledger", "remote", "safe"] {
+            let text = format!(
+                r#"{{"method":"personal_sign","params":["0x68656c6c6f"],"world":{{"enabled":true,"window_chain":100,"wallets":[{{"index":3,"address":"0x4444444444444444444444444444444444444444","type":"{kind}"}}],"networks":{{}}}}}}"#
+            );
+            let request = Request::parse(&text).unwrap();
+            let crate::Step::Sign(sign) = crate::start(&request, Some("k"), |_| None) else {
+                panic!("{kind}")
+            };
+            let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
+            let mut asked = None;
+            let gone = sign.ask(
+                Some(false),
+                grant,
+                |index| {
+                    asked = index;
+                    false
+                },
+                |_| panic!("no rule is judged"),
+                |_| panic!("nothing is viewed"),
+            );
+            assert_eq!(gone.unwrap_err(), Answer::account_gone(), "{kind}");
+            assert_eq!(asked, Some(3), "{kind}");
+            let ask = sign
+                .ask(
+                    Some(false),
+                    grant,
+                    |_| true,
+                    |_| RuleNow::NotCovered,
+                    |_| Err(String::new()),
+                )
+                .unwrap();
+            let approve = Decision::Approve {
+                choices: fc_json::parse("{}").unwrap(),
+                handle: "ab".repeat(32),
+                world: request.world.clone(),
+            };
+            let shown = Shown::Address([0x44; 20]);
+            match ask.decide(approve, grant).unwrap() {
+                Decided::Sign(approved) => assert_eq!(approved.shown(), shown),
+                Decided::Device(approved) => assert_eq!(approved.shown(), shown),
+                Decided::Answer(answer) => panic!("{kind}: {answer:?}"),
+            }
+        }
+    }
+
+    /// A grant whose `walletIndex` is no account index (past 2^31 − 1)
+    /// gives `signs` no index: the daemon's answer decides, gone once it
+    /// refuses, and otherwise left to the approve, which refuses it.
+    #[test]
+    fn a_grant_past_the_account_range_is_the_daemon_s_to_refuse() {
+        let text = r#"{"method":"personal_sign","params":["0x68656c6c6f"],"world":{"enabled":true,"window_chain":1,"wallets":[{"index":2147483648,"address":"0x4444444444444444444444444444444444444444","type":"ledger"}],"networks":{}}}"#;
+        let request = Request::parse(text).unwrap();
+        let crate::Step::Sign(sign) = crate::start(&request, Some("k"), |_| None) else {
+            panic!()
+        };
+        let grant = |_: &str| fc_json::parse(r#"{"walletIndex":2147483648}"#).ok();
+        for refused in [true, false] {
+            let mut asked = Some(0);
+            let ask = sign.ask(
+                Some(false),
+                grant,
+                |index| {
+                    asked = index;
+                    !refused
+                },
+                |_| RuleNow::NotCovered,
+                |_| Err(String::new()),
+            );
+            assert_eq!(asked, None, "{refused}");
+            assert_eq!(ask.is_err(), refused, "{refused}");
+            if refused {
+                assert_eq!(ask.unwrap_err(), Answer::account_gone());
+            }
+        }
+    }
+
+    /// A request asked with no address for its account (a vault account
+    /// with none stored, the vault locked) reads the account again from the
+    /// list given: its view's account, its unlock's, and the address the
+    /// effect expects are the list's now, the rest of the view as it was.
+    /// An address already shown stays; another kind of account at the
+    /// index, or none, is the account gone.
+    #[test]
+    fn an_account_asked_with_no_address_is_read_again() {
+        const FOUR: &str = "0x4444444444444444444444444444444444444444";
+        let text = r#"{"method":"personal_sign","params":["0x68656c6c6f"],"world":{"enabled":true,"window_chain":1,"wallets":[{"index":3,"name":"Three","address":null}],"networks":{}}}"#;
+        let request = Request::parse(text).unwrap();
+        let crate::Step::Sign(sign) = crate::start(&request, Some("k"), |_| None) else {
+            panic!()
+        };
+        let grant = |_: &str| fc_json::parse(r#"{"walletIndex":3}"#).ok();
+        let ask = sign
+            .ask(
+                Some(false),
+                grant,
+                |_| true,
+                |_| RuleNow::Covered,
+                |_| Err(String::new()),
+            )
+            .unwrap();
+        assert!(ask.ruled());
+        assert_eq!((ask.shown(), ask.index()), (Shown::None, Some(3)));
+        let list = |address: &str, kind: &str| {
+            let text =
+                format!(r#"{{"index":3,"name":"Three","address":"{address}","type":"{kind}"}}"#);
+            vec![fc_json::parse(&text).unwrap()]
+        };
+        let mut again = ask.clone();
+        assert!(again.show(&list(FOUR, "mnemonic")));
+        assert_eq!(again.shown(), Shown::Address([0x44; 20]));
+        let (before, after) = (r#""address":null"#, format!(r#""address":"{FOUR}""#));
+        assert_eq!(again.view(), ask.view().replacen(before, &after, 1));
+        assert_eq!(
+            again.unlock_view(),
+            ask.unlock_view().replacen(before, &after, 1)
+        );
+        assert!(again.show(&list(
+            "0x5555555555555555555555555555555555555555",
+            "mnemonic"
+        )));
+        assert_eq!(again.shown(), Shown::Address([0x44; 20]));
+        assert!(!ask.clone().show(&list(FOUR, "ledger")));
+        assert!(!ask.clone().show(&[]));
+    }
+
     /// freedom-browser#1408: an empty message, or hex that isn't whole
     /// bytes, is `-32602` before any prompt or rule, for every kind of
     /// account and whoever holds the tab. Anything but text keeps the
@@ -1544,6 +1820,7 @@ mod tests {
             sign.ask(
                 agent,
                 |_| fc_json::parse(r#"{"walletIndex":0}"#).ok(),
+                |_| true,
                 |_| RuleNow::Covered,
                 |_| Err(String::new()),
             )

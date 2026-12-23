@@ -809,6 +809,25 @@ pub fn reply(name: &str) -> Option<Reply> {
         .map(|(_, reply)| *reply)
 }
 
+/// The methods that take an optional `expect: { address, kind }` (design
+/// 0013, "The expected signer"): each signs or pays as a wallet account,
+/// or as a Safe's owners or executor, and refuses `signer_changed` unless
+/// the account it would act as is the one expected. `schema.json` marks
+/// each row with `"expect": true`.
+pub const EXPECTS: &[&str] = &[
+    "sign.transaction",
+    "sign.message",
+    "sign.typed_data",
+    "phone.job",
+    "x402.authorize",
+    "safe.deploy",
+    "safe.propose",
+    "safe.execute",
+    "safe.message_start",
+    "safe.message_sign",
+    "safe.sign_owner",
+];
+
 /// What the table says of a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
@@ -834,7 +853,8 @@ pub fn admit(name: &str, caller: CallerKind, protocol: u32) -> Admission {
 /// `protocol/schema.json`: the table as JSON, one method per line, with
 /// whether each can change state ([`Reply`]: past one frame its success
 /// goes as its state unknown). A method served only from a later version than
-/// `protocol` carries its own `"protocol"`.
+/// `protocol` carries its own `"protocol"`, and one that takes an optional
+/// `expect` ([`EXPECTS`]) `"expect": true`.
 pub fn schema_json() -> String {
     let mut out = String::from("{\n  \"protocol\": ");
     out.push_str(&crate::PROTOCOL_VERSION.to_string());
@@ -853,14 +873,20 @@ pub fn schema_json() -> String {
             String::new()
         };
         let changes = reply(m.name).is_some_and(Reply::changes);
+        let expect = if EXPECTS.contains(&m.name) {
+            ", \"expect\": true"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "    {{ \"name\": \"{}\", \"callers\": [{}], \"mutates\": {}, \"changes\": {}, \"deadline_ms\": {}{} }}",
+            "    {{ \"name\": \"{}\", \"callers\": [{}], \"mutates\": {}, \"changes\": {}, \"deadline_ms\": {}{}{} }}",
             m.name,
             callers.join(", "),
             m.mutates,
             changes,
             deadline,
-            since
+            since,
+            expect
         ));
         out.push_str(if i + 1 < METHODS.len() { ",\n" } else { "\n" });
     }
@@ -1507,6 +1533,22 @@ mod tests {
             }
         }
         assert!(!schema_json().contains("sign_soc"));
+    }
+
+    /// Every method that takes `expect` is one the core serves, listed
+    /// once, and its row says so.
+    #[test]
+    fn the_expect_rows_are_served_and_marked() {
+        let schema: serde_json::Value = serde_json::from_str(&schema_json()).unwrap();
+        for name in EXPECTS {
+            assert!(method(name).is_some(), "{name}");
+            assert_eq!(EXPECTS.iter().filter(|n| *n == name).count(), 1, "{name}");
+        }
+        for row in schema["methods"].as_array().unwrap() {
+            let name = row["name"].as_str().unwrap();
+            let marked = row.get("expect") == Some(&serde_json::Value::Bool(true));
+            assert_eq!(marked, EXPECTS.contains(&name), "{name}");
+        }
     }
 
     #[test]

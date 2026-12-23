@@ -198,6 +198,7 @@ fn every_vault_prompt_scenario_replays() {
                     let ask = sign.ask(
                         agent,
                         |key| lookup(&grants, key),
+                        |_| true,
                         // No rule answers a vault-prompt scenario.
                         |_| RuleNow::NotCovered,
                         |params| {

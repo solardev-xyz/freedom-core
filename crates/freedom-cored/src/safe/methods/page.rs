@@ -52,6 +52,11 @@ impl PageSafe {
         Ok(PageSafe { safe, call })
     }
 
+    /// The Safe's address, as its record gives it.
+    pub fn address(&self) -> [u8; 20] {
+        self.safe.address
+    }
+
     /// The eight reads, each with `deadline_ms`, the code first and the
     /// nonce last: the check, and its first read, tagged from `tags`.
     pub fn start(&self, deadline_ms: u64, tags: &mut Tags) -> (Evidence, Vec<ChainRead>) {

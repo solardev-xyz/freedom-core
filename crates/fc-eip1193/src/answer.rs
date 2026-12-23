@@ -48,6 +48,27 @@ impl Answer {
         Answer(text.into())
     }
 
+    /// `-32603` "The connected account is no longer available": the
+    /// reference's answer for a grant whose account the wallet list no
+    /// longer has, and the core's for one it no longer signs as (G20b;
+    /// design 0013, "The expected signer"): more than one record at its
+    /// index, none, one it never signs as, or not the address its prompt
+    /// showed. It says nothing of any other account.
+    pub fn account_gone() -> Answer {
+        Answer::error(
+            INTERNAL_ERROR_CODE,
+            "The connected account is no longer available",
+        )
+    }
+
+    /// `-32603` "Vault is locked", as a locked vault's signature answers:
+    /// a prompt the core can't show the account's address in (none stored,
+    /// the vault locked) isn't asked, and the user unlocks first (design
+    /// 0013, "The expected signer").
+    pub fn vault_locked() -> Answer {
+        Answer::error(INTERNAL_ERROR_CODE, "Vault is locked")
+    }
+
     /// Every method while the Identity & Wallet switch is off.
     pub(crate) fn disconnected() -> Answer {
         Answer::error(4900, "Disconnected")

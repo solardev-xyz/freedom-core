@@ -45,8 +45,9 @@
 //!   does, so a signature that presented the approval has finished before
 //!   the end is read.
 //! - `sign.*`'s `authorization`: `{ token, handle? }`, `{ safe }`, or `{
-//!   standing }`, checked after the request's public work and before any
-//!   key is derived. `sign.transaction`'s token names the kind it expects,
+//!   standing }`, checked after the request's public work and before the
+//!   key is derived to sign (the expected signer's check before it may
+//!   derive a vault key for its address alone, and drop it; design 0013). `sign.transaction`'s token names the kind it expects,
 //!   `{ token, kind, handle? }` (`wallet-send`, `executor-send` or
 //!   `dapp-send`), or an `intent-replace`'s intent, `{ token, intent: { id }
 //!   }`: a token of another kind, or one naming neither, is a `mismatch`,
@@ -54,9 +55,9 @@
 //!   needs a page-kind token for its `PageContext` and the request, a
 //!   standing rule or a Safe approval; the chrome's needs a wallet-kind
 //!   token, which it presents as any token. Anything else is refused with
-//!   `not_authorized` before a key is touched. Main's own signature, under
-//!   `shell`, signs on main's word without one, and has one checked when
-//!   it comes. **A Safe's signature** (APR-4b), typed data declaring a
+//!   `not_authorized` before a key is derived to sign. Main's own
+//!   signature, under `shell`, signs on main's word without one, and has
+//!   one checked when it comes. **A Safe's signature** (APR-4b), typed data declaring a
 //!   `SafeTx` or a `SafeMessage` or a transaction calling
 //!   `execTransaction`, needs under any caller a token that binds it or a
 //!   Safe approval of the caller's own kind: a page's under `page` with its
@@ -380,7 +381,9 @@ pub fn page_context(context: &Context) -> Result<Option<&PageContext>, ErrorBody
 /// APR-4a requires one): main's own, under `shell`, signs on main's word,
 /// but for a Safe's (APR-4b, APR-4d) and a 32-byte message (APR-4d); a
 /// page's needs a token or a rule the core checks, and the chrome's a
-/// wallet-kind token, so both are refused before a key is touched.
+/// wallet-kind token, so both are refused before a key is derived to
+/// sign (an `expect` is checked before, against a key derived for its
+/// address alone).
 pub fn without_authorization(context: &Context, signed: &Signed<'_>) -> Result<(), ErrorBody> {
     match context.caller {
         CallerKind::Shell if signed.is_safes() => Err(safe_needs_approval()),
@@ -1202,8 +1205,10 @@ impl Approvals {
             .map_err(refusal)
     }
 
-    /// Checks `sign.*`'s `authorization` for what it signs, before any key
-    /// is derived (design 0012, API). The token it presents is burnt
+    /// Checks `sign.*`'s `authorization` for what it signs, before the key
+    /// is derived to sign (design 0012, API): only the expected signer's
+    /// check comes before it, which may derive a vault key for its address
+    /// alone and drop it (design 0013, "The expected signer"). The token it presents is burnt
     /// whatever the outcome; [`Approvals::burn`] burns one a request
     /// presented and never got this far with.
     pub fn authorize(
@@ -1411,8 +1416,9 @@ impl Approvals {
                 // the intent's id, and the transaction at the intent's
                 // nonce, with the payment it keeps and its new fees (design
                 // 0012, Tokens, as amended by APR-3b). Its sender is main's
-                // word at minting, read from the token: no key is derived to
-                // compare it.
+                // word at minting, read from the token; `sign.transaction`
+                // has already compared the signing key's address with it
+                // ([`Approvals::token_signer`]), before this spend.
                 let replace = intent.map(|id| {
                     json!({
                         "intent_id": id,
@@ -1931,7 +1937,11 @@ impl Approvals {
     /// would mint it under `page`, for `page`'s document and the `handle`
     /// main's answer named, binding `account` and `payload` in the core's
     /// form. Only the caller that holds the answer spends it, on that
-    /// request's signature, at once: it never leaves the core.
+    /// request's signature, at once: it never leaves the core. `signer`,
+    /// the address the core's prompt showed for the account, is bound to
+    /// the token: whatever spends it signs or pays as that address, or is
+    /// refused `signer_changed` (design 0013, "The expected signer").
+    #[allow(clippy::too_many_arguments)]
     pub fn page_token(
         &mut self,
         page: &PageContext,
@@ -1939,6 +1949,7 @@ impl Approvals {
         kind: Kind,
         account: u32,
         payload: &Value,
+        signer: Option<[u8; 20]>,
         clocks: Clocks,
     ) -> Result<Zeroizing<String>, ErrorBody> {
         let page = Page {
@@ -1958,6 +1969,9 @@ impl Approvals {
             .tokens
             .issue_as(Minter::Page, &request, clocks.vault_ms, &mut OsRng)
             .map_err(approval_error)?;
+        if let Some(signer) = signer {
+            self.tokens.bind_signer(&issued.token, signer);
+        }
         Ok(issued.token.to_text())
     }
 
@@ -1967,11 +1981,15 @@ impl Approvals {
     /// wallet index `account`, a wallet kind minted as `shell`'s, so that
     /// main's `sign.transaction` spends it as `{ token, kind:
     /// "executor-send" }`, its nonce unbound and every other field
-    /// compared. The core's own fee check came first.
+    /// compared. The core's own fee check came first. `signer`, the
+    /// executor's address its fee and balance were quoted for, is bound to
+    /// the token: `sign.transaction` signs it only with a key of that
+    /// address, so no other key pays (design 0016, "The executor").
     pub fn executor_token(
         &mut self,
         account: u64,
         tx: &Value,
+        signer: [u8; 20],
         clocks: Clocks,
     ) -> Result<Zeroizing<String>, ErrorBody> {
         let account = json!(account);
@@ -1986,7 +2004,23 @@ impl Approvals {
             .tokens
             .issue_as(Minter::Shell, &request, clocks.vault_ms, &mut OsRng)
             .map_err(approval_error)?;
+        self.tokens.bind_signer(&issued.token, signer);
         Ok(issued.token.to_text())
+    }
+
+    /// The signer a presented token expects, read without spending it
+    /// (design 0013, "The expected signer"): the address a token the core
+    /// minted binds (the account its prompt showed, an executor's quoted
+    /// address), or an `intent-replace`'s sender, the account whose
+    /// transaction it replaces. None without a token, or for one that binds
+    /// neither.
+    pub(crate) fn token_signer(&self, authorization: Option<&Value>) -> Option<[u8; 20]> {
+        let token = authorization?.get("token")?.as_str()?;
+        self.tokens.signer(token).or_else(|| {
+            self.tokens
+                .intent_sender(token)
+                .and_then(fc_wallet_state::address_bytes)
+        })
     }
 
     /// Whether the chain's fee evidence was asked for at most

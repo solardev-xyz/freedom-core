@@ -1581,8 +1581,10 @@ fn only_an_executor_send_ends_the_approval_it_executes() {
         (
             "intent-replace",
             shell(),
+            // The sender is account 2's own address: a replacement signs
+            // only as the account whose transaction it replaces.
             json!({ "kind": "intent-replace", "account": 2, "payload": {
-                "intent_id": INTENT, "sender": "0x9858effd232b4033e47d90003d41ec34ecaeda94", "tx": tx,
+                "intent_id": INTENT, "sender": "0x07b5fdfeb4e11826d233403fe8db0611ccf4c231", "tx": tx,
             } }),
         ),
     ];

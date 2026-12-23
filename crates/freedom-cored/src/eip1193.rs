@@ -623,19 +623,31 @@ impl Connects {
                 let asked = sign.ask(
                     agent,
                     |key| vault.dapp_entry(key),
+                    |index| vault.eip1193_signs(index),
                     |query| vault.eip1193_rule(&held.key, agent, query),
                     crate::signing::page_typed_data_view,
                 );
                 match asked {
                     Err(answer) => vec![reply(id, &answer)],
-                    Ok(ask) => self.go(id, held, Pending::Name(Then::Prepared(ask)), vault),
+                    // What the prompt would show of the account, before it
+                    // is asked (design 0013, "The expected signer").
+                    Ok(ask) => {
+                        match vault.eip1193_unshown(ask.index(), ask.shown(), !ask.ruled()) {
+                            Some(answer) => vec![reply(id, &answer)],
+                            None => self.go(id, held, Pending::Name(Then::Prepared(ask)), vault),
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// The request asks main `ask`, under a new prompt id.
+    /// The request asks main `ask`, under a new prompt id: never a
+    /// signature's or a send's that shows no address ([`unshown`]).
     fn prompt(&mut self, id: u64, held: Held, ask: Asking, vault: &mut Vault) -> Vec<Out> {
+        if let Some(answer) = unshown(&ask, vault) {
+            return vec![reply(id, &answer)];
+        }
         match self.issue() {
             Some(prompt) => self.go(id, held, Pending::Prompt { ask, id: prompt }, vault),
             None => vec![error(id, internal())],
@@ -784,7 +796,13 @@ impl Connects {
             }
             Then::Prepared(ask) => self.go(id, held, Pending::Name(Then::Rule(ask)), vault),
             Then::Approved(ask, decision) => self.decided(id, held, &ask, decision, vault),
-            Then::Rule(ask) => self.go(id, held, Pending::Rule(ask), vault),
+            // The vault unlocked: the account read again where the list
+            // showed no address, before main's recheck and any prompt the
+            // rule falls back to (design 0013, "The expected signer").
+            Then::Rule(mut ask) => match shown_again(&mut ask, vault) {
+                Some(answer) => vec![reply(id, &answer)],
+                None => self.go(id, held, Pending::Rule(ask), vault),
+            },
             Then::Ruled { ask, .. } if held.binding.is_some() => {
                 self.go(id, held, Pending::Last(Last::Rule(Box::new(ask))), vault)
             }
@@ -821,18 +839,31 @@ impl Connects {
                 if let Some((wallets, active)) = vault.own_wallets() {
                     send.replace_wallets(wallets, active);
                 }
-                match send.prepare(held.context.agent, |key| vault.dapp_entry(key)) {
+                let prepared = send.prepare(
+                    held.context.agent,
+                    |key| vault.dapp_entry(key),
+                    |index| vault.eip1193_signs(index),
+                );
+                match prepared {
                     Err(answer) => vec![reply(id, &answer)],
                     Ok(prepare) => {
                         let agent = held.context.agent;
                         let chosen = prepare.rule_query(agent).is_some_and(|query| {
                             vault.eip1193_send_rule(agent, &query) == send::RuleNow::Covered
                         });
+                        let (shown, prepare_index) = (prepare.shown(), prepare.index());
                         let sending = match chosen.then(|| prepare.clone().ruled()).flatten() {
                             Some(rule) => Sending::Rule(rule),
                             None => Sending::Prompt(prepare),
                         };
-                        self.go(id, held, Pending::Name(Then::Sending(sending)), vault)
+                        // What the prompt would show of the account, before
+                        // it is quoted or asked (design 0013, "The expected
+                        // signer").
+                        let prompted = matches!(sending, Sending::Prompt(_));
+                        match vault.eip1193_unshown(prepare_index, shown, prompted) {
+                            Some(answer) => vec![reply(id, &answer)],
+                            None => self.go(id, held, Pending::Name(Then::Sending(sending)), vault),
+                        }
                     }
                 }
             }
@@ -904,6 +935,15 @@ impl Connects {
         agent: bool,
         vault: &mut Vault,
     ) -> Vec<Out> {
+        // A rule's signature has no token; one with a handle was approved.
+        let signs = if approved.handle().is_some() {
+            vault.eip1193_approver(approved.account(), approved.shown(), None)
+        } else {
+            vault.eip1193_signer(approved.account(), approved.shown())
+        };
+        if let Some(gone) = gone(id, signs) {
+            return gone;
+        }
         let mut page = held.context.clone();
         page.agent = Some(agent);
         let signed = vault.eip1193_sign(&page, approved);
@@ -956,6 +996,7 @@ impl Connects {
         let locked = !vault.unlocked();
         match sending {
             Sending::Rule(rule) if locked => self.prompt(id, held, Asking::SendUnlock(rule), vault),
+            Sending::Rule(rule) => self.rule_quote(id, held, rule, vault),
             // A Safe's under SAFE-3's field (design 0016, C1): its SafeTx
             // built first.
             Sending::Prompt(prepare) if !prepare.quotes() && vault.safe3() => {
@@ -978,6 +1019,30 @@ impl Connects {
         }
     }
 
+    /// A rule's send, the vault unlocked: the account read again where the
+    /// list showed no address (design 0013, "The expected signer"), then
+    /// its quote, whose estimate is from that address.
+    fn rule_quote(
+        &mut self,
+        id: u64,
+        held: Held,
+        mut rule: send::Rule,
+        vault: &mut Vault,
+    ) -> Vec<Out> {
+        if let Some(answer) = rule_shown_again(&mut rule, vault) {
+            return vec![reply(id, &answer)];
+        }
+        self.open.insert(
+            id,
+            Open {
+                held,
+                step: Pending::Quote(Quoting::of(Sending::Rule(rule))),
+                asked: None,
+            },
+        );
+        self.reads_for(id, vault)
+    }
+
     /// Page request `id`'s Safe send under SAFE-3's field (design 0016,
     /// C1): `safe.prepare`'s checks before any read, then its eight reads,
     /// each with the request's time left. A refusal answers the page
@@ -990,6 +1055,14 @@ impl Connects {
         vault: &mut Vault,
     ) -> Vec<Out> {
         let checked = match prepare.safe_call() {
+            // The Safe at the grant's index, still the one the list showed
+            // after the name's check that came between (design 0013, "The
+            // expected signer").
+            Some(Ok((index, _)))
+                if !vault.eip1193_approver(index, prepare.shown(), Some(sign::Device::Safe)) =>
+            {
+                Err(fc_eip1193::Answer::account_gone())
+            }
             Some(Ok((index, call))) => vault
                 .eip1193_safe_check(index, &call)
                 .map_err(|body| send::Prepared::refused(&body.message)),
@@ -1000,6 +1073,12 @@ impl Connects {
             Ok(safe) => safe,
             Err(answer) => return vec![reply(id, &answer)],
         };
+        // The Safe the prompt will show, still the one at the grant's index
+        // after the name's check that came between (design 0013, "The
+        // expected signer"): another's SafeTx is never built for it.
+        if prepare.shown() != sign::Shown::Address(safe.address()) {
+            return vec![reply(id, &fc_eip1193::Answer::account_gone())];
+        }
         let left = held.budget.left(self.now_ms());
         let (evidence, first) = safe.start(left, &mut self.safe_tags);
         let reads = SafeReads {
@@ -1281,8 +1360,13 @@ impl Connects {
         }
     }
 
-    /// Page request `id`, open, asks main `asking` next.
-    fn prompt_for(&mut self, id: u64, asking: Asking) -> Vec<Out> {
+    /// Page request `id`, open, asks main `asking` next: never a send's
+    /// that shows no address ([`unshown`]).
+    fn prompt_for(&mut self, id: u64, asking: Asking, vault: &Vault) -> Vec<Out> {
+        if let Some(answer) = unshown(&asking, vault) {
+            self.open.remove(&id);
+            return vec![reply(id, &answer)];
+        }
         let Some(prompt) = self.issue() else {
             self.open.remove(&id);
             return vec![error(id, internal())];
@@ -1338,7 +1422,7 @@ impl Connects {
     /// reply's: `{ send }`, or a device's `{ device }` (APR-5e-2).
     fn send_judged(&mut self, id: u64, judged: send::Judged, vault: &mut Vault) -> Vec<Out> {
         if let send::Judged::Ask(ask) = judged {
-            return self.prompt_for(id, Asking::Send(*ask));
+            return self.prompt_for(id, Asking::Send(*ask), vault);
         }
         match self.open.remove(&id) {
             Some(open) => minted(id, &open.held.context, judged, vault),
@@ -1360,6 +1444,10 @@ impl Connects {
         match ask.decide(decision, |key| vault.dapp_entry(key)) {
             Ok(sign::Decided::Answer(answer)) => vec![reply(id, &answer)],
             Ok(sign::Decided::Sign(approved)) => {
+                let signs = vault.eip1193_approver(approved.account(), approved.shown(), None);
+                if let Some(gone) = gone(id, signs) {
+                    return gone;
+                }
                 let signed = vault.eip1193_sign(&held.context, &approved);
                 let answer = approved.answer(
                     signed
@@ -1380,6 +1468,11 @@ impl Connects {
             // approved request, from the minter's wiping buffer straight
             // into the reply's.
             Ok(sign::Decided::Device(approved)) => {
+                let device = Some(approved.device());
+                let signs = vault.eip1193_approver(approved.account(), approved.shown(), device);
+                if let Some(gone) = gone(id, signs) {
+                    return gone;
+                }
                 match vault.eip1193_device(&held.context, &approved) {
                     Ok(token) => match approved.answer(&token) {
                         Ok(answer) => vec![device_reply(id, &answer)],
@@ -1729,18 +1822,7 @@ impl Connects {
                     Asking::SendUnlock(rule) => {
                         match decided.and_then(|decision| rule.unlocked(decision)) {
                             Ok(Some(answer)) => vec![reply(id, &answer)],
-                            Ok(None) => {
-                                let step = Pending::Quote(Quoting::of(Sending::Rule(rule)));
-                                self.open.insert(
-                                    id,
-                                    Open {
-                                        held,
-                                        step,
-                                        asked: None,
-                                    },
-                                );
-                                self.reads_for(id, vault)
-                            }
+                            Ok(None) => self.rule_quote(id, held, rule, vault),
                             Err(Crossed) => vec![error(id, crossed())],
                         }
                     }
@@ -1873,6 +1955,60 @@ fn touch(id: u64, held: &Held, rechecked: connect::Rechecked, vault: &mut Vault)
     outs
 }
 
+/// A page's effect once the core no longer signs or pays as its account
+/// (`signs` false: [`Vault::eip1193_signer`] for a rule's,
+/// [`Vault::eip1193_approver`] for an approve's; G20b; design 0013, "The
+/// expected signer"): the answer a grant whose account is gone gets, with
+/// nothing signed or minted.
+fn gone(id: u64, signs: bool) -> Option<Vec<Out>> {
+    (!signs).then(|| vec![reply(id, &fc_eip1193::Answer::account_gone())])
+}
+
+/// A prompt for a signature or a send that would show no address for its
+/// account, once `vault_meta` is moved (design 0013, "The expected
+/// signer"): not asked, but answered as at the request's start
+/// ([`Vault::eip1193_unshown`]). A rule's request that falls back to its
+/// prompt after the unlock shows the account read again then
+/// ([`shown_again`], [`rule_shown_again`]).
+fn unshown(asking: &Asking, vault: &Vault) -> Option<fc_eip1193::Answer> {
+    match asking {
+        Asking::Sign(ask) => vault.eip1193_unshown(ask.index(), ask.shown(), true),
+        Asking::Send(ask) => vault.eip1193_unshown(ask.index(), ask.shown(), true),
+        Asking::Connect(_) | Asking::Unlock(_) | Asking::SendUnlock(_) => None,
+    }
+}
+
+/// A rule's signature, the vault unlocked, read again from the core's own
+/// list where the list showed no address when it was asked (a vault
+/// account with none stored, the vault locked; design 0013, "The expected
+/// signer"): the prompt the rule may fall back to shows the key's address,
+/// and the effect expects it. Read again or shown before, the address must
+/// be the one the vault confirms now ([`Vault::eip1193_confirmed`]): the
+/// locked vault's answer while its key isn't derived, the account gone for
+/// anything else. None to go on. Before the move main's word stands.
+fn shown_again(ask: &mut sign::Ask, vault: &Vault) -> Option<fc_eip1193::Answer> {
+    if ask.shown() == sign::Shown::None {
+        let (wallets, _) = vault.own_wallets()?;
+        if !ask.show(&wallets) {
+            return Some(fc_eip1193::Answer::account_gone());
+        }
+    }
+    vault.eip1193_confirmed(ask.index(), ask.shown())
+}
+
+/// [`shown_again`] for a rule's send, before its quote: its estimate's
+/// `from` is the account's address then, which the vault confirms first,
+/// so nothing is read from an address the core doesn't sign as.
+fn rule_shown_again(rule: &mut send::Rule, vault: &Vault) -> Option<fc_eip1193::Answer> {
+    if rule.prepare().shown() == sign::Shown::None {
+        let (wallets, _) = vault.own_wallets()?;
+        if !rule.show(&wallets) {
+            return Some(fc_eip1193::Answer::account_gone());
+        }
+    }
+    vault.eip1193_confirmed(rule.prepare().index(), rule.prepare().shown())
+}
+
 /// A rule's signature on main's recheck, in the reference's order:
 /// custody, the rule judged again with the core's own grant and that
 /// custody, the document.
@@ -1890,8 +2026,17 @@ fn rule_rechecked(
 
 /// A rule's send on main's recheck, in the reference's order: custody, the
 /// rule judged again with the core's own grant, that custody and the
-/// prepared transaction's fee, the document.
+/// prepared transaction's fee, the document. Its `{ send }` carries no
+/// token: the vault confirms the sender first, and once `vault_meta` is
+/// moved the answer carries it as `expect`, which main passes on with its
+/// signature under `{ standing }` (design 0013, "The expected signer").
 fn send_rechecked(rule: send::Rule, recheck: &Recheck, vault: &Vault) -> send::RuleRechecked {
+    let (account, shown) = (rule.account(), rule.prepare().shown());
+    // The account it pays from, still the one the core's list showed
+    // (G20b; design 0013, "The expected signer"), before anything else.
+    if !vault.eip1193_signer(account, shown) {
+        return send::RuleRechecked::Answer(fc_eip1193::Answer::account_gone());
+    }
     let now = rule.query().map_or(send::RuleNow::NotCovered, |query| {
         vault.eip1193_send_rule(Some(recheck.agent), &query)
     });
@@ -1899,13 +2044,20 @@ fn send_rechecked(rule: send::Rule, recheck: &Recheck, vault: &Vault) -> send::R
         .tx()
         .map(|tx| vault.eip1193_fee_check(&tx, None).0)
         .unwrap_or_default();
-    rule.rechecked(recheck, now, &verdict)
+    let rechecked = rule.rechecked(recheck, now, &verdict, vault.eip1193_expect(shown));
+    if matches!(rechecked, send::RuleRechecked::Send(_))
+        && let Some(answer) = vault.eip1193_confirmed(Some(account), shown)
+    {
+        return send::RuleRechecked::Answer(answer);
+    }
+    rechecked
 }
 
 /// Once `vault_meta` is moved, `world`'s wallet list and active index are
 /// the core's own, read now from the records' snapshot and the vault state
-/// it belongs to, in place of main's (G20b; [`Vault::own_wallets`]).
-/// Before the move main's stand.
+/// it belongs to, in place of main's, with no record at an index two
+/// records name (G20b; [`Vault::own_wallets`]). Before the move main's
+/// stand.
 pub fn own_wallets(world: &mut fc_eip1193::World, vault: &Vault) {
     if let Some((wallets, active)) = vault.own_wallets() {
         world.replace_wallets(wallets, active);
@@ -1939,6 +2091,20 @@ fn minted(id: u64, context: &PageContext, judged: send::Judged, vault: &mut Vaul
         send::Judged::Answer(answer) => vec![reply(id, &answer)],
         send::Judged::Ask(_) => vec![error(id, internal())],
 
+        send::Judged::Send(prepared)
+            if !vault.eip1193_approver(prepared.account(), prepared.shown(), None) =>
+        {
+            vec![reply(id, &fc_eip1193::Answer::account_gone())]
+        }
+        send::Judged::Device(approved)
+            if !vault.eip1193_approver(
+                approved.account(),
+                approved.shown(),
+                Some(approved.device()),
+            ) =>
+        {
+            vec![reply(id, &fc_eip1193::Answer::account_gone())]
+        }
         send::Judged::Send(prepared) => match vault.eip1193_send_token(context, &prepared) {
             Ok(token) => match prepared.answer(&token) {
                 Ok(answer) => vec![send_reply(id, &answer)],

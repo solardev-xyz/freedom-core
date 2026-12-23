@@ -149,6 +149,19 @@ impl Main {
         uncached: bool,
         store_moved: Vec<&'static str>,
     ) -> (tempfile::TempDir, Main) {
+        Main::build_with(grants, env, timeout_ms, uncached, store_moved, false)
+    }
+
+    /// As [`Main::build`], the hello declaring SAFE-3's field when `safe3`
+    /// (design 0016, C1).
+    fn build_with(
+        grants: &Value,
+        env: &[(&str, &str)],
+        timeout_ms: u64,
+        uncached: bool,
+        store_moved: Vec<&'static str>,
+        safe3: bool,
+    ) -> (tempfile::TempDir, Main) {
         let (root, data, locks) = dirs();
         let mut all = Vec::new();
         if uncached {
@@ -164,7 +177,21 @@ impl Main {
         core.grant_moved = vec!["dapp"];
         let moved = !store_moved.is_empty();
         core.store_moved = store_moved;
-        assert_eq!(core.hello_fragments()["result"]["protocol"], 2);
+        if safe3 {
+            let hello = core.call_shell(
+                1,
+                "core.hello",
+                json!({
+                    "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                    "frames": ["fragment", "stream"],
+                    "grant_root": core.grant_root, "grant_moved": core.grant_moved,
+                    "store_moved": core.store_moved, "safe3": true,
+                }),
+            );
+            assert_eq!(hello["result"]["safe3"], true, "{hello}");
+        } else {
+            assert_eq!(core.hello_fragments()["result"]["protocol"], 2);
+        }
         let mut import = json!({ "password_b64": STANDARD.encode("testpass1"), "mnemonic_b64": STANDARD.encode(ABANDON) });
         if moved {
             import["user_knows_password"] = json!(true);
@@ -1738,4 +1765,220 @@ fn a_rule_send_asked_for_its_fee_checks_the_name_first() {
         main.all_checked(&format!("moved {moved}"));
         assert_eq!(main.estimates, 1);
     }
+}
+
+/// The account [`unstored_core`]'s grants name.
+const UNSTORED: u32 = 2;
+
+/// The `ABANDON` vault's account `index`, checksummed.
+fn vault_address(index: u32) -> String {
+    let seed = fc_keys::Mnemonic::parse(ABANDON).unwrap().to_seed();
+    let key = fc_keys::freedom::derive_user_wallet(&seed, index).unwrap();
+    fc_evm::checksum_address(&fc_evm::address_of(key.signing_key()))
+}
+
+/// A core whose `vault_meta` has moved (G20b), holding `grants` with the
+/// name's grant at account [`UNSTORED`], its wall clock held at the
+/// vectors' `now`, that account's record storing no address, and the vault
+/// locked: the core's list shows no address for it until the vault is
+/// unlocked.
+fn unstored_core(grants: &Value) -> (tempfile::TempDir, tempfile::TempDir, Main) {
+    let now = load()["now"].as_u64().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let clock = root.path().join("wall");
+    std::fs::write(&clock, now.to_string()).unwrap();
+    let env = [("FREEDOM_CORED_TEST_WALL_CLOCK", clock.to_str().unwrap())];
+    let mut grants = grants.clone();
+    grants[NAME]["walletIndex"] = json!(UNSTORED);
+    let (core_root, mut main) = Main::build(&grants, &env, 5000, true, vec!["vault_meta"]);
+    let path = core_root.path().join("identity").join("vault-meta.json");
+    let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    meta["derivedWallets"] = json!([
+        { "index": 0, "name": "Main" },
+        { "index": UNSTORED, "name": "Two" },
+    ]);
+    std::fs::write(&path, meta.to_string()).unwrap();
+    let listed = main.core.call_shell(5, "accounts.list", json!({}));
+    assert!(listed["result"].is_object(), "{listed}");
+    let locked = main.core.call_shell(6, "vault.lock", json!({}));
+    assert!(locked["result"].is_object(), "{locked}");
+    (root, core_root, main)
+}
+
+/// A rule's request asked while the vault is locked, for an account with
+/// no address stored, falling back to the user at main's last recheck,
+/// after the name lookup that followed its first (design 0013, "The
+/// expected signer"). Its unlock shows no address; once unlocked the
+/// account is read again, so the prompt shows the key's. A signature: Q9's
+/// burst of five spent while that recheck is out, the user is asked, and
+/// the approve signs as the key. A send: its estimate is from the key's
+/// address, and with main's own fee reference lowered while that recheck
+/// is out, its fee needs the user.
+#[test]
+fn a_rule_falling_back_after_its_lookup_shows_the_key_s_address() {
+    let live = json!({ "live": true, "agent": false });
+    let approve = json!({ "approve": true, "choices": {} });
+    // A signature.
+    let world = plain_world();
+    let (_clock, _root, mut main) = unstored_core(&ruled());
+    main.script(&[Name::Serves; 3]);
+    main.request(
+        10,
+        &named(1),
+        "personal_sign",
+        json!(["0x68656c6c6f"]),
+        &world,
+    );
+    let unlocking = main.asked("approval.request");
+    assert_eq!(unlocking["params"]["kind"], "vault.unlock", "{unlocking}");
+    let shown = &unlocking["params"]["view"]["account"]["address"];
+    assert!(shown.is_null(), "{unlocking}");
+    let unlocked = main.core.call_shell(
+        11,
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode("testpass1") }),
+    );
+    assert!(unlocked["result"].is_object(), "{unlocked}");
+    main.script(&[Name::Serves; 2]);
+    main.respond(&unlocking, decision_for(&unlocking, &approve, 1, &world));
+    let recheck = main.asked("approval.recheck");
+    main.respond(&recheck, live.clone());
+    let last = main.asked("approval.recheck");
+    main.all_checked("before the last recheck");
+    for n in 0..5 {
+        assert!(rule_signed(&mut main, 20 + n, 2 + n, &world), "#{n}");
+    }
+    main.respond(&last, live.clone());
+    let asked = main.asked("approval.request");
+    assert_eq!(asked["params"]["kind"], "eth.sign", "{asked}");
+    let account = &asked["params"]["view"]["account"];
+    assert_eq!(account["address"], vault_address(UNSTORED), "{asked}");
+    main.script(&[Name::Serves; 2]);
+    main.respond(&asked, decision_for(&asked, &approve, 2, &world));
+    let signed: Value = serde_json::from_str(&main.answer(10)).unwrap();
+    let signature: [u8; 65] = fc_evm::parse_bytes(signed["result"].as_str().unwrap(), "signature")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let digest = fc_evm::eip191_digest(b"hello");
+    let signer = fc_evm::recover_address(&digest, &signature).unwrap();
+    assert_eq!(fc_evm::checksum_address(&signer), vault_address(UNSTORED));
+    main.all_checked("signed");
+
+    // A send.
+    let world = send_world(1);
+    let (_clock, _root, mut main) = unstored_core(&send_ruled());
+    main.script(&[Name::Serves; 3]);
+    main.request(10, &named(1), "eth_sendTransaction", send_params(), &world);
+    let unlocking = main.asked("approval.request");
+    assert_eq!(unlocking["params"]["kind"], "vault.unlock", "{unlocking}");
+    let shown = &unlocking["params"]["view"]["account"]["address"];
+    assert!(shown.is_null(), "{unlocking}");
+    let unlocked = main.core.call_shell(
+        11,
+        "vault.unlock",
+        json!({ "password_b64": STANDARD.encode("testpass1") }),
+    );
+    assert!(unlocked["result"].is_object(), "{unlocked}");
+    main.estimate_params = Some(json!([
+        { "from": vault_address(UNSTORED), "to": TO, "value": "0x5", "data": APPROVE_DATA },
+    ]));
+    send_approve(&mut main, &unlocking, 1, &world);
+    let recheck = main.asked("approval.recheck");
+    assert_eq!(main.estimates, 1);
+    main.script(&[Name::Serves]);
+    main.respond(&recheck, live.clone());
+    let last = main.asked("approval.recheck");
+    main.all_checked("before the last recheck");
+    main.gas_price = 2 * GWEI;
+    main.priority = GWEI;
+    main.core.send(&json!({
+        "type": "request", "id": 30, "method": "chain.fee_reference",
+        "params": { "chain_id": 1, "deadline_ms": 30_000 },
+        "context": { "caller": "chrome" },
+    }));
+    let reference = main.next();
+    assert!(reference["result"].is_object(), "{reference}");
+    main.respond(&last, live);
+    let asked = main.asked("approval.request");
+    assert_eq!(asked["params"]["kind"], "eth.send", "{asked}");
+    let view = &asked["params"]["view"];
+    assert_eq!(view["feeCheck"]["above"], true, "{asked}");
+    assert_eq!(
+        view["account"]["address"],
+        vault_address(UNSTORED),
+        "{asked}"
+    );
+}
+
+/// A name-keyed page's Safe send under SAFE-3's field (design 0016, C1),
+/// whose Safe record is replaced at the same index by another Safe (the
+/// same owners, another salt, so another address) while the name's check
+/// before the Safe's reads is out. The prompt would show the first Safe,
+/// so the core builds no SafeTx for the second: the account gone, with no
+/// Safe read made.
+#[test]
+fn a_safe_replaced_during_the_name_check_reads_nothing() {
+    const SAFE: u64 = 1_000_000;
+    let safe_of = |salt: u64| {
+        let owners = vec![
+            fc_wallet_state::address_bytes(&vault_address(0)).unwrap(),
+            fc_wallet_state::address_bytes(&vault_address(1)).unwrap(),
+        ];
+        let address = fc_safe::Setup::new(owners, 1)
+            .unwrap()
+            .address(&fc_evm::U256::from_u64(salt));
+        json!({ "index": SAFE, "name": "Team Safe", "address": fc_evm::checksum_address(&address),
+            "type": "safe", "owners": [0, 1], "threshold": 1, "saltNonce": salt.to_string(),
+            "deployed": { "100": { "verified": true } } })
+    };
+    let mut grants = send_grants(SAFE);
+    grants[NAME]["chainId"] = json!(100);
+    let (core_root, mut main) = Main::build_with(
+        &grants,
+        &[],
+        5000,
+        true,
+        vec!["vault_meta", "safe_pending"],
+        true,
+    );
+    let path = core_root.path().join("identity").join("vault-meta.json");
+    let write = |main: &mut Main, id: u64, safe: Value| {
+        let mut meta: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        meta["derivedWallets"] = json!([
+            { "index": 0, "name": "Main", "address": vault_address(0) },
+            { "index": 1, "name": "Two", "address": vault_address(1) },
+            safe,
+        ]);
+        std::fs::write(&path, meta.to_string()).unwrap();
+        let listed = main.core.call_shell(id, "accounts.list", json!({}));
+        assert!(listed["result"].is_object(), "{listed}");
+    };
+    write(&mut main, 5, safe_of(0));
+    let world = send_world(100);
+    let params = json!([{ "to": TO, "value": "0x5", "data": "0x" }]);
+    main.request(10, &named(1), "eth_sendTransaction", params, &world);
+    // The checks before the grant is read, honest; then the one after
+    // the account is read, held while the record changes.
+    for _ in 0..2 {
+        let check = main.held_call();
+        main.node(&check, &resolve_body(IPNS_CONTENTHASH));
+    }
+    let held = main.held_call();
+    write(&mut main, 11, safe_of(1));
+    main.node(&held, &resolve_body(IPNS_CONTENTHASH));
+    let answer = loop {
+        let message = main.core.recv();
+        match (message["type"].as_str(), message["method"].as_str()) {
+            (Some("event"), _) => {}
+            (Some("request"), Some("shell.rpc")) => panic!("read: {message}"),
+            _ => break message,
+        }
+    };
+    assert_eq!(answer["id"], 10, "{answer}");
+    assert_eq!(
+        answer["result"].to_string(),
+        r#"{"error":{"code":-32603,"message":"The connected account is no longer available"}}"#
+    );
 }

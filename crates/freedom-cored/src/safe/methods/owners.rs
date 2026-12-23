@@ -370,10 +370,11 @@ impl Safes {
         let mut params = Value::Null;
         let p = members(
             raw,
-            &["safe", "owner", "safe_tx_hash", "target"],
+            &["safe", "owner", "safe_tx_hash", "target", "expect"],
             &mut params,
         )?;
         let index = index_of(p, "safe")?;
+        expected_safe(p, index, records, ctx)?;
         let owner = match p.get("owner") {
             None | Some(Value::Null) => None,
             Some(_) => Some(index_of(p, "owner")?),

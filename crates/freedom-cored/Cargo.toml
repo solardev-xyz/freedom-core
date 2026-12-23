@@ -216,6 +216,10 @@ name = "eip1193_send"
 required-features = ["testhooks"]
 
 [[test]]
+name = "eip1193_signer"
+required-features = ["testhooks"]
+
+[[test]]
 name = "eip1193_sign"
 required-features = ["testhooks"]
 

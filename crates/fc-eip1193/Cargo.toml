@@ -29,6 +29,10 @@ fc-evm = { path = "../fc-evm" }
 # it. The predicate the core's signature checks, read rather than copied; a
 # workspace logic crate, no new external dependency.
 fc-approval = { path = "../fc-approval" }
+# The address a prompt shows, read once in any form a record may hold, as
+# `getAddress` reads it (`value_address_bytes`; design 0013, "The expected
+# signer"): a workspace logic crate, no new external dependency.
+fc-wallet-state = { path = "../fc-wallet-state" }
 
 [dev-dependencies]
 # The replays read vectors/eip1193.json; preserve_order keeps the

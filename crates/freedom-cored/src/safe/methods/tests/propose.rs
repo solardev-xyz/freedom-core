@@ -142,7 +142,7 @@ pub(super) fn world(index: u64, nonce: u64) -> Harness {
     h
 }
 
-fn page_context() -> Context {
+pub(super) fn page_context() -> Context {
     Context {
         caller: CallerKind::Page,
         page: Some(PageContext {

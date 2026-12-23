@@ -164,7 +164,7 @@ fn spend_refuses_the_legacy_safe_send_under_the_field() {
     assert!(spent["result"]["safe"].is_string(), "{spent}");
     let wallet = issue(&mut approvals, "safe-send", &legacy()).unwrap();
     let site_token = approvals
-        .page_token(&site(), HANDLE, Kind::SafeSend, 0, &legacy(), CLOCKS)
+        .page_token(&site(), HANDLE, Kind::SafeSend, 0, &legacy(), None, CLOCKS)
         .unwrap();
     approvals.set_safe3(true);
     let refused = spend(&mut approvals, &shell(), &wallet, &legacy(), None).unwrap_err();
@@ -293,7 +293,7 @@ fn a_deployment_under_shell_needs_its_executor_send_token() {
     // The core's own token for the deployment spends once, with its
     // binding: one for another send is a mismatch.
     let minted = approvals
-        .executor_token(0, &deployment()["tx"], CLOCKS)
+        .executor_token(0, &deployment()["tx"], [0x11; 20], CLOCKS)
         .unwrap();
     let authorization = json!({ "token": minted.as_str(), "kind": "executor-send" });
     assert!(
@@ -307,7 +307,7 @@ fn a_deployment_under_shell_needs_its_executor_send_token() {
             .is_ok()
     );
     let other_token = approvals
-        .executor_token(0, &wallet_send(TO, "0x")["tx"], CLOCKS)
+        .executor_token(0, &wallet_send(TO, "0x")["tx"], [0x11; 20], CLOCKS)
         .unwrap();
     let authorization = json!({ "token": other_token.as_str(), "kind": "executor-send" });
     let refused = approvals
@@ -351,6 +351,7 @@ fn spend_refuses_a_safe_message_under_the_field() {
                 Kind::SafeMessage,
                 0,
                 &message_payload(),
+                None,
                 CLOCKS,
             )
             .unwrap()

@@ -31,7 +31,7 @@ fn shell() -> Context {
 }
 
 /// Fee evidence of 3 gwei: the executor's 7 gwei is within the check.
-fn within(chain: Chain) -> Chain {
+pub(super) fn within(chain: Chain) -> Chain {
     chain.with(
         "reference",
         json!({
@@ -43,7 +43,7 @@ fn within(chain: Chain) -> Chain {
 }
 
 /// An entry as the reference keeps it: the vector's, with its clock.
-fn kept(entry: &Value) -> JsValue {
+pub(super) fn kept(entry: &Value) -> JsValue {
     let mut entry = entry.clone();
     entry["createdAt"] = json!(5);
     fc_json::parse(&entry.to_string()).unwrap()
@@ -51,7 +51,7 @@ fn kept(entry: &Value) -> JsValue {
 
 /// The flows' world with the Safe at `index` at `nonce`, the fee within
 /// the check, and `entry` pending for it.
-fn pending(index: u64, nonce: u64, entry: &Value) -> Harness {
+pub(super) fn pending(index: u64, nonce: u64, entry: &Value) -> Harness {
     let mut h = world(index, nonce);
     h.chain = within(h.chain.clone());
     h.pending.set(index, kept(entry)).unwrap();
@@ -60,7 +60,7 @@ fn pending(index: u64, nonce: u64, entry: &Value) -> Harness {
 
 /// A flow's step: the pending entry before its last `execute`, and that
 /// `execute`'s step.
-fn executed_step(id: &str) -> (Value, Value) {
+pub(super) fn executed_step(id: &str) -> (Value, Value) {
     let flow = flow(id);
     let steps = flow["steps"].as_array().unwrap();
     let last = steps.len() - 1;
@@ -142,7 +142,7 @@ fn reason(error: &ErrorBody) -> &str {
 }
 
 /// The prepared send, `{ send }`, of an answer.
-fn send_of(reply: &Value) -> Value {
+pub(super) fn send_of(reply: &Value) -> Value {
     let send = result(reply)["send"].clone();
     assert!(send.is_object(), "{reply}");
     let token = send["token"].as_str().unwrap();

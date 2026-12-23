@@ -14,7 +14,12 @@
 //! `sign.transaction`, `sign.message` and `sign.typed_data` take an
 //! `authorization` (design 0012, API): a token, a Safe approval or a
 //! standing rule, checked by [`crate::approvals`] once the public work is
-//! done and before the key is derived. A token is burnt however the
+//! done and before the key is derived to sign. The expected signer comes
+//! before it (design 0013, "The expected signer"): with `expect` or a token
+//! that binds an address, a vault key is derived briefly for its address
+//! alone, compared, and dropped; then the authorization is checked, and the
+//! key derived again to sign. A standing rule's signature while the vault
+//! is locked is refused before the authorization, so it counts no use. A token is burnt however the
 //! request ends. A page's signature and the chrome's need one (Q8,
 //! APR-4a), and are refused with `not_authorized` without it; main's own,
 //! under `shell`, signs as before, but for a Safe's: typed data declaring a
@@ -30,9 +35,20 @@
 //! phone's, a Safe's, another type's or any other hardware index is refused
 //! `invalid_argument` with the reference's text (`getSigner`,
 //! `withVaultAccount`), after the public work and before the authorization
-//! or the key ([`crate::accounts::vault_signs`]); while a vault journal
-//! remains the records answer `storage`. Before the move main routes a
-//! device's account to its device, and its word stands.
+//! or the key ([`crate::accounts::vault_key`]); while a vault journal
+//! remains the records answer `storage`. An index more than one record
+//! names signs as no one (`ACCOUNT_INDEX_SHARED`): nothing takes the first
+//! record there. Before the move main routes a device's account to its
+//! device, and its word stands.
+//!
+//! **The expected signer** (design 0013, "The expected signer"): an
+//! optional `expect: { address, kind }` names the account the caller
+//! approved, and the core resolves the key's account as `accounts.resolve
+//! { index }` does and compares them; a token the core minted binds the
+//! address its prompt showed (or an executor's quoted address), and an
+//! `intent-replace` its sender, which the key's address must be. Either
+//! differing is `signer_changed` (`data: { index }`), after the public work
+//! and before the authorization is checked or spent.
 //!
 //! Typed data comes with the view of exactly what is signed (#88), which
 //! fc-evm writes as JSON text in the pass that hashes; the reply carries it
@@ -340,18 +356,71 @@ pub(crate) fn device_refusal(refusal: fc_ledger::Refusal) -> ErrorBody {
 /// authorization: a vault account's key the core's records give the
 /// vault ([`vault_account`]), or a Ledger's record and its operation,
 /// `build` given the record. The account's index, for the authorization.
+///
+/// The expected signer comes first (design 0013, "The expected signer"):
+/// the request's own `expect`, checked against the account as
+/// `accounts.resolve { index }` resolves it ([`crate::accounts::expected`]),
+/// then, once the key is known, the address a presented token binds (one
+/// the core minted for the account its prompt showed, an executor's
+/// quoted address, an `intent-replace`'s sender), compared with the key's:
+/// a vault key derived for its address alone, a Ledger's record. Either
+/// differing is `signer_changed`, before the authorization is checked or
+/// spent, so nothing is signed or counted.
 fn signing(
+    state: &VaultState,
     checks: &Checks<'_>,
     signer: Signer,
+    fields: &Map<String, Value>,
     build: impl FnOnce(fc_ledger::Account) -> Result<Operation, fc_ledger::Refusal>,
 ) -> Result<(u32, Signing), ErrorBody> {
+    let expect = crate::accounts::Expect::of(fields)?;
+    let records = checks.approvals.account_records();
+    let bound = checks.approvals.token_signer(fields.get("authorization"));
     match signer {
         Signer::Vault(key) => {
+            if let (KeyRef::Account(index), Some(expect)) = (key, &expect) {
+                crate::accounts::expected(
+                    records,
+                    Some(state),
+                    u64::from(index),
+                    &crate::accounts::Route::Vault,
+                    expect,
+                )?;
+            }
             let (index, key) = vault_account(checks, key)?;
+            // A standing rule counts its use as it authorizes (Q9): a vault
+            // key that can't be derived now, the vault locked, is refused
+            // first, so a signature the lock refuses counts nothing.
+            let standing = fields
+                .get("authorization")
+                .is_some_and(|authorization| authorization.get("standing").is_some());
+            if standing && !state.is_unlocked() {
+                return Err(crate::vault::locked());
+            }
+            if let Some(bound) = bound {
+                let derived = key
+                    .derive(state)
+                    .map_err(crate::vault::locked_or_internal)?;
+                if fc_evm::address_of(derived.signing_key()) != bound {
+                    return Err(crate::accounts::signer_changed(u64::from(index)));
+                }
+            }
             Ok((index, Signing::Vault(key)))
         }
         Signer::Ledger(key) => {
+            if let Some(expect) = &expect {
+                crate::accounts::expected(
+                    records,
+                    Some(state),
+                    u64::from(key.index),
+                    &crate::accounts::Route::Ledger,
+                    expect,
+                )?;
+            }
             let account = ledger_record(checks, &key)?;
+            if bound.is_some_and(|bound| bound != account.address) {
+                return Err(crate::accounts::signer_changed(u64::from(key.index)));
+            }
             let operation = build(account).map_err(device_refusal)?;
             Ok((key.index, Signing::Device(operation)))
         }
@@ -740,7 +809,7 @@ fn handle_parsed(
             let fields = object(
                 params,
                 &["key", "typed_data", "expected_hash"],
-                &["primary_type", "chain_id", "authorization"],
+                &["primary_type", "chain_id", "authorization", "expect"],
             )?;
             let signer = account_key(&fields["key"], signers)?;
             let expected: [u8; 32] = parse_bytes(string(fields, "expected_hash")?, "expected_hash")
@@ -758,7 +827,7 @@ fn handle_parsed(
             let (domain, types, message) = typed_data(&fields["typed_data"])?;
             // The named primary type, as the hash above read it.
             let primary_type = fields.get("primary_type");
-            let (account, signing) = signing(checks, signer, |account| {
+            let (account, signing) = signing(state, checks, signer, fields, |account| {
                 Operation::sign_typed_data(
                     account,
                     domain,
@@ -813,11 +882,11 @@ fn other(
 ) -> Result<Done, ErrorBody> {
     match method {
         "sign.transaction" => {
-            let fields = object(params, &["key", "tx"], &["authorization"])?;
+            let fields = object(params, &["key", "tx"], &["authorization", "expect"])?;
             let signer = account_key(&fields["key"], signers)?;
             let tx = Transaction::from_json(&fields["tx"]).map_err(evm_error)?;
             let prepared = tx.prepare().map_err(evm_error)?;
-            let (account, signing) = signing(checks, signer, |account| {
+            let (account, signing) = signing(state, checks, signer, fields, |account| {
                 Operation::sign_transaction(account, &tx)
             })?;
             let after = authorize(
@@ -843,11 +912,11 @@ fn other(
             raw(&transaction_result(&signed, rule)).map(Done::Reply)
         }
         "sign.message" => {
-            let fields = object(params, &["key", "message"], &["authorization"])?;
+            let fields = object(params, &["key", "message"], &["authorization", "expect"])?;
             let signer = account_key(&fields["key"], signers)?;
             let message = parse_bytes(string(fields, "message")?, "message").map_err(evm_error)?;
             signable(checks.context, &message)?;
-            let (account, signing) = signing(checks, signer, |account| {
+            let (account, signing) = signing(state, checks, signer, fields, |account| {
                 Operation::sign_message(account, message.clone())
             })?;
             let after = authorize(
