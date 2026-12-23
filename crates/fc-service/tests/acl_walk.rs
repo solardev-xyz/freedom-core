@@ -2609,3 +2609,31 @@ fn a_turn_that_verified_nothing_is_not_finished() {
         }
     );
 }
+
+/// An unmarked grant whose subdirectory is already marked with its G, and a
+/// file with one name at the grant's root and one in that subdirectory:
+/// pass 1 skips the marked subdirectory whole, so the second name isn't
+/// counted. The file is skipped, as one with a name outside would be, but
+/// reported apart from those: the start didn't read every tree whole.
+#[test]
+fn a_link_into_a_skipped_marked_directory_is_unconfirmed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["sub/", "sub/y", "other"]);
+    let g = g_for(&top);
+    let sub = top.join("sub");
+    let marked = Grant { path: &sub, sid: g };
+    assert!(
+        acl::walk(&[marked]).finished,
+        "the subdirectory marked with G"
+    );
+    fs::hard_link(sub.join("y"), top.join("x")).unwrap();
+    let walked = acl::walk(&[grant(&top)]);
+    assert!(walked.ready, "{walked:?}");
+    assert_eq!(
+        (walked.linked_outside, walked.linked_unconfirmed),
+        (0, 1),
+        "{walked:?}"
+    );
+}
