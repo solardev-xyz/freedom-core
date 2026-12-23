@@ -1025,6 +1025,16 @@ struct WordsParams {
     words: u8,
 }
 
+/// `host.lifecycle` (design 0018): where the app is.
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase", deny_unknown_fields)]
+enum LifecycleParams {
+    /// It left the screen at this time, in Unix milliseconds.
+    Background { left_at_ms: u64 },
+    /// Braces, so that serde refuses more members here too.
+    Active {},
+}
+
 #[derive(Deserialize)]
 struct MnemonicParams<'a> {
     #[serde(borrow)]
@@ -2178,7 +2188,8 @@ impl Vault {
     pub fn handles(method: &str) -> bool {
         matches!(
             method,
-            "vault.status"
+            "host.lifecycle"
+                | "vault.status"
                 | "vault.lock"
                 | "vault.touch"
                 | "vault.unlock"
@@ -2244,6 +2255,22 @@ impl Vault {
                 self.state.touch(now);
                 Ok(json_result(id, &serde_json::json!({})))
             }
+            // Design 0018, "Suspension". Locks here where it has to: the
+            // word that the app left can come after its five minutes.
+            "host.lifecycle" => params::<LifecycleParams>(raw).map(|p| {
+                let locked = match p {
+                    LifecycleParams::Background { left_at_ms } => {
+                        let (now, gone) = self.clock.now_and_ago(left_at_ms);
+                        self.state.away(gone, now)
+                    }
+                    LifecycleParams::Active {} => self.state.back(self.now_ms()),
+                };
+                if let Some(locked) = locked {
+                    out.push(Out::Send(locked_event(locked)));
+                    self.revoke(&mut out);
+                }
+                json_result(id, &serde_json::json!({}))
+            }),
             "keys.generate_mnemonic" => self.generate(id, raw),
             "keys.validate_mnemonic" => params::<MnemonicParams>(raw).and_then(|p| {
                 let mnemonic = secret(p.mnemonic_b64)?;
@@ -6022,6 +6049,59 @@ pub(crate) mod tests {
         drop(vault);
         assert!(!bee.commit() && !job.commit());
         assert!(claimed.committed());
+    }
+
+    /// Design 0018: the app is suspended for five minutes, and so is the
+    /// core. Its first event after that finds the vault locked, whichever it
+    /// is: the timer, the app's word that it is back, or its word that it
+    /// left, where the suspension came before the core took it.
+    #[test]
+    fn five_minutes_in_the_background_lock_it() {
+        let shell = Context::shell();
+        let lifecycle = |vault: &mut Vault, params: serde_json::Value| {
+            vault.request(1, "host.lifecycle", Some(&params.to_string()), &shell)
+        };
+        let left = |minutes: u64| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let ago = Duration::from_secs(minutes * 60);
+            let at = u64::try_from((now - ago).as_millis()).unwrap();
+            serde_json::json!({ "state": "background", "left_at_ms": at })
+        };
+        let back = serde_json::json!({ "state": "active" });
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+
+        let mut vault = unlocked();
+        assert!(!locked_auto(&lifecycle(&mut vault, left(0))));
+        vault.clock.sleep(minutes(4));
+        assert!(!locked_auto(&vault.tick()));
+        assert!(!locked_auto(&lifecycle(&mut vault, back.clone())));
+        // Five minutes in all, but not in one go.
+        vault.clock.sleep(minutes(2));
+        assert!(!locked_auto(&vault.tick()));
+        lifecycle(&mut vault, left(0));
+        vault.clock.sleep(minutes(5));
+        assert!(locked_auto(&vault.tick()));
+        assert!(!vault.state.is_unlocked());
+
+        let mut vault = unlocked();
+        lifecycle(&mut vault, left(0));
+        vault.clock.sleep(minutes(5));
+        assert!(locked_auto(&lifecycle(&mut vault, back.clone())));
+        assert!(!vault.state.is_unlocked());
+
+        // Taken after the suspension: too late, and just in time.
+        let mut vault = unlocked();
+        assert!(locked_auto(&lifecycle(&mut vault, left(5))));
+        assert!(!vault.state.is_unlocked());
+        assert!(!locked_auto(&lifecycle(&mut vault, back)));
+
+        let mut vault = unlocked();
+        assert!(!locked_auto(&lifecycle(&mut vault, left(4))));
+        assert!(!locked_auto(&vault.tick()));
+        vault.clock.sleep(minutes(1));
+        assert!(locked_auto(&vault.tick()));
     }
 
     /// The one payload a request answered with.

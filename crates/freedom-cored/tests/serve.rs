@@ -905,6 +905,7 @@ fn only_protocol_2_is_spoken() {
     let capabilities: Vec<&str> = vec![
         "core.hello",
         "core.shutdown",
+        "host.lifecycle",
         "vault.status",
         "vault.lock",
         "vault.touch",

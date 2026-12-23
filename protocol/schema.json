@@ -3,6 +3,7 @@
   "methods": [
     { "name": "core.hello", "callers": ["shell"], "mutates": false, "changes": true, "deadline_ms": null },
     { "name": "core.shutdown", "callers": ["shell"], "mutates": false, "changes": true, "deadline_ms": null },
+    { "name": "host.lifecycle", "callers": ["shell"], "mutates": false, "changes": true, "deadline_ms": null },
     { "name": "vault.status", "callers": ["chrome", "shell"], "mutates": false, "changes": false, "deadline_ms": null },
     { "name": "vault.lock", "callers": ["chrome", "shell"], "mutates": false, "changes": true, "deadline_ms": null },
     { "name": "vault.touch", "callers": ["chrome", "shell"], "mutates": false, "changes": true, "deadline_ms": null },

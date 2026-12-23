@@ -14,8 +14,8 @@
   - Whatever would end `serve` ends the engine alone, and the app is told why. It opens a new engine, which starts locked.
   - A job past its commit point can outlive its engine, where on desktop it dies with the process. It keeps the profile's gate until it is done, so two engines never write one profile.
 - **What it costs:** the engine shares its address space with the app's other code. See [Threat model](#threat-model).
-- **`host.lifecycle`** will tell the core that the app went to the background or came back. The core locks after 5 minutes away, the app's rule today.
-- **In steps:** the library comes first ([Steps](#steps)). What the text says of `host.lifecycle` and of the Swift side holds once their steps are in.
+- **`host.lifecycle`** tells the core that the app went to the background or came back. The core locks after 5 minutes away, the app's rule today.
+- **In steps:** the library comes first ([Steps](#steps)). What the text says of the Swift side holds once it is in.
 
 ## Goals and non-goals
 
@@ -132,15 +132,26 @@ On desktop the gate lives as long as the process, and the process's end stops ev
 
 iOS stops the app's threads soon after it leaves the screen, and lets them run on when it comes back.
 
-- **The auto-lock already counts that time.** The vault's clock takes the larger of the monotonic and the wall clock (#80), and the loop applies what is due before it handles the next event. So no request after the return finds a vault that should have locked.
-- **`host.lifecycle`** (new; `shell` only; `{ "state": "background" | "active" }`, answered `{}`):
-  - `background`, while the vault is unlocked, starts a second deadline 5 minutes away, on the vault's clock. A second `background` doesn't move it. Unlocking in the background starts it too.
-  - `active` applies it if it has passed, and ends it.
-  - It locks as the idle timer does, with the same `vault.locked` event. `vault.touch` moves only the idle deadline.
+- **The auto-lock already counts that time.** The vault's clock counts it (#80), and the loop applies what is due before it handles the next event. So no request after the return finds a vault that should have locked.
+- **`host.lifecycle`** (new; `shell` only; answered `{}`) says where the app is:
+  - `{ "state": "background", "left_at_ms": … }`: it left the screen at that time, in Unix milliseconds. The vault locks 5 minutes after it, and at once if they have passed. Saying it again doesn't move that.
+  - `{ "state": "active" }`: it is back. That locks the vault if the time has passed, and ends the deadline.
+  - It locks as the idle timer does, with the same `vault.locked` event. `vault.touch` moves only the idle deadline. An unlock that ends while the app is away gets no more time, and after the five minutes it is refused (`vault_locked`).
+- **A word that comes late counts from when the app left.** iOS can suspend the app with `background` still on its way, and the engine then takes it only on the return. So the app doesn't have to wait for its answer. It has to:
+  - note the time when it leaves, not when it sends, and whether or not its screen shows the wallet as unlocked. With several scenes it leaves when the last one does.
+  - send everything through one queue: `background`, then `active`, then what the user asks for after the return. An `active` that comes late only locks early.
+  - tell a new engine too. One that is opened while the app is away hears `background` with the same time, right after its `core.hello`.
+  - treat a refused or unanswered word as a bug, and end the engine. A new one is locked.
+- **What the time is measured by.** Until the word arrives, the wall clock, which someone with the phone unlocked can set. From then on the vault's clock, which nobody can set back.
 
-  *Weighed:* the app calling `vault.lock` on its return, as it does today. Then every app has to get the order right between that call and the first request after the return.
+  *Weighed:* the app waiting for `background`'s answer before it lets iOS suspend it, with the time counted from when the engine took the word. Then a word that didn't get through in the seconds iOS gives has to end the engine, or the time away isn't counted.
+
+  *Weighed too:* the app calling `vault.lock` on its return, as it does today. Every app would have to get that right by itself, and a vault that nobody returns to would stay unlocked for as long as the app runs on in the background.
+- **While the app is suspended the seed stays in memory,** as in today's app: nothing runs that could wipe it. It goes when the app returns too late, or when iOS ends the app.
+
 - **The app ends its own reads.** Requests to servers that were under way when it was suspended fail or pass their deadline, and are asked again.
 - **The gate is held while the app is suspended.** iOS ends an app that is suspended while it holds a lock on a file in a container it *shares* with other apps. The locks are in the app's own container. It has to be checked on a device before this ships.
+- **Desktop never calls it.** Its core runs on behind other windows, and its auto-lock counts the time the computer sleeps.
 
 ## iOS builds
 

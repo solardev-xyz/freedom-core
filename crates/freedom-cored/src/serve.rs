@@ -245,6 +245,7 @@ fn chain_read_is_swarms(tag: u64) -> bool {
 const CAPABILITIES: &[&str] = &[
     "core.hello",
     "core.shutdown",
+    "host.lifecycle",
     "vault.status",
     "vault.lock",
     "vault.touch",

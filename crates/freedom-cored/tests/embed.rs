@@ -373,6 +373,66 @@ fn a_process_runs_one_engine_at_a_time() {
     assert_eq!(shell.close(), End::Closed);
 }
 
+/// `host.lifecycle`, over the wire. When it locks: `src/vault.rs` and
+/// fc-vault, on a clock they hold.
+#[test]
+fn the_app_says_when_it_leaves_and_comes_back() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    shell.call("chrome", "vault.import", import());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let left = |ago: Duration| {
+        let at = u64::try_from((now - ago).as_millis()).unwrap();
+        json!({ "state": "background", "left_at_ms": at })
+    };
+    let active = json!({ "state": "active" });
+    let say = |shell: &mut Shell, params: &Value| {
+        let reply = shell.call("shell", "host.lifecycle", params.clone());
+        assert_eq!(reply["result"], json!({}), "{params}");
+        let status = shell.call("chrome", "vault.status", json!({}));
+        status["result"]["unlocked"].as_bool().unwrap()
+    };
+    let leaves = left(Duration::ZERO);
+    for params in [&leaves, &leaves, &active, &active] {
+        assert!(say(&mut shell, params), "{params}");
+    }
+    // Suspended before the core took the word: it comes an hour late, with
+    // what the app sent on its return right behind it.
+    let hour = left(Duration::from_secs(60 * 60));
+    let late = [
+        shell.begin("shell", "host.lifecycle", hour.clone()),
+        shell.begin("shell", "host.lifecycle", active.clone()),
+        shell.begin("chrome", "vault.status", json!({})),
+    ];
+    let [_, _, status] = late.map(|id| shell.answer(id).unwrap());
+    assert_eq!(status["result"]["unlocked"], false);
+    // An unlock that ends too late is none.
+    assert!(!say(&mut shell, &hour));
+    let reply = shell.call("chrome", "vault.unlock", unlock());
+    assert_eq!(reply["error"]["code"], "vault_locked", "{reply}");
+    assert!(!say(&mut shell, &active));
+    let reply = shell.call("chrome", "vault.unlock", unlock());
+    assert!(reply["result"]["addresses"].is_object(), "{reply}");
+    for params in [
+        json!({}),
+        json!({ "state": "suspended" }),
+        json!({ "state": "background" }),
+        json!({ "state": "background", "left_at_ms": -1 }),
+        json!({ "state": "background", "left_at_ms": 1, "why": "" }),
+        json!({ "state": "active", "left_at_ms": 1 }),
+    ] {
+        let reply = shell.call("shell", "host.lifecycle", params);
+        assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
+    }
+    let reply = shell.call("chrome", "host.lifecycle", json!({ "state": "active" }));
+    assert_eq!(reply["error"]["code"], "forbidden", "{reply}");
+    assert_eq!(shell.close(), End::Closed);
+}
+
 #[test]
 fn dropping_the_handle_ends_the_engine() {
     let _alone = alone();

@@ -221,7 +221,7 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
 
 - **Epochs:** the vault state machine has an **epoch** counter. Unlock moves it to a new epoch. Lock, auto-lock, delete and shutdown **revoke** it immediately.
 - **Lock is control traffic.** `vault.lock`, the auto-lock timer and `core.shutdown` run on the control path. They never wait behind KDF work or a write. Their acknowledgement means the epoch is revoked and the resident secrets are wiped.
-- **The auto-lock counts time asleep** (#80). The monotonic clocks of Linux and macOS stop while the machine sleeps, so a vault left unlocked with 14 minutes to go would still have 14 minutes after days asleep. The vault's clock therefore advances, at each reading, by the larger of what the monotonic clock and the wall clock say has passed since the previous one:
+- **The auto-lock counts time asleep** (#80). The monotonic clocks Rust's `Instant` reads on Linux and macOS stop while the machine sleeps, so a vault left unlocked with 14 minutes to go would still have 14 minutes after days asleep. The vault's clock therefore advances, at each reading, by the larger of what a monotonic clock and the wall clock say has passed since the previous one. The monotonic clock is the system's other one, which counts sleep (Linux and Android: `CLOCK_BOOTTIME`; Apple's systems: `CLOCK_MONOTONIC`; Windows' `Instant` does already):
   - a wall clock set back holds nothing back, since the monotonic reading carries the clock;
   - a wall clock set forward only locks early.
 
@@ -427,6 +427,7 @@ Main's proxy has to reproduce each JS handler: argument checks and defaults, the
 | `keys.generate_mnemonic`, `keys.validate_mnemonic` | see parity table | generate returns `{ mnemonic }` |
 | `vault.create`, `vault.import`, `vault.unlock`, `vault.lock`, `vault.verify_password`, `vault.change_password`, `vault.delete` | see parity table | create returns `{ mnemonic, addresses }`; import and unlock return `{ addresses }` |
 | `vault.touch` | → `{}` | restarts the auto-lock timer if unlocked |
+| `host.lifecycle` | `state`: `background`, with `left_at_ms` (Unix time), or `active` → `{}` | an app that runs the engine in its own process says where it is ([0018](0018-engine-in-an-app.md#suspension)): the vault locks 5 minutes after it left. Desktop never calls it |
 | `vault.export_mnemonic`, `vault.export_private_key` | see parity table | permanent, user-requested backup exports |
 | `keys.preview_import` | `{ mnemonic_b64, passphrase_b64?, path? }` → `{ address, path, main_wallet }` | `previewImport` (freedom-browser #1107): the address an import would give, at `path` or the main wallet's, before anything is saved. It is the only check there is on a [passphrase](#passphrases). Needs no vault and keeps nothing; its refusals are `vault.import`'s and [`accounts.add_at_path`](0013-profiles.md#vault-metajson)'s |
 | `keys.addresses` | `{ accounts?: [u32], publishers?: [u32] }` → `{ user_wallets, bee_wallet, publishers, radicle: { public_key, did, node_id } }` | public data only; needs an unlocked vault |
