@@ -148,6 +148,14 @@ pub(super) struct Detach {
     unread: bool,
 }
 
+#[cfg(test)]
+impl Detach {
+    /// Its site.
+    pub(super) fn site(&self) -> &JsString {
+        &self.key
+    }
+}
+
 /// The detaches the swarm thread works on in one turn, at most: one site's
 /// transaction and its narrowing's writes each.
 pub(super) const DETACH_STEPS: usize = 16;
@@ -379,9 +387,11 @@ impl Engine {
             inserted,
             ..
         } = op;
+        let before = changed.len();
         let step = with_stores(shared, io, changed, inserted, None, |stores| {
             op.start(stores)
         });
+        self.close_written(io, id, before);
         self.op_step(io, now, id, step);
         Ok(())
     }
@@ -407,10 +417,12 @@ impl Engine {
             inserted,
             ..
         } = op;
+        let before = changed.len();
         let step = with_stores(shared, io, changed, inserted, None, |stores| match input {
             OpInput::Changed(answer) => op.changed(answer, stores),
             OpInput::Retry => op.retry(stores),
         });
+        self.close_written(io, id, before);
         self.op_step(io, now, id, step);
         Ok(())
     }
@@ -659,9 +671,11 @@ impl Engine {
             inserted,
             ..
         } = op;
+        let before = changed.len();
         let step = with_stores(shared, io, changed, inserted, None, |stores| {
             op.answer(ask_id, event, stores)
         });
+        self.close_written(io, id, before);
         self.op_step(io, now, id, step);
     }
 
@@ -881,9 +895,11 @@ impl Engine {
                     inserted,
                     ..
                 } = op;
+                let before = changed.len();
                 let step = with_stores(shared, io, changed, inserted, None, |stores| {
                     op.through_hold(stores)
                 });
+                self.close_written(io, id, before);
                 self.op_step(io, now, id, step);
             }
             _ => self.op_cancel(io, id, protocol_busy()),
@@ -1028,14 +1044,83 @@ impl Engine {
         })
     }
 
-    /// The sites whose user's narrowing waits to replay their journal
-    /// itself (its recovery failed, and it waits for its retry): no other
-    /// change replays that journal meanwhile ([`Shared::held_replays`]).
+    /// The user's narrowings queued after the detach at `at`, of its site,
+    /// taken back again, each with its own number of the loop's last
+    /// connect (D17): a journal of the site that detach replayed (its own,
+    /// which it may replay though held) gives back what they took, and they
+    /// may not run in this turn (the detach waits for a retry, or the
+    /// turn's share is done), so memory would grant it until they do. Each
+    /// is made again as its own detach will make it.
+    fn close_later(&mut self, io: &mut impl Io, at: usize, changed: &mut Vec<JsString>) {
+        let Some(key) = self.detaches.get(at).map(|detach| detach.key.clone()) else {
+            return;
+        };
+        let later: Vec<Detach> = self
+            .detaches
+            .iter()
+            .skip(at + 1)
+            .filter(|detach| detach.narrowed && detach.key == key)
+            .cloned()
+            .collect();
+        self.close_each(io, later, changed);
+    }
+
+    /// After op `id` wrote the Swarm grants of a site (its changed sites
+    /// past `before`), the user's narrowings queued for that site taken
+    /// back again, each with its own number of the loop's last connect
+    /// (D17). An op of a site runs while one of the site's narrowings is
+    /// queued only where it came first (a later one waits for the detach),
+    /// as a decide that waited behind an earlier detach, or a check whose
+    /// fetch was out: what it gives back the narrowing's detach would take
+    /// again, but memory would grant it until then. What that changes is
+    /// told after the op's answer.
+    fn close_written(&mut self, io: &mut impl Io, id: u64, before: usize) {
+        let written: Vec<JsString> = self
+            .ops
+            .get(&id)
+            .and_then(|op| op.changed.get(before..))
+            .map(<[JsString]>::to_vec)
+            .unwrap_or_default();
+        if written.is_empty() {
+            return;
+        }
+        let queued: Vec<Detach> = self
+            .detaches
+            .iter()
+            .filter(|detach| detach.narrowed && written.contains(&detach.key))
+            .cloned()
+            .collect();
+        let mut closed = Vec::new();
+        self.close_each(io, queued, &mut closed);
+        self.tell_changed(io, Some(id), closed);
+    }
+
+    /// Each of `detaches`' narrowings made again on the stores, with its
+    /// own number of the loop's last connect (D17), as its detach makes it
+    /// ([`ops::close`]).
+    fn close_each(&mut self, io: &mut impl Io, detaches: Vec<Detach>, changed: &mut Vec<JsString>) {
+        for detach in detaches {
+            with_stores(
+                &mut self.shared,
+                io,
+                changed,
+                &mut None,
+                Some((detach.since, &detach.key)),
+                |stores| ops::close(stores, &detach.key, detach.projection),
+            );
+        }
+    }
+
+    /// The sites with a user's narrowing queued, whatever it waits for (its
+    /// recovery's retry, an earlier op of its site, SW-1's hold, the files'
+    /// settlement): it replays their journal itself and takes the narrowing
+    /// again after it, so no other change replays that journal meanwhile
+    /// ([`Shared::held_replays`]).
     fn hold_replays(&mut self) {
         self.shared.held_replays = self
             .detaches
             .iter()
-            .filter(|detach| detach.narrowed && detach.unread)
+            .filter(|detach| detach.narrowed)
             .map(|detach| detach.key.clone())
             .collect();
     }
@@ -1204,14 +1289,16 @@ impl Engine {
             // store is unread (design 0015); this is a store that became
             // unread after the change stood.
             let step = if self.stores_ready(io).is_ok() {
-                with_stores(
+                let step = with_stores(
                     &mut self.shared,
                     io,
                     &mut changed,
                     &mut None,
                     Some((detach.since, &detach.key)),
                     |stores| detach_step(stores, &detach),
-                )
+                );
+                self.close_later(io, at, &mut changed);
+                step
             } else {
                 DetachStep::Unread
             };

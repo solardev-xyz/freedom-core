@@ -5178,3 +5178,272 @@ fn a_returning_check_waits_for_a_held_journal() {
     assert!(file.get("pending").is_none(), "{file}");
     assert!(file["records"].get(c).is_none(), "C pruned after");
 }
+
+/// The state machine's seed 57: a journal is held for any queued
+/// narrowing of its site, not only one waiting for its recovery's retry.
+/// B's allow saves its journal and makes its grants, its commit failing;
+/// B's check is out; the user disconnects B, whose detach waits behind
+/// that check. Another site's widening detach then runs: its replay of B's
+/// journal is refused, so B stays disconnected. Once B's check answers, the
+/// narrowing replays B's journal itself and disconnects B again.
+#[test]
+fn a_journal_is_held_for_a_narrowing_waiting_behind_its_sites_op() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let c = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    // B's check out, its first fetch left.
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    // B's allow: its journal saved, its grants made, its commit failing.
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(4)).contains("error_typed"));
+    io.fail_saves_from = None;
+    assert!(connected(&mut engine), "the allow's connection");
+    // The user disconnects B: its detach waits behind B's check.
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "behind B's check");
+    assert!(!connected(&mut engine));
+    // Another site's widening detach: its replay of B's journal is refused.
+    let _ = engine.shared_mut().grants.lock().unwrap().connect(c, 1);
+    let rule = Projection::AutoApprove(Capability::Publish);
+    engine.grant_changed(&mut io, 0, c, rule, 0, false).unwrap();
+    assert!(!connected(&mut engine), "B stays disconnected");
+    assert!(
+        io.manifest_saves.last().unwrap().contains("\"pending\""),
+        "B's journal kept"
+    );
+    // B's check answers, its fetches absent; the narrowing then replays
+    // B's journal itself.
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    engine.response(&mut io, 0, fetch, Ok(&missing)).unwrap();
+    let (second, _, _) = io.last();
+    engine.response(&mut io, 0, second, Ok(&missing)).unwrap();
+    let _ = io.answer_of(3);
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(engine.detaches.is_empty(), "the narrowing ran");
+    assert!(!connected(&mut engine), "B disconnected after its replay");
+    assert!(
+        !io.manifest_saves.last().unwrap().contains("\"pending\""),
+        "B's journal committed"
+    );
+}
+
+/// Twelfth round, from the state machine's seed 1073: B's allow journaled
+/// and its commit failing; the user turns B's publish rule off while saves
+/// fail (its detach waits for its retry), then disconnects B, queued behind
+/// it. The rule's retry replays B's journal, which gives the connection
+/// back, and fails to commit it (the OS fails the read of the file the save
+/// copies): the disconnect waiting behind it is taken back again at once,
+/// so memory never grants B's connection, and runs once the journal
+/// commits.
+#[test]
+fn a_replay_takes_back_the_sites_later_narrowings_too() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let publish = |engine: &Engine| {
+        engine
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    };
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    // B's allow: its journal saved, its grants made, its commit failing.
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(4)).contains("error_typed"));
+    assert!(
+        connected(&mut engine) && publish(&engine),
+        "the allow's grants"
+    );
+    // The user turns the rule off, every save failing: its detach can't
+    // commit the journal, takes the rule off again, and waits.
+    io.fail_saves_from = Some(io.manifest_saves.len());
+    let _ = engine
+        .shared()
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(SITE_BZZ, SwarmFlag::Publish, false);
+    let rule = Projection::AutoApprove(Capability::Publish);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "the rule's narrowing waits");
+    // The user disconnects B: its detach waits behind the rule's.
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 2, "the disconnect behind it");
+    assert!(!connected(&mut engine));
+    // Saves work, but the OS fails the read of the file the next one
+    // copies: the rule's retry replays B's journal and can't commit it.
+    io.fail_saves_from = None;
+    io.os_fails_next_copies = 1;
+    engine.tick(&mut io, 120_000).unwrap();
+    assert_eq!(engine.detaches.len(), 2, "both wait");
+    assert!(
+        io.manifest_saves.last().unwrap().contains("\"pending\""),
+        "B's journal kept"
+    );
+    assert!(!connected(&mut engine), "the disconnect taken again");
+    assert!(!publish(&engine), "the rule taken again");
+    // The next retry commits the journal; both narrowings run.
+    engine.tick(&mut io, 240_000).unwrap();
+    assert!(engine.detaches.is_empty(), "both ran");
+    assert!(!connected(&mut engine) && !publish(&engine));
+    assert!(
+        !io.manifest_saves.last().unwrap().contains("\"pending\""),
+        "B's journal committed"
+    );
+}
+
+/// Twelfth round, from the state machine's seed 19540: B connected, B's
+/// check out, the user's publish rule-off waits behind it; a second check
+/// of B and B's allow come next and wait behind that narrowing; then the
+/// user disconnects B. Once the first check answers, the rule's detach
+/// runs, the second check sends its fetch, and the allow, which came
+/// before the disconnect, connects B again while the disconnect's detach
+/// waits for the second check: the disconnect is made again at once, so
+/// memory never grants B's connection meanwhile, and its detach runs once
+/// the check answers.
+#[test]
+fn an_older_decide_running_after_a_disconnect_leaves_it_off() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .connect(SITE_BZZ, 1);
+    // B's check out, its first fetch left.
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    // The user's rule-off: its detach waits behind B's check.
+    let rule = Projection::AutoApprove(Capability::Publish);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "behind B's check");
+    // Another check of B, after the rule-off: it waits behind the rule's
+    // detach, then stays out.
+    engine
+        .op(
+            &mut io,
+            0,
+            5,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    // B's allow waits behind the rule's detach.
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(
+        !io.answers.iter().any(|(id, _)| *id == 4),
+        "the allow waits"
+    );
+    // The user disconnects B, after the allow.
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 2, "the disconnect behind it");
+    // B's check answers, the same manifest again; its save and the rule's
+    // detach's fail, B's record left as it was (the allow's consent
+    // stands), and the allow runs, which connects B.
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
+    })
+    .to_string();
+    io.fail_next_saves = 2;
+    engine.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
+    let _ = io.answer_of(3);
+    let decided = result_of(io.answer_of(4));
+    assert!(decided.contains("allowed"), "{decided}");
+    // The disconnect's detach waits behind the second check, still out.
+    assert_eq!(engine.detaches.len(), 1, "the disconnect waits");
+    assert!(!connected(&mut engine), "B's disconnect made again");
+    // The second check answers: the disconnect's detach runs.
+    let (second, _, _) = io.last();
+    engine.response(&mut io, 0, second, Ok(&reply)).unwrap();
+    let _ = io.answer_of(5);
+    assert!(engine.detaches.is_empty(), "the disconnect ran");
+    assert!(!connected(&mut engine), "B disconnected");
+}

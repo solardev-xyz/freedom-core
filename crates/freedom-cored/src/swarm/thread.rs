@@ -1639,8 +1639,8 @@ impl Io for Wire {
 /// write from the swarm thread (D2), under the shared store's lock; while
 /// the event loop's failed narrowing left it behind memory, every write
 /// writes it (D17).
-struct GrantsFile {
-    file: crate::grants::SwarmFile,
+pub(super) struct GrantsFile {
+    pub(super) file: crate::grants::SwarmFile,
 }
 
 /// What a caller reads when the Swarm grants' write fails: a fixed text,

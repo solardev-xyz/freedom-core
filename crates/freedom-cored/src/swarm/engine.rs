@@ -610,9 +610,9 @@ pub struct Shared {
     /// writes a user's Swarm permission change (design 0015): set while the
     /// feed store, or the manifest store, couldn't be read.
     pub stores_unread: crate::grants::StoresUnread,
-    /// The sites whose user's narrowing waits to replay their manifest
-    /// journal itself ([`Detach`]'s unread): no other change replays it
-    /// meanwhile ([`ops::Grants::replay_held`]).
+    /// The sites with a user's narrowing queued, which replays their
+    /// manifest journal itself: no other change replays it meanwhile
+    /// ([`ops::Grants::replay_held`]).
     pub held_replays: Vec<JsString>,
     /// A change found a journal held so: the narrowing is tried again at
     /// once.

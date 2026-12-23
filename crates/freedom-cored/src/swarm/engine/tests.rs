@@ -16,6 +16,7 @@ mod stream_tests;
 
 /// Main's own methods' tests (SWM-4 PR 9).
 mod shell_tests;
+mod state_machine;
 
 /// `deriveSharedSecrets`' secrets, from the vault to the frame, and what
 /// they leave behind.
@@ -60,6 +61,20 @@ struct Fake {
     os_fails_next_reads: u32,
     /// How far the wall clock has moved on from its start.
     wall_later: u64,
+    /// One-shot failures, each taking effect once per count: the next
+    /// reads of the manifest's backup, the next saves' copy reads, the
+    /// next manifest saves and the next feed writes.
+    os_fails_next_backups: u32,
+    os_fails_next_copies: u32,
+    fail_next_saves: u32,
+    fail_next_feeds: u32,
+    /// Each draw of `random` distinct (a counter in its first bytes) where
+    /// set, as the OS's are; else the same bytes each time.
+    distinct_random: bool,
+    randoms: u64,
+    /// Whether the last read of the manifest store's files (the file, the
+    /// backup it needed, or a save's copy) was one the OS failed.
+    last_manifest_read_failed: bool,
     /// `swarm-feeds.json` read again where it was unread: `None` while the
     /// OS still fails the read; how many times it was tried.
     reread: Option<FeedStore>,
@@ -165,6 +180,10 @@ impl Io for Fake {
         if self.fail_feeds {
             return Err(JsString::from("disk full"));
         }
+        if self.fail_next_feeds > 0 {
+            self.fail_next_feeds -= 1;
+            return Err(JsString::from("disk full"));
+        }
         self.feed_texts.push(text.to_owned());
         Ok(())
     }
@@ -181,8 +200,17 @@ impl Io for Fake {
         if self.fail_manifests || from || dead {
             return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
-        if self.os_fails_copy && save.backup && !self.manifest_saves.is_empty() {
+        if save.backup
+            && !self.manifest_saves.is_empty()
+            && (self.os_fails_copy || self.os_fails_next_copies > 0)
+        {
+            self.os_fails_next_copies = self.os_fails_next_copies.saturating_sub(1);
+            self.last_manifest_read_failed = true;
             return Err(SaveFailed::CopyUnread);
+        }
+        if self.fail_next_saves > 0 {
+            self.fail_next_saves -= 1;
+            return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after
@@ -214,12 +242,15 @@ impl Io for Fake {
             self.status_at_reads.push(seen);
         }
         if self.os_fails_reads {
+            self.last_manifest_read_failed = true;
             return FileRead::Failed;
         }
         if self.os_fails_next_reads > 0 {
             self.os_fails_next_reads -= 1;
+            self.last_manifest_read_failed = true;
             return FileRead::Failed;
         }
+        self.last_manifest_read_failed = false;
         if self.fail_reads > 0 {
             if self.fail_reads != u32::MAX {
                 self.fail_reads -= 1;
@@ -239,7 +270,9 @@ impl Io for Fake {
     }
     fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
         use fc_swarm_provider::stores::manifests::FileRead;
-        if self.os_fails_backup {
+        if self.os_fails_backup || self.os_fails_next_backups > 0 {
+            self.os_fails_next_backups = self.os_fails_next_backups.saturating_sub(1);
+            self.last_manifest_read_failed = true;
             return FileRead::Failed;
         }
         FileRead::found(self.backup.clone().map(String::into_bytes))
@@ -249,7 +282,12 @@ impl Io for Fake {
         self.reread.take()
     }
     fn random(&mut self) -> Option<[u8; 24]> {
-        Some([7; 24])
+        let mut bytes = [7; 24];
+        if self.distinct_random {
+            self.randoms += 1;
+            bytes[..8].copy_from_slice(&self.randoms.to_le_bytes());
+        }
+        Some(bytes)
     }
     fn history_rows(&mut self, statement: &Statement) -> Result<Vec<Row>, JsString> {
         self.statements.push(statement.clone());
