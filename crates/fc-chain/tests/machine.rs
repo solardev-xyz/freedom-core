@@ -3850,6 +3850,67 @@ fn other_errors_and_too_few_reverts_agree_on_nothing() {
 }
 
 #[test]
+fn what_the_members_said_is_the_error_when_nobody_answers() {
+    const POOR: &str = "insufficient funds for gas * price + value";
+    let down = || Answer::Failed(Transport::Network);
+    let thrown = |sources: &[&'static str], endpoints: &[&'static str], answers: Vec<Answer>| {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(1, sources, endpoints, ("3", "2", "5000"))],
+        );
+        let id = world.submit(read(1, "eth_estimateGas", CALL), None);
+        for (at, answer) in answers.into_iter().enumerate() {
+            let io = world.rpcs()[at].0;
+            world.answer(io, answer);
+        }
+        match &world.reply(id).result {
+            Err(ChainError::Thrown(thrown)) => (
+                thrown.message.to_string_lossy(),
+                thrown.code().unwrap_or("none").to_owned(),
+            ),
+            other => panic!("{other:?}"),
+        }
+    };
+    let poor = || node_error(-32000, POOR);
+    let said = |text: &str, code: &str| (text.to_owned(), code.to_owned());
+    let every: &[&'static str] = &["quorum", "direct"];
+    // Direct has nobody left to ask, or doesn't come next.
+    for sources in [every, &["quorum"]] {
+        let answers = vec![poor(), poor(), poor()];
+        assert_eq!(
+            thrown(sources, &["a", "b", "c"], answers),
+            said(POOR, "-32000")
+        );
+    }
+    // The last one in the registry's order that said something, whoever was
+    // first.
+    let answers = vec![node_error(-32000, "one"), node_error(-32005, "two"), down()];
+    assert_eq!(
+        thrown(every, &["a", "b", "c"], answers),
+        said("two", "-32005")
+    );
+    // What Direct's own endpoint says goes first, as before.
+    let answers = vec![poor(), poor(), poor(), node_error(-32001, "no block")];
+    assert_eq!(
+        thrown(every, &["a", "b", "c", "d"], answers),
+        said("no block", "-32001")
+    );
+    // Without a word from anyone, or with answers that differ, it is the
+    // report.
+    let (text, code) = thrown(every, &["a", "b", "c"], vec![down(), down(), down()]);
+    assert!(text.starts_with("All chain sources failed"), "{text}");
+    assert_eq!(code, "none");
+    let answers = vec![ok("\"0x01\""), poor(), ok("\"0x02\"")];
+    let (text, _) = thrown(&["quorum"], &["a", "b", "c"], answers);
+    assert!(text.starts_with("All chain sources failed"), "{text}");
+    // Nor is it one that would fill the request's memory.
+    let long = "x".repeat(1_100);
+    let answers = vec![node_error(-32000, &long), down(), down()];
+    let (text, _) = thrown(every, &["a", "b", "c"], answers);
+    assert!(text.starts_with("All chain sources failed"), "{text}");
+}
+
+#[test]
 fn a_revert_after_the_verification_timer_agrees_with_none() {
     // A page's read gives the quorum 2 s, and Direct its members' 5.
     for (second, agreed) in [(1_999, true), (2_001, false)] {

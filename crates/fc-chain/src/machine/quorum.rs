@@ -9,7 +9,7 @@ use std::task::Poll;
 
 use super::config::{ms, number_text, slice_end};
 use super::ctx::{Req, started};
-use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
+use super::error::{FailureKind, Fallback, Origin, Prop, QuorumMiss, Thrown};
 use super::exchange::{ResultText, digest, exchange};
 use super::logs::{Keeper, LogRange};
 use super::read::SourceResult;
@@ -17,6 +17,10 @@ use super::route::CALL_OBJECT_METHODS;
 use super::trust::{direct_level, quorum_trust};
 use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
 use crate::stable::StableDigest;
+
+/// The longest error of a member's that is kept for the caller. A longer one
+/// would take the room that the next answers need.
+const REFUSAL_BYTES: usize = 2048;
 
 /// A round's options.
 #[derive(Clone, Copy)]
@@ -130,6 +134,7 @@ async fn round(
     // stays a failure, and the others are heard.
     let reverts_count = chain.quorum_verifies() && CALL_OBJECT_METHODS.contains(&method);
     let mut reverts: Vec<Reverts> = Vec::new();
+    let mut refusal: Option<(usize, Thrown)> = None;
     let mut fulfilled: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
     for (vote, index) in prior.votes.iter().rev().zip(1..) {
@@ -239,6 +244,12 @@ async fn round(
                         answered[i] = true;
                     }
                     errors.push(kind);
+                    if error.origin == Origin::Node
+                        && error.bytes() <= REFUSAL_BYTES
+                        && refusal.as_ref().is_none_or(|(at, _)| *at < i)
+                    {
+                        refusal = Some((i, error.clone()));
+                    }
                     // Past the verification timer nothing wins any more: only
                     // Direct still waits for these members.
                     if reverts_count
@@ -389,6 +400,9 @@ async fn round(
             error.quorum = Some(Rc::new(QuorumMiss {
                 unanswered,
                 attempted: urls,
+                refusal: refusal
+                    .filter(|_| fallback.is_none())
+                    .map(|(_, error)| error),
                 fallback,
                 serves_span: false,
             }));
@@ -604,6 +618,7 @@ async fn scan(
                 unanswered,
                 attempted: queried,
                 fallback,
+                refusal: None,
                 serves_span: !to_direct,
             }));
         }

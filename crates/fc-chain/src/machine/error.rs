@@ -103,6 +103,9 @@ pub(crate) struct QuorumMiss {
     pub attempted: Vec<String>,
     /// `directFallback`: the lowest-index member that answered.
     pub fallback: Option<Rc<Fallback>>,
+    /// The JSON-RPC error of the last member, in registry order, that sent
+    /// one, when none gave a result (deviation `member-errors`).
+    pub refusal: Option<Thrown>,
     /// `quorumServesSpan`: a quorum is known to serve this log scan's span,
     /// so Direct isn't asked to settle it.
     pub serves_span: bool,

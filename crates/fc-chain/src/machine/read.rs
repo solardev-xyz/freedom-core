@@ -510,6 +510,13 @@ pub(crate) async fn read(
                 if source == "quorum"
                     && let Some(miss) = &error.quorum
                 {
+                    // An Ant scan's errors are ranked: the keeper has what
+                    // Ant can act on.
+                    if let Some(refusal) = &miss.refusal
+                        && options.ranker.is_none()
+                    {
+                        last_rpc_error = Some(refusal.clone());
+                    }
                     if miss.serves_span {
                         quorum_keeps_span = true;
                     } else {
