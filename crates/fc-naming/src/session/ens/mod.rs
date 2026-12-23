@@ -44,8 +44,7 @@ pub enum Request {
     Prefetch {
         uri: String,
     },
-    /// A whole verifier operation through main's adapter (design 0004,
-    /// Verified operations).
+    /// A verifier operation in main (design 0004, Verified operations).
     Verified(VerifiedOp),
     /// GET (or POST with `body`) of `endpoint`'s URL + `path`.
     Tezos {
@@ -59,14 +58,8 @@ pub enum Request {
 /// A verifier operation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VerifiedOp {
-    /// `resolveMyotisEnsRecord({ method, name, addressHex, coinType })`.
-    MyotisRecord {
-        method: &'static str,
-        name: Option<String>,
-        address: Option<String>,
-        coin_type: u64,
-    },
-    /// `myotisManager.ethCall` at `latest`, then the optimistic block.
+    /// `myotisManager.ethCall` at `latest`, then the optimistic block: a
+    /// result, or the revert it proves.
     MyotisCall { to: [u8; 20], data: Vec<u8> },
 }
 

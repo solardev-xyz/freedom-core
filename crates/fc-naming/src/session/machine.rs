@@ -195,12 +195,7 @@ fn request_bytes(request: &Request) -> usize {
             body,
             ..
         } => endpoint.len() + path.len() + body.as_ref().map_or(0, String::len),
-        Request::Verified(op) => match op {
-            super::ens::VerifiedOp::MyotisRecord { name, address, .. } => {
-                name.as_ref().map_or(0, String::len) + address.as_ref().map_or(0, String::len)
-            }
-            super::ens::VerifiedOp::MyotisCall { data, .. } => data.len(),
-        },
+        Request::Verified(super::ens::VerifiedOp::MyotisCall { data, .. }) => data.len(),
     }
 }
 

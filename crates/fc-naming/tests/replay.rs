@@ -475,12 +475,21 @@ impl Driver {
             "prefetch" => Answer::Done,
             "verified-op" => Answer::Verified(if let Some(result) = answer.get("result") {
                 Verified::Result(result.clone())
-            } else if let Some(revert) = answer.get("revert") {
-                Verified::Revert(
-                    fc_naming::session::rpc::hex_string(str_of(Some(revert))).unwrap_or_default(),
-                )
             } else {
                 Verified::Failure(str_of(answer.get("failure")).to_owned())
+            }),
+            // One call of a record operation, as main answers it now: its
+            // result, the revert it proves (`invalid_argument` where that
+            // has no byte form), or a failure.
+            "verified" => Answer::Verified(if let Some(data) = answer.get("data") {
+                Verified::Result(JsValue::Object(vec![("resultHex".into(), data.clone())]))
+            } else if let Some(revert) = answer.get("revert") {
+                match fc_naming::session::rpc::hex_string(str_of(Some(revert))) {
+                    Some(revert) => Verified::Revert(revert),
+                    None => Verified::Failure("invalid_argument".into()),
+                }
+            } else {
+                Verified::Failure("error".into())
             }),
             _ => return,
         };
@@ -517,9 +526,7 @@ impl Driver {
                 Request::Prefetch { uri } => {
                     kind == "prefetch" && str_of(e.get("uri")) == uri && num(e.get("t")) == at
                 }
-                Request::Verified(op) => {
-                    kind == "verified-op" && num(e.get("t")) == at && verified_matches(op, e)
-                }
+                Request::Verified(op) => num(e.get("t")) == at && verified_matches(op, e),
                 Request::Tezos {
                     endpoint,
                     post,
@@ -538,37 +545,53 @@ impl Driver {
     }
 }
 
-/// A verifier operation against a recorded one.
+/// A Myotis call against a recorded one: an operation of its own (a
+/// NameNFT call), or one of the calls inside a record operation.
 fn verified_matches(op: &VerifiedOp, e: &JsValue) -> bool {
-    let p = e.get("params").cloned().unwrap_or(JsValue::Null);
-    let text = |key: &str| {
-        p.get(key)
-            .and_then(JsValue::as_str)
-            .map(str::to_ascii_lowercase)
+    let VerifiedOp::MyotisCall { to, data } = op;
+    let params = e.get("params");
+    let call = match str_of(e.get("kind")) {
+        "verified-op" if str_of(e.get("op")) == "call" => params,
+        "verified" => match params.and_then(JsValue::as_array) {
+            Some([call, block]) if block.as_str() == Some("latest") => Some(call),
+            _ => None,
+        },
+        _ => None,
     };
-    let host = str_of(e.get("host"));
-    let op_name = str_of(e.get("op"));
-    match op {
-        VerifiedOp::MyotisRecord {
-            method,
-            name,
-            address,
-            coin_type,
-        } => {
-            host == "myotis"
-                && op_name == "record"
-                && text("method").as_deref() == Some(*method)
-                && text("name") == name.as_ref().map(|n| n.to_ascii_lowercase())
-                && text("address") == address.as_ref().map(|a| a.to_ascii_lowercase())
-                && text("coinType") == Some(coin_type.to_string())
-        }
-        VerifiedOp::MyotisCall { to, data } => {
-            host == "myotis"
-                && op_name == "call"
-                && text("to") == Some(fc_naming::session::rpc::hex(to))
-                && text("data") == Some(fc_naming::session::rpc::hex(data))
-        }
-    }
+    let is = |key: &str, bytes: &[u8]| {
+        call.and_then(|c| c.get(key))
+            .and_then(JsValue::as_str)
+            .is_some_and(|v| v.eq_ignore_ascii_case(&fc_naming::session::rpc::hex(bytes)))
+    };
+    str_of(e.get("host")) == "myotis" && is("to", to) && is("data", data)
+}
+
+/// What main sees of a recorded run. The reference ran an ENS lookup
+/// through Myotis as one operation, which the vectors keep beside what
+/// happened inside it: its calls and its gateway requests. The core makes
+/// those itself (design 0004, Verified operations), so they stand in for the
+/// operation. A NameNFT call was one call in the reference too.
+fn main_sees(io: &[JsValue]) -> Vec<JsValue> {
+    let record =
+        |e: &JsValue| str_of(e.get("kind")) == "verified-op" && str_of(e.get("op")) == "record";
+    let records: Vec<u64> = io
+        .iter()
+        .filter(|e| record(e))
+        .map(|e| num(e.get("id")))
+        .collect();
+    io.iter()
+        .filter(|e| match e.get("within") {
+            Some(within) => records.contains(&num(Some(within))),
+            None => !record(e),
+        })
+        .filter(|e| {
+            matches!(
+                str_of(e.get("kind")),
+                "rpc" | "gateway" | "prefetch" | "verified-op" | "verified" | "tezos"
+            )
+        })
+        .cloned()
+        .collect()
 }
 
 fn replay(scenario: &JsValue) -> Result<Vec<String>, String> {
@@ -583,21 +606,14 @@ fn replay(scenario: &JsValue) -> Result<Vec<String>, String> {
     machine.set_myotis_ready(
         world.get("myotis").and_then(|m| m.get("ready")) == Some(&JsValue::Bool(true)),
     );
-    let exchanges = scenario
+    let io = scenario
         .get("io")
         .and_then(JsValue::as_array)
-        .unwrap_or(&[])
-        .iter()
-        .filter(|e| {
-            matches!(
-                str_of(e.get("kind")),
-                "rpc" | "gateway" | "prefetch" | "verified-op" | "tezos"
-            )
-        })
-        // Exchanges inside a verifier operation are main\'s business.
-        .filter(|e| e.get("within").is_none())
-        .map(|e| Exchange {
-            entry: e.clone(),
+        .unwrap_or(&[]);
+    let exchanges = main_sees(io)
+        .into_iter()
+        .map(|entry| Exchange {
+            entry,
             used: false,
             request: None,
             cancelled: None,

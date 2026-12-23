@@ -1,8 +1,8 @@
 //! An ENS name's address on an EVM chain other than 1 (design 0004,
 //! Address on any EVM chain): the chain's own record (ENSIP-11), then the
 //! default EVM record (ENSIP-19), then the Ethereum address, the first one
-//! set. Driven through Myotis, so each read is one record operation whose
-//! coin type the test sees. The replay vectors (`deviation-evm-fallback-*`)
+//! set. Driven through Myotis, so each read is one proven call whose coin
+//! type the test sees. The replay vectors (`deviation-evm-fallback-*`)
 //! hold the same rule against the patched reference, through the quorum,
 //! Myotis and Direct.
 
@@ -14,6 +14,9 @@ use fc_naming::session::ens::{Answer, Config, Request, Thrown, Verified, Verifie
 use fc_naming::session::exec::Effect;
 use fc_naming::session::machine::Machine;
 use fc_naming::session::random::Mulberry32;
+
+mod universal;
+use universal::Asked;
 
 const GNOSIS: f64 = 100.0;
 const CHAIN: u64 = 0x8000_0000 + 100;
@@ -38,36 +41,34 @@ fn machine() -> Machine {
     machine
 }
 
-/// A record operation's answer for a name with no resolver, as main's
-/// adapter gives it for an address record.
+/// Stands for a name with no resolver in a table of records.
 const NO_RESOLVER: &str = "noResolver";
 
-fn record(address: Option<&str>) -> JsValue {
-    let mut fields = vec![
-        ("verified".into(), JsValue::Bool(false)),
-        ("blockNumber".into(), JsValue::Null),
-    ];
+/// The answer to an address read: `address`, no record, or no resolver.
+fn record_answer(coin: u64, address: Option<&str>) -> Verified {
     match address {
-        Some(NO_RESOLVER) => fields.push(("status".into(), JsValue::string(NO_RESOLVER))),
-        Some(address) => {
-            fields.push(("status".into(), JsValue::string("ok")));
-            fields.push(("addressHex".into(), JsValue::string(address)));
+        Some(NO_RESOLVER) => Verified::Revert(universal::no_resolver("vitalik.eth")),
+        address => {
+            let address = hex::decode(address.unwrap_or("0x").trim_start_matches("0x")).unwrap();
+            result(&universal::address_record(coin, &address))
         }
-        None => fields.push(("status".into(), JsValue::string("noRecord"))),
     }
-    JsValue::Object(fields)
 }
 
-/// Looks `name` up on `chain`, answering each record operation from
-/// `records` by its coin type (absent: no record). The coin types asked, in
+fn result(data: &[u8]) -> Verified {
+    let hex = JsValue::string(format!("0x{}", hex::encode(data)));
+    Verified::Result(JsValue::Object(vec![("resultHex".into(), hex)]))
+}
+
+/// Looks `name` up on `chain`, answering each read from `records` by its coin type (absent: no record). The coin types asked, in
 /// order, and the result.
 fn lookup(chain: f64, records: &[(u64, &str)]) -> (Vec<u64>, JsValue) {
     let (asked, outcome) = lookup_outcome(chain, records, &[]);
     (asked, outcome.expect("a result"))
 }
 
-/// [`lookup`], where the operations for the coin types in `reverts` prove
-/// that revert, and the outcome may be an error.
+/// [`lookup`], where the reads of the coin types in `reverts` prove that
+/// revert, and the outcome may be an error.
 fn lookup_outcome(
     chain: f64,
     records: &[(u64, &str)],
@@ -81,24 +82,23 @@ fn lookup_outcome(
         for emitted in machine.take_effects() {
             if let Effect::Request {
                 id,
-                request:
-                    Request::Verified(VerifiedOp::MyotisRecord {
-                        method, coin_type, ..
-                    }),
+                request: Request::Verified(VerifiedOp::MyotisCall { to, data }),
                 ..
             } = emitted.effect
             {
-                assert_eq!(method, "addr");
+                let Asked::Addr(name, coin_type) = universal::asked(&to, &data) else {
+                    panic!("not an address read");
+                };
+                assert_eq!(name, "vitalik.eth");
                 asked.push(coin_type);
-                if let Some((_, data)) = reverts.iter().find(|(coin, _)| *coin == coin_type) {
-                    machine.complete(id, Answer::Verified(Verified::Revert(data.clone())));
-                    continue;
-                }
-                let address = records
-                    .iter()
-                    .find(|(coin, _)| *coin == coin_type)
-                    .map(|(_, address)| *address);
-                machine.complete(id, Answer::Verified(Verified::Result(record(address))));
+                let answer =
+                    if let Some((_, data)) = reverts.iter().find(|(coin, _)| *coin == coin_type) {
+                        Verified::Revert(data.clone())
+                    } else {
+                        let record = records.iter().find(|(coin, _)| *coin == coin_type);
+                        record_answer(coin_type, record.map(|(_, address)| *address))
+                    };
+                machine.complete(id, Answer::Verified(answer));
             }
         }
         machine.poll();
@@ -253,8 +253,7 @@ fn a_resolver_without_multicoin_records_gives_the_ethereum_address() {
     assert!(outcome.is_err(), "{outcome:?}");
 }
 
-/// Through Myotis, a name with no resolver (main's adapter answers
-/// `noResolver`) stops at once, as it does through the quorum and Direct;
+/// Through Myotis, a name with no resolver stops at once, as it does through the quorum and Direct;
 /// three empty records take three reads.
 #[test]
 fn through_myotis_a_name_with_no_resolver_stops_at_once() {

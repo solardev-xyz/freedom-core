@@ -8,6 +8,8 @@ use fc_naming::session::exec::Effect;
 use fc_naming::session::machine::{CallOptions, Machine};
 use fc_naming::session::random::Mulberry32;
 
+mod universal;
+
 fn machine() -> Machine {
     Machine::new(0, machine_config(), Box::new(Mulberry32::new(7)))
 }
@@ -82,8 +84,8 @@ fn zero_callers_per_session_admits_none() {
     assert_eq!(machine.running(), 0);
 }
 
-/// Each verified operation's request, with the callers it serves now.
-fn verified_ops(machine: &mut Machine) -> Vec<(u64, Option<String>)> {
+/// Each verified operation's request, with the name it looks up.
+fn verified_ops(machine: &mut Machine) -> Vec<(u64, String)> {
     machine.poll();
     machine
         .take_effects()
@@ -91,9 +93,12 @@ fn verified_ops(machine: &mut Machine) -> Vec<(u64, Option<String>)> {
         .filter_map(|emitted| match emitted.effect {
             Effect::Request {
                 id,
-                request: Request::Verified(VerifiedOp::MyotisRecord { name, .. }),
+                request: Request::Verified(VerifiedOp::MyotisCall { to, data }),
                 ..
-            } => Some((id, name)),
+            } => match universal::asked(&to, &data) {
+                universal::Asked::Contenthash(name) => Some((id, name)),
+                other => panic!("not a content lookup: {other:?}"),
+            },
             _ => None,
         })
         .collect()
@@ -115,7 +120,7 @@ fn a_request_serves_the_callers_waiting_on_its_session() {
     let ops = verified_ops(&mut machine);
     assert_eq!(ops.len(), 1, "{ops:?}");
     let (a, ref name) = ops[0];
-    assert_eq!(name.as_deref(), Some("a.eth"));
+    assert_eq!(name, "a.eth");
     assert_eq!(machine.callers_of(a), vec![first]);
     // A second lookup of the name joins the session; another name has its
     // own.
@@ -130,7 +135,7 @@ fn a_request_serves_the_callers_waiting_on_its_session() {
     let ops = verified_ops(&mut machine);
     assert_eq!(ops.len(), 1, "{ops:?}");
     let (b, ref name) = ops[0];
-    assert_eq!(name.as_deref(), Some("b.eth"));
+    assert_eq!(name, "b.eth");
     assert_eq!(machine.callers_of(a), vec![first, joined]);
     assert_eq!(machine.callers_of(b), vec![other]);
     // The first leaves: the session runs on for the one that joined.

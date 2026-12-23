@@ -12,14 +12,14 @@ A name lookup becomes a **session** in `freedom-cored`. The session is a sans-I/
 - **main → core:** a `naming.*` request starts or joins a session.
 - **core → main:** the session asks main for each I/O it needs, using 0001's support for requests in both directions:
   - `shell.rpc`, `shell.tezos`, `shell.gateway`: HTTP;
-  - `shell.verified`: a whole Myotis operation through today's adapter (Colibri runs none: [main's #1076](#mains-1076-colibri-answers-no-name));
+  - `shell.verified`: one call proven by Myotis (Colibri runs none: [main's #1076](#mains-1076-colibri-answers-no-name));
   - `shell.prefetch`.
 - **The core decides everything else:** which endpoints, which block, deadlines, quarantine, agreement, trust labels, the result, and its cache lifetime.
 
-Main stays a transport and adapter host:
+Main stays a transport and verifier host:
 - it maps opaque endpoint references to URLs;
 - it performs HTTP through the Electron session's network stack;
-- it runs the verifiers' adapters unchanged;
+- it runs Myotis, and proves the calls the core asks for;
 - it turns replies into today's IPC result shapes.
 
 ## Goals and non-goals
@@ -32,8 +32,8 @@ Main stays a transport and adapter host:
 
 **Non-goals**
 - **New trust semantics** (0003's open question 1), and new record types.
-- **Myotis' own networking** (roadmap 3.3): its adapter runs in main as today. Colibri resolves no names ([main's #1076](#mains-1076-colibri-answers-no-name)).
-- **Mobile drivers.** The machine is platform-neutral; its drivers on iOS and Android come later.
+- **Myotis' own networking** (roadmap 3.3): it runs in main as today. Colibri resolves no names ([main's #1076](#mains-1076-colibri-answers-no-name)).
+- **Mobile drivers.** The machine is platform-neutral, and what it asks of a host is the same on a phone: HTTP requests, and one proven call at a time. The drivers are the apps' own.
 
 ## The protocol
 
@@ -102,7 +102,7 @@ Main implements these. Each carries its attempt's generations and a `deadline_ms
 | `shell.rpc` | `{ endpoint, body }` | one exchange with ethers' `FetchRequest` policy: redirects, 429 back-off, expiry (see [Transport](#transport)) | `{ status, body }` or a [transport error](#transport-errors) |
 | `shell.tezos` | `{ endpoint, method, path, body? }` | GET or POST `endpoint URL + path` | `{ status, body }` or a transport error |
 | `shell.gateway` | `{ url, method, body? }` | `netGatewayFetch` with today's flags | `{ status, body }` or a transport error |
-| `shell.verified` | a [verified operation](#verified-operations), with `generations`, `deadline_ms` and `serves` | today's adapter, whole | the operation's outcome |
+| `shell.verified` | a [verified operation](#verified-operations), with `generations`, `deadline_ms` and `serves` | one proven call | its outcome |
 | `shell.prefetch` | `{ uri }` | `prefetchGatewayUrl(uri)` | `{}` when it ends (finished, failed, its 10 s timer, or cancelled) |
 
 - **Request bodies** travel as text: JSON-RPC and gateway bodies are ASCII JSON.
@@ -112,24 +112,25 @@ Main implements these. Each carries its attempt's generations and a `deadline_ms
 
 ### Verified operations
 
-Myotis keeps running in main, through today's adapter, **one whole operation per request**. This is the unit today's code retains a client for, retries, and runs ethers' built-in CCIP-Read inside.
+Main runs Myotis, and proves **one call per request**. What a name lookup needs besides, the core does itself: the calls to the Universal Resolver, CCIP-Read, and what the answers mean. It is the code the [legs](#legs-waves-and-agreement) run, with Myotis in the endpoint's place.
 
 | Operation | Main runs | Reply |
 |---|---|---|
-| `{ myotis: "record", method, name?, address?, coin_type }` | `resolveMyotisEnsRecord` (`myotis-resolver.js`: the UR over `MyotisProvider`, with its CCIP) | `{ status: "ok" \| "noRecord" \| "noResolver", data_hex?, address_hex?, name?, verified, block_number }`, `{ revert }` (the operation's revert data), or `{ failure }`. `noResolver` is an `addr` record's answer for a name with no resolver (`ResolverNotFound`, `ResolverNotContract`), where the reference said `noRecord` ([Address on any EVM chain](#address-on-any-evm-chain)); other methods still say `noRecord`. An older core reads `noResolver` as an unexpected shape, so main sends it only with a core that knows it: the two ship together. |
-| `{ myotis: "call", to, data }` | `myotisManager.ethCall` at `latest`, then `getStatus()` | `{ result_hex, optimistic_block_number }` or `{ failure }` |
+| `{ myotis: "call", to, data }` | `myotisManager.ethCall` at `latest`, then `getStatus()` | `{ result_hex, optimistic_block_number }`, `{ revert }` (the revert data Myotis proves), or `{ failure }` |
+
+**Until 2026-12 main ran a lookup's record operation whole** (`{ myotis: "record", method, name?, address?, coin_type }`: ethers' Universal Resolver call over a `MyotisProvider`, with ethers' own CCIP-Read, in `myotis-resolver.js`). Every other host would have had to write the same lookup again, with its own reading of a revert. The operation is gone, and so is main's file.
+- **Nothing else changed.** Every recorded lookup makes the same calls, with the same answers at the same times. The vectors still record the reference's operations; [Replay](#replay) says how the driver plays them. Two things differ where no vector reaches: how many gateway rounds a lookup may take, and the text of one failure (deviation `verified-lookup`).
+- **A `call` answers `{ revert }`** since then. An older main answers a proven revert `{ failure: "error" }`; the core then reads neither a missing resolver nor an `OffchainLookup` through Myotis, and the order goes on to the next method. An older core still asks for `record`, which this main refuses. The two ship together.
 
 **No Colibri operations** ([main's #1076](#mains-1076-colibri-answers-no-name)). The pinned reference also ran `{ colibri: "resolve", name, call_data, resolver }` (`resolveCallViaColibri`, the Universal Resolver or a NameNFT call through Colibri) and `{ colibri: "reverse", address, coin_type }` (`resolveReverseViaColibri`). Main no longer runs either: it refuses them, as it refuses a malformed operation, and the core never asks.
 
-- **Main runs no epoch check of its own.** The reply is the outcome the adapter gives, as the reference receives it. A success is forwarded as a success, and `tryMyotisPath`'s check after it is the core's ([Verified methods](#verified-methods)).
-- **The adapters guard themselves.** An operation that crosses a change of Myotis availability fails inside the adapter:
-  - `verifiedRequest` checks around each raw call and throws `MYOTIS_UNAVAILABLE`, which is `{ failure: "lifecycle" }`;
-  - the record operation's `MyotisProvider` checks the epoch it started with before and after each raw call. Its error carries no code, so it is `{ failure: "error" }` (`myotis-lifecycle-between-calls`).
-- **`failure`** is a closed set of classes (`unavailable`, `lifecycle`, `timeout`, `too_large`, `invalid_argument`, `error`) and carries no text. `lifecycle` is today's `MYOTIS_UNAVAILABLE` from `verifiedRequest`; `invalid_argument` is ethers' own `INVALID_ARGUMENT`, thrown inside the adapter (`universalResolverCall`'s `dnsEncode(name, 255)` refusing a label over 255 bytes). The method that made the operation handles a failure as today's code handles that adapter's error ([Verified methods](#verified-methods)).
-- **Reply size:** main serializes each reply first. One whose response wouldn't fit a frame (1 MiB, the envelope and the largest ID included), such as a large return, revert or name, is replaced by `{ failure: "too_large" }`: a method error, so the order continues (deviation `verified-reply-size`).
-- **Revert data** goes as bytes the core reads: `0x` and whole bytes, checked in constant stack. An error carrying anything else (an odd digit, a `0X`) is a failure, classed by the rules above (`error` unless it is `lifecycle`, `timeout` or `invalid_argument`); sent as a revert, the core would refuse it as a malformed reply.
+- **Main runs no epoch check of its own.** A success is forwarded as a success, and the checks between a lookup's calls and after them are the core's ([Verified methods](#verified-methods)).
+- **Myotis' manager guards its own calls.** One that crosses a change of availability throws `MYOTIS_UNAVAILABLE` (`verifiedRequest`), which is `{ failure: "lifecycle" }`.
+- **`failure`** is a closed set of classes (`unavailable`, `lifecycle`, `timeout`, `too_large`, `invalid_argument`, `error`) and carries no text. `lifecycle` is today's `MYOTIS_UNAVAILABLE` from `verifiedRequest`; `invalid_argument` is an argument main or Myotis refuses. The method that made the call handles a failure as today's code handles that error ([Verified methods](#verified-methods)).
+- **Reply size:** main serializes each reply first. One whose response wouldn't fit a frame (1 MiB, the envelope and the largest ID included), such as a large return or revert, is replaced by `{ failure: "too_large" }`: a method error, so the order continues (deviation `verified-reply-size`).
+- **Revert data** goes as bytes the core reads: `0x` and whole bytes, checked in constant stack. Revert data that is anything else (an odd digit, a `0X`) is `{ failure: "invalid_argument" }`; sent as a revert, the core would refuse it as a malformed reply.
 - **Provenance:** a `revert` is the verifier's proven revert data. The core records which verifier produced it.
-- **The adapters' own bounds** are unchanged. Main bounds physical work: at most 8 operations per verifier are running, counted until the adapter's promise actually settles, not when the core cancels. Beyond that, main answers `{ failure: "unavailable" }` at once.
+- **Bounds:** Main bounds physical work: at most 8 operations per verifier are running, counted until the verifier's promise actually settles, not when the core cancels. Beyond that, main answers `{ failure: "unavailable" }` at once.
 - **`serves`** (freedom-core #285): each operation's params also name the requests of main's it serves, by the IDs main gave them. They are the lookups waiting on the session that made it (`naming.resolve_*`, and a `dweb.open` waiting for its name), in increasing order, as they are when the operation's frame is made.
   - **Each is still pending at main** when the operation arrives. A lookup leaves its session as its reply is made (a cancel, its own deadline, its attempts spent), and the core writes that reply before any request it makes afterwards. A lookup that joins the session after the frame is made isn't named: the operation was asked before it came, so it carries nothing of it.
   - **Empty** when no lookup waits any more: they have all left, and the session runs on for its cache.
@@ -290,11 +291,16 @@ What it costs: a lone first-wave answer with one endpoint left waits for one mor
 
 - **Myotis:**
   - **When:** enabled and ready.
-  - **ENS records** use `{ myotis: "record" }`. A `noRecord` re-encodes to today's empty ABI forms. A `noResolver` (an address record only) is `NO_RESOLVER`, as the quorum reads a missing resolver.
+  - **ENS lookups** go through the Universal Resolver, each of their calls a `{ myotis: "call" }`: the first, then up to 10 CCIP-Read rounds ([CCIP-Read](#ccip-read)). An answer is judged as a leg's:
+    - no record, and the zero address, re-encode to today's empty ABI forms;
+    - no resolver is `NO_RESOLVER` for an address, as from the quorum, and no record for content, as the reference has it through Myotis;
+    - any other revert, and every failure, is an error of the method.
+  - **Each call runs at Myotis' own head,** so a lookup's calls can read different blocks, as they did in main's adapter. A lookup's trust therefore names no block (`block: null`, as the vectors have it).
+  - **Between its calls** the core checks that Myotis is still as ready as when the lookup began. A change makes the next call, or the one it overtook, a failure (`myotis-lifecycle-between-calls`).
   - **WNS/GNS calls** use `{ myotis: "call" }`. Their trust takes the reply's `optimistic_block_number`, as `tryMyotisContractPath` reads it today.
-  - **Trust:** `verified`, `method: myotis`, finality `optimistic` unless the record says it is verified (finalized) (`myotis-verified`, `myotis-ccip`).
+  - **Trust:** `verified`, `method: myotis`, finality `optimistic`: every call runs at the optimistic head (`myotis-verified`, `myotis-ccip`).
 - **Colibri is no method** ([main's #1076](#mains-1076-colibri-answers-no-name)). The pinned reference ran its ENS, reverse and NameNFT lookups through `{ colibri: … }` and labelled them `verified` with `method: colibri`. An order that names Colibri skips it now, and the next method answers with its own label (`colibri-verified`, `colibri-resolver-not-found`, `colibri-unavailable-falls-to-quorum`, `no-colibri-names-*`).
-- **A Myotis method and its operations:** a method (`tryMyotisPath`, `tryMyotisReverse`) runs one or more operations. A forward lookup runs one. A reverse runs the ENS reverse record and then, for WNS and GNS in turn, a reverse call and a forward check.
+- **A Myotis method and its operations:** a method (`tryMyotisPath`, `tryMyotisReverse`) runs one or more calls. A forward lookup is one Universal Resolver lookup. A reverse is another and then, for WNS and GNS in turn, a reverse call and a forward check.
   - **A failed operation** is handled where today's code handles that error. A failed WNS or GNS forward check is caught inside the reverse: the claim stays unverified, and the next system is tried. Any other failure leaves the method.
   - **The method-wide check:** when the method ends without an error escaping, the core compares Myotis' readiness and epoch, as the last `naming.availability` gave them, against their values when the method began (today's `MYOTIS_LIFECYCLE_CHANGED` in `tryMyotisPath` and `tryMyotisReverse`). On a change the method order is aborted at once, and the session restarts.
   - **An error that leaves the method** is a method error, and the order continues. If the attempt crossed a change, it is discarded at its end and the session restarts ([Sessions](#sessions)).
@@ -344,9 +350,9 @@ These follow `doResolveEnsContent`, `doResolveEnsAddress` and `doResolveEnsRever
 
 `NO_ADDRESS` comes only when all three are empty.
 
-**How each read is judged.** Each read is the chain's read as before: the same method order, the same verified paths (Myotis' record operation, the quorum, Direct), the same session, its deadline and its budget. No read skips verification.
-- **Empty:** empty bytes and the zero address are no record, as they were `NO_ADDRESS`. Myotis reports both as `noRecord`, so the paths agree. A name that stores the zero address for X to refuse sends there can't be told apart through Myotis; it falls through like any empty record.
-- **No resolver:** a name with no resolver (`ResolverNotFound`, `ResolverNotContract`) has no record of any kind, so the lookup stops at once with `NO_ADDRESS` (`address-multicoin-no-resolver`). Through Myotis too: main's adapter answers an address record of such a name `noResolver`, where it said `noRecord`, and that is `NO_RESOLVER` (`deviation-evm-fallback-myotis-no-resolver`: one record operation, where three empty records take three, `-myotis-none`). With an older main, which still says `noRecord`, the core can't tell the two apart and reads all three, as for empty records.
+**How each read is judged.** Each read is the chain's read as before: the same method order, the same verified paths (Myotis, the quorum, Direct), the same session, its deadline and its budget. No read skips verification.
+- **Empty:** empty bytes and the zero address are no record, as they were `NO_ADDRESS`. A name that stores the zero address for X to refuse sends there falls through like any empty record.
+- **No resolver:** a name with no resolver (`ResolverNotFound`, `ResolverNotContract`) has no record of any kind, so the lookup stops at once with `NO_ADDRESS` (`address-multicoin-no-resolver`). Through Myotis too (`deviation-evm-fallback-myotis-no-resolver`: one lookup, where three empty records take three, `-myotis-none`).
 - **A resolver without multicoin records** (decided 2026-12-06, closing open question 4): a resolver from before ENSIP-9 has no `addr(bytes32,uint256)`, so the chain's read and the default read revert. Those two reads count such a revert as no record, and the lookup moves on: an old name on an old resolver gets its Ethereum address (`deviation-evm-fallback-old-resolver`, `-unsupported-profile`, `-old-resolver-myotis`). Through the quorum, only when every endpoint behind the negative gives such a revert; the two encodings agree with each other (`-old-resolver-mixed-encodings`). The quorum agrees on a negative by its reason alone, so endpoints that give this revert and another one can still agree: that is an error, whichever finished first (`address-multicoin-mixed-reverts-missing-first`, `-other-first`; Codex, #623 round 1). The revert is recognised by its exact data, never by text: `UnsupportedResolverProfile(0xf1cb7e06)`, the Universal Resolver's answer when the call returns nothing, or `ResolverError` with empty data, its answer when the resolver reverts without any, as a contract without the function and without a fallback does. Through Myotis it is the proven revert of the record operation. The Ethereum read, and chain 1, treat it as the error it was (`-old-resolver-ethereum-error`, `address-mainnet-resolver-error`). So does any other data: `ResolverError` carrying the resolver's own error, or another profile (`address-multicoin-resolver-error`, `-other-profile`).
 - **Stops:** a conflict, any other revert (`RESOLUTION_ERROR`), or a record that isn't an address stops the lookup with that answer; the next record isn't read (`address-multicoin-conflict`, `-revert`, `-error`, `deviation-evm-fallback-default-error`). A thrown error ends the session as before.
 
@@ -389,9 +395,8 @@ The first reverse that names someone decides. Only a reverse with no name (`NO_R
   - **On the chain's and the default reverse,** the Universal Resolver checks a claim with `addr(bytes32,uint256)`, which an old resolver lacks. Its revert (`UnsupportedResolverProfile`, `ResolverError`) carries no name. The core can't check that claim, and it may not skip a claim either: it is `RESOLUTION_ERROR`, as it is on that reverse today, and the lookup stops (`reverse-multicoin-old-resolver`, `deviation-evm-reverse-default-old-resolver`).
   - **The forward check** follows the address lookup's rule: on the chain's and the default record such a revert is no record. So an old name with a mainnet primary name resolves back through its Ethereum address (`-forward-old-resolver`).
 - **Conflicts and errors** stop the lookup with that reverse's answer and its own trust, as the address lookup's do (`reverse-multicoin-conflict`, `reverse-multicoin-error`, `deviation-evm-reverse-default-conflict`). A conflict or error in the forward check makes the claim `UNVERIFIED` (`-forward-conflict`). A thrown error ends the session as before, from a reverse or from the forward check, and nothing is cached.
-- **Myotis' record operations:**
-  - Each reverse is one record operation, `{ myotis: "record", method: "reverse", address, coin_type }`.
-  - The forward check is the address lookup's record operations (`method: "addr"`, one per coin type read).
+- **Through Myotis:**
+  - Each reverse is one Universal Resolver lookup, and so is each address record the forward check reads.
   - The Ethereum reverse makes no NameNFT call off chain 1 (`-myotis-none`).
   - A proven `ReverseAddressMismatch` is a claim like the quorum's (`-myotis-mismatch-resolves-back`).
   - `tryMyotisReverse`'s method-wide check holds for each reverse and `tryMyotisPath`'s for each forward read. An attempt that crosses a change restarts the whole lookup.
@@ -507,8 +512,8 @@ Rule 2 uses socket codes, not text.
 
 ### CCIP-Read
 
-- **Pinned legs** (quorum, single source, direct):
-  - **The loop:** at most 10 rounds. Each round needs an `OffchainLookup` revert whose sender is the Universal Resolver, else today's error. The callback goes to **the same endpoint at the same block hash** (`ccip-fast-gateway`).
+- **One loop** for the pinned legs (quorum, single source, direct) and for Myotis:
+  - **The rounds:** at most 10. Each round needs an `OffchainLookup` revert whose sender is the Universal Resolver, else today's error. A leg's callback goes to **the same endpoint at the same block hash** (`ccip-fast-gateway`); Myotis' is its next proven call (`myotis-ccip`).
   - **Gateways** are tried in list order, 15 s each, through `shell.gateway`:
     - The [codec](0003-naming.md#codecs) decides a URL's eligibility (`https`, no credentials, not an IP, a dotted host with no empty label, not `.localhost`/`.local`/`.internal`), the GET or POST shape, and the answer's validity. Main refuses the same URLs again, failing closed.
     - **Resolved addresses (main, #76):** a host name says nothing of where it points. `127.0.0.1.nip.io` or a LAN resolver's `router.lan` reach the local network, and the request comes from main, where Chromium's Private Network Access doesn't apply. The core can't check this, because it resolves no names. So main checks every address a gateway connection would use:
@@ -527,12 +532,11 @@ Rule 2 uses socket codes, not text.
         - A clearnet gateway goes `DIRECT`; the Tor PAC routes only `.onion`. A clearnet gateway that the session would send through a proxy is refused, because main can't check where the proxy connects.
         - An `.onion` gateway keeps its separately authorized route, through the PAC to Arti, and is never resolved locally. It is refused while that route isn't on the session, as today.
       - **Redirects stay refused** (`redirect: 'error'`), so no hop needs a check.
-      - **Every gateway fetch is covered.** The pinned legs' loop and the Myotis adapter's automatic CCIP callbacks all use main's one gateway fetch (`ccip-fetch.js`), so the check covers the [verified paths](#verified-operations) too.
+      - **Every gateway fetch is covered.** The loop asks for each gateway through `shell.gateway`, whichever source runs the calls, and main has one gateway fetch (`ccip-fetch.js`).
       - **A refusal** is `refused`, so the next gateway is tried.
       - **Tests:** main's tests use the cases generated from 0007's table. These include site-local, 6to4, ISATAP, both NAT64 forms and the IPv4-mapped spellings.
     - An HTTP error, a redirect or an invalid answer moves on to the next URL (`ccip-gateway-errors-fall-through`).
   - **Bounds:** at most 32 URLs are tried per round (deviation `ccip-urls`).
-- **Verified paths** run ethers' built-in loop inside main's adapters, unchanged ([Verified operations](#verified-operations)).
 - **NameNFT calls** never use CCIP-Read.
 
 ### Prefetch
@@ -731,7 +735,8 @@ Each deviation gets a boundary vector in the implementation PR, generated from t
 | `random-streams` | the 429 back-off and the shuffle draw from one `Math.random` | separate streams | later shuffles don't depend on earlier back-offs; vectors seed the back-off apart |
 | `core-restart` | — (no separate process) | pending naming requests fail when the core restarts | `RESOLUTION_ERROR`; nothing cached |
 | `prefetch-set` | unbounded | 32 surviving prefetches | the oldest is cancelled |
-| `verified-failure-text` | a failed verified operation throws the adapter's own error | the core sees the failure class alone, and the method throws `verified call failed: <class>`; for a name with a label over 255 bytes, an `invalid_argument` from the Myotis record operation (which `dnsEncode`s the name first) is that refusal, whose ethers message the core rebuilds | the same failure, with the class's text where the order ends on it (`deviation-verified-failure-text`: an odd-length revert Myotis proves, then a label over 255 bytes) |
+| `verified-failure-text` | a failed verified operation throws the adapter's own error | the core sees the failure class alone, and the method throws `verified call failed: <class>`; a label over 255 bytes is refused before any call, with ethers' message, which the core rebuilds | the same failure, with the class's text where the order ends on it (`deviation-verified-failure-text`: an odd-length revert Myotis proves, then a label over 255 bytes) |
+| `verified-lookup` | through Myotis, ethers' built-in CCIP-Read runs a lookup: 10 calls in all, so 9 gateway rounds. A WNS or GNS call that Myotis proves reverted throws the adapter's error | the legs' loop: 10 rounds. Such a call throws `execution reverted` | a lookup that needs a tenth round resolves; the failure is the same with another text, shown only where the order ends on it (`fc-naming`'s `tests/myotis.rs`; no recorded lookup reaches either) |
 
 ## Replay
 
@@ -743,7 +748,7 @@ The Rust machine runs each scenario of `naming-replay.json`:
 **The driver reproduces three reference artifacts:**
 - **The ethers stall:** it delays a JSON-RPC request's first send by 10 ms before matching it. Retries inside the exchange carry no stall.
 - **The exchange loop:** one `shell.rpc` consumes the reference's exchanges for that request, redirects and 429 retries included.
-- **Verified operations:** the driver plays the adapter. It answers a `shell.verified` operation with the outcome the reference's adapter returned. The harness records each adapter operation (`resolveRecord`, `ethCall`, and in the pinned reference's runs `resolveCallViaColibri` and `resolveReverseViaColibri`) and its outcome next to the raw exchanges it made, which is an implementation-step change. No recorded scenario has a Colibri operation since [main's #1076](#mains-1076-colibri-answers-no-name).
+- **Verified operations:** the driver plays main. The harness records each adapter operation (`resolveRecord`, `ethCall`, and in the pinned reference's runs `resolveCallViaColibri` and `resolveReverseViaColibri`) next to the raw exchanges it made. A record operation is one of the reference's, not of the core's, so the driver replaces it by the calls and gateway requests inside it, and expects each of those of the core. No recorded scenario has a Colibri operation since [main's #1076](#mains-1076-colibri-answers-no-name).
 - **Configuration:** the driver plays main's `resolutionPolicy`: the order it gives the core is the world's known methods once each, or the legacy order from `primary` when none is left, as main computes it.
 - **Order:** answers are delivered in the reference's timer order, using the executor's external events.
 
@@ -783,7 +788,7 @@ A rule freedom-browser's main took after the pinned commit is applied to the pin
 - **Six scenarios change and are recorded patched,** each with the pinned reference's Colibri results as `unpatched`: `colibri-verified`, `-resolver-not-found`, `-label-over-255-bytes`, `-unavailable-falls-to-quorum`, `-ccip` and `-concurrent`. The quorum answers in Colibri's place, or, for an order of Colibri alone, Myotis (off in these worlds) and then the quorum. A discovery run over every other ENS scenario found no other change.
 - **`deviation-reverse-normalized-colibri`** takes both patches: the quorum answers its reverse, and the rule holds there.
 - **Seven `no-colibri-names-*` scenarios** port main's "Colibri answers no name lookup (#1076)" tests, with Colibri scripted to forge, as there: the legacy default (a Colibri primary, no order), send-to-name with Colibri first, a primary name with Colibri alone, a `.wei` address in the shipped order, a WNS primary name and its forward check, Direct after Colibri (unverified), and Colibri alone with Myotis ready (Myotis answers).
-- **`verified-failure-text`** was pinned through Colibri's operations. Its vector now drives Myotis' record operation: an odd-length revert is `invalid_argument` with the core's class text, and a label over 255 bytes is the rebuilt refusal. `deviation-verified-failure-text-namenft` and `-order` are gone: they needed a Colibri operation, and Myotis' NameNFT calls return a failure as a status, which the patch doesn't model.
+- **`verified-failure-text`** was pinned through Colibri's operations. Its vector now drives Myotis: an odd-length revert is `invalid_argument` with the core's class text, and a label over 255 bytes is the rebuilt refusal. `deviation-verified-failure-text-namenft` and `-order` are gone: they needed a Colibri operation, and Myotis' NameNFT calls return a failure as a status, which the patch doesn't model.
 
 **What comes next:** Colibri can serve names again only once a release binds the code it runs, and the whole call, to authenticated state. Design 0014's Colibri service lists `eth_call` operations for the future service; it needs the matching amendment, so that it serves no naming call either.
 
