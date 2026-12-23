@@ -212,7 +212,10 @@ impl Files {
 
     /// `saveStore()`: the file as it stands copied to `.bak` first where
     /// `save` says so (a missing file has nothing to copy), then the text,
-    /// each durably.
+    /// each durably. The file may hold a journal past the store's bound
+    /// ([`manifests::MAX_JOURNAL_FILE_BYTES`]): it is copied whole, as each
+    /// read of the file takes up to that bound, and the store itself refuses
+    /// past [`manifests::MAX_FILE_BYTES`] a document with no journal.
     pub fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
         let hooks = GrantWrite(MANIFESTS_HOOKS);
         let failed = |e: std::io::Error| {
@@ -224,7 +227,7 @@ impl Files {
         };
         let file = self.root.join(manifests::FILE_NAME);
         if save.backup {
-            match read_file(&file, manifests::MAX_FILE_BYTES + 1) {
+            match read_file(&file, manifests::MAX_JOURNAL_FILE_BYTES + 1) {
                 Read::Bytes(bytes) => {
                     write_file(&self.root.join(manifests::BACKUP_NAME), &bytes, &hooks)
                         .map(drop)
@@ -275,7 +278,7 @@ impl Files {
     pub fn read_manifests(&mut self) -> FileRead {
         manifests_read(read_file(
             &self.root.join(manifests::FILE_NAME),
-            manifests::MAX_FILE_BYTES + 1,
+            manifests::MAX_JOURNAL_FILE_BYTES + 1,
         ))
     }
 
@@ -283,7 +286,7 @@ impl Files {
     pub fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
         match read_file(
             &self.root.join(manifests::BACKUP_NAME),
-            manifests::MAX_FILE_BYTES + 1,
+            manifests::MAX_JOURNAL_FILE_BYTES + 1,
         ) {
             Read::Bytes(bytes) => Some(bytes),
             Read::Missing | Read::Unreadable | Read::Failed(_) => None,
@@ -622,7 +625,7 @@ fn load_feeds_with(
 /// operation fails as the reference's throws (the codec's `Unreadable`).
 pub fn load_manifests(root: &Path) -> ManifestStore {
     let mut store = ManifestStore::new();
-    let bound = manifests::MAX_FILE_BYTES + 1;
+    let bound = manifests::MAX_JOURNAL_FILE_BYTES + 1;
     let file = manifests_read(read_file_patiently(&root.join(manifests::FILE_NAME), bound));
     let backup = || match read_file(&root.join(manifests::BACKUP_NAME), bound) {
         Read::Bytes(bytes) => Some(bytes),
