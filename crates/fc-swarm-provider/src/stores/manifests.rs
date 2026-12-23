@@ -1324,12 +1324,17 @@ impl ManifestStore {
 
     /// Whether `token` is a page consent waiting for `key`
     /// (`decidePageManifest`'s first check: otherwise `Manifest consent
-    /// expired`).
+    /// expired`). The consent read is the one [`ManifestStore::decide`]
+    /// takes, the first with that token, so a decide whose `key` isn't its
+    /// consent's site is refused even where two consents' tokens were the
+    /// same: it would decide the other site under this one's key, out of
+    /// that site's turn.
     pub fn page_token_is_for(&mut self, token: &str, key: &JsString, now_ms: u64) -> bool {
         self.sweep_page_tokens(now_ms);
         self.page_tokens
             .iter()
-            .any(|(t, pending)| t == token && pending.origin == *key)
+            .find(|(t, _)| t == token)
+            .is_some_and(|(_, pending)| pending.origin == *key)
     }
 
     /// `pruneRecord(origin)`: every capability's projections let go of, and

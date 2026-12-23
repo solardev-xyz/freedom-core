@@ -206,7 +206,10 @@ fn feeds_text() -> String {
 }
 
 impl World {
-    fn new() -> World {
+    /// The world at its start; `distinct` draws distinct random bytes, as
+    /// the OS does, else the same each time (every consent's token the
+    /// same).
+    fn new(distinct: bool) -> World {
         let dir = tempfile::tempdir().unwrap();
         let mut approvals = Approvals::new();
         approvals.configure_grants(
@@ -215,14 +218,11 @@ impl World {
             CLOCKS.wall_ms,
         );
         let changed = Arc::new(Mutex::new(Vec::new()));
-        // Consent tokens distinct, as the OS's random bytes make them: a
-        // decide reads its site from its token, so two checks' equal tokens
-        // would decide one site's consent under the other's key.
         let mut io = Fake {
             reads_saves: true,
             manifest_saves: vec![r#"{"version":1,"records":{}}"#.to_owned()],
             feed_texts: vec![feeds_text()],
-            distinct_random: true,
+            distinct_random: distinct,
             ..Fake::default()
         };
         let engine = Self::engine(&approvals, &mut io, &changed);
@@ -1056,10 +1056,16 @@ impl World {
     }
 }
 
-/// One seed's run: its steps, each checked; what it reached.
+/// One seed's run: its steps, each checked; what it reached. Consent
+/// tokens are distinct, as the OS's random bytes make them.
 fn run(seed: u64, steps: usize) -> BTreeMap<&'static str, usize> {
+    run_with(seed, steps, true)
+}
+
+/// [`run`], the random bytes `distinct` or each the same.
+fn run_with(seed: u64, steps: usize, distinct: bool) -> BTreeMap<&'static str, usize> {
     let mut rng = Rng::new(seed);
-    let mut world = World::new();
+    let mut world = World::new(distinct);
     for step in 0..steps {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             world.step(&mut rng);
@@ -1108,19 +1114,29 @@ const PINNED: &[(u64, usize)] = &[
     // unchanged (it uses the thread's writer now); a restart's reread of
     // the permission file counted as notices owed; a refused feed change
     // whose settlement of an earlier journal (one only in the file, as the
-    // store wasn't loaded) rewrote the feed file before the refusal; two
-    // checks' equal tokens (the fake's random bytes were all the same), so
-    // a decide under one site's key decided the other's consent.
+    // store wasn't loaded) rewrote the feed file before the refusal.
     (22, 60),
     (277, 60),
     (918, 60),
+];
+
+/// Seeds run with every consent's token the same, each with its steps.
+const PINNED_SAME_TOKENS: &[(u64, usize)] = &[
+    // The engine's: two checks' consents with the same token (the fake's
+    // random bytes, then always the same), and a decide under one site's
+    // key decided the other's consent, the store taking the first with that
+    // token, so the other site was connected out of its turn. It also runs
+    // with distinct tokens, as every seed does.
     (4785, 60),
 ];
 
 #[test]
 fn the_pinned_seeds_hold() {
-    for (seed, steps) in PINNED {
+    for (seed, steps) in PINNED.iter().chain(PINNED_SAME_TOKENS) {
         run(*seed, *steps);
+    }
+    for (seed, steps) in PINNED_SAME_TOKENS {
+        run_with(*seed, *steps, false);
     }
 }
 

@@ -5447,3 +5447,109 @@ fn an_older_decide_running_after_a_disconnect_leaves_it_off() {
     assert!(engine.detaches.is_empty(), "the disconnect ran");
     assert!(!connected(&mut engine), "B disconnected");
 }
+
+/// A consent for `site` through check `id`, the manifest fetched: its token.
+fn consent_for(engine: &mut Engine, io: &mut Fake, site: &str, id: u64) -> String {
+    engine
+        .op(
+            io,
+            0,
+            id,
+            ops::MANIFEST,
+            Some(&check_params_for(site)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
+    })
+    .to_string();
+    engine.response(io, 0, fetch, Ok(&reply)).unwrap();
+    let text = result_of(io.answer_of(id));
+    assert!(text.contains(r#"["kind",{"string":"consent"}]"#), "{text}");
+    engine.written(io, 0, id).unwrap();
+    text.split(r#"["token",{"string":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap()
+        .to_owned()
+}
+
+/// Twelfth round, from the state machine's seed 4785: a chrome decide
+/// whose `key` isn't its token's site is refused as it comes ("Manifest
+/// consent expired"), nothing written, so it never decides one site under
+/// another's key, out of that site's turn. With distinct tokens, B's token
+/// under C's key; and where B's and C's consents had the same token (the
+/// fake's random bytes, always the same), a decide under C's key, which
+/// the store would have taken as B's.
+#[test]
+fn a_decide_whose_key_isnt_its_tokens_site_is_refused() {
+    let c = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+    let decide = |key: &str, token: &str| {
+        format!(
+            r#"{{"op":"decide","key":{{"string":"{key}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+        )
+    };
+    let grants_of = |engine: &Engine| {
+        let grants = engine.shared().grants.lock().unwrap();
+        (
+            format!("{:?}", grants.entry(SITE_BZZ)),
+            format!("{:?}", grants.entry(c)),
+        )
+    };
+    for distinct in [true, false] {
+        let mut engine = moved(Bounds::default());
+        let mut io = Fake {
+            reads_saves: true,
+            distinct_random: distinct,
+            ..Fake::default()
+        };
+        let b_token = consent_for(&mut engine, &mut io, SITE_BZZ, 1);
+        let c_token = consent_for(&mut engine, &mut io, c, 2);
+        assert_eq!(b_token == c_token, !distinct, "the tokens as drawn");
+        let saves = io.manifest_saves.len();
+        let feeds = io.feed_texts.len();
+        let before = grants_of(&engine);
+        io.changed.clear();
+        // B's token under C's key.
+        engine
+            .op(
+                &mut io,
+                0,
+                3,
+                ops::MANIFEST,
+                Some(&decide(c, &b_token)),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        let answer = result_of(io.answer_of(3));
+        assert!(answer.contains("Manifest consent expired"), "{answer}");
+        assert_eq!(io.manifest_saves.len(), saves, "no manifest save");
+        assert_eq!(io.feed_texts.len(), feeds, "no feed write");
+        assert_eq!(grants_of(&engine), before, "no grant made");
+        assert!(io.changed.is_empty(), "nothing told");
+        // B's token under B's key still decides B.
+        engine
+            .op(
+                &mut io,
+                0,
+                4,
+                ops::MANIFEST,
+                Some(&decide(SITE_BZZ, &b_token)),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        let answer = result_of(io.answer_of(4));
+        assert!(
+            answer.contains(r#"["allowed",{"boolean":true}]"#),
+            "{answer}"
+        );
+        assert!(connected(&mut engine), "B allowed");
+        assert!(
+            engine.shared().grants.lock().unwrap().entry(c).is_none(),
+            "C untouched"
+        );
+    }
+}
