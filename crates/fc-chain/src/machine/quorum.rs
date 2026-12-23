@@ -239,7 +239,12 @@ async fn round(
                         answered[i] = true;
                     }
                     errors.push(kind);
-                    if reverts_count && let Some(at) = same_revert(&mut reverts, error) {
+                    // Past the verification timer nothing wins any more: only
+                    // Direct still waits for these members.
+                    if reverts_count
+                        && !impossible
+                        && let Some(at) = same_revert(&mut reverts, error)
+                    {
                         reverts[at].count += 1;
                         if reaches(reverts[at].count) {
                             return Poll::Ready(End::Reverted(at));
@@ -265,12 +270,14 @@ async fn round(
                 }
             }
             retain(&mut candidates, &mut groups, pending, scan, &reaches);
+            reverts.retain(|r| !impossible && reaches(r.count + pending));
         }
         if let Some(t) = timer.as_mut()
             && Pin::new(t).poll(cx).is_ready()
         {
             timer = None;
             impossible = true;
+            reverts.clear();
             if !options.allow_direct_fallback || !candidates.is_empty() || pending == 0 {
                 return Poll::Ready(End::Failed { deadline: true });
             }

@@ -139,6 +139,8 @@ pub struct Thrown {
     /// limit: the one bit of the adapter's text the adaptive bypass needs;
     /// never in a reply.
     pub(crate) capacity: bool,
+    /// A node said that the contract reverted ([`reports_revert`]).
+    pub(crate) reverted: bool,
     /// The quorum's answer: enough providers reported this contract error
     /// (deviation `revert-agreement`). No other source is asked.
     pub(crate) agreed: bool,
@@ -150,7 +152,7 @@ pub struct Thrown {
 /// What two endpoints' contract errors have to share to be the same one.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ContractError<'e> {
-    code: f64,
+    code: &'e str,
     /// The revert data's hex, without its `0x`; `None` where the node sent
     /// none.
     data: Option<&'e str>,
@@ -198,6 +200,7 @@ impl Thrown {
             origin: Origin::Core,
             quorum: None,
             capacity: false,
+            reverted: false,
             agreed: false,
             charge: None,
         }
@@ -259,6 +262,7 @@ impl Thrown {
             origin: Origin::Node,
             quorum: None,
             capacity: false,
+            reverted: reports_revert(error),
             agreed: false,
             charge: None,
         }
@@ -343,21 +347,13 @@ impl Thrown {
         self.code() == Some("3")
     }
 
-    /// A node's report that the contract reverted, as naming recognises one
-    /// (design 0004, Classification) by what isn't free text: revert data,
-    /// or code 3. JSON-RPC's internal error (−32603) is the node's own
-    /// trouble whatever it carries.
+    /// What a node said the contract reverted with; `None` for any other
+    /// error.
     pub(crate) fn contract_error(&self) -> Option<ContractError<'_>> {
-        if self.origin != Origin::Node {
-            return None;
-        }
-        let code: f64 = self.code()?.parse().ok()?;
-        let data = match self.prop("data").and_then(Prop::json) {
-            None | Some("null") => None,
-            Some(json) => Some(revert_hex(json)?),
-        };
-        (code != -32603.0 && (data.is_some() || code == 3.0))
-            .then_some(ContractError { code, data })
+        self.reverted.then(|| ContractError {
+            code: self.code().unwrap_or_default(),
+            data: self.prop("data").and_then(Prop::json).and_then(revert_hex),
+        })
     }
 
     /// This contract error, reported by enough providers. Its text is theirs
@@ -400,6 +396,28 @@ impl Thrown {
     pub(crate) fn is_own_timeout(&self) -> bool {
         self.prop("failureKind").and_then(Prop::json) == Some("\"timeout\"")
     }
+}
+
+/// Whether a node's error says that the contract reverted, by what isn't free
+/// text (deviation `revert-agreement`):
+/// - code 3, Ethereum's own for it, with whole bytes of hex, or no data;
+/// - −32000 and −32015, with ABI-encoded revert data (a selector and whole
+///   words). These are other errors' codes too, so nothing less will do.
+///
+/// Any other error is the node's trouble, whatever it carries: several nodes
+/// can share a rate limit or a gas cap, and another source still has the
+/// answer.
+fn reports_revert(error: &crate::answer::NodeError<'_>) -> bool {
+    let data = error.data.filter(|json| *json != "null");
+    let hex = data.and_then(revert_hex);
+    error.json_rpc
+        && match error.code {
+            Some("3") => data.is_none() || hex.is_some(),
+            Some("-32000" | "-32015") => {
+                hex.is_some_and(|hex| hex.len() >= 8 && (hex.len() - 8).is_multiple_of(64))
+            }
+            _ => false,
+        }
 }
 
 /// The hex in a revert's `data`, given as JSON: whole bytes after a `0x`,
@@ -461,18 +479,22 @@ mod tests {
 
     #[test]
     fn contract_errors() {
-        let node = |code: &str, data: Option<&str>| Thrown {
-            origin: Origin::Node,
-            ..Thrown::error("execution reverted")
-                .with("code", Prop::Json(code.into()))
-                .with("data", Prop::of(data))
+        let message = JsString::from("execution reverted");
+        let from = |json_rpc: bool, code: &str, data: Option<&str>| {
+            Thrown::node(&crate::answer::NodeError {
+                message: &message,
+                code: Some(code),
+                data,
+                json_rpc,
+            })
         };
+        let node = |code: &str, data: Option<&str>| from(true, code, data);
         let same = |a: &Thrown, b: &Thrown| {
             let (a, b) = (a.contract_error(), b.contract_error());
             a.is_some() && a == b
         };
         let revert = node("3", Some(r#""0x08c379a0""#));
-        assert!(same(&revert, &node("3.0", Some(r#""0X08C379A0""#))));
+        assert!(same(&revert, &node("3", Some(r#""0X08C379A0""#))));
         assert!(same(&revert, &node("3", Some(r#""Reverted 0x08c379a0""#))));
         // Another code, other data, none where the other has some.
         assert!(!same(&revert, &node("-32000", Some(r#""0x08c379a0""#))));
@@ -480,18 +502,29 @@ mod tests {
         assert!(!same(&revert, &node("3", None)));
         assert!(!same(&node("3", Some(r#""0x""#)), &node("3", None)));
         assert!(same(&node("3", None), &node("3", Some("null"))));
-        // Revert data under a code of the node's own, as Besu and
-        // Nethermind send it.
-        for code in ["-32000", "-32015"] {
-            let error = node(code, Some(r#""0x08c379a0""#));
-            assert!(same(&error, &error), "{code}");
+        // Revert data under a code of the node's own: Besu's, and
+        // OpenEthereum's and Nethermind's.
+        let panic = format!("4e487b71{:064x}", 0x11);
+        for error in [
+            node("-32000", Some(&format!("\"0x{panic}\""))),
+            node("-32015", Some(&format!("\"Reverted 0x{panic}\""))),
+        ] {
+            assert!(same(&error, &error), "{error:?}");
         }
         // Not a revert: a node's own failure, no evidence, data that isn't
-        // bytes, a code that isn't a number, the core's own error.
+        // bytes or, under those codes, no revert's; a code that isn't 3; the
+        // core's own error; JSON that isn't JSON-RPC's.
         for (code, data) in [
             ("-32603", Some(r#""0x08c379a0""#)),
             ("-32000", None),
+            ("-32000", Some(r#""0x""#)),
+            ("-32000", Some(r#""0x08c379a000""#)),
             ("-32015", None),
+            ("-32015", Some(r#""revert""#)),
+            ("-32015", Some(r#""Reverted 0x""#)),
+            ("-32001", Some(r#""0x08c379a0""#)),
+            ("-32005", Some(r#""0x""#)),
+            ("-32602", Some(r#""0x""#)),
             ("-32005", Some(r#"{"see":"https://node.example"}"#)),
             ("3", Some(r#""0x08c379a""#)),
             ("3", Some(r#""0x08c379zz""#)),
@@ -499,11 +532,15 @@ mod tests {
             ("3", Some(r#""é""#)),
             ("3", Some("{}")),
             (r#""3""#, Some(r#""0x08c379a0""#)),
+            ("3.0", Some(r#""0x08c379a0""#)),
         ] {
             assert_eq!(node(code, data).contract_error(), None, "{code} {data:?}");
         }
         let own = Thrown::error("execution reverted").with("code", Prop::Json("3".into()));
         assert_eq!(own.contract_error(), None);
+        for data in [None, Some(r#""0x08c379a0""#)] {
+            assert_eq!(from(false, "3", data).contract_error(), None);
+        }
         // The text the endpoints don't share is no endpoint's.
         let boom = Thrown {
             message: Rc::new("execution reverted: BOOM".into()),

@@ -3821,6 +3821,21 @@ fn other_errors_and_too_few_reverts_agree_on_nothing() {
         ("a rate limit", "2", "eth_call", {
             same(|| node_error(-32005, "limit exceeded"))
         }),
+        ("a rate limit with bytes", "2", "eth_call", {
+            same(|| reverted(-32005, "limit exceeded", "0x"))
+        }),
+        ("a missing block with its hash", "2", "eth_call", {
+            same(|| reverted(-32001, "unknown block", &format!("0x{}", "ab".repeat(32))))
+        }),
+        ("a gas cap", "2", "eth_estimateGas", {
+            same(|| reverted(-32000, "gas required exceeds allowance", "0x"))
+        }),
+        ("a proxy's error", "2", "eth_call", {
+            same(|| Answer::Rpc {
+                status: 200,
+                body: exact(r#"{"error":{"code":3,"message":"upstream unavailable"}}"#.into()),
+            })
+        }),
         ("an internal error", "2", "eth_call", {
             same(|| reverted(-32603, "internal error", "0x08c379a0"))
         }),
@@ -3832,6 +3847,61 @@ fn other_errors_and_too_few_reverts_agree_on_nothing() {
         let (reply, asked) = quorum_call(("3", m, "5000"), method, answers);
         assert_eq!((reply, asked), (None, 4), "{what}");
     }
+}
+
+#[test]
+fn a_revert_after_the_verification_timer_agrees_with_none() {
+    // A page's read gives the quorum 2 s, and Direct its members' 5.
+    for (second, agreed) in [(1_999, true), (2_001, false)] {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c"],
+                ("3", "2", "5000"),
+            )],
+        );
+        let id = world.submit(interactive("eth_call", CALL, "https://a.example"), None);
+        let members = world.rpcs();
+        let boom = || reverted(3, "execution reverted", "0x08c379a0");
+        world.answer(members[0].0, boom());
+        world.run(second);
+        world.answer(members[1].0, boom());
+        assert_eq!(world.replied(id), agreed, "{second}");
+        world.answer(members[2].0, ok("\"0x01\""));
+        let want = (!agreed).then_some("\"0x01\"");
+        assert_eq!(result(world.reply(id)), want, "{second}");
+    }
+}
+
+#[test]
+fn reverts_that_can_no_longer_agree_are_let_go() {
+    // Three of three needed, and one is down: each of the others' errors is
+    // let go as it comes, so the second has room.
+    let bounds = Bounds {
+        request_bytes: standing(&["quorum", "direct"], CALL) + 9_000,
+        ..Bounds::default()
+    };
+    let mut world = World::new(
+        bounds,
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c", "d"],
+            ("3", "3", "5000"),
+        )],
+    );
+    let id = world.submit(read(1, "eth_call", CALL), None);
+    let members = world.rpcs();
+    world.answer(members[0].0, Answer::Failed(Transport::Network));
+    for (member, digit) in members[1..].iter().zip(["a", "b"]) {
+        let data = format!("0x{}", digit.repeat(3_000));
+        world.answer(member.0, reverted(3, "execution reverted", &data));
+    }
+    assert!(!world.replied(id), "{:?}", protocol(world.reply(id)));
+    world.answer(world.rpcs()[3].0, ok("\"0x01\""));
+    assert_eq!(result(world.reply(id)), Some("\"0x01\""));
 }
 
 #[test]
