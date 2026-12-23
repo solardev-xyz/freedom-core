@@ -164,8 +164,12 @@ pub trait Grants {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// One of a projection's grant effects ([`Effect::Connect`],
     /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`],
-    /// [`Effect::Storage`]), written durably as main's own change; the write's text if it fails.
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString>;
+    /// [`Effect::Storage`]), decided at `at` in the sites' write order,
+    /// written durably as main's own change; the write's text if it fails.
+    /// One a later write of the same site's projection supersedes is left
+    /// (design 0015, D17), checked and stamped under the grants' lock with
+    /// the change.
+    fn apply(&mut self, key: &JsString, effect: Effect, at: u64) -> Result<(), JsString>;
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
     /// in memory alone); the write's text if it fails. The manifest store
@@ -177,20 +181,22 @@ pub trait Grants {
     fn settle(&mut self) -> Result<(), JsString> {
         Ok(())
     }
-    /// Whether a user's narrowing of site `key` that takes `projection`
-    /// back waits to detach (design 0015, D17): a journal replayed
-    /// meanwhile leaves it taken back
-    /// ([`crate::stores::manifests::Reads::narrowed`]).
-    /// None by default.
-    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
-        let _ = (key, projection);
+    /// A new place in the sites' write order (design 0015, D17): later
+    /// than every write so far. 0 by default: no order.
+    fn tick(&mut self) -> u64 {
+        0
+    }
+    /// Whether a write of site `key`'s `projection` later than `at` stands
+    /// ([`crate::stores::manifests::Reads::superseded`]). None by default.
+    fn superseded(&self, key: &JsString, projection: Projection, at: u64) -> bool {
+        let _ = (key, projection, at);
         false
     }
-    /// A manifest journal's replay begins applying its effects, or ends:
-    /// while it does, an enabling a user's narrowing takes back is held
-    /// back as it applies, under the grants' lock. Nothing by default.
-    fn replaying(&mut self, replaying: bool) {
-        let _ = replaying;
+    /// Site `key`'s `projection` written `enabled` at `at` (a feed-store
+    /// write's: the grants' own are stamped as they apply). Nothing by
+    /// default.
+    fn stamp(&mut self, key: &JsString, projection: Projection, at: u64, enabled: bool) {
+        let _ = (key, projection, at, enabled);
     }
     /// Whether the grants a journal's projections write are the core's to
     /// write (`swarm` in `grant_moved`): until they are, no journal is
@@ -199,12 +205,12 @@ pub trait Grants {
         true
     }
     /// A user's narrowing of site `key`'s `projection` made on the feed
-    /// store (a feed revoke): whether the caller takes its detach, holding
-    /// the narrowing back from every journal replayed until that detach has
-    /// run (the core's queue of detaches, design 0015's D17). By default it
-    /// doesn't, and the detach runs at once, as `detachManagedLater` does.
-    fn narrowed_by_user(&mut self, key: &JsString, projection: Projection) -> bool {
-        let _ = (key, projection);
+    /// store at `at` (a feed revoke): whether the caller takes its detach,
+    /// tried until it has run (the core's queue of detaches, design 0015's
+    /// D17). By default it doesn't, and the detach runs at once, as
+    /// `detachManagedLater` does.
+    fn queue_detach(&mut self, key: &JsString, projection: Projection, at: u64) -> bool {
+        let _ = (key, projection, at);
         false
     }
 }
@@ -237,6 +243,10 @@ pub trait Io {
 /// (`Date.now()`).
 pub struct Stores<'a> {
     pub now_ms: u64,
+    /// The place in the sites' write order of the op these run for, taken
+    /// as it came (design 0015, D17): its writes are decided there. `None`
+    /// for other work: a transaction then takes a new place as it runs.
+    pub at: Option<u64>,
     pub keeper: &'a mut Keeper,
     pub manifests: &'a mut ManifestStore,
     pub grants: &'a mut dyn Grants,
@@ -517,15 +527,16 @@ impl Cx<'_> {
 /// [`Detached::Failed`] when the store can't be read or one of the
 /// transaction's writes fails: the record is left as it was. What the
 /// user's change took away is made sure of by [`close`] all the same.
-pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> Detached {
-    if manifest::detach_held(stores, key, projection) {
+pub fn detach(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    at: u64,
+) -> Detached {
+    if manifest::detach_held(stores, key, projection, at) {
         return Detached::Held;
     }
-    if manifest::detach(stores, key, projection) {
-        Detached::Done
-    } else {
-        Detached::Failed
-    }
+    manifest::detach(stores, key, projection, at)
 }
 
 /// The user's narrowing of site `key`'s `projection` (a disconnect, a rule
@@ -557,15 +568,20 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// numbers), and a manifest op that came before the disconnect may have
 /// projected into that entry since, which a record, its journal or its
 /// backup can each fail to name.
-pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
-    manifest::close(stores, key, projection);
+pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection, at: u64) {
+    manifest::close(stores, key, projection, at);
 }
 
 /// Whether SW-1's hold would defer a feed-store change the detach of
 /// `projection` makes, or one of a journal it replays: tried on a copy,
 /// nothing made.
-pub fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
-    manifest::detach_held(stores, key, projection)
+pub fn detach_held(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    at: u64,
+) -> bool {
+    manifest::detach_held(stores, key, projection, at)
 }
 
 /// A pending journal, any site's, replayed and committed now, as the next
@@ -575,6 +591,25 @@ pub fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projecti
 /// it can't, as a journal replayed later could give back what it took.
 pub fn recover(stores: &mut Stores<'_>) -> bool {
     manifest::recover(stores)
+}
+
+/// A feed-store change just made (`answer`): where it set a site's feed
+/// grant, that write takes its place in the sites' write order, the op's
+/// own ([`Stores::at`], taken as it came) or else a new one, stamped
+/// before anything else reads the grant (design 0015, D17); `answer.at`
+/// keeps it for the change's detach. Called as each change is made, at the
+/// hold's release before any caller hears of it.
+pub fn stamp_feed_grant(stores: &mut Stores<'_>, answer: &mut ChangeAnswer) {
+    if let Some((key, enabled)) = answer.feed_grant.clone() {
+        let at = match stores.at {
+            Some(at) => at,
+            None => stores.grants.tick(),
+        };
+        stores
+            .grants
+            .stamp(&key, Projection::FeedGrant, at, enabled);
+        answer.at = at;
+    }
 }
 
 /// The files a failed write left behind memory written: the feed store's
@@ -594,8 +629,15 @@ pub enum Detached {
     Done,
     /// SW-1's hold defers it: nothing changed.
     Held,
-    /// Its transaction failed: the record is left as it was.
+    /// Its transaction failed, the store unread or a write failed (its
+    /// journal maybe saved): the record is left as it was, and a later try
+    /// may run it.
     Failed,
+    /// No try ever will in this process: the grants aren't the core's
+    /// ([`Grants::ready`]), or the record's change could never be
+    /// committed within the store's bound (refused before its journal was
+    /// saved). The record is left as it was.
+    Refused,
 }
 
 /// A feed-store change's refusal as its caller reads it: the reference's

@@ -27,9 +27,17 @@
 //! reference's do.
 //!
 //! What differs from the reference:
-//! - The bound (design 0015, Budgets): a write whose text would pass
-//!   [`MAX_FILE_BYTES`] is refused (`store_full`), and the store reads its
-//!   file again, as after a failed write.
+//! - The bound (design 0015, Budgets): a transaction whose committed text
+//!   would pass [`MAX_FILE_BYTES`] is refused (`store_full`) before its
+//!   journal is saved, and the store reads its file again, as after a
+//!   failed write. Its journal alone may take the file past the bound, up
+//!   to [`MAX_JOURNAL_FILE_BYTES`], so a transaction that removes (a
+//!   disconnect's) always has room for its journal on a store at the
+//!   bound; such a file is read only while it holds that journal.
+//! - The sites' write order (design 0015, D17): each transaction is
+//!   decided at a place in it ([`World::at`]), and each of its effects, a
+//!   pending journal's replay included, gives way to a later write of the
+//!   same site's projection ([`Reads::superseded`]).
 //! - A file the reference reads but can't use is read as one that doesn't
 //!   parse (the backup, else [`Unreadable`]: deviation `store-shapes`,
 //!   `manifest-load-record-shape` and `manifest-load-string-revision`),
@@ -61,6 +69,11 @@ pub const BACKUP_NAME: &str = "swarm-manifest-grants.json.bak";
 
 /// The most the file may hold, in bytes (design 0015, Budgets: 1 MiB).
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
+
+/// The most the file may hold while it holds a pending journal: the
+/// committed store within [`MAX_FILE_BYTES`], and the journal's copy of a
+/// record and its operations beside it.
+pub const MAX_JOURNAL_FILE_BYTES: usize = 3 * MAX_FILE_BYTES;
 
 /// The most a manifest may hold, in bytes (`MAX_BYTES`, 8 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 8 * 1024;
@@ -365,12 +378,12 @@ pub trait Reads {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// The feed store, as it stands.
     fn feeds(&self) -> &FeedStore;
-    /// Whether a user's narrowing of site `key` takes `projection` back
-    /// and hasn't detached yet (design 0015, D17): a journal replayed now
-    /// came before it, so its enabling of that projection stays taken back
-    /// ([`ManifestStore::recover_pending`]). None by default.
-    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
-        let _ = (key, projection);
+    /// Whether a write of site `key`'s `projection` later than `at` in the
+    /// sites' write order stands (design 0015, D17): an effect decided at
+    /// `at` (a journal's, replayed late; a detach's, for a user's change
+    /// that came before it) gives way to it, either way. None by default.
+    fn superseded(&self, key: &JsString, projection: Projection, at: u64) -> bool {
+        let _ = (key, projection, at);
         false
     }
 }
@@ -381,14 +394,22 @@ pub trait Reads {
 /// writes that).
 pub trait World: Reads {
     type Error;
-    /// Applies one projection's effect, as `applyProjectionValue` does.
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<Self::Error>>;
+    /// Applies one projection's effect, as `applyProjectionValue` does,
+    /// decided at `at` in the sites' write order: an effect a later write
+    /// of the same projection supersedes is left (design 0015, D17).
+    fn apply(
+        &mut self,
+        key: &JsString,
+        effect: Effect,
+        at: u64,
+    ) -> Result<(), ManifestError<Self::Error>>;
     /// Writes the store's file (`saveStore`).
     fn save(&mut self, save: &Save) -> Result<(), Self::Error>;
-    /// A pending journal's replay begins applying its effects, or ends
-    /// ([`ManifestStore::recover_pending`]). Nothing by default.
-    fn replaying(&mut self, replaying: bool) {
-        let _ = replaying;
+    /// The place in the sites' write order of a transaction decided now: a
+    /// new one, later than every write so far, or a detach's, its user's
+    /// change's own. 0 by default: no order.
+    fn at(&mut self) -> u64 {
+        0
     }
 }
 
@@ -638,6 +659,10 @@ pub struct ManifestStore {
     completed: Vec<(String, JsValue)>,
     page_tokens: Vec<(String, Pending)>,
     backoff: Vec<(JsString, Backoff)>,
+    /// The place in the sites' write order of the pending journal this
+    /// store wrote, while it does; a journal read from the file is older
+    /// than every write since (0).
+    pending_at: Option<u64>,
 }
 
 fn empty_doc() -> JsValue {
@@ -648,9 +673,10 @@ fn empty_doc() -> JsValue {
 }
 
 /// `{ ...emptyStore(), ...JSON.parse(text) }`, within the bound and the
-/// shape the core reads.
+/// shape the core reads: past [`MAX_FILE_BYTES`] only while it holds a
+/// pending journal, and never past [`MAX_JOURNAL_FILE_BYTES`].
 fn read_doc(bytes: &[u8]) -> Option<JsValue> {
-    if bytes.len() > MAX_FILE_BYTES {
+    if bytes.len() > MAX_JOURNAL_FILE_BYTES {
         return None;
     }
     let parsed = parse_file(bytes)?;
@@ -659,7 +685,8 @@ fn read_doc(bytes: &[u8]) -> Option<JsValue> {
     }
     let mut doc = empty_doc();
     super::spread_into(&mut doc, &parsed);
-    readable(&doc).then_some(doc)
+    let journal = doc.get("pending").is_some_and(JsValue::truthy);
+    (readable(&doc) && (journal || bytes.len() <= MAX_FILE_BYTES)).then_some(doc)
 }
 
 /// The shape the core reads (module docs).
@@ -764,6 +791,12 @@ impl ManifestStore {
             .is_some_and(JsValue::truthy)
     }
 
+    /// The pending journal's place in the sites' write order, if one is
+    /// loaded: its transaction's, or 0 for one read from the file.
+    pub fn pending_at(&self) -> Option<u64> {
+        self.pending_journal().then(|| self.pending_at.unwrap_or(0))
+    }
+
     /// `loadStore()`: the file (missing: an empty store, its backup unread),
     /// or where it doesn't read as a store its backup, which `backup` reads
     /// (`None` when there is none). A read the OS failed loads nothing and
@@ -774,6 +807,7 @@ impl ManifestStore {
         file: &FileRead,
         backup: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Result<(), Unreadable> {
+        self.pending_at = None;
         let bytes = match file {
             FileRead::Missing => {
                 self.doc = Some(empty_doc());
@@ -823,8 +857,17 @@ impl ManifestStore {
     /// from it. A write that fails, or that would pass the bound, leaves
     /// the store unloaded.
     fn save<W: World>(&mut self, world: &mut W) -> Result<(), ManifestError<W::Error>> {
+        self.save_within(world, MAX_FILE_BYTES)
+    }
+
+    /// [`ManifestStore::save`] within `bound`.
+    fn save_within<W: World>(
+        &mut self,
+        world: &mut W,
+        bound: usize,
+    ) -> Result<(), ManifestError<W::Error>> {
         let text = self.doc()?.stringify_pretty();
-        if text.len() > MAX_FILE_BYTES {
+        if text.len() > bound {
             self.doc = None;
             return Err(ManifestError::Full);
         }
@@ -840,7 +883,11 @@ impl ManifestStore {
         Ok(())
     }
 
-    /// `runTransaction(origin, record, operations)`.
+    /// `runTransaction(origin, record, operations)`, decided at
+    /// [`World::at`]. One whose committed store would pass the bound is
+    /// refused before its journal is saved, nothing made
+    /// ([`ManifestError::Full`]): it never could be committed. Its journal
+    /// may take the file past the bound ([`MAX_JOURNAL_FILE_BYTES`]).
     fn run_transaction<W: World>(
         &mut self,
         world: &mut W,
@@ -848,6 +895,13 @@ impl ManifestStore {
         record: Option<JsValue>,
         operations: &[Operation],
     ) -> Result<(), ManifestError<W::Error>> {
+        let mut committed = self.clone();
+        committed.commit::<W::Error>(origin, record.clone())?;
+        if committed.doc()?.stringify_pretty().len() > MAX_FILE_BYTES {
+            self.doc = None;
+            return Err(ManifestError::Full);
+        }
+        let at = world.at();
         let mut pending = object();
         pending.set("origin", JsValue::String(origin.clone()));
         pending.set("record", record.clone().unwrap_or(JsValue::Null));
@@ -856,9 +910,10 @@ impl ManifestStore {
             JsValue::Array(operations.iter().map(|op| op.json()).collect()),
         );
         self.doc_mut()?.set("pending", pending);
-        self.save(world)?;
+        self.pending_at = Some(at);
+        self.save_within(world, MAX_JOURNAL_FILE_BYTES)?;
         for operation in operations {
-            apply_operation(world, origin, *operation)?;
+            apply_operation(world, origin, *operation, at)?;
         }
         self.commit(origin, record)?;
         self.save(world)
@@ -878,6 +933,7 @@ impl ManifestStore {
             }
         }
         remove(self.doc_mut()?, &JsString::from("pending"));
+        self.pending_at = None;
         Ok(())
     }
 
@@ -916,17 +972,17 @@ impl ManifestStore {
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
         }
-        // The core's own (design 0015, D17): a user's narrowing whose
-        // detach waits came after the decision this journal records, so
-        // the journal gives back nothing it took. In the reference the
-        // detach runs inside the user's change, after any replay.
-        operations.retain(|op| !(op.enabled && world.narrowed(&origin, op.projection)));
-        world.replaying(true);
-        let applied = operations
+        // The core's own (design 0015, D17): the journal's decision has
+        // its place in the sites' write order, and a later write of a
+        // projection it names (a user's change, a later decision) stands:
+        // its operation on that projection is left, either way. In the
+        // reference the detach runs inside the user's change, after any
+        // replay. Each effect is checked again as it applies.
+        let at = self.pending_at.unwrap_or(0);
+        operations.retain(|op| !world.superseded(&origin, op.projection, at));
+        operations
             .into_iter()
-            .try_for_each(|operation| apply_operation(world, &origin, operation));
-        world.replaying(false);
-        applied?;
+            .try_for_each(|operation| apply_operation(world, &origin, operation, at))?;
         self.commit(&origin, record)?;
         self.save(world)
     }
@@ -1705,9 +1761,10 @@ fn apply_operation<W: World>(
     world: &mut W,
     key: &JsString,
     operation: Operation,
+    at: u64,
 ) -> Result<(), ManifestError<W::Error>> {
     match effect_of(&*world, key, operation) {
-        Some(effect) => world.apply(key, effect),
+        Some(effect) => world.apply(key, effect, at),
         None => Ok(()),
     }
 }
@@ -2217,6 +2274,7 @@ mod tests {
             &mut self,
             key: &JsString,
             effect: Effect,
+            _at: u64,
         ) -> Result<(), ManifestError<&'static str>> {
             self.effects.push(effect);
             let k = key.as_str().to_owned();
@@ -2572,18 +2630,61 @@ mod tests {
         );
     }
 
+    /// A store at its bound: a transaction whose committed store would
+    /// pass it (a decision's new record) is refused before its journal is
+    /// saved, nothing made; one that removes (a disconnect) has room for
+    /// its journal past the bound, commits within it, and the file holding
+    /// that journal still reads.
     #[test]
-    fn a_write_past_the_bound_is_refused() {
+    fn a_store_at_the_bound_refuses_growth_and_takes_a_disconnect() {
         let mut world = TestWorld::default();
         let mut big = String::from("{\"version\":1,\"records\":{},\"pad\":\"");
         big.push_str(&"x".repeat(MAX_FILE_BYTES - 64));
         big.push_str("\"}");
         world.files.insert(FILE_NAME, big);
         let mut store = loaded(&world);
-        let err = store.disconnect(&site(), &mut world).unwrap_err();
-        assert_eq!(err, ManifestError::Full);
-        assert!(!store.is_loaded());
-        assert!(world.saves.is_empty());
+        assert_eq!(store.disconnect(&site(), &mut world), Ok(true));
+        assert_eq!(world.saves.len(), 2, "the journal, then the commit");
+        assert!(world.saves[0].text.len() > MAX_FILE_BYTES);
+        assert!(world.saves[0].text.len() <= MAX_JOURNAL_FILE_BYTES);
+        assert!(world.saves[1].text.len() <= MAX_FILE_BYTES);
+        assert!(
+            read_doc(world.saves[0].text.as_bytes()).is_some(),
+            "with its journal"
+        );
+        let unjournaled = world.saves[0].text.replace("\"pending\"", "\"pendinG\"");
+        assert!(
+            read_doc(unjournaled.as_bytes()).is_none(),
+            "past the bound, no journal"
+        );
+        // A record the store's bound can't hold is refused before any save:
+        // the check's first write past it.
+        let saves = world.saves.len();
+        let mut store = loaded(&world);
+        let CheckStep::Fetch(fetch) = store
+            .check(&site(), URL, true, Owner::InProcess, &mut world, NOW)
+            .unwrap()
+        else {
+            panic!("a fetch");
+        };
+        let missing = Fetched::Answered {
+            status: 404,
+            body: b"",
+        };
+        let CheckStep::Fetch(fetch) = store
+            .check_fetched(fetch, missing, &mut world, NOW, || panic!("no token yet"))
+            .unwrap()
+        else {
+            panic!("the next file's fetch");
+        };
+        let body = manifest(&["publish"]);
+        let answered = Fetched::Answered {
+            status: 200,
+            body: body.as_bytes(),
+        };
+        let refused = store.check_fetched(fetch, answered, &mut world, NOW, || [1; 24]);
+        assert_eq!(refused.unwrap_err(), ManifestError::Full);
+        assert_eq!(world.saves.len(), saves, "nothing saved");
     }
 
     #[test]

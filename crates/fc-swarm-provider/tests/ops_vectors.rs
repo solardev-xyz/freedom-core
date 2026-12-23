@@ -442,7 +442,7 @@ impl Grants for GrantMirror {
             == Some(&JsValue::Bool(true))
     }
 
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString> {
+    fn apply(&mut self, key: &JsString, effect: Effect, _at: u64) -> Result<(), JsString> {
         let record = self.of(key).cloned();
         match effect {
             Effect::Connect => {
@@ -627,6 +627,7 @@ impl World {
         self.grants.now = now_ms;
         Stores {
             now_ms,
+            at: None,
             keeper: &mut self.keeper,
             manifests: &mut self.manifests,
             grants: &mut self.grants,
@@ -1847,7 +1848,7 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     // The rule the user turned off: detached, the others still managed.
     let feeds_rule = Projection::AutoApprove(Capability::Feeds);
     assert_eq!(
-        ops::detach(&mut world.stores(T0), &key("a"), feeds_rule),
+        ops::detach(&mut world.stores(T0), &key("a"), feeds_rule, 0),
         Detached::Done
     );
     assert_eq!(
@@ -1858,7 +1859,7 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     // same (the reference's), so no later decision takes it.
     let messaging = Projection::MessagingGrant;
     assert_eq!(
-        ops::detach(&mut world.stores(T0), &key("a"), messaging),
+        ops::detach(&mut world.stores(T0), &key("a"), messaging, 0),
         Detached::Done
     );
     let after = record(&world).unwrap();
@@ -1870,7 +1871,7 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     // A site with no record: nothing to change, nothing saved.
     let before = world.disk.dir.clone();
     assert_eq!(
-        ops::detach(&mut world.stores(T0), &key("b"), feeds_rule),
+        ops::detach(&mut world.stores(T0), &key("b"), feeds_rule, 0),
         Detached::Done
     );
     assert_eq!(world.disk.dir, before);
@@ -1878,7 +1879,7 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     // revoke the held site's feed grant, so nothing is made yet.
     world.keeper.hold(HoldId(1), key("a"));
     assert_eq!(
-        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection),
+        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection, 0),
         Detached::Held
     );
     assert_eq!(world.disk.dir, before);
@@ -1887,7 +1888,7 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
         .keeper
         .release(HoldId(1), T0, &mut |t: &str| disk.write_feeds(t));
     assert_eq!(
-        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection),
+        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection, 0),
         Detached::Done
     );
     assert_eq!(record(&world), None);
@@ -1910,7 +1911,12 @@ fn a_users_storage_revoke_detaches_the_storage_grant() {
     };
     assert!(world.grants.storage(&key("a")));
     assert_eq!(
-        ops::detach(&mut world.stores(T0), &key("a"), Projection::StorageGrant),
+        ops::detach(
+            &mut world.stores(T0),
+            &key("a"),
+            Projection::StorageGrant,
+            0
+        ),
         ops::Detached::Done
     );
     assert_eq!(
@@ -1944,8 +1950,8 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
         fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
             self.0.auto_approve(key, capability)
         }
-        fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString> {
-            self.0.apply(key, effect)
+        fn apply(&mut self, key: &JsString, effect: Effect, at: u64) -> Result<(), JsString> {
+            self.0.apply(key, effect, at)
         }
         fn settle(&mut self) -> Result<(), JsString> {
             Err(JsString::from("The Swarm grants could not be written"))
@@ -1964,18 +1970,19 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
     let mut unsettled = Unsettled(grants);
     let mut stores = Stores {
         now_ms: T0,
+        at: None,
         keeper,
         manifests,
         grants: &mut unsettled,
         io: disk,
     };
     assert_eq!(
-        ops::detach(&mut stores, &key("a"), Projection::Connection),
+        ops::detach(&mut stores, &key("a"), Projection::Connection, 0),
         Detached::Failed
     );
     // Made sure of all the same: the feed grant goes, though the grants'
     // file can't be settled, so the files don't hold it all yet.
-    ops::close(&mut stores, &key("a"), Projection::Connection);
+    ops::close(&mut stores, &key("a"), Projection::Connection, 0);
     assert!(!ops::settle(&mut stores));
     assert_eq!(
         world.disk.dir.get(manifests::FILE_NAME),
@@ -1984,10 +1991,10 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
     );
     assert!(!world.keeper.store().has_feed_grant(&key("a")), "closed");
     assert_eq!(
-        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection),
+        ops::detach(&mut world.stores(T0), &key("a"), Projection::Connection, 0),
         Detached::Done
     );
-    ops::close(&mut world.stores(T0), &key("a"), Projection::Connection);
+    ops::close(&mut world.stores(T0), &key("a"), Projection::Connection, 0);
     assert!(ops::settle(&mut world.stores(T0)));
     let file = js(&world.disk.dir[manifests::FILE_NAME]);
     assert_eq!(file.get("records").and_then(|r| r.get("a")), None);
@@ -3090,6 +3097,7 @@ fn main_s_history_ops_refuse_and_fail() {
     let mut io = Failing;
     let mut stores = Stores {
         now_ms: T0,
+        at: None,
         keeper: &mut keeper,
         manifests: &mut manifests,
         grants: &mut grants,

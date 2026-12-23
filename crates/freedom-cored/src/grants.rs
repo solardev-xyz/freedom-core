@@ -66,13 +66,13 @@
 //! change that leaves the store as it is still writes a file that is
 //! behind, so the file holds memory's store before a manifest transaction
 //! that changed it goes on (D17: the user's revoke whose write failed,
-//! which the detach's disconnect finds already made). So are the loop's
-//! connects ([`LoopConnects`]): the swarm thread runs a user's change's
+//! which the detach's disconnect finds already made). So is the sites'
+//! write order ([`SiteOrder`]): the swarm thread runs a user's change's
 //! detach after the loop has answered the change, and maybe a page's
 //! connect after it, which the detach leaves (D17).
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -257,36 +257,6 @@ fn load_file<S: StoreFile>(
     taken(root, found)
 }
 
-/// The projections site `key`'s Swarm entry grants, as the loop's noted
-/// narrowings name them: none without an entry.
-fn granted(store: &SwarmStore, key: &str) -> Vec<Projection> {
-    use fc_approval::stores::SwarmFlag;
-    use fc_swarm_provider::stores::manifests::Capability;
-    if store.entry(key).is_none() {
-        return Vec::new();
-    }
-    let mut on = vec![Projection::Connection];
-    if store.has_messaging(key) {
-        on.push(Projection::MessagingGrant);
-    }
-    if store.has_storage(key) {
-        on.push(Projection::StorageGrant);
-    }
-    for capability in Capability::ALL {
-        let flag = match capability {
-            Capability::Publish => SwarmFlag::Publish,
-            Capability::Feeds => SwarmFlag::Feeds,
-            Capability::Signing => SwarmFlag::Signing,
-            Capability::Messaging => SwarmFlag::Messaging,
-            Capability::Storage => SwarmFlag::Storage,
-        };
-        if store.flag(key, flag) {
-            on.push(Projection::AutoApprove(capability));
-        }
-    }
-    on
-}
-
 /// The wall clock in seconds (a test build's, where it sets one): x402's
 /// caps expire on it as a reread loads them.
 pub fn wall_s() -> u64 {
@@ -438,8 +408,9 @@ impl SwarmFile {
 /// thread's writes ([`write_swarm`], D2): its path, and whether it is
 /// behind memory (a narrowing applied in memory whose write failed, and no
 /// write since), which the event loop's writes and the swarm thread's share,
-/// each reading and setting it under the Swarm store's lock; and the event
-/// loop's connects, which a detach reads there too ([`LoopConnects`]).
+/// each reading and setting it under the Swarm store's lock; and the sites'
+/// write order, which each write takes its place in there too
+/// ([`SiteOrder`]).
 #[derive(Debug, Clone)]
 pub struct SwarmFile {
     pub path: PathBuf,
@@ -447,219 +418,155 @@ pub struct SwarmFile {
     /// The OS failed the file's read ([`Grants::unread`]): nothing writes
     /// it until the event loop reads it again.
     unread: Arc<AtomicBool>,
-    pub connects: LoopConnects,
-    pub narrowings: LoopNarrowings,
+    pub order: SiteOrder,
 }
 
-/// The event loop's narrowings of the Swarm grants whose detaches haven't
-/// run (design 0015, D17), per site and projection: the number of the
-/// loop's last connect when each stood ([`Grants::swarm_connected`]), and
-/// a generation. The loop notes one before its write of the user's change
-/// ([`LoopNarrowings::note`]), so it stands before the change does; the
-/// swarm thread reads them as a manifest journal's replay applies each of
-/// its effects, under the Swarm store's lock, and a decision older than
-/// the change gives back nothing it took, whether or not the thread has
-/// heard of the change yet; and a detach that has run forgets those it
-/// covers, by generation, so a later change of the same projection stays.
-/// Held in memory alone: a restart's replay is D17's crash limit.
+/// The sites' write order (design 0015, D17): one logical clock, shared by
+/// the event loop and the swarm thread, and per site and projection the
+/// place and the value of its latest write. Every write of a projection
+/// takes its place as it is made, in the same critical section as the
+/// write (the Swarm store's lock for the grants, the swarm thread, which
+/// alone writes the feed store, for the feed grant): a user's change on
+/// the loop ([`Grants::write_swarm_ordered`], [`Grants::connect_swarm`]),
+/// a manifest transaction's effect on the swarm thread, decided at its own
+/// place ([`fc_swarm_provider::stores::manifests::World::at`]), a user's
+/// feed-grant change. An effect decided at a place a later write of the
+/// same projection has passed gives way to it, either way: a journal's
+/// decision replayed after the user's change, a detach's disconnect after
+/// the page's reconnect, a take-back after the user's later grant. The
+/// reference's detach runs inside the user's change, under the site's
+/// lock; the core's runs later, and the order keeps the reference's
+/// outcome. Held in memory alone: a restart's replay is D17's crash
+/// limit, a journal read from the file older than every write since.
 #[derive(Debug, Clone, Default)]
-pub struct LoopNarrowings(Arc<Mutex<Narrowings>>);
+pub struct SiteOrder(Arc<Mutex<Order>>);
 
 #[derive(Debug, Default)]
-pub struct Narrowings {
-    generation: u64,
-    /// Per site and projection: the loop's connect number then, and the
-    /// generation.
-    entries: HashMap<(String, Projection), (u64, u64)>,
+pub struct Order {
+    clock: u64,
+    /// Per site and projection: its latest write's place, and its value.
+    stamps: HashMap<(String, Projection), (u64, bool)>,
+    /// The places of users' changes the loop has sent the swarm thread to
+    /// detach, which it hasn't queued yet: each holds the stamps after it.
+    sent: BTreeMap<u64, usize>,
 }
 
-impl LoopNarrowings {
-    /// Site `key`'s narrowing of `projection`, its connect number then
-    /// `since`, noted before its write: its generation.
-    pub fn note(&self, key: &str, projection: Projection, since: u64) -> u64 {
-        let mut narrowings = self.lock();
-        narrowings.generation += 1;
-        let generation = narrowings.generation;
-        narrowings
-            .entries
-            .insert((key.to_owned(), projection), (since, generation));
-        generation
+impl SiteOrder {
+    /// A new place: later than every write so far.
+    pub fn tick(&self) -> u64 {
+        let mut order = self.lock();
+        order.clock += 1;
+        order.clock
     }
 
-    /// The change noted for site `key`'s `projection` didn't narrow (a
-    /// widening, or nothing found), or its detach has run, covering the
-    /// changes up to `generation`: those are forgotten, a later one kept.
-    pub fn forget(&self, key: &str, projection: Projection, generation: u64) {
-        let mut narrowings = self.lock();
-        let entry = (key.to_owned(), projection);
-        if narrowings
-            .entries
-            .get(&entry)
-            .is_some_and(|(_, noted)| *noted <= generation)
-        {
-            narrowings.entries.remove(&entry);
+    /// Site `key`'s `projection` written `enabled` at `at`: kept where it
+    /// is the latest.
+    pub fn stamp(&self, key: &str, projection: Projection, at: u64, enabled: bool) {
+        let mut order = self.lock();
+        let entry = order
+            .stamps
+            .entry((key.to_owned(), projection))
+            .or_insert((at, enabled));
+        if at >= entry.0 {
+            *entry = (at, enabled);
         }
     }
 
-    /// The detach of site `key`'s `projection` has run, its journal settled,
-    /// covering the changes up to `generation`: what that projection's
-    /// narrowing takes back ([`Projection::taken_back`]) is forgotten, a
-    /// later change kept.
-    pub fn settled(&self, key: &str, projection: Projection, generation: u64) {
-        for taken in projection.taken_back() {
-            self.forget(key, taken, generation);
-        }
+    /// Whether a write of site `key`'s `projection` later than `at` stands.
+    pub fn superseded(&self, key: &str, projection: Projection, at: u64) -> bool {
+        self.lock()
+            .stamps
+            .get(&(key.to_owned(), projection))
+            .is_some_and(|(stamped, _)| *stamped > at)
     }
 
-    /// A user's change of site `key` standing, as the store's lock still
-    /// holds it, the projections the site granted `before` and `after`
-    /// it, the loop's last connect numbered `since`: each it turned off is
-    /// noted (its connect number and a new generation), and each it turned
-    /// on, but the connection, is no longer held back. A change that turned
-    /// nothing off notes nothing, and leaves what earlier changes noted: a
-    /// repeated revoke, a failed or empty request, or a grant of one
-    /// effect of an earlier revoke takes nothing else back. The
-    /// generation, where it noted one.
-    pub fn publish(
+    /// Whether any of site `key`'s `projections` was turned on later than
+    /// `at`: a disconnect decided at `at` takes nothing the user gave the
+    /// connection since.
+    pub fn enabled_after(
         &self,
         key: &str,
-        since: u64,
-        before: &[Projection],
-        after: &[Projection],
-    ) -> Option<u64> {
-        let mut narrowings = self.lock();
-        for on in after.iter().filter(|p| !before.contains(p)) {
-            if *on != Projection::Connection {
-                narrowings.entries.remove(&(key.to_owned(), *on));
-            }
-        }
-        let off: Vec<Projection> = before
-            .iter()
-            .filter(|p| !after.contains(p))
-            .copied()
-            .collect();
-        if off.is_empty() {
-            return None;
-        }
-        narrowings.generation += 1;
-        let generation = narrowings.generation;
-        for projection in off {
-            narrowings
-                .entries
-                .insert((key.to_owned(), projection), (since, generation));
-        }
-        Some(generation)
-    }
-
-    /// Whether site `key`'s narrowing of `projection` is noted.
-    #[cfg(test)]
-    pub fn noted(&self, key: &str, projection: Projection) -> bool {
-        self.lock()
-            .entries
-            .contains_key(&(key.to_owned(), projection))
-    }
-
-    /// The generation of site `key`'s noted narrowing of `projection`,
-    /// noted now if none is: a change the thread heard of with none (a
-    /// test's).
-    pub fn generation_of(&self, key: &str, projection: Projection, since: u64) -> u64 {
-        let found = self
-            .lock()
-            .entries
-            .get(&(key.to_owned(), projection))
-            .map(|(_, generation)| *generation);
-        found.unwrap_or_else(|| self.note(key, projection, since))
-    }
-
-    /// Whether a noted narrowing of site `key` takes `projection` back
-    /// ([`Projection::takes_back`]).
-    pub fn takes_back(&self, key: &str, projection: Projection) -> bool {
-        let narrowings = self.lock();
-        if narrowings.entries.is_empty() {
-            return false;
-        }
-        Projection::all().any(|noted| {
-            noted.takes_back(projection)
-                && narrowings.entries.contains_key(&(key.to_owned(), noted))
+        projections: impl IntoIterator<Item = Projection>,
+        at: u64,
+    ) -> bool {
+        let order = self.lock();
+        projections.into_iter().any(|projection| {
+            order
+                .stamps
+                .get(&(key.to_owned(), projection))
+                .is_some_and(|(stamped, enabled)| *enabled && *stamped > at)
         })
     }
 
-    /// The connect number noted with site `key`'s disconnect, if one
-    /// waits: a site the loop connected after it keeps that connection.
-    pub fn disconnected_since(&self, key: &str) -> Option<u64> {
+    /// A user's change at `at`, sent to the swarm thread to detach.
+    pub fn send(&self, at: u64) {
+        *self.lock().sent.entry(at).or_default() += 1;
+    }
+
+    /// The swarm thread has the change sent at `at`: queued, or dropped
+    /// where no detach can run.
+    pub fn received(&self, at: u64) {
+        let mut order = self.lock();
+        if let Some(count) = order.sent.get_mut(&at) {
+            *count -= 1;
+            if *count == 0 {
+                order.sent.remove(&at);
+            }
+        }
+    }
+
+    /// The stamps no outstanding effect can be decided before: those at or
+    /// before `oldest` (the oldest place a pending journal, a queued
+    /// detach or a sent change still decides at), all where none is. Every
+    /// later effect is decided at a new place, after all of them.
+    pub fn prune(&self, oldest: Option<u64>) {
+        let mut order = self.lock();
+        let sent = order.sent.keys().next().copied();
+        match [oldest, sent].into_iter().flatten().min() {
+            None => order.stamps.clear(),
+            Some(floor) => order.stamps.retain(|_, (at, _)| *at > floor),
+        }
+    }
+
+    /// Site `key`'s `projection`'s latest write, if one is kept.
+    #[cfg(test)]
+    pub fn stamp_of(&self, key: &str, projection: Projection) -> Option<(u64, bool)> {
         self.lock()
-            .entries
-            .get(&(key.to_owned(), Projection::Connection))
-            .map(|(since, _)| *since)
+            .stamps
+            .get(&(key.to_owned(), projection))
+            .copied()
+    }
+
+    /// How many stamps are kept.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.lock().stamps.len()
     }
 
     /// A poisoned lock still holds whole entries: each change is one
     /// insertion or removal.
-    fn lock(&self) -> MutexGuard<'_, Narrowings> {
+    fn lock(&self) -> MutexGuard<'_, Order> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-/// The event loop's connects in the shared Swarm store (design 0015, D17):
-/// per site, the number of the loop's last connect. The loop numbers each
-/// connect (a page's, or main's under `shell`) and sets it as the connect
-/// is put in place, and the swarm thread reads it in a detach's grant
-/// writes, each under the Swarm store's lock, so neither sees the other's
-/// change half made.
-///
-/// The reference's detach runs inside the user's change, under the site's
-/// lock, so nothing the user does after the change comes before its
-/// detach. The core's runs on the swarm thread once the loop has answered
-/// the change, and once the site's earlier `swarm.manifest` ops have
-/// answered: by then the loop may have written a page's connect that came
-/// after the change, which the detach's disconnect would take back. So a
-/// user's change carries the number of the loop's last connect when it
-/// stood ([`Grants::swarm_connected`]), and its detach leaves alone a site
-/// the loop connected after it ([`LoopConnects::after`]).
-///
-/// A site's number goes with its entry, whichever writer removes it (the
-/// loop's revoke, a projection's or a detach's disconnect on the swarm
-/// thread), under the same lock: a number guards only a connection the
-/// loop made that still stands, so they are no more than the store's
-/// entries. Once the entry is gone, a detach that runs later finds nothing
-/// of the loop's to leave.
-#[derive(Debug, Clone, Default)]
-pub struct LoopConnects(Arc<Mutex<HashMap<String, u64>>>);
-
-impl LoopConnects {
-    /// Whether the event loop connected site `key` after its connect
-    /// numbered `since`. Read under the Swarm store's lock.
-    pub fn after(&self, key: &str, since: u64) -> bool {
-        self.lock().get(key).is_some_and(|number| *number > since)
+/// The projections a write of site `key` takes its place for: a revoke
+/// (`enabled` false) each its narrowing takes back
+/// ([`Projection::taken_back`]: every one for a disconnect, a messaging or
+/// storage revoke's rule with it), whatever each was before; a grant only
+/// its own, where it took. The identity is no access, and has none.
+pub fn written_by(projection: Projection, enabled: bool) -> Vec<(Projection, bool)> {
+    if enabled {
+        return vec![(projection, true)];
     }
-
-    /// Site `key`'s entry has gone: its number goes too. Under the Swarm
-    /// store's lock.
-    pub fn forget(&self, key: &str) {
-        self.lock().remove(key);
-    }
-
-    /// How many numbers are kept.
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.lock().len()
-    }
-
-    /// Site `key`'s connect, numbered `number`, put in place. Set under the
-    /// Swarm store's lock.
-    fn connected(&self, key: &str, number: u64) {
-        self.lock().insert(key.to_owned(), number);
-    }
-
-    /// A poisoned lock still holds whole numbers: each is set in one
-    /// insertion.
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, u64>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
+    projection
+        .taken_back()
+        .into_iter()
+        .filter(|taken| *taken != Projection::Identity)
+        .map(|taken| (taken, false))
+        .collect()
 }
 
 /// The four stores and where they live.
@@ -682,12 +589,9 @@ pub struct Grants {
     unread: Vec<StoreKind>,
     /// The Swarm store's, shared with the swarm thread ([`SwarmFile`]).
     swarm_unread: Arc<AtomicBool>,
-    /// The number of the loop's last Swarm connect (D17).
-    swarm_connected: u64,
-    /// Shared with the swarm thread ([`SwarmFile`]).
-    swarm_connects: LoopConnects,
-    /// Shared with the swarm thread ([`SwarmFile`]).
-    swarm_narrowings: LoopNarrowings,
+    /// The sites' write order, shared with the swarm thread
+    /// ([`SwarmFile`]).
+    swarm_order: SiteOrder,
     radicle: RadicleStore,
     x402: CapStore,
 }
@@ -715,27 +619,14 @@ impl Grants {
             path: self.path(StoreKind::Swarm)?,
             behind: Arc::clone(&self.swarm_behind),
             unread: Arc::clone(&self.swarm_unread),
-            connects: self.swarm_connects.clone(),
-            narrowings: self.swarm_narrowings.clone(),
+            order: self.swarm_order.clone(),
         })
     }
 
-    /// The number of the loop's last Swarm connect, which a user's change
-    /// carries to its detach (D17, [`LoopConnects`]).
-    pub fn swarm_connected(&self) -> u64 {
-        self.swarm_connected
-    }
-
-    /// The loop's numbered Swarm connects, for its revoke to forget a site's
-    /// number as it removes the site's entry, under the store's lock.
-    pub fn swarm_connects(&self) -> &LoopConnects {
-        &self.swarm_connects
-    }
-
-    /// The loop's narrowings whose detaches haven't run ([`LoopNarrowings`]).
+    /// The sites' write order ([`SiteOrder`]).
     #[cfg(test)]
-    pub fn swarm_narrowings(&self) -> &LoopNarrowings {
-        &self.swarm_narrowings
+    pub fn swarm_order(&self) -> &SiteOrder {
+        &self.swarm_order
     }
 
     /// The shared Swarm store, locked. A poisoned lock still holds a whole
@@ -796,14 +687,7 @@ impl Grants {
             else {
                 return false;
             };
-            let recovered = recover_swarm(
-                &self.swarm,
-                &path,
-                &self.swarm_unread,
-                &self.swarm_connects,
-                read,
-                read_file,
-            );
+            let recovered = recover_swarm(&self.swarm, &path, &self.swarm_unread, read, read_file);
             return recovered == Recovery::Loaded;
         }
         if !self.unread(S::KIND) || !self.load::<S>(wall_s, read, false) {
@@ -839,8 +723,6 @@ impl Grants {
         }
         S::locked(self, |slot| *slot = store);
         if S::KIND == StoreKind::Swarm {
-            // None of the loop's connects stands in a store just loaded.
-            self.swarm_connects.lock().clear();
             if read {
                 self.swarm_unread.store(false, Ordering::SeqCst);
             }
@@ -941,59 +823,72 @@ impl Grants {
 
     /// Site `key`'s connect in the Swarm store, which the event loop writes
     /// (a page's, or main's under `shell`): as [`Grants::write`], and once
-    /// it is in place, numbered under the store's lock, so a user's change
-    /// that came before it and whose detach the swarm thread hasn't run
-    /// leaves it (D17, [`LoopConnects`]). A connect is a widening: one
-    /// whose write fails isn't in place, and is numbered nowhere.
+    /// it is in place, its place in the sites' write order taken under the
+    /// store's lock, so the detach of a user's change that came before it
+    /// leaves it (D17, [`SiteOrder`]). A connect is a widening: one whose
+    /// write fails isn't in place, and takes no place.
     pub fn connect_swarm(
         &mut self,
         key: &str,
         now_ms: u64,
     ) -> Result<Written<fc_json::JsValue>, WriteFailure> {
-        self.swarm_connected += 1;
-        let number = self.swarm_connected;
-        let connects = self.swarm_connects.clone();
+        let order = self.swarm_order.clone();
         self.write_change(
             |store: &mut SwarmStore| store.connect(key, now_ms),
             false,
-            || connects.connected(key, number),
+            || {
+                let at = order.tick();
+                order.stamp(key, Projection::Connection, at, true);
+            },
         )
     }
 
-    /// A user's change of site `key` in the Swarm store, written as
-    /// [`Grants::write`] writes; with `publish`, once it stands, the
-    /// projections it turned off and on are published to the loop's noted
-    /// narrowings ([`LoopNarrowings::publish`]) under the store's lock, in
-    /// the same critical section as the change, `since` the loop's last
-    /// connect number then. The generation it noted, if any.
-    pub fn write_swarm_published<T>(
+    /// A change of site `key` in the Swarm store, written as
+    /// [`Grants::write`] writes; once it stands in memory (written, one
+    /// that changed nothing, or a narrowing whose write failed), the
+    /// projections it writes (`written`, each with its value, taken only
+    /// where `took` says the change took, for a grant) take a new place
+    /// in the sites' write order under the store's lock, in the same
+    /// critical section as the change ([`SiteOrder`]), and with `send` the
+    /// place is noted as sent to the swarm thread. The place, where it took
+    /// one.
+    pub fn write_swarm_ordered<T>(
         &mut self,
         key: &str,
-        since: u64,
-        publish: bool,
+        written: &[(Projection, bool)],
+        send: bool,
+        took: impl Fn(&T) -> bool,
         change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
     ) -> (Result<Written<T>, WriteFailure>, Option<u64>) {
-        let diff: std::cell::RefCell<Option<(Vec<Projection>, Vec<Projection>)>> =
-            std::cell::RefCell::new(None);
-        let published = std::cell::Cell::new(None);
-        let narrowings = self.swarm_narrowings.clone();
+        let order = self.swarm_order.clone();
+        let placed = std::cell::Cell::new(None);
+        let found = std::cell::Cell::new(false);
         let result = self.write_change(
             |store: &mut SwarmStore| {
-                let before = granted(store, key);
                 let applied = change(store);
-                if publish {
-                    *diff.borrow_mut() = Some((before, granted(store, key)));
-                }
+                found.set(took(&applied.value));
                 applied
             },
             false,
             || {
-                if let Some((before, after)) = diff.borrow_mut().take() {
-                    published.set(narrowings.publish(key, since, &before, &after));
+                let stamped: Vec<&(Projection, bool)> = written
+                    .iter()
+                    .filter(|(_, enabled)| !enabled || found.get())
+                    .collect();
+                if stamped.is_empty() {
+                    return;
                 }
+                let at = order.tick();
+                for (projection, enabled) in stamped {
+                    order.stamp(key, *projection, at, *enabled);
+                }
+                if send && found.get() {
+                    order.send(at);
+                }
+                placed.set(Some(at));
             },
         );
-        (result, published.get())
+        (result, placed.get())
     }
 
     /// As [`Grants::write`], except that a change that leaves the store as
@@ -1237,14 +1132,7 @@ pub fn write_swarm<T>(
 /// failed its read ([`Grants::unread`]), without waiting: whether the
 /// store is the file's now ([`recover_swarm`], the loop's retry too).
 pub fn reread_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> bool {
-    recover_swarm(
-        handle,
-        &file.path,
-        &file.unread,
-        &file.connects,
-        read_file,
-        read_file,
-    ) != Recovery::Unread
+    recover_swarm(handle, &file.path, &file.unread, read_file, read_file) != Recovery::Unread
 }
 
 /// How a retry of `swarm-permissions.json` went.
@@ -1278,7 +1166,6 @@ fn recover_swarm(
     handle: &Mutex<SwarmStore>,
     path: &Path,
     unread: &AtomicBool,
-    connects: &LoopConnects,
     read: fn(&Path, usize) -> Read,
     claims_read: fn(&Path, usize) -> Read,
 ) -> Recovery {
@@ -1329,8 +1216,6 @@ fn recover_swarm(
     };
     loaded.set_parked(taken_parked(root, parked));
     *store = loaded;
-    // None of the loop's connects stands in a store just loaded.
-    connects.lock().clear();
     unread.store(false, Ordering::SeqCst);
     crate::log::info(
         "a permission file reads again: its store is loaded",
@@ -1582,14 +1467,7 @@ mod tests {
             let (file, handle) = (&file, &handle);
             let looped = scope.spawn(move || {
                 PAUSE.with(|pause| *pause.borrow_mut() = Some((has_read, went)));
-                recover_swarm(
-                    handle,
-                    &file.path,
-                    &file.unread,
-                    &file.connects,
-                    read_file,
-                    paused_claims,
-                )
+                recover_swarm(handle, &file.path, &file.unread, read_file, paused_claims)
             });
             read.recv_timeout(std::time::Duration::from_secs(10))
                 .unwrap();
@@ -1837,31 +1715,48 @@ mod tests {
         assert!(!file.path.exists());
     }
 
-    /// D17: the loop's connects are numbered as they are put in place, and
-    /// the swarm thread reads the numbers through the file it writes; a
-    /// connect whose write fails isn't in place and is numbered nowhere; a
-    /// site's number goes with its entry, and a store loaded again keeps
-    /// none.
+    /// D17: the loop's connects take their places in the sites' write
+    /// order as they are put in place, and the swarm thread reads the order
+    /// through the file it writes; a connect whose write fails isn't in
+    /// place and takes no place. A revoke takes its place for every
+    /// projection it turns off, those already off included; a grant only
+    /// where it took. A store loaded again keeps the order.
     #[test]
-    fn the_loops_connects_are_numbered_as_they_stand() {
+    fn the_loops_writes_take_their_places_as_they_stand() {
+        use fc_swarm_provider::stores::manifests::Capability;
         let dir = tempfile::tempdir().unwrap();
         let mut grants = Grants::new();
         grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
         let file = grants.swarm_file().unwrap();
-        let connects = &file.connects;
+        let order = &file.order;
         let (a, b, c) = (
             "https://a.example",
             "https://b.example",
             "https://c.example",
         );
-        assert_eq!(grants.swarm_connected(), 0);
         grants.connect_swarm(a, 1).unwrap();
-        let since = grants.swarm_connected();
-        assert!(connects.after(a, 0));
-        assert!(!connects.after(a, since));
+        let (first, _) = order.stamp_of(a, Projection::Connection).unwrap();
+        assert!(order.superseded(a, Projection::Connection, first - 1));
+        assert!(!order.superseded(a, Projection::Connection, first));
         grants.connect_swarm(b, 2).unwrap();
-        assert!(connects.after(b, since));
-        assert!(!connects.after(a, since));
+        assert!(order.superseded(b, Projection::Connection, first));
+        // A messaging revoke, the grant never given: its rule's place is
+        // taken all the same; a messaging grant on a site without an entry
+        // takes none.
+        let rule = Projection::AutoApprove(Capability::Messaging);
+        let set = written_by(Projection::MessagingGrant, false);
+        let (_, at) =
+            grants.write_swarm_ordered(a, &set, false, |v: &bool| *v, |s| s.revoke_messaging(a));
+        let at = at.unwrap();
+        assert_eq!(order.stamp_of(a, rule), Some((at, false)));
+        assert_eq!(
+            order.stamp_of(a, Projection::MessagingGrant),
+            Some((at, false))
+        );
+        let set = written_by(Projection::MessagingGrant, true);
+        let (_, none) =
+            grants.write_swarm_ordered(c, &set, false, |v: &bool| *v, |s| s.grant_messaging(c, 3));
+        assert_eq!(none, None);
         // The rename fails: a directory stands where the file goes.
         std::fs::remove_file(&file.path).unwrap();
         std::fs::create_dir(&file.path).unwrap();
@@ -1871,14 +1766,10 @@ mod tests {
             Err(WriteFailure::Io { applied: false })
         ));
         assert!(grants.view::<SwarmStore>(0).entry(c).is_none());
-        assert!(!connects.after(c, 0));
-        connects.forget(a);
-        assert!(!connects.after(a, 0));
-        assert!(connects.after(b, since));
-        assert_eq!(connects.len(), 1);
+        assert_eq!(order.stamp_of(c, Projection::Connection), None);
         std::fs::remove_dir_all(&file.path).unwrap();
         grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
-        assert_eq!(connects.len(), 0);
+        assert!(order.stamp_of(a, Projection::Connection).is_some());
     }
 
     /// The files in `dir`, sorted.

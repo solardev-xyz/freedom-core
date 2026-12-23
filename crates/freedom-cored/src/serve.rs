@@ -2725,9 +2725,8 @@ impl Core {
                             swarm::In::GrantChanged {
                                 key: change.key,
                                 projection: change.projection,
-                                since: change.since,
+                                at: change.at,
                                 narrowed: change.narrowed,
-                                generation: change.generation,
                             },
                             None,
                         ) =>

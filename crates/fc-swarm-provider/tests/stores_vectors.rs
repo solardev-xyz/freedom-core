@@ -627,7 +627,12 @@ impl Reads for ManifestWorld {
 impl World for ManifestWorld {
     type Error = String;
 
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<String>> {
+    fn apply(
+        &mut self,
+        key: &JsString,
+        effect: Effect,
+        _at: u64,
+    ) -> Result<(), ManifestError<String>> {
         let feed_write = |dir: &mut Dir, write: Option<String>| {
             if let Some(text) = write {
                 dir.insert(feeds::FILE_NAME.to_owned(), text);

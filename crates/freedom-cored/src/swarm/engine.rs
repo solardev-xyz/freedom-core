@@ -610,18 +610,15 @@ pub struct Shared {
     /// The Swarm grants' writer for a manifest's projections, once they
     /// have moved (D2); `None` before.
     pub grants_writer: Option<Box<dyn GrantsWriter>>,
-    /// The event loop's Swarm connects, which a user's change's detach
-    /// leaves alone (D17): the loop's own once the grants have moved, read,
-    /// and forgotten with a site's entry, under the grants' lock.
-    pub connects: crate::grants::LoopConnects,
-    /// The loop's narrowings whose detaches haven't run, shared with the
-    /// loop (D17, [`crate::grants::LoopNarrowings`]): a manifest journal
-    /// replayed meanwhile, by any site's op, came before them, and gives
-    /// back nothing they took.
-    pub narrowings: crate::grants::LoopNarrowings,
+    /// The sites' write order, shared with the loop once the grants have
+    /// moved (D17, [`crate::grants::SiteOrder`]): each write of a site's
+    /// projection takes its place in it as it is made, and an effect
+    /// decided before a later write of the same projection gives way to
+    /// it.
+    pub order: crate::grants::SiteOrder,
     /// The users' narrowings a store op made on the feed store (a feed
-    /// revoke), noted, whose detaches the engine queues once the op's step
-    /// returns ([`Engine::queue_detach`]).
+    /// revoke), with their places in the order, whose detaches the engine
+    /// queues once the op's step returns ([`Engine::queue_detach`]).
     pub queued: Vec<(
         JsString,
         fc_swarm_provider::stores::manifests::Projection,
@@ -643,8 +640,7 @@ impl Shared {
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),
             grants_writer: None,
-            connects: crate::grants::LoopConnects::default(),
-            narrowings: crate::grants::LoopNarrowings::default(),
+            order: crate::grants::SiteOrder::default(),
             queued: Vec::new(),
         }
     }
@@ -1307,6 +1303,12 @@ impl Engine {
         &mut self.shared
     }
 
+    /// The world every request reads, for tests.
+    #[cfg(test)]
+    pub fn shared(&self) -> &Shared {
+        &self.shared
+    }
+
     /// What the pool holds.
     #[cfg(any(test, feature = "testhooks"))]
     pub fn memory_used(&self) -> usize {
@@ -1809,7 +1811,31 @@ impl Engine {
     fn release_hold(&mut self, io: &mut impl Io, hold: HoldId) {
         let wall = io.wall_ms();
         let mut durable = |text: &str| io.write_feeds(text);
-        let answers = self.shared.keeper.release(hold, wall, &mut durable);
+        let mut answers = self.shared.keeper.release(hold, wall, &mut durable);
+        // Each change made takes its place in the sites' write order now,
+        // in the order made, before any caller hears of one: a caller's
+        // own next step (an identity switch's detach, replaying a journal)
+        // then finds a revoke made with it in place (D17).
+        for (ticket, result) in &mut answers {
+            let Ok(answer) = result else {
+                continue;
+            };
+            // An op's change at the op's own place; another's at a new one.
+            let at = match self.tickets.get(ticket) {
+                Some(Asker::Op(id)) => self.ops.get(id).map(|op| op.at()),
+                _ => None,
+            };
+            store_ops::with_stores(
+                &mut self.shared,
+                io,
+                &mut Vec::new(),
+                &mut None,
+                at,
+                |stores| {
+                    ops::stamp_feed_grant(stores, answer);
+                },
+            );
+        }
         for (ticket, result) in answers {
             match self.tickets.remove(&ticket) {
                 Some(Asker::Ask(id, ask_id)) => {
@@ -1962,6 +1988,8 @@ impl Engine {
         // its own allowance of detach work.
         self.grants_known = None;
         self.steps_left = store_ops::DETACH_STEPS;
+        // The stamps no outstanding effect can be decided before go.
+        self.prune_order();
         let wait = self.bounds.wait_ms;
         let due: Vec<u64> = self
             .slots

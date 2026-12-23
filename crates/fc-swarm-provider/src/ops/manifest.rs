@@ -435,33 +435,33 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
 /// report, `detachManagedLater`): the record lets go of it. Like the
 /// reference's, it doesn't fail its caller: a store that can't be read or
 /// written keeps its record. Whether its transaction ran.
-pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
-    detach_after(stores, key, projection, None)
-}
-
-/// [`detach`] after the user's narrowing of `projection` just made (a
-/// feed revoke's): a journal it replays first came before that narrowing,
-/// and gives back nothing it took ([`manifests::Reads::narrowed`]).
-pub(crate) fn detach_narrowed(
+/// The detach of the user's change of `projection` made at `at` in the
+/// sites' write order: its transaction is decided there, so a later write
+/// of a projection it names (a reconnect, a grant given back) stands
+/// (design 0015, D17). What it did: [`super::Detached::Refused`] where it
+/// never can run in this process (the grants aren't the core's, or its
+/// record's change could never be committed within the store's bound).
+pub(crate) fn detach(
     stores: &mut Stores<'_>,
     key: &JsString,
     projection: Projection,
-) -> bool {
-    detach_after(stores, key, projection, Some((key.clone(), projection)))
-}
-
-fn detach_after(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    narrowing: Option<(JsString, Projection)>,
-) -> bool {
+    at: u64,
+) -> super::Detached {
     // Nothing runs against the grants' stand-in before they are the
-    // core's ([`super::Grants::ready`]).
-    stores.grants.ready() && ensure_loaded(stores).is_ok() && {
-        let (store, mut world) = split(stores);
-        world.narrowing = narrowing;
-        store.detach_managed(key, projection, &mut world).is_ok()
+    // core's ([`super::Grants::ready`]), and they won't be in this hello.
+    if !stores.grants.ready() {
+        return super::Detached::Refused;
+    }
+    if ensure_loaded(stores).is_err() {
+        return super::Detached::Failed;
+    }
+    let (store, mut world) = split(stores);
+    world.at = Some(at);
+    match store.detach_managed(key, projection, &mut world) {
+        Ok(()) => super::Detached::Done,
+        // Refused before its journal was saved: no try will fit.
+        Err(ManifestError::Full) => super::Detached::Refused,
+        Err(_) => super::Detached::Failed,
     }
 }
 
@@ -492,7 +492,7 @@ fn recover_after(stores: &mut Stores<'_>, narrowing: Option<(JsString, Projectio
             return false;
         }
         let (store, mut world) = split(stores);
-        world.narrowing = narrowing;
+        world.hold_back = narrowing;
         store.recover_pending(&mut world).is_ok()
     }
 }
@@ -503,15 +503,19 @@ fn recover_after(stores: &mut Stores<'_>, narrowing: Option<(JsString, Projectio
 /// messaging or storage revoke's rule with it, every projection for a
 /// disconnect, the feed grant first), as a manifest's own `enabled: false`
 /// takes it back, so all but a connection the caller keeps goes.
-pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection, at: u64) {
     let (_, mut world) = split(stores);
     world.through_hold = true;
     for projection in projection.taken_back() {
-        // Only where it still grants: one that finds nothing writes
-        // nothing. One whose write fails stands in memory all the same,
-        // its file left behind for the caller's settlement.
+        // Only where it still grants, and no later write of it stands (a
+        // grant given back since): one that finds nothing writes nothing.
+        // One whose write fails stands in memory all the same, its file
+        // left behind for the caller's settlement.
+        if manifests::Reads::superseded(&world, key, projection, at) {
+            continue;
+        }
         if let Some(effect) = manifests::take_back(&world, key, projection) {
-            let _ = manifests::World::apply(&mut world, key, effect);
+            let _ = manifests::World::apply(&mut world, key, effect, at);
         }
     }
 }
@@ -520,11 +524,17 @@ pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Project
 /// (a disconnect's revoke of a held site's feed grant, or a journal it
 /// replays): tried on a copy, nothing made. A store that can't be read
 /// defers nothing (the detach then changes nothing either).
-pub(crate) fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+pub(crate) fn detach_held(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+    at: u64,
+) -> bool {
     if ensure_loaded(stores).is_err() {
         return false;
     }
     held(stores, |store, probe| {
+        probe.at = at;
         let _ = store.detach_managed(key, projection, probe);
     })
 }
@@ -590,8 +600,8 @@ fn split<'s>(stores: &'s mut Stores<'_>) -> (&'s mut ManifestStore, World<'s>) {
             grants: &mut *stores.grants,
             io: &mut *stores.io,
             through_hold: false,
-            narrowing: None,
-            replaying: false,
+            hold_back: None,
+            at: stores.at,
         },
     )
 }
@@ -606,10 +616,13 @@ struct World<'s> {
     /// A narrowing's feed-store change is made through SW-1's hold rather
     /// than deferred: its wait has run out, or it fails a detach closed.
     through_hold: bool,
-    /// The user's narrowing a detach runs after ([`detach_narrowed`]).
-    narrowing: Option<(JsString, Projection)>,
-    /// A pending journal's replay is applying its effects.
-    replaying: bool,
+    /// The user's narrowing about to be made (a feed revoke's, at its
+    /// admission, [`recover_narrowed`]): a journal replayed first gives
+    /// none of it back, as if it came after.
+    hold_back: Option<(JsString, Projection)>,
+    /// A detach's place in the sites' write order, its user's change's:
+    /// its transaction is decided there ([`detach`]).
+    at: Option<u64>,
 }
 
 impl manifests::Reads for World<'_> {
@@ -633,38 +646,56 @@ impl manifests::Reads for World<'_> {
         self.keeper.store()
     }
 
-    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
-        self.narrowing
+    fn superseded(&self, key: &JsString, projection: Projection, at: u64) -> bool {
+        self.hold_back
             .as_ref()
-            .is_some_and(|(narrowed_key, narrowed)| {
-                narrowed_key == key && narrowed.takes_back(projection)
-            })
-            || self.grants.narrowed(key, projection)
+            .is_some_and(|(held_key, held)| held_key == key && held.takes_back(projection))
+            || self.grants.superseded(key, projection, at)
     }
 }
 
 impl manifests::World for World<'_> {
     type Error = WorldError;
 
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
+    fn apply(
+        &mut self,
+        key: &JsString,
+        effect: Effect,
+        at: u64,
+    ) -> Result<(), ManifestError<WorldError>> {
         let Some(change) = feed_change(key, effect) else {
             return self
                 .grants
-                .apply(key, effect)
+                .apply(key, effect, at)
                 .map_err(|text| ManifestError::World(WorldError::Write(text)));
         };
-        // A replayed enabling of the feed grant a user's narrowing took
-        // back since the operations were chosen: held back as it applies.
-        if self.replaying
-            && matches!(effect, Effect::FeedGrant(true))
-            && manifests::Reads::narrowed(self, key, Projection::FeedGrant)
+        // The feed grant written later than this effect was decided (a
+        // user's revoke, or grant, since): it stands, checked as it
+        // applies, on this thread, which alone writes the feed store.
+        let feed_grant = match effect {
+            Effect::FeedGrant(enabled) => Some(enabled),
+            _ => None,
+        };
+        if feed_grant.is_some()
+            && manifests::Reads::superseded(self, key, Projection::FeedGrant, at)
         {
             return Ok(());
         }
+        let stamp = |grants: &mut dyn Grants| {
+            if let Some(enabled) = feed_grant {
+                grants.stamp(key, Projection::FeedGrant, at, enabled);
+            }
+        };
         if self.through_hold && matches!(change, FeedChange::RevokeFeedAccess { .. }) {
             let io = &mut *self.io;
             let mut write = |text: &str| io.write_feeds(text);
-            return match self.keeper.apply_through(&change, self.now_ms, &mut write) {
+            let made = self.keeper.apply_through(&change, self.now_ms, &mut write);
+            // A narrowing through the hold stands in memory even where its
+            // write fails.
+            if !matches!(made, Err(ChangeError::Store(_))) {
+                stamp(&mut *self.grants);
+            }
+            return match made {
                 Ok(_) => Ok(()),
                 Err(ChangeError::Store(StoreError::Thrown(thrown))) => {
                     Err(ManifestError::Thrown(thrown))
@@ -681,10 +712,13 @@ impl manifests::World for World<'_> {
         let io = &mut *self.io;
         let mut write = |text: &str| io.write_feeds(text);
         // Not deferred, so made now: the ticket names no caller.
-        match self
+        let ran = self
             .keeper
-            .change(Ticket(u64::MAX), change, self.now_ms, &mut write)
-        {
+            .change(Ticket(u64::MAX), change, self.now_ms, &mut write);
+        if matches!(ran, Ran::Applied(Ok(_))) {
+            stamp(&mut *self.grants);
+        }
+        match ran {
             Ran::Applied(Ok(_)) => Ok(()),
             Ran::Applied(Err(ChangeError::Store(StoreError::Thrown(thrown)))) => {
                 Err(ManifestError::Thrown(thrown))
@@ -699,15 +733,17 @@ impl manifests::World for World<'_> {
         }
     }
 
+    fn at(&mut self) -> u64 {
+        match self.at {
+            Some(at) => at,
+            None => self.grants.tick(),
+        }
+    }
+
     /// The grants' file and the feed store's first, where a narrowing's
     /// failed write left them behind memory ([`Grants::settle`],
     /// [`Keeper::settle`]): the manifest store never commits a change while
     /// a file still holds a grant memory no longer does.
-    fn replaying(&mut self, replaying: bool) {
-        self.replaying = replaying;
-        self.grants.replaying(replaying);
-    }
-
     fn save(&mut self, save: &manifests::Save) -> Result<(), WorldError> {
         self.grants.settle().map_err(WorldError::Write)?;
         let io = &mut *self.io;
@@ -730,6 +766,8 @@ fn held(stores: &Stores<'_>, run: impl FnOnce(&mut ManifestStore, &mut Probe<'_>
         keeper: &*stores.keeper,
         grants: &*stores.grants,
         held: false,
+        // The op's place, or a new one's: later than every write so far.
+        at: stores.at.unwrap_or(u64::MAX),
     };
     run(&mut copy, &mut probe);
     probe.held
@@ -741,6 +779,8 @@ struct Probe<'s> {
     keeper: &'s Keeper,
     grants: &'s dyn Grants,
     held: bool,
+    /// The try's place in the sites' write order: a detach's.
+    at: u64,
 }
 
 impl manifests::Reads for Probe<'_> {
@@ -764,15 +804,26 @@ impl manifests::Reads for Probe<'_> {
         self.keeper.store()
     }
 
-    fn narrowed(&self, key: &JsString, projection: Projection) -> bool {
-        self.grants.narrowed(key, projection)
+    fn superseded(&self, key: &JsString, projection: Projection, at: u64) -> bool {
+        self.grants.superseded(key, projection, at)
     }
 }
 
 impl manifests::World for Probe<'_> {
     type Error = WorldError;
 
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
+    fn apply(
+        &mut self,
+        key: &JsString,
+        effect: Effect,
+        at: u64,
+    ) -> Result<(), ManifestError<WorldError>> {
+        // One a later write supersedes is left, and makes nothing.
+        if matches!(effect, Effect::FeedGrant(_))
+            && self.grants.superseded(key, Projection::FeedGrant, at)
+        {
+            return Ok(());
+        }
         if feed_change(key, effect).is_some_and(|change| self.keeper.defers(&change)) {
             self.held = true;
             return Err(ManifestError::World(WorldError::Held));
@@ -782,5 +833,9 @@ impl manifests::World for Probe<'_> {
 
     fn save(&mut self, _: &manifests::Save) -> Result<(), WorldError> {
         Ok(())
+    }
+
+    fn at(&mut self) -> u64 {
+        self.at
     }
 }

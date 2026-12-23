@@ -61,6 +61,22 @@ pub struct ChangeAnswer {
     pub value: JsValue,
     /// What a permission manifest lets go of (`notifyManifestMutation`).
     pub detach: Option<Projection>,
+    /// The site whose feed grant it set, and to what (a grant's or a
+    /// revoke's, whatever it was before): a write in the sites' order
+    /// (design 0015, D17), which its caller stamps as it is made
+    /// ([`crate::ops::stamp_feed_grant`]).
+    pub feed_grant: Option<(JsString, bool)>,
+    /// Its place in the sites' write order, once stamped; 0 before.
+    pub at: u64,
+}
+
+/// The feed grant `change` sets, if it sets one.
+fn feed_grant_of(change: &FeedChange) -> Option<(JsString, bool)> {
+    match change {
+        FeedChange::GrantFeedAccess { key, .. } => Some((key.clone(), true)),
+        FeedChange::RevokeFeedAccess { key, .. } => Some((key.clone(), false)),
+        _ => None,
+    }
 }
 
 /// Why a change wasn't made. Either way the store is as it was.
@@ -211,6 +227,8 @@ impl Keeper {
                 Ok(ChangeAnswer {
                     value: changed.value,
                     detach: changed.detach,
+                    feed_grant: feed_grant_of(change),
+                    at: 0,
                 })
             }
             Err(error) => {
@@ -300,6 +318,8 @@ impl Keeper {
         Ok(ChangeAnswer {
             value: changed.value,
             detach: changed.detach,
+            feed_grant: feed_grant_of(change),
+            at: 0,
         })
     }
 
@@ -340,6 +360,8 @@ impl Keeper {
         Ok(ChangeAnswer {
             value: JsValue::Undefined,
             detach: (*source == Source::User).then_some(Projection::FeedGrant),
+            feed_grant: feed_grant_of(change),
+            at: 0,
         })
     }
 }
@@ -587,7 +609,12 @@ mod tests {
         assert!(!k.behind());
         assert_eq!(written.len(), 1);
         assert!(written[0].len() <= crate::stores::feeds::MAX_FILE_BYTES);
-        assert!(written[0].contains(r#""feedGranted":false"#));
+        // The off state as every reader reads a missing grant.
+        assert!(
+            !written[0].contains("feedGranted"),
+            "{}",
+            &written[0][..200]
+        );
         assert!(!store(&written[0]).has_feed_grant(&key("a")));
         // A write that fails leaves it in memory, the file behind.
         let mut k = full_world();
@@ -608,6 +635,62 @@ mod tests {
             source: Source::User,
         };
         assert!(!k.store().clone().narrow_past_bound(&grant));
+    }
+
+    /// A store whose file is already compact and exactly at the bound (the
+    /// loader reads it): a revoke, made at once or through a hold, still
+    /// fits, the grant's `feedGranted` removed, the off state every reader
+    /// gives a missing one; the identity and its label stay, and the file
+    /// read again has the grant off.
+    #[test]
+    fn a_compact_store_at_the_bound_takes_a_revoke() {
+        let max = crate::stores::feeds::MAX_FILE_BYTES;
+        let text = |label: usize| {
+            format!(
+                r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"a":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"label":"{}"}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#,
+                "x".repeat(label)
+            )
+        };
+        let compact = text(1 + max - text(1).len());
+        assert_eq!(compact.len(), max);
+        for (how, through) in [("at once", false), ("through a hold", true)] {
+            let mut k = Keeper::new(store(&compact));
+            assert!(k.store().has_feed_grant(&key("a")), "{how}");
+            let revoke = FeedChange::RevokeFeedAccess {
+                key: key("a"),
+                source: Source::User,
+            };
+            let mut written = Vec::new();
+            let mut write = |text: &str| {
+                written.push(text.to_owned());
+                Ok(())
+            };
+            let answer = if through {
+                k.apply_through(&revoke, NOW, &mut write)
+            } else {
+                match k.change(Ticket(1), revoke, NOW, &mut write) {
+                    Ran::Applied(answer) => answer,
+                    Ran::Deferred => panic!("deferred"),
+                }
+            };
+            assert!(answer.is_ok(), "{how}: {answer:?}");
+            assert!(!k.behind(), "{how}");
+            assert_eq!(written.len(), 1, "{how}");
+            assert!(written[0].len() < max, "{how}");
+            let again = store(&written[0]);
+            assert!(!again.has_feed_grant(&key("a")), "{how}");
+            assert!(
+                written[0].contains(&"x".repeat(1000)),
+                "{how}: the label kept"
+            );
+            assert_eq!(
+                again
+                    .active_origin_identity(&key("a"))
+                    .and_then(|i| i.get("id").cloned()),
+                Some(js(r#""bee-wallet""#)),
+                "{how}"
+            );
+        }
     }
 
     /// A user's feed revoke made at once, not through a hold, on a store at

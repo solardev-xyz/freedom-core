@@ -543,11 +543,19 @@ impl Run {
             }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
-            return match stores
+            let ran = stores
                 .keeper
-                .change(cx.ticket, change, stores.now_ms, &mut write)
-            {
-                Ran::Applied(answer) => self.changed_now(cx, answer, stores),
+                .change(cx.ticket, change, stores.now_ms, &mut write);
+            return match ran {
+                Ran::Applied(mut answer) => {
+                    // Its place in the sites' write order, stamped as it is
+                    // made, before anything this step runs next (its own
+                    // detach's replay) can read the feed grant (D17).
+                    if let Ok(answer) = &mut answer {
+                        super::stamp_feed_grant(stores, answer);
+                    }
+                    self.changed_now(cx, answer, stores)
+                }
                 Ran::Deferred => {
                     self.phase = Phase::Change;
                     Step::Wait(Waiting::Change)
@@ -591,17 +599,16 @@ impl Run {
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
-            // A user's revoke is a narrowing: the caller that takes its
-            // detach holds it back from every journal replayed until the
-            // detach has run, deferred or not, failed or not; otherwise a
-            // journal the detach replays first came before it, and gives
-            // back nothing it took.
-            if matches!(self.op, Op::RevokeFeedAccess { .. }) {
-                if !stores.grants.narrowed_by_user(key, projection) {
-                    super::manifest::detach_narrowed(stores, key, projection);
-                }
-            } else {
-                super::manifest::detach(stores, key, projection);
+            // The detach of the user's change, decided at the change's
+            // place in the sites' write order (stamped as it was made, here
+            // or at the hold's release): a journal it replays, older, gives
+            // none of it back, and a later write stands. A revoke's is
+            // queued with the core's detaches, tried until it has run.
+            let at = answer.at;
+            if !(matches!(self.op, Op::RevokeFeedAccess { .. })
+                && stores.grants.queue_detach(key, projection, at))
+            {
+                let _ = super::manifest::detach(stores, key, projection, at);
             }
         }
         match &self.op {

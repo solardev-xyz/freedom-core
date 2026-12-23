@@ -224,19 +224,15 @@ pub enum In {
         ran: Box<Ran>,
     },
     /// The event loop wrote a user's change of site `key`'s Swarm grant
-    /// (design 0015, D17): the manifest store detaches `projection`, in
-    /// order with its other changes, leaving alone a site the loop
-    /// connected after its connect numbered `since`
-    /// ([`crate::grants::LoopConnects`]).
+    /// (design 0015, D17), at `at` in the sites' write order
+    /// ([`crate::grants::SiteOrder`]): the manifest store detaches
+    /// `projection`, decided there, in order with its other changes.
     GrantChanged {
         key: String,
         projection: fc_swarm_provider::stores::manifests::Projection,
-        since: u64,
+        at: u64,
         /// It took access away.
         narrowed: bool,
-        /// Its generation among the loop's noted narrowings
-        /// ([`crate::grants::LoopNarrowings`]).
-        generation: u64,
     },
     /// `test.swarm_world` (D11).
     #[cfg(feature = "testhooks")]
@@ -380,8 +376,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             };
             let mut shared = Shared::new(grants, bindings);
             if let Some(file) = grants_file {
-                shared.connects = file.connects.clone();
-                shared.narrowings = file.narrowings.clone();
+                shared.order = file.order.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
@@ -745,18 +740,11 @@ impl Thread {
             In::GrantChanged {
                 key,
                 projection,
-                since,
+                at,
                 narrowed,
-                generation,
-            } => self.engine.grant_changed_numbered(
-                &mut self.wire,
-                now,
-                &key,
-                projection,
-                since,
-                narrowed,
-                Some(generation),
-            ),
+            } => self
+                .engine
+                .grant_changed(&mut self.wire, now, &key, projection, at, narrowed),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]
