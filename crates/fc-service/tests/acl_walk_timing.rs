@@ -213,6 +213,7 @@ fn a_walk_of_100_000_entries_is_timed() {
         Walked {
             changed: entries - half + 1,
             skipped: DIRECTORIES / 2,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -226,6 +227,7 @@ fn a_walk_of_100_000_entries_is_timed() {
         Walked {
             changed: 1,
             skipped: DIRECTORIES,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -235,12 +237,13 @@ fn a_walk_of_100_000_entries_is_timed() {
         marked,
         Walked {
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
     );
-    // As a start walks it: its verification ends after a second, and the
-    // walk finishes all the same.
+    // As a start walks it: its verification ends after a second, its turn
+    // left for the next start, and the walk is ready all the same.
     let started = Instant::now();
     let budgeted = acl::walk_with(
         &grant,
@@ -254,7 +257,8 @@ fn a_walk_of_100_000_entries_is_timed() {
         budgeted,
         Walked {
             skipped: 1,
-            finished: true,
+            turns_left: 1,
+            ready: true,
             ..Walked::default()
         }
     );

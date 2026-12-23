@@ -57,8 +57,11 @@
 //! listed. Each turn starts where the grant's last one stopped, kept
 //! between starts in a small stream on the first grant's directory
 //! ([`WalkOptions::cursor`]: bounded, whole records of the grants given
-//! only, opened through that directory's handle), passing over the names
-//! before it in each listing. That way back costs no share of the checks
+//! only, opened through that directory's handle; its removal, where a
+//! write fails, is best effort: a stream that can be neither written nor
+//! removed keeps its older place, and one that can't be written restarts
+//! each verification at its start), passing over the names before it in
+//! each listing. That way back costs no share of the checks
 //! or names listed anew, only the turn's time and the walk's ceiling of
 //! names listed, so every name is checked within a bounded number of
 //! starts where a turn can reach it; a place it can't reach is reported
@@ -76,10 +79,12 @@
 //! 3 writes it; a file with several names through each of its names until
 //! pass 2 writes it, which keeps each counted name in place (on NTFS a
 //! pinned handle keeps only the name it was opened by in place, seen on
-//! windows-latest). At most one handle per name read is held at once:
-//! [`super::MAX_ENTRIES`] at worst, plus one per grant. An open that meets a handle another process holds with
-//! `DELETE`, or without sharing reading, fails, and the entry is refused,
-//! for the next walk.
+//! windows-latest). The handles held at once are those of the names taken
+//! under the entries bound ([`super::MAX_ENTRIES`]), plus one per grant,
+//! plus the marked directories the verification keeps for later work (its
+//! own bound): two allowances, not one. An open that meets a handle another
+//! process holds with `DELETE`, or without sharing reading, fails, and the
+//! entry is refused, for the next walk.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -213,9 +218,14 @@ pub(super) fn walk(
         walker.begin_turn(marked.len() - turn);
         walker.stopped_at = None;
         walker.verify(parent, &mut Vec::new(), &resume);
-        // Where the turn stopped, or, its tree read to the end, the start.
-        let at = walker.stopped_at.take().unwrap_or_default();
-        walker.partial |= !at.is_empty() || !resume.is_empty();
+        // Where the turn stopped (its start, where it stopped before any
+        // name), or, its tree read to the end, the start.
+        let stopped = walker.stopped_at.take();
+        if stopped.is_some() {
+            walker.walked.turns_left += 1;
+        }
+        let at = stopped.unwrap_or_default();
+        walker.partial |= walker.walked.turns_left > 0 || !resume.is_empty();
         reached.push((key, at));
     }
     walker.decide_linked(&tops);
@@ -244,11 +254,17 @@ pub(super) fn walk(
             }
         }
     }
-    walker.walked.finished = walker.walked.stopped.is_none() && walker.walked.refused == 0;
-    // Stopped at the entries bound with nothing changed: the next start
-    // takes the same names and stops at the same place.
-    walker.walked.stuck =
-        walker.walked.stopped == Some(Stop::Entries) && walker.walked.changed == 0;
+    let walked = &mut walker.walked;
+    // Every grant's directory marked, nothing refused, no bound reached:
+    // the restricted token can serve this start.
+    walked.ready = walked.stopped.is_none() && walked.refused == 0;
+    // And everything verified that the start knew of: no turn left
+    // partway or not taken, no place out of reach, no held directory left.
+    walked.finished =
+        walked.ready && walked.turns_left == 0 && walked.unreached == 0 && walked.held_skipped == 0;
+    // Stopped at the entries bound having changed nothing: no evidence of
+    // progress (a turn's place may still have moved).
+    walked.no_change_at_bound = walked.stopped == Some(Stop::Entries) && walked.changed == 0;
     if let Some(owner) = cursor_owner(&tops, options) {
         // Only the grants given keep a place, each the one it reached.
         let mut kept = cursors;
@@ -275,6 +291,11 @@ type Cursors = BTreeMap<String, Vec<OsString>>;
 /// The longest name a cursor's place holds, in UTF-16 code units: NTFS's
 /// longest component.
 const NAME_MOST: usize = 255;
+
+/// The last component of a place that resumes inside the directory before
+/// it, from its first name (its own name checked already): empty, which no
+/// name is.
+const INSIDE: &str = "";
 
 /// A grant's key in the cursor stream: its G and the first eight bytes of
 /// a SHA-256 of its path as given (its UTF-16 units, little-endian), so
@@ -330,9 +351,13 @@ fn read_cursors(owner: BorrowedHandle<'_>, grants: &[Grant<'_>], levels: usize) 
         return Cursors::new();
     };
     let keys: Vec<String> = grants.iter().map(cursor_key).collect();
-    let record_most = keys.iter().map(String::len).max().unwrap_or(0)
-        + 2
-        + levels.saturating_add(1) * (NAME_MOST * 4 + 1);
+    let record_most = keys
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(2)
+        .saturating_add(levels.saturating_add(2).saturating_mul(NAME_MOST * 4 + 1));
     let bound = record_most.saturating_mul(grants.len().max(1));
     let mut bytes = Vec::new();
     let read = std::fs::File::from(stream)
@@ -353,12 +378,25 @@ fn read_cursors(owner: BorrowedHandle<'_>, grants: &[Grant<'_>], levels: usize) 
             if !keys.iter().any(|known| known == key) {
                 return None;
             }
-            let names: Vec<OsString> = names
-                .split(',')
-                .filter(|name| !name.is_empty())
-                .map(name_of_hex)
+            // Each name in hex; the last alone may be empty, [`INSIDE`].
+            let parts: Vec<&str> = if names.is_empty() {
+                Vec::new()
+            } else {
+                names.split(',').collect()
+            };
+            let last = parts.len().saturating_sub(1);
+            let names: Vec<OsString> = parts
+                .iter()
+                .enumerate()
+                .map(|(at, part)| {
+                    if part.is_empty() {
+                        (at == last && at > 0).then(|| OsString::from(INSIDE))
+                    } else {
+                        name_of_hex(part)
+                    }
+                })
                 .collect::<Option<Vec<OsString>>>()?;
-            (names.len() <= levels.saturating_add(1)).then(|| (key.to_owned(), names))
+            (names.len() <= levels.saturating_add(2)).then(|| (key.to_owned(), names))
         })
         .collect()
 }
@@ -489,6 +527,10 @@ struct Verifying {
     /// back to a turn's place included: at most [`LISTED_PER_READ`] times
     /// [`WalkOptions::max_entries`] in a walk.
     listed_all: u64,
+    /// Names listed kept back for the grants after the current one.
+    reserve: u64,
+    /// The walk's ceiling of names listed, set at the first turn.
+    ceiling: u64,
     /// When it ends: halfway from its start to the walk's deadline, so the
     /// work it finds, and the passes after it, keep the rest, and
     /// [`VERIFY_MOST`] after its start at most.
@@ -807,9 +849,23 @@ impl Walker<'_> {
         let now = Instant::now();
         let most_listed = self.options.max_entries.saturating_mul(LISTED_PER_READ);
         let v = &mut self.verifying;
-        // At least one of each, whatever is left: every grant gets a turn.
-        v.turn_reads = v.reads + (self.options.max_entries.saturating_sub(v.reads) / left).max(1);
-        v.turn_listed = v.listed + (most_listed.saturating_sub(v.listed) / left).max(1);
+        // The walk's ceiling of names listed: ten per name it may check, or
+        // two for each marked grant, where that is more, so each turn can
+        // take a name and see the next.
+        if v.ceiling == 0 {
+            v.ceiling = most_listed.max(left.saturating_mul(2));
+        }
+        // An equal share of what is left, what each grant after this one
+        // needs kept back (a check, two names listed), and at least one of
+        // each: every grant gets a turn, and the names listed stay within
+        // the ceiling. The names checked can pass `max_entries` only where
+        // the marked grants are more: one each.
+        let share = |most: u64, spent: u64, reserve: u64| {
+            (most.saturating_sub(spent).saturating_sub(reserve) / left).max(1)
+        };
+        v.turn_reads = v.reads + share(self.options.max_entries, v.reads, left - 1);
+        v.reserve = (left - 1).saturating_mul(2);
+        v.turn_listed = v.listed + share(v.ceiling, v.listed_all, v.reserve);
         v.turn_until = v.until.map(|until| {
             now + until.saturating_duration_since(now) / u32::try_from(left).unwrap_or(u32::MAX)
         });
@@ -820,14 +876,13 @@ impl Walker<'_> {
     /// names newly checked or listed, its time, or the walk's ceiling of
     /// names listed.
     fn turn_over(&mut self) -> bool {
-        let most_listed = self.options.max_entries.saturating_mul(LISTED_PER_READ);
         let v = &mut self.verifying;
         if !v.turn_over {
             let past = v.turn_until.is_some_and(|until| Instant::now() >= until);
             v.turn_over = past
                 || v.reads >= v.turn_reads
                 || v.listed >= v.turn_listed
-                || v.listed_all >= most_listed;
+                || v.listed_all >= v.ceiling.saturating_sub(v.reserve);
         }
         v.turn_over
     }
@@ -836,10 +891,9 @@ impl Walker<'_> {
     /// time, or the walk's ceiling of names listed. The way back costs no
     /// share of names checked or listed anew.
     fn way_back_over(&mut self) -> bool {
-        let most_listed = self.options.max_entries.saturating_mul(LISTED_PER_READ);
         let v = &self.verifying;
         let past = v.turn_until.is_some_and(|until| Instant::now() >= until);
-        if past || v.listed_all >= most_listed {
+        if past || v.listed_all >= v.ceiling.saturating_sub(v.reserve) {
             self.verifying.turn_over = true;
         }
         self.verifying.turn_over
@@ -871,6 +925,11 @@ impl Walker<'_> {
     /// (each counted as listed), and where it isn't found any more, the
     /// directory is read from its start.
     fn verify(&mut self, dir: Parent<'_>, path: &mut Vec<OsString>, resume: &[OsString]) {
+        // A place inside this directory, from its first name, is its start.
+        let resume: &[OsString] = match resume {
+            [inside] if inside.is_empty() => &[],
+            resume => resume,
+        };
         let mut found = resume.is_empty();
         for pass in 0..2 {
             if self.walked.stopped.is_some() {
@@ -882,11 +941,18 @@ impl Walker<'_> {
                 self.way_back_over()
             };
             if over {
-                if !found {
-                    self.walked.unreached += 1;
-                }
                 let mut at = path.clone();
-                at.extend(resume.iter().cloned());
+                if found {
+                    // Stopped before listing this directory, its own name
+                    // checked: the next turn resumes inside it, from its
+                    // first name ([`INSIDE`]), not at its name again.
+                    if !at.is_empty() {
+                        at.push(OsString::from(INSIDE));
+                    }
+                } else {
+                    self.walked.unreached += 1;
+                    at.extend(resume.iter().cloned());
+                }
                 self.stop_turn_at(at);
                 return;
             }
@@ -916,13 +982,15 @@ impl Walker<'_> {
                         return self.verify_name(dir, name, attributes, path, &resume[1..], false);
                     }
                 }
-                self.verifying.listed += 1;
+                // The share checked before the name is counted: a share of
+                // one takes one name.
                 if self.turn_over() {
                     let mut at = path.clone();
                     at.push(name);
                     self.stop_turn_at(at);
                     return ControlFlow::Break(());
                 }
+                self.verifying.listed += 1;
                 self.verify_name(dir, name, attributes, path, &[], true)
             });
             if let Err(error) = listed {
@@ -963,10 +1031,14 @@ impl Walker<'_> {
                     // holding any can't be verified, and the walk says so,
                     // as pass 1 does.
                     let mut any = false;
-                    let _ = win::visit_dir(handle.as_handle(), &mut |_, _| {
+                    let probed = win::visit_dir(handle.as_handle(), &mut |_, _| {
                         any = true;
                         ControlFlow::Break(())
                     });
+                    if let Err(error) = probed {
+                        self.refuse("listing a marked directory at the levels bound", &error);
+                        return ControlFlow::Continue(());
+                    }
                     if any {
                         return self.stop(Stop::Levels);
                     }
@@ -995,6 +1067,7 @@ impl Walker<'_> {
                 }
                 Marked::Held => {
                     self.partial = true;
+                    self.walked.held_skipped += 1;
                     return ControlFlow::Continue(());
                 }
                 Marked::No => {}
@@ -1224,6 +1297,9 @@ impl Walker<'_> {
                 Ok(Plan::Done) => {
                     self.walked.skipped += 1;
                     self.done_already = true;
+                    // Its names aren't counted: a file with several names
+                    // may have one in it.
+                    self.partial = true;
                     return ControlFlow::Continue(());
                 }
                 Ok(Plan::Write { .. }) => {}

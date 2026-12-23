@@ -539,7 +539,7 @@ fn fallback_for(code: u32) -> Option<String> {
         _ => "it stopped",
     };
     Some(format!(
-        "the ACL walk of the read-write grants stopped unfinished: {why}, after writing {} entries; the next start resumes it; served on step 1",
+        "the ACL walk of the read-write grants stopped unfinished: {why}, after writing {} entries; the next start walks again; served on step 1",
         code & WALK_CHANGED
     ))
 }

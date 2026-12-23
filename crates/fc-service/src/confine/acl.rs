@@ -104,11 +104,15 @@
 //!   same handle, and a file with several names through each of the names
 //!   it counts, until pass 2 writes it through the first, so none of those
 //!   names moves meanwhile (one handle keeps only the name it was opened by
-//!   in place, seen on windows-latest). At most one handle per name read is
-//!   held at once,
-//!   [`MAX_ENTRIES`] at worst, plus one per grant. An open that meets a
-//!   handle another process holds with `DELETE`, or without sharing reading,
-//!   is refused, for the next walk.
+//!   in place, seen on windows-latest). The handles held at once are those
+//!   of the names taken under the entries bound ([`MAX_ENTRIES`]: each
+//!   directory on the path, pending, or holding a counted file, and each
+//!   counted name), plus one per grant, plus the marked directories the
+//!   verification keeps (an ancestor of work for pass 2 or 3, under the
+//!   verification's own bound, whether its own check was counted or walked
+//!   through on the way back to a turn's place): two bounds, not one. An
+//!   open that meets a handle another process holds with `DELETE`, or
+//!   without sharing reading, is refused, for the next walk.
 //! - **A file with several names** is changed only when every name is inside
 //!   the grants. As main's own walk counts them (0010, "The recommendation",
 //!   step 2): its names are counted as the walk meets them, each directory's
@@ -156,17 +160,24 @@
 //!   listed; and half the time to the deadline, a second at most, which
 //!   every start with a large grant pays) are shared among the marked
 //!   grants, each a turn, at least one check and one name listed each, and
-//!   end a turn, not the walk. A turn starts where the grant's last one
-//!   stopped ([`WalkOptions::cursor`]): the way back there (the names
-//!   listed before that place in each directory on its path, and those
-//!   directories, verified before) costs no share of the checks or names
-//!   listed anew, only time and the walk's ceiling of names listed. So
-//!   each name is checked within a bounded number of starts **where its
-//!   turn can reach it**: a place behind more names than the ceiling, or
-//!   more than the turn's time can list, isn't reached, the walk says so
+//!   end a turn, not the walk: a start checks at most the larger of
+//!   [`WalkOptions::max_entries`] and the marked grants' number, and lists
+//!   at most the larger of ten times as many and two per marked grant. A
+//!   turn starts where the grant's last one stopped
+//!   ([`WalkOptions::cursor`]): the way back there (the names listed before
+//!   that place in each directory on its path, and those directories,
+//!   opened and their descriptors read again, as an object can change)
+//!   costs no share of the checks or names listed anew, only time and the
+//!   walk's ceiling of names listed; a turn that stopped before listing a
+//!   directory whose own name it checked resumes inside it. So each name is
+//!   checked within a bounded number of starts **where its turn can reach
+//!   it**: a place behind more names than the ceiling, or more than the
+//!   turn's time can list, isn't reached, the walk says so
 //!   ([`Walked::unreached`]), and what lies past it isn't verified while
 //!   that lasts. A healthy directory another program holds is left for a
-//!   later start.
+//!   later start ([`Walked::held_skipped`]). A start whose verification left
+//!   any of that is ready ([`Walked::ready`]: the restricted token serves
+//!   it) but not finished ([`Walked::finished`]).
 //! - **Resumable:** an entry that already has G's entry and the label is left
 //!   as it is, and a directory that has them is skipped whole by pass 1, so
 //!   a walk cut off (by main's hello deadline, say) keeps what it did, and
@@ -183,11 +194,14 @@
 //!   takes again at every start fill the bound before it changes anything:
 //!   each name of a file with several names is counted and held at every
 //!   start until pass 2 decides it, so enough of them before the bound
-//!   stop each start at the same place. The walk says so
-//!   ([`Walked::stuck`]); it isn't resumable as that tree stands. The
-//!   relaunch also gives it a deadline ([`WalkOptions::deadline`], T14),
-//!   checked at every name read and at each linked file pass 2 takes,
-//!   which stops it the same way.
+//!   stop each start at the same place. The walk reports a stop at the
+//!   bound having changed nothing ([`Walked::no_change_at_bound`]): no
+//!   evidence of progress, not proof that none is possible. The relaunch
+//!   also gives it a deadline ([`WalkOptions::deadline`], T14), checked at
+//!   every name read and at each linked file pass 2 takes, which stops it
+//!   the same way. The deadline is cooperative: an OS call under way, a
+//!   read back or a restore finishes late, and the grants' opens and the
+//!   cursor's read and write aren't gated by it.
 //! - **A volume without persistent ACLs** (FAT, exFAT) is left alone and
 //!   counted ([`Walked::without_acls`]): a token protects nothing there, and
 //!   the report says so under `files`' gap `acl_grants` (T11).
@@ -412,14 +426,30 @@ pub struct Walked {
     /// verified while that lasts (the cursor is kept).
     #[serde(skip_serializing_if = "is_zero")]
     pub unreached: u64,
-    /// The walk stopped at its entries bound having changed nothing: the
-    /// names it takes before the bound (files with several names, which
-    /// each start counts again) can't be done by later starts either, so
-    /// it isn't resumable as it stands.
+    /// Marked grants whose verification turn stopped before its end this
+    /// start (at its bounds, or before reading any name): the rest waits
+    /// for a later start, from the place kept.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turns_left: u64,
+    /// Healthy marked directories another program held, left unverified
+    /// for a later start.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub held_skipped: u64,
+    /// The walk stopped at its entries bound having changed nothing. It
+    /// shows no progress, not that none is possible: files with several
+    /// names counted at every start can fill the bound before anything
+    /// changes, and stop each start at the same place, while a turn's
+    /// place may still move.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub stuck: bool,
-    /// Every grant done: everything below each one walked with nothing
-    /// refused, and each grant's directory then marked, or marked already.
+    pub no_change_at_bound: bool,
+    /// Every grant's directory marked, or marked already, with nothing
+    /// refused and no bound reached: the restricted token can serve this
+    /// start ([`crate::confine::relaunch`] launches on it), whatever its
+    /// verification left for later.
+    pub ready: bool,
+    /// [`Walked::ready`], and everything the start knew of verified: no
+    /// verification turn left partway (`turns_left`), no place out of reach
+    /// (`unreached`), no held directory left (`held_skipped`).
     pub finished: bool,
     /// Why it stopped before the end, if it did.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -269,7 +269,10 @@ pub(super) fn confine(
             ..WalkOptions::default()
         },
     );
-    if !walked.finished {
+    // Ready: the restricted token can serve this start. What its
+    // verification left for later (a turn's rest, a place out of reach, a
+    // held directory) goes in the report, `finished` false.
+    if !walked.ready {
         unfinished(&walked);
     }
     // 2. Reverted to its restricted token for good, read back.
@@ -308,7 +311,7 @@ pub(super) fn confine(
 /// its broker reads.
 fn unfinished(walked: &Walked) -> ! {
     log::warn(
-        "the ACL walk stopped unfinished: the broker serves this start on step 1, and the next start resumes the walk",
+        "the ACL walk stopped before every grant was marked: the broker serves this start on step 1, and the next start walks again",
         json!({ "walk": walked }),
     );
     std::process::exit(i32::from_ne_bytes(walk_status(walked).to_ne_bytes()));

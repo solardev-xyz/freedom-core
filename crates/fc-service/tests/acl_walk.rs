@@ -361,6 +361,7 @@ fn a_new_directory_gains_the_entry_and_the_label() {
         walked,
         Walked {
             changed: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -387,6 +388,7 @@ fn a_new_directory_gains_the_entry_and_the_label() {
         Walked {
             changed: 1,
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -452,6 +454,7 @@ fn nested_entries_gain_the_entry_and_the_grant_s_directory_is_last() {
             Walked {
                 changed: 1,
                 skipped: 3,
+                ready: true,
                 finished: true,
                 ..Walked::default()
             }
@@ -517,6 +520,7 @@ fn a_junction_and_a_hard_link_out_are_left_alone() {
             skipped: 2,
             reparse_points: 1,
             linked_outside: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -553,6 +557,7 @@ fn a_second_walk_changes_nothing() {
         first,
         Walked {
             changed: 6,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -564,6 +569,7 @@ fn a_second_walk_changes_nothing() {
         second,
         Walked {
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -577,6 +583,7 @@ fn a_second_walk_changes_nothing() {
         Walked {
             changed: 1,
             skipped: 2,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -620,6 +627,7 @@ fn a_stopped_walk_resumes_and_finishes() {
         Walked {
             changed: 4,
             skipped: 3,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -660,6 +668,7 @@ fn a_walk_past_its_deadline_stops_and_the_next_finishes() {
         rest,
         Walked {
             changed: 4,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -704,6 +713,7 @@ fn existing_entries_are_kept() {
         walked,
         Walked {
             changed: 5,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -750,6 +760,7 @@ fn a_refused_entry_leaves_the_grant_unmarked_until_it_is_fixed() {
         Walked {
             changed: 2,
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -823,7 +834,7 @@ fn the_bounds_stop_the_walk_unfinished() {
         make(&top, &names);
         let walked = acl::walk_with(&[grant(&top)], &options);
         assert_eq!(walked.stopped, stop, "{name}: {walked:?}");
-        assert_eq!(walked.finished, stop.is_none(), "{name}: {walked:?}");
+        assert_eq!(walked.ready, stop.is_none(), "{name}: {walked:?}");
         assert_eq!(has_mark(&top, &g_for(&top)), stop.is_none(), "{name}");
     }
 }
@@ -845,6 +856,7 @@ fn a_file_named_in_two_grants_gains_each_grant_s_entry() {
         walked,
         Walked {
             changed: 4,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -869,7 +881,7 @@ fn a_file_named_in_two_grants_gains_each_grant_s_entry() {
             sid: g,
         },
     ]);
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     let shared = acl_of(&four.join("shared"));
     assert_eq!(
         shared
@@ -925,7 +937,7 @@ fn a_directory_moved_out_of_the_grant_mid_walk_takes_no_entry_out() {
         matches!(renamed, Some(Err(_))),
         "the rename went through: {renamed:?}"
     );
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     assert_eq!(entries_with_g(&top, &g).len(), 3, "{walked:?}");
 }
 
@@ -982,7 +994,7 @@ fn a_pending_directory_replaced_mid_walk_is_not_marked() {
         matches!(replaced, Some(Err(_))),
         "the swap went through: {replaced:?}"
     );
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
 }
 
 /// A file with two names in the grant, the other one renamed out of the
@@ -1018,7 +1030,7 @@ fn a_name_of_a_linked_file_moved_out_mid_walk_takes_no_entry_out() {
         matches!(moved, Some(Err(_))),
         "the rename went through: {moved:?}"
     );
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
 }
 
 /// A file with two names in the grant, given a third outside it just
@@ -1068,7 +1080,7 @@ fn a_link_made_outside_mid_walk_is_undone() {
     assert_eq!(walked.refused, 1, "{walked:?}");
 
     let again = acl::walk(&[grant(&top)]);
-    assert!(again.finished, "{again:?}");
+    assert!(again.ready, "{again:?}");
     assert_eq!(again.linked_outside, 1, "{again:?}");
     assert_eq!(entries_with_g(&outside, &g), Vec::<PathBuf>::new());
 }
@@ -1156,7 +1168,7 @@ fn a_deep_walk_fits_a_small_stack() {
         .unwrap()
         .join()
         .unwrap();
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     assert_eq!(walked.refused, 0, "{walked:?}");
     let text = sddl(&leaf);
     assert!(text.contains(&ace("ID", &g)), "{text}");
@@ -1213,7 +1225,7 @@ fn names_made_mid_walk_gain_the_entry_in_the_same_walk() {
         },
     );
     assert!(matches!(made, Some(Ok(()))), "{made:?}");
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     let g = g_for(&top);
     for path in &late {
         let text = sddl(path);
@@ -1238,6 +1250,7 @@ fn names_made_mid_walk_gain_the_entry_in_the_same_walk() {
         acl::walk(&[grant(&top)]),
         Walked {
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -1286,7 +1299,7 @@ fn a_name_moved_in_mid_walk_gains_the_entry_in_the_same_walk() {
             },
         );
         assert!(matches!(done, Some(Ok(()))), "keep {keep_time}: {done:?}");
-        assert!(walked.finished, "keep {keep_time}: {walked:?}");
+        assert!(walked.ready, "keep {keep_time}: {walked:?}");
         let g = g_for(&top);
         assert!(has_mark(&moved, &g), "keep {keep_time}: {}", sddl(&moved));
         assert!(has_mark(&top.join("sub"), &g), "keep {keep_time}");
@@ -1332,7 +1345,7 @@ fn a_mark_not_read_back_is_written_back_and_the_next_walk_marks_it() {
     );
     assert!(!has_mark(&top, &g));
     let again = acl::walk(&[grant(&top)]);
-    assert!(again.finished, "{again:?}");
+    assert!(again.ready, "{again:?}");
     for path in every_path(&top) {
         assert!(has_mark(&path, &g), "{}: {}", path.display(), sddl(&path));
     }
@@ -1382,7 +1395,7 @@ fn a_stop_at_a_second_listing_s_write_leaves_the_directory_to_the_next_walk() {
         sddl(&top.join("sub"))
     );
     let again = acl::walk(&[grant(&top)]);
-    assert!(again.finished, "{again:?}");
+    assert!(again.ready, "{again:?}");
     assert!(has_mark(&moved, &g), "{}", sddl(&moved));
     assert!(has_mark(&top.join("sub"), &g));
 }
@@ -1419,7 +1432,7 @@ fn a_second_listing_and_a_heal_keep_the_walk_s_bounds() {
 
     let top = root.join("entries");
     fs::create_dir(&top).unwrap();
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let old = root.join("old");
     make(&root, &["old/", "old/file"]);
     fs::rename(&old, top.join("old")).unwrap();
@@ -1432,7 +1445,7 @@ fn a_second_listing_and_a_heal_keep_the_walk_s_bounds() {
     );
     assert_eq!(walked.stopped, Some(Stop::Entries), "{walked:?}");
     assert!(!walked.finished);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
 }
 
 /// A marked grant into which a directory holding a file with two names,
@@ -1450,7 +1463,7 @@ fn a_marked_grant_s_moved_in_directory_with_a_linked_file_is_healed() {
     fs::create_dir(&top).unwrap();
     fs::create_dir(&outside).unwrap();
     make(&top, &["a"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     make(&outside, &["moved/", "moved/one"]);
     fs::hard_link(
         outside.join("moved").join("one"),
@@ -1459,7 +1472,7 @@ fn a_marked_grant_s_moved_in_directory_with_a_linked_file_is_healed() {
     .unwrap();
     fs::rename(outside.join("moved"), top.join("moved")).unwrap();
     let walked = acl::walk(&[grant(&top)]);
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     assert_eq!(walked.refused, 0, "{walked:?}");
     let g = g_for(&top);
     for name in ["moved", "moved/one", "moved/two"] {
@@ -1474,6 +1487,7 @@ fn a_marked_grant_s_moved_in_directory_with_a_linked_file_is_healed() {
         next,
         Walked {
             skipped: 2,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -1490,7 +1504,7 @@ fn a_held_name_in_a_marked_grant_doesn_t_stop_the_heal() {
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["held", "other"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let held = OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -1502,6 +1516,7 @@ fn a_held_name_in_a_marked_grant_doesn_t_stop_the_heal() {
         walked,
         Walked {
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -1519,7 +1534,7 @@ fn a_marked_grant_s_name_without_the_entry_gains_it_at_the_next_walk() {
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["a", "b/", "b/c"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let late = top.join("late");
     fs::write(&late, b"late").unwrap();
     protect(&late, &format!("D:PAI(A;;FA;;;{})(A;;FA;;;SY)", user()));
@@ -1537,6 +1552,7 @@ fn a_marked_grant_s_name_without_the_entry_gains_it_at_the_next_walk() {
         Walked {
             changed: 1,
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -1605,7 +1621,7 @@ fn a_directory_s_own_entries_survive_its_premark_and_mark() {
     assert_eq!(stopped.stopped, Some(Stop::Seam), "{stopped:?}");
     assert_premarked(&before, &acl_of(&top), &g, "pre-marked");
     let finished = acl::walk(&[grant(&top)]);
-    assert!(finished.finished, "{finished:?}");
+    assert!(finished.ready, "{finished:?}");
     assert_merged(
         &before,
         &acl_of(&top),
@@ -1642,7 +1658,7 @@ fn a_name_moved_in_after_the_second_listing_gains_the_entry_at_the_next_walk() {
         },
     );
     assert!(matches!(done, Some(Ok(()))), "{done:?}");
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     let g = g_for(&top);
     assert!(has_mark(&top.join("sub"), &g));
     assert!(has_mark(&top, &g));
@@ -1653,6 +1669,7 @@ fn a_name_moved_in_after_the_second_listing_gains_the_entry_at_the_next_walk() {
         Walked {
             changed: 1,
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -1662,6 +1679,7 @@ fn a_name_moved_in_after_the_second_listing_gains_the_entry_at_the_next_walk() {
         acl::walk(&[grant(&top)]),
         Walked {
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -1699,7 +1717,7 @@ fn a_moved_in_file_in_a_directory_made_under_a_premark_gains_the_entry_at_the_ne
         },
     );
     assert!(matches!(done, Some(Ok(()))), "{done:?}");
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     let g = g_for(&top);
     assert!(has_mark(&made, &g), "inherited: {}", sddl(&made));
     assert!(has_mark(&top, &g));
@@ -1710,6 +1728,7 @@ fn a_moved_in_file_in_a_directory_made_under_a_premark_gains_the_entry_at_the_ne
         Walked {
             changed: 1,
             skipped: 1,
+            ready: true,
             finished: true,
             ..Walked::default()
         }
@@ -1728,7 +1747,7 @@ fn a_verification_ends_at_its_bounds_and_the_next_resumes_there() {
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["a", "b", "c", "d"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let late = top.join("c-late");
     fs::write(&late, b"late").unwrap();
     protect(&late, &format!("D:PAI(A;;FA;;;{})(A;;FA;;;SY)", user()));
@@ -1738,9 +1757,12 @@ fn a_verification_ends_at_its_bounds_and_the_next_resumes_there() {
         cursor: true,
         ..WalkOptions::default()
     };
+    // Ready, not finished: its turn stopped at its bounds, the rest left
+    // for the next start.
     let only_the_top = Walked {
         skipped: 1,
-        finished: true,
+        turns_left: 1,
+        ready: true,
         ..Walked::default()
     };
     assert_eq!(acl::walk_with(&[grant(&top)], &options), only_the_top);
@@ -1766,7 +1788,7 @@ fn the_cursor_stream_adds_no_name_and_goes_once_done() {
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["a", "b", "c"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let names = |dir: &Path| -> Vec<OsString> {
         let mut names: Vec<OsString> = fs::read_dir(dir)
             .unwrap()
@@ -1782,14 +1804,14 @@ fn the_cursor_stream_adds_no_name_and_goes_once_done() {
         cursor: true,
         ..WalkOptions::default()
     };
-    assert!(acl::walk_with(&[grant(&top)], &partway).finished);
+    assert!(acl::walk_with(&[grant(&top)], &partway).ready);
     assert!(fs::read_to_string(&stream).is_ok(), "kept while partway");
     assert_eq!(names(&top), before);
     let whole = WalkOptions {
         cursor: true,
         ..WalkOptions::default()
     };
-    assert!(acl::walk_with(&[grant(&top)], &whole).finished);
+    assert!(acl::walk_with(&[grant(&top)], &whole).ready);
     assert!(fs::read_to_string(&stream).is_err(), "gone once done");
     assert_eq!(names(&top), before);
 }
@@ -1806,7 +1828,7 @@ fn each_marked_grant_gets_a_turn_and_resumes_there() {
     for top in &tops {
         fs::create_dir(top).unwrap();
         make(top, &["a", "b", "c", "d", "e"]);
-        assert!(acl::walk(&[grant(top)]).finished);
+        assert!(acl::walk(&[grant(top)]).ready);
         let late = top.join("f");
         fs::write(&late, b"late").unwrap();
         protect(&late, &format!("D:PAI(A;;FA;;;{})(A;;FA;;;SY)", user()));
@@ -1820,11 +1842,11 @@ fn each_marked_grant_gets_a_turn_and_resumes_there() {
     let fixed = |top: &Path| has_mark(&top.join("f"), &g_for(top));
     for walk in 0..2 {
         let walked = acl::walk_with(&both, &options);
-        assert!(walked.finished, "{walk}: {walked:?}");
+        assert!(walked.ready, "{walk}: {walked:?}");
         assert!(!fixed(&tops[0]) && !fixed(&tops[1]), "{walk}");
     }
     let third = acl::walk_with(&both, &options);
-    assert!(third.finished, "{third:?}");
+    assert!(third.ready, "{third:?}");
     assert_eq!(third.changed, 2, "{third:?}");
     assert!(fixed(&tops[0]) && fixed(&tops[1]));
 }
@@ -1843,14 +1865,14 @@ fn a_file_named_in_two_marked_grants_gains_the_entry_it_lacks() {
     fs::create_dir(&two).unwrap();
     make(&one, &["x"]);
     make(&two, &["other"]);
-    assert!(acl::walk(&[grant(&one)]).finished);
-    assert!(acl::walk(&[grant(&two)]).finished);
+    assert!(acl::walk(&[grant(&one)]).ready);
+    assert!(acl::walk(&[grant(&two)]).ready);
     fs::hard_link(one.join("x"), two.join("y")).unwrap();
     let (g_one, g_two) = (g_for(&one), g_for(&two));
     assert!(has_mark(&one.join("x"), &g_one));
     assert!(!sddl(&two.join("y")).contains(&g_two.to_string()));
     let walked = acl::walk(&[grant(&one), grant(&two)]);
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     assert_eq!(walked.linked_outside, 0, "{walked:?}");
     let text = sddl(&two.join("y"));
     assert!(text.contains(&ace("ID", &g_one)), "{text}");
@@ -1874,7 +1896,7 @@ fn a_wide_unmarked_directory_is_finished_across_walks() {
     assert_eq!(first.stopped, Some(Stop::Entries), "{first:?}");
     assert_eq!(first.changed, 3, "{first:?}");
     let second = acl::walk_with(&[grant(&top)], &options);
-    assert!(second.finished, "{second:?}");
+    assert!(second.ready, "{second:?}");
     let g = g_for(&top);
     for path in every_path(&top) {
         assert!(has_mark(&path, &g), "{}: {}", path.display(), sddl(&path));
@@ -1894,7 +1916,7 @@ fn a_marked_directory_moved_out_during_a_repair_takes_no_entry_out() {
     fs::create_dir(&top).unwrap();
     fs::create_dir(&outside).unwrap();
     make(&top, &["sub/", "sub/file"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     make(&outside, &["moved"]);
     fs::rename(outside.join("moved"), top.join("sub").join("moved")).unwrap();
     let mut renamed: Option<io::Result<()>> = None;
@@ -1920,7 +1942,7 @@ fn a_marked_directory_moved_out_during_a_repair_takes_no_entry_out() {
         matches!(renamed, Some(Err(_))),
         "the rename went through: {renamed:?}"
     );
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     assert!(has_mark(&top.join("sub").join("moved"), &g));
 }
 
@@ -1937,7 +1959,7 @@ fn a_marked_tree_s_pending_directory_keeps_its_marked_parent_in_place() {
     fs::create_dir(&top).unwrap();
     fs::create_dir(&outside).unwrap();
     make(&top, &["sub/", "sub/file"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     make(&outside, &["pending/", "pending/twice-a"]);
     fs::hard_link(
         outside.join("pending").join("twice-a"),
@@ -1965,7 +1987,7 @@ fn a_marked_tree_s_pending_directory_keeps_its_marked_parent_in_place() {
         matches!(renamed, Some(Err(_))),
         "the rename went through: {renamed:?}"
     );
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     for name in ["sub/pending", "sub/pending/twice-a", "sub/pending/twice-b"] {
         assert!(
             has_mark(&top.join(name), &g),
@@ -1984,7 +2006,7 @@ fn a_held_marked_directory_doesn_t_stop_the_walk() {
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["sub/", "sub/file", "other"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let held = OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -1997,7 +2019,8 @@ fn a_held_marked_directory_doesn_t_stop_the_walk() {
         walked,
         Walked {
             skipped: 1,
-            finished: true,
+            held_skipped: 1,
+            ready: true,
             ..Walked::default()
         }
     );
@@ -2045,7 +2068,7 @@ fn a_directory_with_a_linked_file_met_after_pass_2_stays_unmarked_for_the_next_w
     );
     assert!(!has_mark(&top, &g));
     let next = acl::walk(&[grant(&top)]);
-    assert!(next.finished, "{next:?}");
+    assert!(next.ready, "{next:?}");
     assert_eq!(next.refused, 0, "{next:?}");
     for name in ["moved", "moved/one", "moved/two", "x", "y"] {
         assert!(
@@ -2087,7 +2110,7 @@ fn a_failed_write_back_is_refused_and_the_next_walk_finishes() {
     assert!(!has_mark(&top.join("sub"), &g));
     assert!(!has_mark(&top, &g));
     let again = acl::walk(&[grant(&top)]);
-    assert!(again.finished, "{again:?}");
+    assert!(again.ready, "{again:?}");
     for path in every_path(&top) {
         assert!(has_mark(&path, &g), "{}: {}", path.display(), sddl(&path));
     }
@@ -2108,7 +2131,7 @@ fn a_resume_walks_back_through_its_place_s_directories_free() {
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["d1/", "d1/d2/"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let file = top.join("d1").join("d2").join("f");
     late(&file);
     let g = g_for(&top);
@@ -2117,10 +2140,10 @@ fn a_resume_walks_back_through_its_place_s_directories_free() {
         cursor: true,
         ..WalkOptions::default()
     };
-    assert!(acl::walk_with(&[grant(&top)], &options).finished);
+    assert!(acl::walk_with(&[grant(&top)], &options).ready);
     assert!(!has_mark(&file, &g), "both checks spent on the way in");
     let walked = acl::walk_with(&[grant(&top)], &options);
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     assert!(has_mark(&file, &g), "{}", sddl(&file));
 }
 
@@ -2134,7 +2157,7 @@ fn every_marked_grant_gets_at_least_one_check() {
     for top in &tops {
         fs::create_dir(top).unwrap();
         make(top, &["a", "b"]);
-        assert!(acl::walk(&[grant(top)]).finished);
+        assert!(acl::walk(&[grant(top)]).ready);
     }
     let grants = [grant(&tops[0]), grant(&tops[1]), grant(&tops[2])];
     let options = WalkOptions {
@@ -2142,7 +2165,7 @@ fn every_marked_grant_gets_at_least_one_check() {
         cursor: true,
         ..WalkOptions::default()
     };
-    assert!(acl::walk_with(&grants, &options).finished);
+    assert!(acl::walk_with(&grants, &options).ready);
     let kept = fs::read_to_string(acl::walk_cursor(&tops[0])).unwrap();
     for grant in &grants {
         let line = acl::cursor_line(grant, &[std::ffi::OsStr::new("b")]);
@@ -2154,14 +2177,14 @@ fn every_marked_grant_gets_at_least_one_check() {
 /// listed is ten: the way back to a turn's place passes the names before
 /// it, so the tenth name is the first a turn can't reach. Each of the first
 /// nine starts repairs the name it reaches; the tenth reaches none, says
-/// so (`unreached`), and still finishes.
+/// so (`unreached`): ready, served all the same, but not finished.
 #[test]
 fn the_first_name_a_turn_can_t_reach_is_reported() {
     let tmp = tempfile::tempdir().unwrap();
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["seed"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     fs::remove_file(top.join("seed")).unwrap();
     let names: Vec<PathBuf> = (0..15).map(|n| top.join(format!("n{n:02}"))).collect();
     for name in &names {
@@ -2175,12 +2198,16 @@ fn the_first_name_a_turn_can_t_reach_is_reported() {
     };
     for (start, name) in names.iter().take(9).enumerate() {
         let walked = acl::walk_with(&[grant(&top)], &options);
-        assert!(walked.finished, "{start}: {walked:?}");
+        assert!(walked.ready, "{start}: {walked:?}");
         assert_eq!(walked.changed, 1, "{start}: {walked:?}");
         assert!(has_mark(name, &g), "{start}");
     }
     let tenth = acl::walk_with(&[grant(&top)], &options);
-    assert!(tenth.finished, "{tenth:?}");
+    assert!(tenth.ready, "served all the same: {tenth:?}");
+    assert!(
+        !tenth.finished,
+        "a place out of reach isn't finished: {tenth:?}"
+    );
     assert_eq!((tenth.changed, tenth.unreached), (0, 1), "{tenth:?}");
     assert!(!has_mark(&names[9], &g));
 }
@@ -2203,7 +2230,7 @@ fn a_walk_its_linked_names_alone_stop_says_so() {
         let walked = acl::walk_with(&[grant(&top)], &options);
         assert_eq!(walked.stopped, Some(Stop::Entries), "{start}: {walked:?}");
         assert_eq!(walked.changed, 0, "{start}: {walked:?}");
-        assert!(walked.stuck, "{start}: {walked:?}");
+        assert!(walked.no_change_at_bound, "{start}: {walked:?}");
     }
 }
 
@@ -2220,9 +2247,9 @@ fn a_marked_directory_past_the_levels_bound_with_names_stops_the_walk() {
         max_levels: 2,
         ..WalkOptions::default()
     };
-    assert!(acl::walk_with(&[grant(&top)], &options).finished);
+    assert!(acl::walk_with(&[grant(&top)], &options).ready);
     assert!(
-        acl::walk_with(&[grant(&top)], &options).finished,
+        acl::walk_with(&[grant(&top)], &options).ready,
         "still empty"
     );
     fs::write(top.join("a").join("b").join("deep"), b"deep").unwrap();
@@ -2262,7 +2289,7 @@ fn the_cursor_stream_is_followed_only_whole_and_within_its_bound() {
         let top = profile_like(&tmp).join("grant");
         fs::create_dir(&top).unwrap();
         make(&top, &["a", "b", "d"]);
-        assert!(acl::walk(&[grant(&top)]).finished);
+        assert!(acl::walk(&[grant(&top)]).ready);
         let c = top.join("c");
         late(&c);
         fs::write(acl::walk_cursor(&top), stream(&line_for(&top))).unwrap();
@@ -2274,7 +2301,7 @@ fn the_cursor_stream_is_followed_only_whole_and_within_its_bound() {
                 ..WalkOptions::default()
             },
         );
-        assert!(walked.finished, "{case}: {walked:?}");
+        assert!(walked.ready, "{case}: {walked:?}");
         assert_eq!(has_mark(&c, &g_for(&top)), followed, "{case}: {walked:?}");
     }
 }
@@ -2292,7 +2319,7 @@ fn a_refused_first_grant_keeps_no_cursor() {
     fs::write(&stream, b"sentinel").unwrap();
     fs::create_dir(&top).unwrap();
     make(&top, &["a", "b"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let walked = acl::walk_with(
         &[grant(&bad), grant(&top)],
         &WalkOptions {
@@ -2384,8 +2411,8 @@ fn a_link_a_turn_doesn_t_reach_is_unconfirmed_not_outside() {
     fs::create_dir(&two).unwrap();
     make(&one, &["x"]);
     make(&two, &["a", "b", "c", "d", "e"]);
-    assert!(acl::walk(&[grant(&one)]).finished);
-    assert!(acl::walk(&[grant(&two)]).finished);
+    assert!(acl::walk(&[grant(&one)]).ready);
+    assert!(acl::walk(&[grant(&two)]).ready);
     fs::hard_link(one.join("x"), two.join("y")).unwrap();
     let walked = acl::walk_with(
         &[grant(&one), grant(&two)],
@@ -2394,7 +2421,7 @@ fn a_link_a_turn_doesn_t_reach_is_unconfirmed_not_outside() {
             ..WalkOptions::default()
         },
     );
-    assert!(walked.finished, "{walked:?}");
+    assert!(walked.ready, "{walked:?}");
     assert_eq!(
         (walked.linked_outside, walked.linked_unconfirmed),
         (0, 1),
@@ -2411,20 +2438,20 @@ fn a_cursor_write_that_fails_leaves_no_stream() {
     let top = profile_like(&tmp).join("grant");
     fs::create_dir(&top).unwrap();
     make(&top, &["a", "b", "c", "d"]);
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let stream = acl::walk_cursor(&top);
     let partway = WalkOptions {
         max_entries: 1,
         cursor: true,
         ..WalkOptions::default()
     };
-    assert!(acl::walk_with(&[grant(&top)], &partway).finished);
+    assert!(acl::walk_with(&[grant(&top)], &partway).ready);
     assert!(fs::read_to_string(&stream).is_ok(), "kept while partway");
     let failing = WalkOptions {
         fail_cursor_write: true,
         ..partway
     };
-    assert!(acl::walk_with(&[grant(&top)], &failing).finished);
+    assert!(acl::walk_with(&[grant(&top)], &failing).ready);
     assert!(fs::read_to_string(&stream).is_err(), "removed");
 }
 
@@ -2442,8 +2469,8 @@ fn grants_sharing_a_g_keep_places_of_their_own() {
     make(&two, &["x"]);
     let g = g_for(&one);
     let both = [Grant { path: &one, sid: g }, Grant { path: &two, sid: g }];
-    assert!(acl::walk(&both[..1]).finished);
-    assert!(acl::walk(&both[1..]).finished);
+    assert!(acl::walk(&both[..1]).ready);
+    assert!(acl::walk(&both[1..]).ready);
     let f = one.join("f");
     late(&f);
     let options = WalkOptions {
@@ -2453,11 +2480,11 @@ fn grants_sharing_a_g_keep_places_of_their_own() {
     };
     for start in 0..2 {
         let walked = acl::walk_with(&both, &options);
-        assert!(walked.finished, "{start}: {walked:?}");
+        assert!(walked.ready, "{start}: {walked:?}");
         assert!(!has_mark(&f, &g), "{start}");
     }
     let third = acl::walk_with(&both, &options);
-    assert!(third.finished, "{third:?}");
+    assert!(third.ready, "{third:?}");
     assert!(has_mark(&f, &g), "{}", sddl(&f));
 }
 
@@ -2472,7 +2499,7 @@ fn pass_two_stops_at_the_deadline_without_a_write() {
     make(&top, &["a1", "b1"]);
     fs::hard_link(top.join("a1"), top.join("a2")).unwrap();
     fs::hard_link(top.join("b1"), top.join("b2")).unwrap();
-    assert!(acl::walk(&[grant(&top)]).finished);
+    assert!(acl::walk(&[grant(&top)]).ready);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let mut linked = 0;
     let walked = acl::walk_with_hook(
@@ -2495,4 +2522,90 @@ fn pass_two_stops_at_the_deadline_without_a_write() {
     assert_eq!(linked, 1, "{walked:?}");
     assert_eq!(walked.stopped, Some(Stop::Budget), "{walked:?}");
     assert!(!walked.finished);
+}
+
+/// One check a start, and a marked directory holding a name that lacks G's
+/// entry: the first start spends its check on the directory and stops
+/// before listing it; the next resumes inside it, from its first name, not
+/// at the directory again, and repairs the name.
+#[test]
+fn a_one_check_turn_resumes_inside_the_directory_it_stopped_at() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["d/"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let name = top.join("d").join("late");
+    late(&name);
+    let g = g_for(&top);
+    let options = WalkOptions {
+        max_entries: 1,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    let first = acl::walk_with(&[grant(&top)], &options);
+    assert!(first.ready && !first.finished, "{first:?}");
+    assert_eq!(first.turns_left, 1, "{first:?}");
+    assert!(!has_mark(&name, &g), "the check went on the directory");
+    let second = acl::walk_with(&[grant(&top)], &options);
+    assert!(second.ready, "{second:?}");
+    assert!(has_mark(&name, &g), "{}", sddl(&name));
+}
+
+/// Six marked grants and one check a start: each grant's share is one name
+/// listed and one checked, and each takes its first name (checked before
+/// its share is counted) and stops at its second, so every grant's place
+/// moves on.
+#[test]
+fn six_grants_with_one_check_each_take_a_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let tops: Vec<PathBuf> = (0..6).map(|n| root.join(format!("g{n}"))).collect();
+    for top in &tops {
+        fs::create_dir(top).unwrap();
+        make(top, &["a", "b"]);
+        assert!(acl::walk(&[grant(top)]).finished);
+    }
+    let grants: Vec<Grant<'_>> = tops.iter().map(|top| grant(top)).collect();
+    let options = WalkOptions {
+        max_entries: 1,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    let walked = acl::walk_with(&grants, &options);
+    assert!(walked.ready, "{walked:?}");
+    assert_eq!(walked.turns_left, 6, "{walked:?}");
+    let kept = fs::read_to_string(acl::walk_cursor(&tops[0])).unwrap();
+    for grant in &grants {
+        let line = acl::cursor_line(grant, &[std::ffi::OsStr::new("b")]);
+        assert!(kept.contains(&line), "{line:?} in {kept:?}");
+    }
+}
+
+/// A marked grant whose start's deadline has already come: its turn
+/// verifies nothing, so the walk is ready (every grant marked) but not
+/// finished, and says a turn was left.
+#[test]
+fn a_turn_that_verified_nothing_is_not_finished() {
+    let tmp = tempfile::tempdir().unwrap();
+    let top = profile_like(&tmp).join("grant");
+    fs::create_dir(&top).unwrap();
+    make(&top, &["a", "b"]);
+    assert!(acl::walk(&[grant(&top)]).finished);
+    let walked = acl::walk_with(
+        &[grant(&top)],
+        &WalkOptions {
+            deadline: Some(std::time::Instant::now()),
+            ..WalkOptions::default()
+        },
+    );
+    assert_eq!(
+        walked,
+        Walked {
+            skipped: 1,
+            turns_left: 1,
+            ready: true,
+            ..Walked::default()
+        }
+    );
 }
