@@ -97,8 +97,19 @@ pub const FEEDS_UNREAD: &str = "The Swarm feed store could not be read";
 pub const MANIFESTS_WRITE_FAILED: &str = "The Swarm manifest store could not be written";
 /// What a caller reads when a save of the manifest store fails because the
 /// OS failed the read of the file it copies to `.bak` first: the store is
-/// then unread, not merely unsaved.
+/// then unread, not merely unsaved ([`SaveFailed::CopyUnread`]).
 pub const MANIFESTS_COPY_UNREAD: &str = "swarm-manifest-grants.json could not be read";
+
+/// Why a save of the manifest store failed ([`Files::save_manifests`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveFailed {
+    /// The OS failed the read of the file it copies to `.bak` first: the
+    /// store is unread, not merely unsaved.
+    CopyUnread,
+    /// A write failed, or the file to copy isn't one the core can read (not
+    /// a regular file the user owns, past the bound): its text.
+    Write(JsString),
+}
 /// What a caller reads when the publish history can't be opened, read or
 /// written.
 pub const HISTORY_FAILED: &str = "The publish history could not be read or written";
@@ -220,14 +231,14 @@ impl Files {
     /// ([`manifests::MAX_JOURNAL_FILE_BYTES`]): it is copied whole, as each
     /// read of the file takes up to that bound, and the store itself refuses
     /// past [`manifests::MAX_FILE_BYTES`] a document with no journal.
-    pub fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
+    pub fn save_manifests(&mut self, save: &Save) -> Result<(), SaveFailed> {
         let hooks = GrantWrite(MANIFESTS_HOOKS);
         let failed = |e: std::io::Error| {
             crate::log::error(
                 "swarm: cannot write swarm-manifest-grants.json",
                 serde_json::json!({ "error": e.kind().to_string() }),
             );
-            JsString::from(MANIFESTS_WRITE_FAILED)
+            SaveFailed::Write(JsString::from(MANIFESTS_WRITE_FAILED))
         };
         let file = self.root.join(manifests::FILE_NAME);
         if save.backup {
@@ -249,7 +260,7 @@ impl Files {
                         "swarm: swarm-manifest-grants.json can't be read to copy it: the save fails, the store unread",
                         serde_json::json!({ "kind": kind.to_string() }),
                     );
-                    return Err(JsString::from(MANIFESTS_COPY_UNREAD));
+                    return Err(SaveFailed::CopyUnread);
                 }
             }
         }

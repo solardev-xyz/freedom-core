@@ -344,8 +344,8 @@ pub trait Io {
     /// keeper makes before it keeps a change: `Err` with the text a caller
     /// reads.
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString>;
-    /// `swarm-manifest-grants.json`'s save.
-    fn save_manifests(&mut self, save: &Save) -> Result<(), JsString>;
+    /// `swarm-manifest-grants.json`'s save: why it failed, if it did.
+    fn save_manifests(&mut self, save: &Save) -> Result<(), super::stores::SaveFailed>;
     /// `publish-history.sqlite`'s statements, in order.
     fn history(&mut self, statements: &[Statement]) -> Result<(), JsString>;
     /// One `INSERT` into `publish-history.sqlite`: the new row's rowid.

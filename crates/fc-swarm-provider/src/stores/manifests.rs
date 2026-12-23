@@ -477,9 +477,8 @@ pub struct ManifestFetch {
     invalid: bool,
     key: JsString,
     committed_url: String,
+    eager: bool,
     owner: Owner,
-    existing: Option<JsValue>,
-    first_contact: bool,
     failures: u32,
 }
 
@@ -900,11 +899,14 @@ impl ManifestStore {
         Ok(())
     }
 
-    /// `runTransaction(origin, record, operations)`. One whose committed
-    /// store would pass the bound is
-    /// refused before its journal is saved, nothing made
-    /// ([`ManifestError::Full`]): it never could be committed. Its journal
-    /// may take the file past the bound ([`MAX_JOURNAL_FILE_BYTES`]).
+    /// `runTransaction(origin, record, operations)`. A journal still
+    /// waiting is replayed first, never replaced: the store holds one, and
+    /// its effects are owed to the change that wrote it (every operation
+    /// replays it before it decides, so this finds none). One whose
+    /// committed store would pass the bound is refused before its journal
+    /// is saved, nothing made ([`ManifestError::Full`]): it never could be
+    /// committed. Its journal may take the file past the bound
+    /// ([`MAX_JOURNAL_FILE_BYTES`]).
     fn run_transaction<W: World>(
         &mut self,
         world: &mut W,
@@ -912,6 +914,7 @@ impl ManifestStore {
         record: Option<JsValue>,
         operations: &[Operation],
     ) -> Result<(), ManifestError<W::Error>> {
+        self.recover_pending(world)?;
         let mut committed = self.clone();
         committed.commit::<W::Error>(origin, record.clone())?;
         if committed.doc()?.stringify_pretty().len() > MAX_FILE_BYTES {
@@ -1009,14 +1012,14 @@ impl ManifestStore {
         now_ms: u64,
     ) -> Result<CheckStep, ManifestError<W::Error>> {
         self.recover_pending(world)?;
-        let existing = self.record(key)?.cloned();
-        let first_contact = existing.is_none() && !world.connected(key);
+        let existing = self.record(key)?;
         if existing.is_none() && !eager {
             return Ok(CheckStep::Done(kind("legacy")));
         }
+        let existing = existing.is_some();
         let backoff = self.backoff.iter().find(|(k, _)| k == key).map(|(_, b)| *b);
         if let Some(backoff) = backoff.filter(|b| now_ms < b.retry_at) {
-            let mut out = if existing.is_some() {
+            let mut out = if existing {
                 kind("unresolved")
             } else {
                 let mut out = kind("legacy");
@@ -1033,9 +1036,8 @@ impl ManifestStore {
             invalid: false,
             key: key.clone(),
             committed_url: committed_url.to_owned(),
+            eager,
             owner,
-            existing,
-            first_contact,
             failures: backoff.map_or(0, |b| b.failures),
         };
         match manifest_base(committed_url) {
@@ -1057,6 +1059,13 @@ impl ManifestStore {
     /// the answer, `legacy` (pruning the site's record if the manifest is
     /// gone or invalid), `unresolved`, `ready`, or a consent with its
     /// token, which `random` makes (24 bytes, `crypto.randomBytes(24)`).
+    ///
+    /// The answer is decided against the store as it stands now, not as it
+    /// stood before the fetch: a journal left meanwhile (another site's
+    /// change whose write failed) is replayed first, and the site's record
+    /// read again, with whatever changed it meanwhile (a user's change that
+    /// detached a projection, a revision moved on). A record gone meanwhile
+    /// answers as a check of a site with none.
     pub fn check_fetched<W: World>(
         &mut self,
         fetch: ManifestFetch,
@@ -1082,6 +1091,12 @@ impl ManifestStore {
         random: &mut dyn FnMut() -> [u8; 24],
     ) -> Result<JsValue, ManifestError<W::Error>> {
         let key = &fetch.key;
+        self.recover_pending(world)?;
+        let existing = self.record(key)?.cloned();
+        if existing.is_none() && !fetch.eager {
+            return Ok(kind("legacy"));
+        }
+        let first_contact = existing.is_none() && !world.connected(key);
         if matches!(found, Discovered::Unresolved) {
             let failures = fetch.failures.saturating_add(1);
             let step = usize::try_from(failures - 1)
@@ -1093,7 +1108,7 @@ impl ManifestStore {
                 Some((_, b)) => *b = entry,
                 None => self.backoff.push((key.clone(), entry)),
             }
-            let mut out = if fetch.existing.is_some() {
+            let mut out = if existing.is_some() {
                 kind("unresolved")
             } else {
                 let mut out = kind("legacy");
@@ -1115,21 +1130,34 @@ impl ManifestStore {
                     Discovered::Absent => "absent",
                     _ => "invalid",
                 };
-                if fetch.existing.is_some() {
+                if existing.is_some() {
                     self.prune_record(world, key)?;
                 }
                 let mut out = kind("legacy");
-                out.set("pruned", JsValue::Bool(fetch.existing.is_some()));
+                out.set("pruned", JsValue::Bool(existing.is_some()));
                 out.set("reason", text(reason));
                 return Ok(out);
             }
         };
-        self.conclude_found(fetch, found, world, now_ms, random)
+        self.conclude_found(
+            &fetch,
+            existing,
+            first_contact,
+            found,
+            world,
+            now_ms,
+            random,
+        )
     }
 
+    /// The check's decision on a valid manifest, against `existing`, the
+    /// site's record as it stands.
+    #[expect(clippy::too_many_arguments, reason = "the check's state, as read")]
     fn conclude_found<W: World>(
         &mut self,
-        fetch: ManifestFetch,
+        fetch: &ManifestFetch,
+        existing: Option<JsValue>,
+        first_contact: bool,
         found: Found,
         world: &mut W,
         now_ms: u64,
@@ -1138,8 +1166,7 @@ impl ManifestStore {
         let key = fetch.key.clone();
         let manifest = found.manifest;
         let next: Vec<Capability> = manifest.capabilities.iter().map(|(c, _)| *c).collect();
-        let acknowledged = fetch
-            .existing
+        let acknowledged = existing
             .as_ref()
             .and_then(|e| e.get("acknowledged"))
             .filter(|a| a.truthy())
@@ -1155,7 +1182,7 @@ impl ManifestStore {
             .copied()
             .filter(|c| !truthy(acknowledged.get(c.key())))
             .collect();
-        let mut record = fetch.existing.clone().unwrap_or_else(new_record);
+        let mut record = existing.clone().unwrap_or_else(new_record);
         let removal_operations = remove_owners(&mut record, &removed);
         if let Some(acknowledged) = record.get_mut("acknowledged") {
             for capability in &removed {
@@ -1195,7 +1222,7 @@ impl ManifestStore {
             .copied()
             .filter(|c| !satisfied.contains(c))
             .collect();
-        let mut revision = revision_of(fetch.existing.as_ref());
+        let mut revision = revision_of(existing.as_ref());
         if !removal_operations.is_empty() || !removed.is_empty() || !satisfied.is_empty() {
             revision += 1.0;
             record.set("revision", JsValue::Number(revision));
@@ -1214,14 +1241,14 @@ impl ManifestStore {
             fingerprint: found.fingerprint,
             raw_hash: found.raw_hash,
             base_revision: revision,
-            first_contact: fetch.first_contact,
+            first_contact,
             changed,
             expires_at: now_ms.saturating_add(TOKEN_TTL_MS),
         };
         let model = consent_model(
             &*world,
             &key,
-            fetch.existing.is_some(),
+            existing.is_some(),
             &pending.manifest,
             &pending.changed,
             &removed,

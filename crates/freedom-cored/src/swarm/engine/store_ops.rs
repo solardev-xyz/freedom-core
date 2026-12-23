@@ -56,6 +56,7 @@
 //!   change, comes before it ([`crate::grants::LoopConnects`]).
 
 use super::*;
+use crate::swarm::stores::SaveFailed;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
 
 /// How long a store op waits at most for SW-1's hold (design 0015, "SW-1
@@ -1027,10 +1028,19 @@ impl Engine {
         })
     }
 
-    /// The Swarm grants a change outside any op's own run made: added to
-    /// op `owner`'s, told after its answer, where that is still to come;
-    /// else told now.
-    fn tell_changed(&mut self, io: &mut impl Io, owner: Option<u64>, changed: Vec<JsString>) {
+    /// The Swarm grants a change outside any op's own run made, one
+    /// `approval.changed` per site whichever way (its keys collapsed first):
+    /// added to op `owner`'s, told after its answer, where that is still to
+    /// come; else told now.
+    fn tell_changed(&mut self, io: &mut impl Io, owner: Option<u64>, mut changed: Vec<JsString>) {
+        let mut seen = Vec::new();
+        changed.retain(|key| {
+            let fresh = !seen.contains(key);
+            if fresh {
+                seen.push(key.clone());
+            }
+            fresh
+        });
         if changed.is_empty() {
             return;
         }
@@ -1640,7 +1650,7 @@ struct OpIo<'a, I: Io> {
     /// A load of the manifest store read its file.
     manifests_read: bool,
     /// A save of the manifest store failed as the OS failed the read of the
-    /// file it copies first ([`super::super::stores::MANIFESTS_COPY_UNREAD`]).
+    /// file it copies first ([`SaveFailed::CopyUnread`]).
     manifests_unread: bool,
     /// The event loop's view of the Swarm stores, set the moment the OS
     /// fails a read of the manifest store's (the file, the backup it needs,
@@ -1674,15 +1684,15 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
     }
 
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
-        let saved = self.io.save_manifests(save);
-        if saved
-            .as_ref()
-            .is_err_and(|text| text.as_str() == super::super::stores::MANIFESTS_COPY_UNREAD)
-        {
-            self.manifests_unread = true;
-            self.status.set_manifests(true);
+        match self.io.save_manifests(save) {
+            Ok(()) => Ok(()),
+            Err(SaveFailed::CopyUnread) => {
+                self.manifests_unread = true;
+                self.status.set_manifests(true);
+                Err(JsString::from(super::super::stores::MANIFESTS_COPY_UNREAD))
+            }
+            Err(SaveFailed::Write(text)) => Err(text),
         }
-        saved
     }
 
     fn manifests_unread(&mut self) -> bool {

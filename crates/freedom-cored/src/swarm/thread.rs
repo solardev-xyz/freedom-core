@@ -1527,8 +1527,10 @@ impl Io for Wire {
     fn save_manifests(
         &mut self,
         save: &fc_swarm_provider::stores::manifests::Save,
-    ) -> Result<(), fc_json::JsString> {
-        self.files_mut()?.save_manifests(save)
+    ) -> Result<(), super::stores::SaveFailed> {
+        self.files_mut()
+            .map_err(super::stores::SaveFailed::Write)?
+            .save_manifests(save)
     }
 
     fn history(

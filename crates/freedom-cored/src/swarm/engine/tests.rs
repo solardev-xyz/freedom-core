@@ -58,6 +58,8 @@ struct Fake {
     status_at_reads: Vec<Option<serde_json::Value>>,
     /// The OS fails this many of the next reads of the manifest file.
     os_fails_next_reads: u32,
+    /// How far the wall clock has moved on from its start.
+    wall_later: u64,
     /// `swarm-feeds.json` read again where it was unread: `None` while the
     /// OS still fails the read; how many times it was tried.
     reread: Option<FeedStore>,
@@ -129,7 +131,7 @@ impl Io for Fake {
         self.answers.push((id, answer));
     }
     fn wall_ms(&self) -> u64 {
-        1_767_225_600_123
+        1_767_225_600_123 + self.wall_later
     }
     fn replied(&mut self, core: u64, head: Option<Option<u64>>) -> Result<bool, Fault> {
         assert!(self.opens.contains_key(&core), "a reply that opens nothing");
@@ -166,7 +168,8 @@ impl Io for Fake {
         self.feed_texts.push(text.to_owned());
         Ok(())
     }
-    fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
+    fn save_manifests(&mut self, save: &Save) -> Result<(), crate::swarm::stores::SaveFailed> {
+        use crate::swarm::stores::SaveFailed;
         use std::sync::atomic::Ordering;
         let dead = self
             .dies_after
@@ -176,10 +179,10 @@ impl Io for Fake {
             .fail_saves_from
             .is_some_and(|from| self.manifest_saves.len() >= from);
         if self.fail_manifests || from || dead {
-            return Err(JsString::from("ENOSPC"));
+            return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
         if self.os_fails_copy && save.backup && !self.manifest_saves.is_empty() {
-            return Err(JsString::from(crate::swarm::stores::MANIFESTS_COPY_UNREAD));
+            return Err(SaveFailed::CopyUnread);
         }
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after

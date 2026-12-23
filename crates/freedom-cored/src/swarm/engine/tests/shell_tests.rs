@@ -4305,7 +4305,7 @@ fn an_expired_consent_answers_before_the_stores_read() {
 fn a_journal_found_at_a_holds_end_is_settled_before_the_deferred_change() {
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
     use fc_swarm_provider::stores::manifests::ManifestStore;
-    for timed_out in [false, true] {
+    for (timed_out, in_backup) in [(false, true), (true, true), (false, false), (true, false)] {
         let mut engine = moved(Bounds::default());
         let shared = engine.shared_mut();
         shared.keeper = Keeper::new(site_feeds());
@@ -4330,8 +4330,15 @@ fn a_journal_found_at_a_holds_end_is_settled_before_the_deferred_change() {
             .unwrap();
         assert_eq!(engine.shared().keeper.deferred(), 1);
         engine.shared_mut().manifests = ManifestStore::new();
-        io.fail_reads = 1;
-        io.backup = Some(journal_enabling_the_feed_grant());
+        // The journal in the backup, its file damaged once; or in the file
+        // itself, a failed save having left it there.
+        if in_backup {
+            io.fail_reads = 1;
+            io.backup = Some(journal_enabling_the_feed_grant());
+        } else {
+            io.manifest_saves.push(journal_enabling_the_feed_grant());
+        }
+        let saves = io.manifest_saves.len();
         if timed_out {
             engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
         } else {
@@ -4349,7 +4356,27 @@ fn a_journal_found_at_a_holds_end_is_settled_before_the_deferred_change() {
             feeds["origins"][SITE_BZZ]["feedGranted"], false,
             "{timed_out}: {feeds}"
         );
-        // The backup's journal was replayed and committed: gone.
+        // The journal was replayed (its enable written, then the revoke)
+        // and committed: its record, at revision 2, with nothing pending.
+        let granted: Vec<serde_json::Value> = io
+            .feed_texts
+            .iter()
+            .map(|text| {
+                let feeds: serde_json::Value = serde_json::from_str(text).unwrap();
+                feeds["origins"][SITE_BZZ]["feedGranted"].clone()
+            })
+            .collect();
+        assert_eq!(
+            granted,
+            [serde_json::json!(true), serde_json::json!(false)],
+            "{timed_out} {in_backup}"
+        );
+        let committed: serde_json::Value = serde_json::from_str(&io.manifest_saves[saves]).unwrap();
+        assert!(committed.get("pending").is_none(), "{committed}");
+        assert_eq!(
+            committed["records"][SITE_BZZ]["revision"], 2,
+            "{timed_out} {in_backup}: {committed}"
+        );
         let file: serde_json::Value =
             serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
         assert!(file.get("pending").is_none(), "{timed_out}: {file}");
@@ -4591,6 +4618,7 @@ fn a_decides_consent_is_checked_again_on_its_retry() {
         .unwrap();
     let _ = io.answer_of(3);
     let reads = io.manifest_reads;
+    let (feed_writes, saves) = (io.feed_texts.len(), io.manifest_saves.len());
     engine.release_hold(&mut io, HoldId(7));
     engine.tick(&mut io, 1).unwrap();
     assert!(
@@ -4598,6 +4626,13 @@ fn a_decides_consent_is_checked_again_on_its_retry() {
         "consent first on the retry"
     );
     assert_eq!(io.manifest_reads, reads, "no file read");
+    assert!(feed_granted(&mut engine), "the pending off not replayed");
+    assert!(engine.shared().manifests.pending_journal(), "still pending");
+    assert_eq!(
+        (io.feed_texts.len(), io.manifest_saves.len()),
+        (feed_writes, saves),
+        "nothing written"
+    );
     // A gone consent behind a same-site detach: answered at once.
     let mut engine = managed();
     let shared = engine.shared_mut();
@@ -4623,4 +4658,259 @@ fn a_decides_consent_is_checked_again_on_its_retry() {
         result_of(io.answer_of(4)).contains("Manifest consent expired"),
         "at once"
     );
+}
+
+/// The store after `SITE_BZZ`'s consent, as its check saved it, with site
+/// `c`'s small record and `pad` bytes of padding: loaded into `engine`'s
+/// manifest store (its consents kept) and saved as the file.
+fn padded_store(engine: &mut Engine, io: &mut Fake, c: &str, pad: usize) {
+    let mut saved: serde_json::Value =
+        serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    saved["records"][c] = serde_json::json!({ "acknowledged": {}, "revision": 1 });
+    if pad > 0 {
+        saved["pad"] = serde_json::Value::String("x".repeat(pad));
+    }
+    let text = serde_json::to_string(&saved).unwrap();
+    engine
+        .shared_mut()
+        .manifests
+        .load(&FileRead::Bytes(text.clone().into_bytes()), || {
+            FileRead::Missing
+        })
+        .unwrap();
+    io.manifest_saves.push(text);
+}
+
+/// Tenth look, a returning check against a newer journal: C's check waits
+/// on its second fetch while B's allow, near the bound (its commit just
+/// fits 1 MiB, its journal passes it), saves its journal and makes its
+/// grants, then fails its commit. C's fetch then returns absent: its
+/// conclusion replays B's journal first and decides against the store as
+/// it stands, so B's replacement and receipt survive in the file beside
+/// C's prune. A later check finding B's manifest gone then takes B's
+/// connection and rule away.
+#[test]
+fn a_returning_check_replays_a_newer_journal_first() {
+    use fc_swarm_provider::stores::manifests::{MAX_FILE_BYTES, MAX_JOURNAL_FILE_BYTES};
+    let c = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    // B's journal and commit, measured on the same store with no padding.
+    let (journal, commit) = {
+        let mut engine = moved(Bounds::default());
+        let mut io = Fake {
+            reads_saves: true,
+            ..Fake::default()
+        };
+        let token = consent_token(&mut engine, &mut io, MANIFEST);
+        padded_store(&mut engine, &mut io, c, 0);
+        let before = io.manifest_saves.len();
+        decide_allow(&mut engine, &mut io, 2, &token);
+        assert_eq!(io.manifest_saves.len(), before + 2, "journal, commit");
+        (
+            io.manifest_saves[before].len(),
+            io.manifest_saves[before + 1].len(),
+        )
+    };
+    let margin = 64;
+    let pad = MAX_FILE_BYTES - margin - commit - 13;
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    padded_store(&mut engine, &mut io, c, pad);
+    // C's check: its first fetch absent, its second left out.
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&check_params_for(c)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (first, _, _) = io.last();
+    engine.response(&mut io, 0, first, Ok(&missing)).unwrap();
+    let (second, _, params) = io.last();
+    assert_eq!(params["url"], format!("{c}/freedom-manifest.json"));
+    // B's allow: its journal saved past 1 MiB, its grants made, its commit
+    // failing.
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(4)).contains("error_typed"));
+    let saved_journal = io.manifest_saves.last().unwrap().clone();
+    assert!(saved_journal.contains("\"pending\""));
+    assert!(
+        saved_journal.len() > MAX_FILE_BYTES && saved_journal.len() <= MAX_JOURNAL_FILE_BYTES,
+        "near the bound: {} (journal {journal}, commit {commit})",
+        saved_journal.len()
+    );
+    assert!(connected(&mut engine), "B's connection made");
+    assert!(
+        !engine.shared().manifests.is_loaded(),
+        "the failed commit unloads"
+    );
+    // C's fetch returns absent.
+    io.fail_saves_from = None;
+    engine.response(&mut io, 0, second, Ok(&missing)).unwrap();
+    let answer = result_of(io.answer_of(3));
+    assert!(answer.contains("legacy"), "{answer}");
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(file.get("pending").is_none(), "nothing left pending");
+    assert!(file["records"].get(c).is_none(), "C pruned");
+    let b = &file["records"][SITE_BZZ];
+    assert!(b["managed"].get("autoApprove.publish").is_some(), "{b}");
+    assert!(
+        b["receipts"].as_array().is_some_and(|r| !r.is_empty()),
+        "{b}"
+    );
+    assert!(io.manifest_saves.last().unwrap().len() <= MAX_FILE_BYTES);
+    // B's manifest gone: a check of B prunes its record and its grants.
+    engine
+        .op(
+            &mut io,
+            0,
+            5,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (first, _, _) = io.last();
+    engine.response(&mut io, 0, first, Ok(&missing)).unwrap();
+    let (second, _, _) = io.last();
+    engine.response(&mut io, 0, second, Ok(&missing)).unwrap();
+    assert!(result_of(io.answer_of(5)).contains("pruned"));
+    assert!(
+        !connected(&mut engine),
+        "B's connection gone with its record"
+    );
+}
+
+/// Tenth look, a consent that runs out while its decide waits: a live
+/// decide whose consent stands is blocked behind a held detach of its
+/// site; by the bound its consent has expired, and it answers "Manifest
+/// consent expired", not `busy`.
+#[test]
+fn a_consent_expiring_by_the_blocked_bound_answers_so() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let _ = shared.grants.lock().unwrap().connect(SITE_BZZ, 1);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "the detach waits for the hold");
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "blocked behind the detach");
+    io.wall_later = 5 * 60 * 1000 + 1;
+    engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+    assert!(
+        result_of(io.answer_of(2)).contains("Manifest consent expired"),
+        "expired by the bound"
+    );
+}
+
+/// Tenth look, one notice per site either way: a pending allow for B,
+/// replayed as A's deferred revoke would be made, connects B and turns its
+/// rule on, two grant effects for one site. B's `approval.changed` is told
+/// once whether A's caller is still there (after its answer) or cancelled
+/// (at once).
+#[test]
+fn a_settlements_notices_are_one_per_site_either_way() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    let other = "https://b.example";
+    for cancelled in [false, true] {
+        let mut engine = moved(Bounds::default());
+        let shared = engine.shared_mut();
+        shared.keeper = Keeper::new(two_sites_feeds());
+        shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+        let record = r#"{"managed":{"connection":["publish"],"autoApprove.publish":["publish"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let allow = format!(
+            r#"{{"version":1,"records":{{}},"pending":{{"origin":"{other}","record":{record},"operations":[{{"projection":"connection","enabled":true}},{{"projection":"autoApprove.publish","enabled":true}}]}}}}"#
+        );
+        let mut io = Fake {
+            reads_saves: true,
+            manifest_saves: vec![r#"{"version":1,"records":{}}"#.to_owned()],
+            ..Fake::default()
+        };
+        let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::IDENTITIES,
+                Some(&revoke),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        assert_eq!(engine.shared().keeper.deferred(), 1);
+        if cancelled {
+            engine.cancel(&mut io, 0, 1).unwrap();
+            let _ = io.answer_of(1);
+        }
+        // The allow's journal, found by the next load.
+        engine.shared_mut().manifests = fc_swarm_provider::stores::manifests::ManifestStore::new();
+        io.manifest_saves.push(allow);
+        io.changed.clear();
+        engine.release_hold(&mut io, HoldId(7));
+        engine.tick(&mut io, 1).unwrap();
+        if !cancelled {
+            let _ = io.answer_of(1);
+        }
+        assert!(
+            engine
+                .shared()
+                .grants
+                .lock()
+                .unwrap()
+                .entry(other)
+                .is_some(),
+            "{cancelled}: B connected by the replay"
+        );
+        assert_eq!(
+            io.changed
+                .iter()
+                .filter(|key| key.as_str() == other)
+                .count(),
+            1,
+            "{cancelled}: {:?}",
+            io.changed
+        );
+    }
 }

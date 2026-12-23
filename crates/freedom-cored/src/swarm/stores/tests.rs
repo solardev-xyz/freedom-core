@@ -415,7 +415,12 @@ impl manifests::World for RealFiles<'_> {
         if self.fail == Some(self.saves) {
             return Err(fc_json::JsString::from("the test's failed write"));
         }
-        self.files.save_manifests(save)
+        self.files
+            .save_manifests(save)
+            .map_err(|failed| match failed {
+                SaveFailed::Write(text) => text,
+                SaveFailed::CopyUnread => fc_json::JsString::from(MANIFESTS_COPY_UNREAD),
+            })
     }
 }
 
