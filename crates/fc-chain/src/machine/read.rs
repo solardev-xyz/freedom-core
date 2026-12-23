@@ -493,6 +493,14 @@ pub(crate) async fn read(
                 }
                 return Ok(answered(req, source, answer, options.include_trust));
             }
+            Err(error) if error.agreed => {
+                // The contract's own answer, from as many providers as any
+                // other: no source after this one is asked.
+                if let Some(key) = &key {
+                    req.ctx.state.borrow_mut().adaptive.success(key);
+                }
+                return Err(error);
+            }
             Err(error) => {
                 // A revert, a permanent refusal or an infeasible call is
                 // Myotis's answer from verified state: served as it is.

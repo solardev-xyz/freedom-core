@@ -13,6 +13,7 @@ use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
 use super::exchange::{ResultText, digest, exchange};
 use super::logs::{Keeper, LogRange};
 use super::read::SourceResult;
+use super::route::CALL_OBJECT_METHODS;
 use super::trust::{direct_level, quorum_trust};
 use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
 use crate::stable::StableDigest;
@@ -65,6 +66,15 @@ struct Group {
     urls: Vec<String>,
 }
 
+/// Members that reported the same contract error.
+struct Reverts {
+    count: usize,
+    /// The first-arrived one.
+    error: Thrown,
+    /// They all gave its text, too.
+    same_text: bool,
+}
+
 struct Candidate {
     /// Its place among the round's members; an earlier round's answer goes
     /// before them all.
@@ -115,6 +125,11 @@ async fn round(
         })
         .collect();
     let mut groups: Vec<Group> = Vec::new();
+    // A contract that reverts is an answer of a call (deviation
+    // `revert-agreement`). One endpoint's word settles none (m = 1): that
+    // stays a failure, and the others are heard.
+    let reverts_count = chain.quorum_verifies() && CALL_OBJECT_METHODS.contains(&method);
+    let mut reverts: Vec<Reverts> = Vec::new();
     let mut fulfilled: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
     for (vote, index) in prior.votes.iter().rev().zip(1..) {
@@ -159,6 +174,7 @@ async fn round(
 
     enum End {
         Agreed(usize),
+        Reverted(usize),
         Failed { deadline: bool },
     }
 
@@ -223,10 +239,21 @@ async fn round(
                         answered[i] = true;
                     }
                     errors.push(kind);
+                    if reverts_count && let Some(at) = same_revert(&mut reverts, error) {
+                        reverts[at].count += 1;
+                        if reaches(reverts[at].count) {
+                            return Poll::Ready(End::Reverted(at));
+                        }
+                    }
                 }
             }
             // `rejectIfImpossible`.
-            let largest = groups.iter().map(|g| g.count).max().unwrap_or(0);
+            let largest = groups
+                .iter()
+                .map(|g| g.count)
+                .chain(reverts.iter().map(|r| r.count))
+                .max()
+                .unwrap_or(0);
             if !reaches(largest + pending) {
                 impossible = true;
                 if !options.allow_direct_fallback
@@ -287,6 +314,15 @@ async fn round(
                 quorum_trust(level, &group.urls, &dissented, &queried, m)
             });
             Ok(SourceResult { result, trust })
+        }
+        End::Reverted(at) => {
+            let Reverts {
+                error, same_text, ..
+            } = reverts.swap_remove(at);
+            Err(RoundMiss {
+                error: error.agreed(same_text),
+                votes: Vec::new(),
+            })
         }
         End::Failed { deadline } => {
             if deadline && still.iter().any(|s| *s) {
@@ -360,6 +396,25 @@ async fn round(
             Err(RoundMiss { error, votes })
         }
     }
+}
+
+/// Which of the `reverts` a member's error is one more of, a new one
+/// included; `None` for an error that is no contract's.
+fn same_revert(reverts: &mut Vec<Reverts>, error: Thrown) -> Option<usize> {
+    let key = error.contract_error()?;
+    let known = reverts
+        .iter()
+        .position(|r| r.error.contract_error() == Some(key));
+    if let Some(at) = known {
+        reverts[at].same_text &= reverts[at].error.message == error.message;
+        return Some(at);
+    }
+    reverts.push(Reverts {
+        count: 0,
+        error,
+        same_text: true,
+    });
+    Some(reverts.len() - 1)
 }
 
 /// What a round keeps (design 0005, Answers): each group's first-arrived

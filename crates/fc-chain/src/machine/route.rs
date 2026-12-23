@@ -24,7 +24,7 @@ pub(crate) fn routing_origin(origin: Option<&str>) -> Option<String> {
     Some(String::from_utf16_lossy(trimmed))
 }
 
-const CALL_OBJECT_METHODS: [&str; 2] = ["eth_call", "eth_estimateGas"];
+pub(crate) const CALL_OBJECT_METHODS: [&str; 2] = ["eth_call", "eth_estimateGas"];
 const ACCOUNT_METHODS: [&str; 4] = [
     "eth_getBalance",
     "eth_getCode",

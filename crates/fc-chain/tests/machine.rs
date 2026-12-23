@@ -8,8 +8,9 @@
 use fc_chain::FeeQuote;
 use fc_chain::machine::{
     Answer, Bounds, BroadcastOutcome, Call, ChainConfig, ChainError, ColibriReply, Effect, Emitted,
-    FeeReference, Header, Machine, MyotisClass, MyotisRejection, MyotisReply, Prop, Protocol,
-    Prover, QuorumConfig, ReadOptions, Reply, Request, RpcEndpoint, Success, Transport, VerifiedOp,
+    FeeReference, Header, Machine, MyotisClass, MyotisRejection, MyotisReply, Origin, Prop,
+    Protocol, Prover, QuorumConfig, ReadOptions, Reply, Request, RpcEndpoint, Success, Transport,
+    VerifiedOp,
 };
 
 /// A test world: the machine and everything it emitted.
@@ -3695,4 +3696,163 @@ fn two_endpoints_of_one_provider_make_no_quorum_but_direct_fails_over_between_th
         }
         other => panic!("{other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// revert-agreement
+
+/// A node's error for a call that reverted.
+fn reverted(code: i64, message: &str, data: &str) -> Answer {
+    Answer::Rpc {
+        status: 200,
+        body: exact(format!(
+            r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":{code},"message":"{message}","data":"{data}"}}}}"#
+        )),
+    }
+}
+
+/// A read's result, or its error's origin, text, and code with its data.
+type Said = Result<String, (Origin, String, String)>;
+
+/// A call to a, b and c (and Direct's d), answered in this order by the
+/// quorum's members; `None` leaves one running. The reply, if there is one,
+/// and how many endpoints were asked.
+fn quorum_call(
+    quorum: (&str, &str, &str),
+    method: &str,
+    answers: Vec<Option<Answer>>,
+) -> (Option<Said>, usize) {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c", "d"],
+            quorum,
+        )],
+    );
+    let id = world.submit(read(1, method, CALL), None);
+    let members = world.rpcs();
+    assert_eq!(members.len(), 3);
+    for ((io, ..), answer) in members.iter().zip(answers) {
+        if let Some(answer) = answer {
+            world.answer(*io, answer);
+        }
+    }
+    let reply = world.replied(id).then(|| match &world.reply(id).result {
+        Ok(Success::Read { result, .. }) => Ok(result.as_deref().unwrap().to_owned()),
+        Err(ChainError::Thrown(thrown)) => Err((
+            thrown.origin,
+            thrown.message.to_string_lossy(),
+            format!(
+                "{} {}",
+                thrown.code().unwrap(),
+                thrown.prop("data").and_then(Prop::json).unwrap()
+            ),
+        )),
+        other => panic!("{other:?}"),
+    });
+    (reply, world.rpcs().len())
+}
+
+#[test]
+fn providers_that_report_the_same_revert_agree() {
+    const TWO: (&str, &str, &str) = ("3", "2", "5000");
+    let boom = || reverted(3, "execution reverted: BOOM", "0x08c379a0");
+    let down = || Answer::Failed(Transport::Network);
+    let error = |origin, text: &str| Err((origin, text.to_owned(), r#"3 "0x08c379a0""#.to_owned()));
+    // Two of three: the contract's answer, and nobody else is asked, whatever
+    // the third says.
+    for third in [None, Some(ok("\"0x01\"")), Some(down())] {
+        let (reply, asked) = quorum_call(TWO, "eth_call", vec![Some(boom()), Some(boom()), third]);
+        let want = error(Origin::Node, "execution reverted: BOOM");
+        assert_eq!((reply, asked), (Some(want), 3));
+    }
+    // An estimate runs the call, too. A text only one of them gave isn't
+    // passed on.
+    let other = reverted(3, "reverted, see https://evil.example", "0x08C379A0");
+    let answers = vec![Some(boom()), None, Some(other)];
+    let (reply, asked) = quorum_call(TWO, "eth_estimateGas", answers);
+    let want = error(Origin::Core, "execution reverted");
+    assert_eq!((reply, asked), (Some(want), 3));
+    // After a failure, the members still running can make it.
+    let answers = vec![Some(boom()), Some(down()), None];
+    assert_eq!(quorum_call(TWO, "eth_call", answers), (None, 3));
+    let answers = vec![Some(boom()), Some(down()), Some(boom())];
+    let want = error(Origin::Node, "execution reverted: BOOM");
+    assert_eq!(quorum_call(TWO, "eth_call", answers), (Some(want), 3));
+    // Agreement on a result is as good as before.
+    let answers = vec![Some(boom()), Some(ok("\"0x01\"")), Some(ok("\"0x01\""))];
+    let (reply, asked) = quorum_call(TWO, "eth_call", answers);
+    assert_eq!((reply, asked), (Some(Ok("\"0x01\"".into())), 3));
+}
+
+#[test]
+fn other_errors_and_too_few_reverts_agree_on_nothing() {
+    let boom = || Some(reverted(3, "execution reverted", "0x08c379a0"));
+    let same = |answer: fn() -> Answer| vec![Some(answer()), Some(answer()), Some(answer())];
+    for (what, m, method, answers) in [
+        (
+            "other data",
+            "2",
+            "eth_call",
+            vec![
+                boom(),
+                Some(reverted(3, "execution reverted", "0x08c379a1")),
+                Some(reverted(-32000, "execution reverted", "0x08c379a0")),
+            ],
+        ),
+        ("two of the three needed", "3", "eth_call", {
+            vec![boom(), boom(), Some(node_error(-32000, "header not found"))]
+        }),
+        // One endpoint's word settles nothing.
+        ("m = 1", "1", "eth_call", vec![boom(), boom(), boom()]),
+        // Not a call.
+        (
+            "a balance",
+            "2",
+            "eth_getBalance",
+            vec![boom(), boom(), boom()],
+        ),
+        // The nodes' own trouble, however alike.
+        ("no evidence", "2", "eth_call", {
+            same(|| node_error(-32000, "execution reverted"))
+        }),
+        ("a rate limit", "2", "eth_call", {
+            same(|| node_error(-32005, "limit exceeded"))
+        }),
+        ("an internal error", "2", "eth_call", {
+            same(|| reverted(-32603, "internal error", "0x08c379a0"))
+        }),
+        ("no connection", "2", "eth_call", {
+            same(|| Answer::Failed(Transport::Network))
+        }),
+    ] {
+        // Direct asks its own endpoint, d.
+        let (reply, asked) = quorum_call(("3", m, "5000"), method, answers);
+        assert_eq!((reply, asked), (None, 4), "{what}");
+    }
+}
+
+#[test]
+fn two_endpoints_of_one_provider_dont_agree_on_a_revert() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[grouped(
+            &["quorum", "direct"],
+            &[("a1", Some(0)), ("a2", Some(0)), ("b", Some(1))],
+        )],
+    );
+    let id = world.submit(read(1, "eth_call", CALL), None);
+    let boom = || reverted(3, "execution reverted", "0x08c379a0");
+    // a1 and b are asked; b is down, so a2 comes with Direct, whose answer
+    // is one endpoint's.
+    let members = world.rpcs();
+    world.answer(members[0].0, boom());
+    world.answer(members[1].0, Answer::Failed(Transport::Network));
+    let (io, _, endpoint, _) = world.rpcs()[2].clone();
+    assert_eq!(endpoint, "a2");
+    assert!(!world.replied(id));
+    world.answer(io, ok("\"0x01\""));
+    assert_eq!(result(world.reply(id)), Some("\"0x01\""));
 }
