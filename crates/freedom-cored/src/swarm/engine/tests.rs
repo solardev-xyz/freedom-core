@@ -23,6 +23,8 @@ mod secrets_tests;
 
 #[derive(Default)]
 struct Fake {
+    /// How many random draws were made.
+    randoms: u8,
     next: u64,
     /// What went to main: its ID, method and params.
     sent: Vec<(u64, &'static str, serde_json::Value, usize)>,
@@ -141,8 +143,14 @@ impl Io for Fake {
     fn mine(&mut self, lane: u64, batch: fc_swarm_provider::mining::Batch) {
         self.batches.push((lane, batch));
     }
-    fn reload_feeds(&mut self) -> Option<(fc_swarm_provider::stores::feeds::FeedStore, bool)> {
-        self.reloads.take().map(|store| (store, true))
+    fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
+        self.reloads
+            .take()
+            .map(|store| crate::swarm::stores::FeedsRead {
+                store,
+                known: true,
+                durable: true,
+            })
     }
 
     fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
@@ -208,8 +216,10 @@ impl Io for Fake {
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
         self.backup.clone().map(String::into_bytes)
     }
+    /// A different 24 bytes each time, so two consents give two tokens.
     fn random(&mut self) -> Option<[u8; 24]> {
-        Some([7; 24])
+        self.randoms = self.randoms.wrapping_add(1);
+        Some([self.randoms.wrapping_add(6); 24])
     }
     fn history_rows(&mut self, statement: &Statement) -> Result<Vec<Row>, JsString> {
         self.statements.push(statement.clone());

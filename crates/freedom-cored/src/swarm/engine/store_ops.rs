@@ -1153,6 +1153,8 @@ fn with_stores<R>(
     detach: Option<(&JsString, u64)>,
     f: impl FnOnce(&mut ops::Stores<'_>) -> R,
 ) -> R {
+    shared.reload_feeds(io);
+    shared.reload_grants(io);
     shared.sync();
     let now_ms = io.wall_ms();
     let mut grants = GrantsWorld {
@@ -1470,8 +1472,20 @@ impl ops::Grants for GrantsWorld<'_> {
         self.writer.as_deref().is_some_and(|writer| writer.known())
     }
 
-    fn owes(&self, key: &JsString) -> bool {
-        self.owed.owes(key.as_str())
+    fn reconnected(&self, key: &JsString) -> bool {
+        let _locked = self.store();
+        self.decided
+            .is_some_and(|decided| self.connects.after(key.as_str(), decided))
+    }
+
+    fn owes(&self, key: &JsString) -> ops::Owes {
+        if !self.owed.known() {
+            ops::Owes::Unknown
+        } else if self.owed.owes(key.as_str()) {
+            ops::Owes::Yes
+        } else {
+            ops::Owes::No
+        }
     }
 
     /// A user's own grant (its number the ledger's now) pays any debt; a
@@ -1505,12 +1519,17 @@ impl ops::Grants for GrantsWorld<'_> {
             .grants
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A journal's replay runs in its decision's order; once a journal
+        // ends (committed, or its save failed), what the op makes is in
+        // its own again (found by the D17 exploration, seed 5040: an
+        // identity change replayed another change's journal, then made
+        // its own grant in that journal's later order).
         let decided = match journal {
-            Journal::Decided(_) => Some(Some(self.admitted)),
+            Journal::Decided(_) | Journal::None => Some(Some(self.admitted)),
             Journal::Replay { origin, own } => {
                 Some(own.then(|| self.ledger.decided(origin.as_str())).flatten())
             }
-            Journal::Read(_) | Journal::None | Journal::Dropped(_) => None,
+            Journal::Read(_) | Journal::Dropped(_) => None,
         };
         self.ledger.journal(journal, self.admitted);
         drop(locked);

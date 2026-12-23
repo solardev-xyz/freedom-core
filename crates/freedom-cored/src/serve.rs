@@ -2723,6 +2723,14 @@ impl Core {
                 // reply and the events that made it: the swarm thread, which
                 // holds the manifest store, detaches it. With no thread
                 // (protocol 1) the core holds no manifest store.
+                // A write left the Swarm grants' file behind (D17): the
+                // swarm thread settles it.
+                Out::SwarmSettle => match self.swarm.as_ref() {
+                    Some(thread) if !thread.send(swarm::In::Settle, None) => {
+                        Flow::Exit(Exit::Internal)
+                    }
+                    _ => Flow::Continue,
+                },
                 Out::SwarmChange(change) => match self.swarm.as_ref() {
                     Some(thread)
                         if !thread.send(

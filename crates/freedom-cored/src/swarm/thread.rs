@@ -222,6 +222,9 @@ pub enum In {
     Written(u64),
     /// Room in the writer, a free slot at main, or a hashing result.
     Drained,
+    /// A write of the event loop's left the Swarm grants' file behind
+    /// memory (D17): written again.
+    Settle,
     /// Mining lane thread `lane`'s answer for a batch.
     Mined {
         lane: u64,
@@ -284,9 +287,16 @@ impl Handle {
 }
 
 /// The ledger's number for a request of `method` the event loop accepts
-/// ([`Handle::admit`]): a `swarm.manifest` request's alone.
+/// ([`Handle::admit`]): a `swarm.manifest` request's, and a
+/// `swarm.identities` request's (main's direct feed grant among them), so
+/// what either turns on is checked against the user's narrowings the loop
+/// wrote after it came (D17).
 pub fn admission(ledger: &crate::grants::SiteLedger, method: &str) -> Option<u64> {
-    (method == fc_swarm_provider::ops::MANIFEST).then(|| ledger.admit())
+    matches!(
+        method,
+        fc_swarm_provider::ops::MANIFEST | fc_swarm_provider::ops::IDENTITIES
+    )
+    .then(|| ledger.admit())
 }
 
 /// What wakes the thread: room in its shares of the writer, a free slot at
@@ -418,6 +428,9 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                     loaded.feeds,
                     loaded.feeds_known,
                 );
+                if !loaded.feeds_durable {
+                    shared.keeper.unflushed();
+                }
                 shared.manifests = loaded.manifests;
                 shared.stores_moved = true;
                 wire.files = Some(loaded.files);
@@ -789,6 +802,7 @@ impl Thread {
                 .chain_read(&mut self.wire, now, tag, &payload, past_due),
             In::Written(id) => self.engine.written(&mut self.wire, now, id),
             In::Drained => self.engine.room(&mut self.wire, now),
+            In::Settle => self.engine.grants_behind(&mut self.wire, now),
             In::Mined { lane, ran } => self.engine.mined(&mut self.wire, now, lane, *ran),
             In::GrantChanged {
                 key,
@@ -1555,11 +1569,9 @@ impl Io for Wire {
         self.files_mut()?.write_feeds(text)
     }
 
-    fn reload_feeds(&mut self) -> Option<(fc_swarm_provider::stores::feeds::FeedStore, bool)> {
+    fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
         let now = self.wall_ms();
-        self.files
-            .as_ref()
-            .map(|files| crate::swarm::stores::load_feeds_known(files.root(), now))
+        self.files.as_mut().map(|files| files.reload_feeds(now))
     }
 
     fn save_manifests(
@@ -1726,6 +1738,10 @@ impl GrantsWriter for GrantsFile {
 
     fn known(&self) -> bool {
         self.file.known()
+    }
+
+    fn reload(&mut self, grants: &Mutex<SwarmStore>, wall_ms: u64) -> bool {
+        crate::grants::reload_swarm(grants, &self.file, wall_ms / 1000)
     }
 }
 

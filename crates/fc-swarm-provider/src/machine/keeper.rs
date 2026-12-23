@@ -81,7 +81,16 @@ pub enum ChangeError {
     /// Its durable write failed, with the write's text.
     #[error("the feed store's write failed: {0}")]
     Write(JsString),
+    /// The store isn't known to be what its file holds (a load that left
+    /// the file in place): a change other than a revoke would write the
+    /// whole store over a file holding more (design 0015, D17).
+    #[error("{FEEDS_UNKNOWN}")]
+    Unknown,
 }
+
+/// What a feed-store change answers while the store isn't known to be the
+/// file's ([`ChangeError::Unknown`]).
+pub const FEEDS_UNKNOWN: &str = "The Swarm feed store can't be read yet; try again";
 
 impl ChangeError {
     /// The text a caller reads: the reference's own refusal,
@@ -94,6 +103,7 @@ impl ChangeError {
             }
             ChangeError::Store(StoreError::Full) => JsString::from(STORE_FULL_MESSAGE),
             ChangeError::Write(text) => text.clone(),
+            ChangeError::Unknown => JsString::from(FEEDS_UNKNOWN),
         }
     }
 }
@@ -166,7 +176,7 @@ impl Keeper {
     /// in place of one that wasn't (a load that left the file in place):
     /// its holds and deferred changes kept. Nothing while the store is
     /// known already.
-    pub fn reloaded(&mut self, store: FeedStore) {
+    pub fn reloaded(&mut self, store: FeedStore, durable: bool) {
         if self.known {
             return;
         }
@@ -175,8 +185,15 @@ impl Keeper {
         self.store.withhold(withheld);
         self.known = true;
         self.behind = false;
-        self.durable = true;
+        self.durable = durable;
         self.generation += 1;
+    }
+
+    /// The file holds the store, but a power loss could take it back (a
+    /// load's migration whose directory flush failed): written again, and
+    /// flushed, before anything counts on it ([`Keeper::settle`]).
+    pub fn unflushed(&mut self) {
+        self.durable = false;
     }
 
     /// Whether the store is what the file holds ([`Keeper::with_evidence`]):
@@ -444,6 +461,11 @@ impl Keeper {
         now_ms: u64,
         write: &mut impl FnMut(&str) -> Result<bool, JsString>,
     ) -> Result<ChangeAnswer, ChangeError> {
+        // Not over a file it isn't known to hold: a revoke only (which
+        // finds nothing it doesn't hold, and is owed by its caller).
+        if !self.known && !matches!(change, FeedChange::RevokeFeedAccess { .. }) {
+            return Err(ChangeError::Unknown);
+        }
         let mut next = self.store.clone();
         let changed = change.apply(&mut next, now_ms)?;
         if let Some(text) = &changed.write {

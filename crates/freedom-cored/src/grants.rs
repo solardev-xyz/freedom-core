@@ -86,7 +86,7 @@ mod owed;
 pub use ledger::{Admit, Narrowing, SiteLedger, Unsettled};
 #[cfg(test)]
 pub use owed::OWED_REVOKES_DIR;
-pub use owed::{OwedRevokes, Owing, Paid};
+pub use owed::{MAX_OWED_A_TURN, OwedRevokes, Owing, Paid};
 
 /// A store kept in one of the four files.
 pub trait StoreFile: Clone + Default {
@@ -311,6 +311,9 @@ pub struct SwarmFile {
     pub path: PathBuf,
     behind: Arc<AtomicBool>,
     known: Arc<AtomicBool>,
+    /// The store changed since it loaded (written, or a narrowing left in
+    /// place): a read of the file again would undo that.
+    touched: Arc<AtomicBool>,
     pub connects: LoopConnects,
 }
 
@@ -393,6 +396,11 @@ pub struct Grants {
     /// The Swarm store is what its file holds, shared with the swarm
     /// thread ([`SwarmFile::known`]).
     swarm_known: Arc<AtomicBool>,
+    /// The Swarm store changed since it loaded ([`SwarmFile`]).
+    swarm_touched: Arc<AtomicBool>,
+    /// A write of the loop's left the Swarm file behind since this was
+    /// last taken ([`Grants::take_swarm_behind`]).
+    swarm_left_behind: bool,
     /// Shared with the swarm thread ([`SwarmFile`]).
     swarm_connects: LoopConnects,
     /// Shared with the swarm thread ([`SwarmFile`]).
@@ -426,8 +434,17 @@ impl Grants {
             path: self.path(StoreKind::Swarm)?,
             behind: Arc::clone(&self.swarm_behind),
             known: Arc::clone(&self.swarm_known),
+            touched: Arc::clone(&self.swarm_touched),
             connects: self.swarm_connects.clone(),
         })
+    }
+
+    /// Whether a write of the loop's left the Swarm file behind memory (a
+    /// narrowing whose write failed, or landed unflushed) since this was
+    /// last asked: the swarm thread, which writes it again, hears of it
+    /// though no detach follows (D17, Codex's fourth review of #704).
+    pub fn take_swarm_behind(&mut self) -> bool {
+        std::mem::take(&mut self.swarm_left_behind)
     }
 
     /// The ledger's last number, which a user's change carries to its
@@ -486,6 +503,7 @@ impl Grants {
         if self.moved(StoreKind::Swarm) {
             let (mut store, known) = self.load_known::<SwarmStore>(wall_s);
             self.swarm_known.store(known, Ordering::SeqCst);
+            self.swarm_touched.store(false, Ordering::SeqCst);
             if let Some(root) = self.root.as_ref() {
                 if let Err(e) = fsx::remove_temps(root, STORAGE_CLAIMS_FILE) {
                     crate::log::warn(
@@ -533,27 +551,7 @@ impl Grants {
         let (Some(root), Some(path)) = (self.root.as_ref(), self.path(S::KIND)) else {
             return (S::default(), true);
         };
-        if let Err(e) = fsx::remove_temps(root, S::KIND.file_name()) {
-            crate::log::warn(
-                "cannot remove a permission file's temp files",
-                serde_json::json!({ "store": S::KIND.name(), "kind": e.kind().to_string() }),
-            );
-        }
-        let loaded = match read_file(&path, S::READ_BOUND) {
-            Read::Missing => return (S::default(), true),
-            Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
-            Read::Unreadable | Read::Failed(_) => None,
-        };
-        if let Some(store) = loaded {
-            return (store, true);
-        }
-        // Renamed aside once, and every site asks again (`file-unreadable`).
-        let renamed = set_aside(root, S::KIND.file_name());
-        crate::log::warn(
-            "a permission file can't be read: renamed aside, the store starts empty",
-            serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
-        );
-        (S::default(), renamed.is_ok())
+        load_known_at(root, &path, wall_s)
     }
 
     /// The store as it stands: the core's own once moved, otherwise the
@@ -676,6 +674,7 @@ impl Grants {
         // read and set under the store's lock (D2).
         let shared = (S::KIND == StoreKind::Swarm).then(|| Arc::clone(&self.swarm_behind));
         let known = (S::KIND == StoreKind::Swarm).then(|| Arc::clone(&self.swarm_known));
+        let touched = (S::KIND == StoreKind::Swarm).then(|| Arc::clone(&self.swarm_touched));
         let own = self.behind.contains(&S::KIND);
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
@@ -708,6 +707,9 @@ impl Grants {
             if let Some(behind) = &shared {
                 file.mark(behind);
             }
+            if let Some(touched) = &touched {
+                file.touch(touched);
+            }
             if let (Some(known), File::Current, Ok(written)) = (&known, &file, &result)
                 && written.durable
             {
@@ -718,6 +720,9 @@ impl Grants {
             }
             (result, file)
         });
+        if shared.is_some() && matches!(file, File::Behind) {
+            self.swarm_left_behind = true;
+        }
         if shared.is_none() {
             match file {
                 File::Current => self.behind.retain(|kind| *kind != S::KIND),
@@ -749,6 +754,13 @@ impl File {
         match (self, result) {
             (File::Current, Ok(written)) if !written.durable => File::Behind,
             (file, _) => file,
+        }
+    }
+
+    /// The Swarm store changed since it loaded, if the write changed it.
+    fn touch(&self, touched: &AtomicBool) {
+        if !matches!(self, File::Unchanged) {
+            touched.store(true, Ordering::SeqCst);
         }
     }
 
@@ -906,12 +918,73 @@ pub fn write_swarm<T>(
     let (result, written) = write_slot(&mut *store, &file.path, change, behind);
     let written = written.swarm(&result);
     written.mark(&file.behind);
+    written.touch(&file.touched);
     if let (File::Current, Ok(done)) = (&written, &result)
         && done.durable
     {
         file.known.store(true, Ordering::SeqCst);
     }
     result
+}
+
+/// A permission file's store at `path` under `root`, and whether it is
+/// what the file holds: it loaded, there was none, or the file it can't use
+/// is renamed aside (not where that rename failed, the file left in
+/// place).
+fn load_known_at<S: StoreFile>(root: &Path, path: &Path, wall_s: u64) -> (S, bool) {
+    if let Err(e) = fsx::remove_temps(root, S::KIND.file_name()) {
+        crate::log::warn(
+            "cannot remove a permission file's temp files",
+            serde_json::json!({ "store": S::KIND.name(), "kind": e.kind().to_string() }),
+        );
+    }
+    let loaded = match read_file(path, S::READ_BOUND) {
+        Read::Missing => return (S::default(), true),
+        Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
+        Read::Unreadable | Read::Failed(_) => None,
+    };
+    if let Some(store) = loaded {
+        return (store, true);
+    }
+    // Renamed aside once, and every site asks again (`file-unreadable`).
+    let renamed = set_aside(root, S::KIND.file_name());
+    crate::log::warn(
+        "a permission file can't be read: renamed aside, the store starts empty",
+        serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
+    );
+    (S::default(), renamed.is_ok())
+}
+
+/// `swarm-permissions.json` read again while the Swarm store isn't known
+/// to be the file's (a load that couldn't read the file left it in place)
+/// and hasn't changed since (D17, Codex's fourth review of #704): the store
+/// read in place, under its lock, so the swarm thread infers nothing from a
+/// store that holds less than the file. Nothing is copied: a file still
+/// unreadable is renamed aside, as at the start. Whether the store is the
+/// file's now.
+pub fn reload_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile, wall_s: u64) -> bool {
+    let mut store = handle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if file.known.load(Ordering::SeqCst) {
+        return true;
+    }
+    // Changed since it loaded: its settlement's durable write makes it
+    // known, and a read would undo the change.
+    if file.touched.load(Ordering::SeqCst) {
+        return false;
+    }
+    let Some(root) = file.path.parent() else {
+        return false;
+    };
+    let (mut loaded, known) = load_known_at::<SwarmStore>(root, &file.path, wall_s);
+    if !known {
+        return false;
+    }
+    loaded.set_parked(load_parked(root));
+    *store = loaded;
+    file.known.store(true, Ordering::SeqCst);
+    true
 }
 
 /// The swarm thread's write of `swarm-permissions.json` where it is behind
@@ -933,6 +1006,7 @@ pub fn settle_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> Result<(), 
     let (result, written) = write_slot(&mut *store, &file.path, unchanged, true);
     let written = written.swarm(&result);
     written.mark(&file.behind);
+    written.touch(&file.touched);
     if let (File::Current, Ok(done)) = (&written, &result)
         && done.durable
     {

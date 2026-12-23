@@ -90,11 +90,23 @@ struct Owed {
     /// Debts paid whose record isn't durably gone, by digest: `true` once
     /// unlinked, its directory flush still owed.
     stale: BTreeMap<String, bool>,
+    /// The digests owed, shared with every copy of the mask; `None` once
+    /// the debts change, built again when next asked for.
+    mask: Option<Arc<std::collections::BTreeSet<String>>>,
+    /// The directory's name is flushed in its parent: once, after it was
+    /// made, by this process or before; a flush that failed is tried again
+    /// at the next write.
+    dir_flushed: bool,
     /// A test's failures: a debt's write, its flush, a removal, a
-    /// removal's directory flush.
+    /// removal's directory flush, the directory's own flush in its parent.
     #[cfg(test)]
-    fails: (bool, bool, bool, bool),
+    fails: (bool, bool, bool, bool, bool),
 }
+
+/// The most debts one turn of the swarm thread's handles (written, removed,
+/// revoked or paid), so a backlog of them never stalls another site's
+/// request; the rest go on at the next turn.
+pub const MAX_OWED_A_TURN: usize = 256;
 
 #[derive(Debug, Clone)]
 struct Debt {
@@ -161,23 +173,49 @@ impl OwedRevokes {
     /// What the feed store's readers withhold now: every site owing a
     /// revoke, by digest, and every site while the debts aren't known.
     pub fn withheld(&self) -> Withheld {
-        let owed = self.lock();
-        Withheld {
-            all: owed.dir.is_some() && !owed.known,
-            digests: owed.debts.keys().cloned().collect(),
-        }
+        let mut owed = self.lock();
+        let all = owed.dir.is_some() && !owed.known;
+        let digests = match &owed.mask {
+            Some(mask) => Arc::clone(mask),
+            None => {
+                let mask = Arc::new(owed.debts.keys().cloned().collect());
+                owed.mask = Some(Arc::clone(&mask));
+                mask
+            }
+        };
+        Withheld { all, digests }
     }
 
     /// The debts owed.
+    #[cfg(test)]
     pub fn owed(&self) -> Vec<Owing> {
-        self.lock()
-            .debts
-            .iter()
+        self.owed_page(None, usize::MAX).0
+    }
+
+    /// At most `limit` debts owed, in their digests' order, after the one
+    /// named `after` (from the first for `None`), and whether more follow:
+    /// a turn's share, the next turn going on from the last.
+    pub fn owed_page(&self, after: Option<&str>, limit: usize) -> (Vec<Owing>, bool) {
+        use std::ops::Bound;
+        let owed = self.lock();
+        let from = after.map_or(Bound::Unbounded, |after| Bound::Excluded(after.to_owned()));
+        let mut debts = owed.debts.range((from, Bound::Unbounded));
+        let page: Vec<Owing> = debts
+            .by_ref()
+            .take(limit)
             .map(|(digest, debt)| Owing {
                 digest: digest.clone(),
                 site: debt.site.clone(),
             })
-            .collect()
+            .collect();
+        (page, debts.next().is_some())
+    }
+
+    /// Whether the debts are known: listed in full (none where there is no
+    /// directory to hold them).
+    pub fn known(&self) -> bool {
+        let owed = self.lock();
+        owed.dir.is_none() || owed.known
     }
 
     /// Whether the swarm thread pays the debts: it writes the feed store.
@@ -194,6 +232,7 @@ impl OwedRevokes {
             if owed.debts.remove(digest).is_none() {
                 continue;
             }
+            owed.mask = None;
             owed.stale.insert(digest.clone(), false);
             if owed.remove(digest) {
                 owed.stale.remove(digest);
@@ -234,6 +273,7 @@ impl OwedRevokes {
         owed.stale.entry(digest.clone()).or_insert(false);
         if owed.remove(&digest) {
             owed.debts.remove(&digest);
+            owed.mask = None;
             owed.stale.remove(&digest);
             return Paid::Yes;
         }
@@ -246,8 +286,8 @@ impl OwedRevokes {
         owed.waits()
     }
 
-    /// What waits written, removed or read again: whether anything still
-    /// does.
+    /// What waits written, removed or read again, a turn's share of each:
+    /// whether anything still does.
     pub fn retry(&self) -> bool {
         let mut owed = self.lock();
         if owed.dir.is_none() {
@@ -257,6 +297,7 @@ impl OwedRevokes {
             .debts
             .iter()
             .filter(|(_, debt)| !debt.durable && debt.site.is_some())
+            .take(MAX_OWED_A_TURN)
             .map(|(digest, debt)| (digest.clone(), debt.clone()))
             .collect();
         for (digest, debt) in unwritten {
@@ -265,7 +306,7 @@ impl OwedRevokes {
                 slot.durable = durable;
             }
         }
-        let stale: Vec<String> = owed.stale.keys().cloned().collect();
+        let stale: Vec<String> = owed.stale.keys().take(MAX_OWED_A_TURN).cloned().collect();
         for digest in stale {
             if owed.remove(&digest) {
                 owed.stale.remove(&digest);
@@ -282,7 +323,14 @@ impl OwedRevokes {
     /// (`remove`).
     #[cfg(test)]
     pub fn fail(&self, write: bool, flush: bool, remove: bool) {
-        self.lock().fails = (write, flush, remove, false);
+        self.lock().fails = (write, flush, remove, false, false);
+    }
+
+    /// A test's failure from now on: the directory's own flush in its
+    /// parent, after it is made.
+    #[cfg(test)]
+    pub fn fail_dir_flush(&self, fails: bool) {
+        self.lock().fails.4 = fails;
     }
 
     /// A test's failure from now on: each removal unlinks its file, and
@@ -316,6 +364,7 @@ impl Owed {
         let digest = site_digest(key);
         self.stale.remove(&digest);
         let durable = self.write(key);
+        self.mask = None;
         self.debts.insert(
             digest,
             Debt {
@@ -366,22 +415,36 @@ impl Owed {
             let Some(digest) = name
                 .strip_suffix(".json")
                 .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned)
             else {
                 continue;
             };
-            let digest = digest.to_ascii_lowercase();
+            // A name in another case than the core writes (renamed by hand)
+            // takes the canonical one, which its removal unlinks: one that
+            // can't be renamed leaves the debts not known.
+            let canonical = digest.to_ascii_lowercase();
+            if canonical != digest
+                && std::fs::rename(entry.path(), dir.join(file_name(&canonical))).is_err()
+            {
+                known = false;
+                continue;
+            }
+            let digest = canonical;
+            let path = dir.join(file_name(&digest));
             if self.debts.contains_key(&digest) || self.stale.contains_key(&digest) {
                 continue;
             }
-            let site = match read_file(&entry.path(), MAX_DEBT_BYTES) {
+            let site = match read_file(&path, MAX_DEBT_BYTES) {
                 Read::Missing => continue,
+                // Listed, its name the key's digest: owed by that name, as
+                // one that doesn't parse, so only the sites it can name are
+                // withheld (Codex's fourth review of #704).
                 Read::Failed(kind) => {
                     crate::log::warn(
-                        "an owed feed revoke can't be read: no site has feed access until it is",
+                        "an owed feed revoke can't be read: owed by its name",
                         serde_json::json!({ "kind": kind.to_string() }),
                     );
-                    known = false;
-                    continue;
+                    None
                 }
                 Read::Bytes(bytes) => match serde_json::from_slice::<Record>(&bytes) {
                     Ok(record) if record.version == 1 && site_digest(&record.site) == digest => {
@@ -410,7 +473,7 @@ impl Owed {
     }
 
     /// Site `key`'s debt written durably: whether it is.
-    fn write(&self, key: &str) -> bool {
+    fn write(&mut self, key: &str) -> bool {
         let Some(dir) = self.dir.as_ref() else {
             return false;
         };
@@ -421,11 +484,20 @@ impl Owed {
             Ok(text) => text,
             Err(_) => return false,
         };
-        let made = match std::fs::create_dir(dir) {
-            Ok(()) => fsx::flushed(dir.parent().map_or(Ok(()), fsx::sync_dir)) == Done::Durable,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => true,
-            Err(_) => false,
+        let created = match std::fs::create_dir(dir) {
+            Ok(()) => true,
+            Err(e) => e.kind() == std::io::ErrorKind::AlreadyExists,
         };
+        // Its name flushed in its parent once it is made, whoever made it:
+        // a flush that failed leaves the debt unwritten, and is tried again
+        // even though the directory now exists (Codex's fourth review).
+        if created && !self.dir_flushed {
+            let flushed = fsx::flushed(dir.parent().map_or(Ok(()), fsx::sync_dir)) == Done::Durable;
+            #[cfg(test)]
+            let flushed = flushed && !self.fails.4;
+            self.dir_flushed = flushed;
+        }
+        let made = created && self.dir_flushed;
         #[cfg(test)]
         let (made, flushes) = (made && !self.fails.0, !self.fails.1);
         #[cfg(not(test))]
@@ -618,15 +690,39 @@ mod tests {
         assert!(owed.owes("https://c.example"), "might owe");
     }
 
-    /// Codex's second review of #704, finding 4: a debt the OS fails to
-    /// read isn't an empty list: it stays where it is, and until it is read
-    /// every site's feed access is withheld; the retry reads it once it
-    /// can. A debt's record that doesn't parse at a valid name is owed by
-    /// that name (Codex's third review, finding 5), kept where it is; a
-    /// temp file a crash left is removed.
+    /// Codex's fourth review of #704, durability: the debts' directory
+    /// made, its flush in its parent failing, leaves the debt unwritten;
+    /// the next write, though the directory now exists, flushes its parent
+    /// again, and only once that succeeds is the debt written.
+    #[test]
+    fn a_directory_whose_flush_failed_is_flushed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let owed = read(dir.path());
+        owed.fail_dir_flush(true);
+        assert!(
+            !owed.owe("https://a.example", 1),
+            "its directory not flushed"
+        );
+        assert!(dir.path().join(OWED_REVOKES_DIR).exists(), "made");
+        assert!(owed.pending());
+        assert!(owed.retry(), "still not flushed");
+        owed.fail_dir_flush(false);
+        assert!(!owed.retry(), "flushed, written");
+        assert_eq!(sites(&read(dir.path())), ["https://a.example".to_owned()]);
+    }
+
+    /// Codex's second review of #704, finding 4, and its fourth, finding
+    /// 5: debts the OS fails to list aren't an empty list: until they are
+    /// listed every site's feed access is withheld, and the retry lists
+    /// them once it can. A debt listed whose record the OS fails to read
+    /// is owed by its name, the key's digest, as one whose record doesn't
+    /// parse (Codex's third review, finding 5): only the sites it can name
+    /// are withheld, and it is kept where it is. A name in another case
+    /// than the core writes takes the canonical one; a temp file a crash
+    /// left is removed.
     #[cfg(unix)]
     #[test]
-    fn a_debt_that_cant_be_read_withholds_every_site_until_it_is() {
+    fn debts_that_cant_be_listed_withhold_every_site_and_one_unread_its_own() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         assert!(read(dir.path()).owe("https://a.example", 1));
@@ -635,26 +731,48 @@ mod tests {
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
         let malformed = debts.join(file_name(&site_digest("https://b.example")));
         std::fs::write(&malformed, b"{").unwrap();
+        let upper = site_digest("https://c.example").to_ascii_uppercase();
+        std::fs::write(debts.join(format!("{upper}.json")), b"{").unwrap();
         std::fs::write(debts.join(".tmp-of-a-crash.tmp"), b"").unwrap();
+        // Listed, A's record unread: owed by its name.
         let owed = read(dir.path());
-        assert!(owed.withheld().all, "every site withheld");
-        assert!(owed.pending());
+        assert!(owed.known());
+        let withheld = owed.withheld();
+        assert!(!withheld.all, "only the sites the debts name");
+        assert_eq!(
+            withheld.digests.len(),
+            3,
+            "A's, B's and C's, by their names"
+        );
+        for site in [
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+        ] {
+            assert!(withheld.digests.contains(&site_digest(site)), "{site}");
+        }
+        assert!(!withheld.digests.contains(&site_digest("https://d.example")));
         assert!(file.exists(), "left where it is");
         assert!(malformed.exists(), "kept, owed by its name");
-        assert!(!debts.join(".tmp-of-a-crash.tmp").exists());
-        assert!(owed.retry());
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        assert!(!owed.retry(), "read");
-        let withheld = owed.withheld();
-        assert!(!withheld.all);
-        assert_eq!(
-            withheld.digests,
-            [
-                site_digest("https://a.example"),
-                site_digest("https://b.example")
-            ]
-            .into()
+        assert!(
+            debts
+                .join(file_name(&site_digest("https://c.example")))
+                .exists(),
+            "renamed to its canonical name"
         );
+        assert!(!debts.join(".tmp-of-a-crash.tmp").exists());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // Not listed: every site withheld, until they are.
+        std::fs::set_permissions(&debts, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let owed = read(dir.path());
+        assert!(!owed.known());
+        assert!(owed.withheld().all, "every site withheld");
+        assert!(owed.pending());
+        assert!(owed.retry());
+        std::fs::set_permissions(&debts, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!owed.retry(), "listed");
+        assert!(owed.known());
+        assert!(!owed.withheld().all);
         assert_eq!(sites(&owed), ["https://a.example".to_owned()]);
     }
 }

@@ -69,6 +69,7 @@ use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Ran};
 use crate::site_keys::SiteKey;
 use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
+use crate::stores::manifests::{Projection, Skip};
 use crate::stores::{StoreError, Thrown, spread};
 use crate::value::Value;
 
@@ -531,12 +532,32 @@ impl Run {
             if let Some(refused) = unsettled(&change, stores) {
                 return Step::Done(Outcome::Thrown(refused));
             }
-            // D17: a feed grant only once a revoke the site owes is made.
-            if let FeedChange::GrantFeedAccess { key, .. } = &change
-                && super::settle_debt(stores.keeper, stores.grants, stores.io, key, stores.now_ms)
+            if let FeedChange::GrantFeedAccess { key, .. } = &change {
+                // D17: checked against the user's narrowings of the site's
+                // feed access numbered after the request came (a disconnect,
+                // a revoke): one that came later wins, as in the reference's
+                // order it takes the grant away after it. With no such
+                // order known (the narrowings overflowed), tried again.
+                match stores.grants.admits(key, Projection::FeedGrant) {
+                    None => {}
+                    Some(Skip::Later) => return done(Ok(JsValue::Undefined)),
+                    Some(Skip::Undone) => {
+                        return Step::Done(Outcome::Thrown(Thrown::coded(
+                            super::CHANGED_WAITS,
+                            "busy",
+                        )));
+                    }
+                }
+                // A feed grant only once a revoke the site owes, recorded
+                // before the request came, is made.
+                if super::settle_debt(stores.keeper, stores.grants, stores.io, key, stores.now_ms)
                     .is_err()
-            {
-                return Step::Done(Outcome::Thrown(Thrown::coded(super::DEBT_WAITS, "storage")));
+                {
+                    return Step::Done(Outcome::Thrown(Thrown::coded(
+                        super::DEBT_WAITS,
+                        "storage",
+                    )));
+                }
             }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
@@ -576,9 +597,10 @@ impl Run {
         let answer = match answer {
             Ok(answer) => answer,
             // A revoke its store can't take (a hand-made file in a shorter
-            // form): owed durably instead, the site's feed access withheld
-            // until it is made (D17), so the user can always take it away.
-            Err(ChangeError::Store(StoreError::Full))
+            // form), or whose write fails: owed durably instead, the site's
+            // feed access withheld until it is made (D17), so the user can
+            // always take it away and it stands though the write didn't.
+            Err(ChangeError::Store(StoreError::Full) | ChangeError::Write(_))
                 if self.narrows()
                     && self.op.key().is_some_and(|key| stores.grants.owe_feed(key)) =>
             {

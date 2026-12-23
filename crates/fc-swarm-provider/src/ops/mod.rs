@@ -196,12 +196,20 @@ pub trait Grants {
     /// numbered as the event loop numbers its own: a decision that came
     /// before it turns nothing on for the site. Nothing by default.
     fn disconnecting(&mut self, _key: &JsString) {}
+    /// Whether the event loop connected site `key` after the op came (D17):
+    /// a removal of the connection the op would journal is left out, as in
+    /// the reference's order the connect comes after it. `false` by
+    /// default.
+    fn reconnected(&self, _key: &JsString) -> bool {
+        false
+    }
     /// Whether site `key` owes a revoke of its feed grant, or holds a paid
     /// one's record still (design 0015, D17): its feed access is granted
     /// again only once that is made and its record gone ([`Grants::pay`]).
-    /// `false` by default.
-    fn owes(&self, _key: &JsString) -> bool {
-        false
+    /// [`Owes::Unknown`] while the debts can't be listed: nothing is made
+    /// of the site's grant then, neither revoked nor given. None by default.
+    fn owes(&self, _key: &JsString) -> Owes {
+        Owes::No
     }
     /// Site `key`'s debt paid, its feed grant off in the feed store on
     /// disk, before it is granted again: by a user's own grant whatever
@@ -605,9 +613,25 @@ pub fn settle(stores: &mut Stores<'_>) -> bool {
     feeds & stores.grants.settle().is_ok()
 }
 
+/// Whether a site owes a revoke of its feed grant ([`Grants::owes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owes {
+    /// It owes none.
+    No,
+    /// It owes one, or holds a paid one's record still.
+    Yes,
+    /// The debts can't be listed: it might.
+    Unknown,
+}
+
 /// What a feed grant answers while a revoke its site owes can't be made
 /// first (design 0015, D17).
 pub const DEBT_WAITS: &str = "This site's last Swarm disconnect isn't written yet; try again";
+
+/// What a user's feed grant answers when the order of the site's changes
+/// while it waited isn't known (design 0015, D17).
+pub const CHANGED_WAITS: &str =
+    "This site's Swarm access changed while the change waited; try again";
 
 /// The revoke of site `key`'s feed grant a user's disconnect owes, made
 /// before its feed access is granted again (design 0015, D17): the grant
@@ -622,8 +646,12 @@ pub(crate) fn settle_debt(
     key: &JsString,
     now_ms: u64,
 ) -> Result<(), Paid> {
-    if !grants.owes(key) {
-        return Ok(());
+    match grants.owes(key) {
+        Owes::No => return Ok(()),
+        // Nothing made of the site's grant on a debt that may not be its:
+        // the grant waits for the debts to be read.
+        Owes::Unknown => return Err(Paid::No),
+        Owes::Yes => {}
     }
     let mut write = |text: &str| io.write_feeds(text);
     if keeper.store().feed_granted_on_file(key) {
@@ -661,6 +689,7 @@ pub(crate) fn change_thrown(error: ChangeError) -> Thrown {
         ChangeError::Store(StoreError::Thrown(thrown)) => thrown,
         ChangeError::Store(StoreError::Full) => Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL),
         ChangeError::Write(text) => Thrown::error(text.as_str()),
+        ChangeError::Unknown => Thrown::coded(crate::machine::keeper::FEEDS_UNKNOWN, "storage"),
     }
 }
 

@@ -459,3 +459,86 @@ fn a_journal_save_that_may_not_last_fails() {
         })
         .unwrap();
 }
+
+/// A v1 store (one site, its grant on).
+const V1: &str = r#"{"version":1,"origins":{"https://a.example":{"identityMode":"bee-wallet","publisherKeyIndex":null,"feedGranted":true,"grantedAt":1,"feeds":{}}}}"#;
+
+/// Codex's fourth review of #704, "progress": a v1 store whose migration
+/// can't be written (the directory takes new files, the file in place
+/// can't be replaced) is copied aside once for its bytes: reading it again
+/// while the write keeps failing copies nothing more, and a read once the
+/// write works migrates it, still with no copy.
+#[test]
+fn a_feed_store_read_again_copies_no_backup_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(feeds::FILE_NAME), V1).unwrap();
+    MIGRATION_FAILS.set(true);
+    let loaded = Files::load(place(root), NOW);
+    assert!(!loaded.feeds_known);
+    let copies = names(root).len();
+    let mut files = loaded.files;
+    for _ in 0..3 {
+        assert!(!files.reload_feeds(NOW).known);
+    }
+    assert_eq!(names(root).len(), copies, "{:?}", names(root));
+    MIGRATION_FAILS.set(false);
+    let read = files.reload_feeds(NOW);
+    assert!(read.known && read.durable);
+    assert!(
+        read.store
+            .feed_granted_on_file(&fc_json::JsString::from("https://a.example"))
+    );
+    assert_eq!(names(root).len(), copies);
+    assert!(read_to_string_contains(
+        &root.join(feeds::FILE_NAME),
+        r#""version": 2"#
+    ));
+}
+
+/// Codex's fourth review of #704, durability: a migration written whose
+/// directory flush fails loads, the store the file's, but not durable, so
+/// the keeper writes it again before anything counts on it.
+#[test]
+fn a_migration_that_isnt_flushed_isnt_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(feeds::FILE_NAME), V1).unwrap();
+    MIGRATION_UNFLUSHED.set(true);
+    let loaded = Files::load(place(root), NOW);
+    MIGRATION_UNFLUSHED.set(false);
+    assert!(loaded.feeds_known);
+    assert!(!loaded.feeds_durable);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(feeds::FILE_NAME), V1).unwrap();
+    assert!(Files::load(place(dir.path()), NOW).feeds_durable);
+}
+
+fn read_to_string_contains(path: &Path, text: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|read| read.contains(text))
+}
+
+/// Codex's fourth review of #704: a primary that doesn't parse falls back
+/// to its `.bak`, which a removal's journal left past the 1 MiB an
+/// ordinary change writes: read whole, its journal waiting to be
+/// replayed.
+#[test]
+fn a_bad_primary_falls_back_to_a_journal_past_the_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(manifests::FILE_NAME), "{").unwrap();
+    let pad = "x".repeat(manifests::MAX_FILE_BYTES + manifests::MAX_FILE_BYTES / 2);
+    let backup = format!(
+        r#"{{"version":1,"records":{{}},"pad":"{pad}","pending":{{"origin":"https://a.example","record":null,"operations":[{{"projection":"connection","enabled":false}}]}}}}"#
+    );
+    assert!(backup.len() > manifests::MAX_FILE_BYTES && backup.len() < manifests::MAX_HELD_BYTES);
+    std::fs::write(root.join(manifests::BACKUP_NAME), &backup).unwrap();
+    let store = load_manifests(root);
+    assert!(store.is_loaded());
+    assert_eq!(
+        store
+            .journal_origin()
+            .map(|origin| origin.as_str().to_owned()),
+        Some("https://a.example".to_owned())
+    );
+}

@@ -2232,6 +2232,11 @@ impl Approvals {
         std::mem::take(&mut self.swarm_changes)
     }
 
+    /// Whether a write left the Swarm file behind ([`Grants::take_swarm_behind`]).
+    pub fn take_swarm_behind(&mut self) -> bool {
+        self.grants.take_swarm_behind()
+    }
+
     /// Which dApp rules answer: today's until the file moves.
     fn rules(&self) -> Rules {
         if self.grants.moved(StoreKind::Dapp) {

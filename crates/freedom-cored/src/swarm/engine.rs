@@ -344,9 +344,9 @@ pub trait Io {
     /// reads.
     fn write_feeds(&mut self, text: &str) -> Result<bool, JsString>;
     /// `swarm-feeds.json` read again, and whether the store is what the
-    /// file holds ([`crate::swarm::stores::load_feeds_known`]); `None`
+    /// file holds ([`crate::swarm::stores::read_feeds`]); `None`
     /// where there are no files.
-    fn reload_feeds(&mut self) -> Option<(FeedStore, bool)> {
+    fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
         None
     }
     /// `swarm-manifest-grants.json`'s save.
@@ -405,6 +405,12 @@ pub trait GrantsWriter: Send {
     /// Whether the store is what the file holds (D17,
     /// [`crate::grants::SwarmFile::known`]).
     fn known(&self) -> bool {
+        true
+    }
+    /// The file read again while the store isn't known to be its file's
+    /// and hasn't changed since (D17, [`crate::grants::reload_swarm`]):
+    /// whether it is now. `true` by default.
+    fn reload(&mut self, _grants: &Mutex<SwarmStore>, _wall_ms: u64) -> bool {
         true
     }
 }
@@ -584,10 +590,6 @@ impl CancelWatch {
     }
 }
 
-/// The most owed revokes one turn of the swarm thread makes, in one write
-/// of the feed store (D17): the rest go on the next.
-const MAX_OWED_REVOKES_A_TURN: usize = 256;
-
 /// What the swarm thread holds that every request reads (design 0015, "In
 /// the core"): the Swarm grants, shared with the event loop (D2), the
 /// ended name bindings, shared with it too (D1), the feed store in SW-1's
@@ -625,6 +627,12 @@ pub struct Shared {
     stuck: std::collections::BTreeSet<String>,
     /// The feed store's write generation when `stuck` was last filled.
     stuck_generation: u64,
+    /// Where the next turn's share of the debts starts: after this digest
+    /// (from the first for `None`), so every debt has its turn.
+    owed_cursor: Option<String>,
+    /// More debts wait past the last turn's share: another turn follows
+    /// though nothing else does.
+    owed_backlog: bool,
 }
 
 impl Shared {
@@ -645,6 +653,8 @@ impl Shared {
             owed: crate::grants::OwedRevokes::default(),
             stuck: std::collections::BTreeSet::new(),
             stuck_generation: 0,
+            owed_cursor: None,
+            owed_backlog: false,
         }
     }
 
@@ -691,7 +701,14 @@ impl Shared {
         if !self.stores_moved || !self.keeper.known() || !self.owed.owner() {
             return;
         }
-        let owed = self.owed.owed();
+        // A turn's share, from where the last turn's stopped.
+        let (owed, more) = self
+            .owed
+            .owed_page(self.owed_cursor.as_deref(), crate::grants::MAX_OWED_A_TURN);
+        self.owed_cursor = more
+            .then(|| owed.last().map(|debt| debt.digest.clone()))
+            .flatten();
+        self.owed_backlog = more;
         if owed.is_empty() {
             return;
         }
@@ -725,7 +742,7 @@ impl Shared {
             .flat_map(keys_of)
             .filter(|key| !self.stuck.contains(key.as_str()))
             .filter(|key| self.keeper.store().feed_granted_on_file(key))
-            .take(MAX_OWED_REVOKES_A_TURN)
+            .take(crate::grants::MAX_OWED_A_TURN)
             .map(|key| FeedChange::RevokeFeedAccess {
                 key,
                 source: Source::Manifest,
@@ -759,10 +776,49 @@ impl Shared {
         }
     }
 
-    /// Whether owed revokes wait that a turn couldn't make: more than a
-    /// turn's share, or ones the store refused.
+    /// The feed store read again while it isn't known to be the file's
+    /// (D17): before any change is made of it (a change other than a
+    /// revoke is refused until it is, rather than written over a file
+    /// holding more), and on the debts' timer. A read copies no backup a
+    /// read copied already.
+    pub fn reload_feeds(&mut self, io: &mut impl Io) {
+        if !self.stores_moved || self.keeper.known() {
+            return;
+        }
+        if let Some(read) = io.reload_feeds().filter(|read| read.known) {
+            self.keeper.reloaded(read.store, read.durable);
+        }
+    }
+
+    /// `swarm-permissions.json` read again while the Swarm store isn't
+    /// known to be its file's (D17): before any store step (so a manifest
+    /// change of the grants infers nothing from a store holding less than
+    /// the file), and on the debts' timer.
+    pub fn reload_grants(&mut self, io: &mut impl Io) {
+        let wall_ms = io.wall_ms();
+        if let Some(writer) = self.grants_writer.as_deref_mut()
+            && !writer.known()
+        {
+            writer.reload(&self.grants, wall_ms);
+        }
+    }
+
+    /// Whether the Swarm store the thread writes isn't known to be its
+    /// file's.
+    fn grants_unknown(&self) -> bool {
+        self.grants_writer
+            .as_deref()
+            .is_some_and(|writer| !writer.known())
+    }
+
+    /// Whether owed revokes wait that a turn couldn't make (more than a
+    /// turn's share, or ones the store refused), or a store waits to be
+    /// read again.
     pub fn owed_waits(&self) -> bool {
-        !self.stuck.is_empty() || (self.stores_moved && !self.keeper.known())
+        self.owed_backlog
+            || !self.stuck.is_empty()
+            || (self.stores_moved && !self.keeper.known())
+            || self.grants_unknown()
     }
 }
 
@@ -1957,6 +2013,14 @@ impl Engine {
         self.drive(io, now)
     }
 
+    /// The event loop left the Swarm grants' file behind memory (D17): its
+    /// write again planned.
+    pub fn grants_behind(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
+        self.deadlines(io, now)?;
+        self.owe_settlement(now);
+        self.drive(io, now)
+    }
+
     /// The gate or the thread's share of the writer has room again.
     pub fn room(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
         self.deadlines(io, now)?;
@@ -2224,12 +2288,8 @@ impl Engine {
         let mut waits = self.shared.owed.retry();
         // A feed store not known to be the file's is read again: once it
         // is, the debts are paid on it (D17).
-        if self.shared.stores_moved
-            && !self.shared.keeper.known()
-            && let Some((store, true)) = io.reload_feeds()
-        {
-            self.shared.keeper.reloaded(store);
-        }
+        self.shared.reload_feeds(io);
+        self.shared.reload_grants(io);
         self.shared.stuck.clear();
         self.shared.settle_owed(io);
         waits |= self.shared.owed_waits();

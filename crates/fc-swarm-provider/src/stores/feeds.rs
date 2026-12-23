@@ -198,7 +198,8 @@ pub struct FeedStore {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Withheld {
     pub all: bool,
-    pub digests: std::collections::BTreeSet<String>,
+    /// Shared, so each copy of the mask a step takes costs nothing.
+    pub digests: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
 
 impl Withheld {

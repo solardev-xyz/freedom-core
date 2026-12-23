@@ -67,6 +67,14 @@ use crate::value::Value;
 /// Budgets: `store_full`).
 pub const MANIFESTS_FULL_MESSAGE: &str = "Swarm manifest store is full";
 
+/// What a manifest change answers while the feed store's last write isn't
+/// flushed (design 0015, D17).
+pub const FEEDS_UNFLUSHED: &str = "The Swarm feed store's last write isn't on disk yet; try again";
+
+/// What a manifest change of the Swarm grants answers while they can't be
+/// read (design 0015, D17).
+pub const GRANTS_UNREAD: &str = "The Swarm permissions can't be read yet; try again";
+
 /// What an enable the Swarm grants' file can't take throws (its bound:
 /// `store_full`).
 pub const GRANTS_FULL_MESSAGE: &str = "Swarm permission store is full";
@@ -478,6 +486,12 @@ pub(crate) enum WorldError {
     GrantsFull,
     /// An enable left undone (D17, [`Skip`]).
     Skipped(Skip),
+    /// An enable refused for a reason its caller can act on, `storage`
+    /// with the text (D17): a revoke its site owes that can't be made
+    /// first, or a feed store not known to be the file's. As past a bound,
+    /// it and every later enable of the change are skipped, its removals
+    /// made, and the caller hears it.
+    Refused(&'static str),
     /// SW-1's hold would defer the feed-store change, which no manifest's
     /// can be (module docs): never made.
     Held,
@@ -490,6 +504,7 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
         ManifestError::Full => Thrown::coded(MANIFESTS_FULL_MESSAGE, STORE_FULL),
         ManifestError::NotLoaded => Thrown::error(Unreadable.to_string()),
         ManifestError::Waits => Thrown::coded(super::identities::JOURNAL_WAITS, "storage"),
+        ManifestError::Unread => Thrown::coded(GRANTS_UNREAD, "storage"),
         ManifestError::World(WorldError::Write(text)) => Thrown::error(text.as_str()),
         ManifestError::World(WorldError::FeedsFull) => {
             Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL)
@@ -497,6 +512,7 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
         ManifestError::World(WorldError::GrantsFull) => {
             Thrown::coded(GRANTS_FULL_MESSAGE, STORE_FULL)
         }
+        ManifestError::World(WorldError::Refused(text)) => Thrown::coded(text, "storage"),
         ManifestError::World(WorldError::Skipped(_) | WorldError::Held) => {
             Thrown::error("Internal error")
         }
@@ -574,6 +590,10 @@ impl manifests::Reads for World<'_> {
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
     }
+
+    fn feeds_known(&self) -> bool {
+        self.keeper.known()
+    }
 }
 
 impl manifests::World for World<'_> {
@@ -603,15 +623,19 @@ impl manifests::World for World<'_> {
         }
         // A debt the site owes is paid first, only if recorded before the
         // decision came: a disconnect after it wins, and its detach
-        // follows. One that can't be paid now leaves the grant undone, the
-        // change going on (it never keeps the journal waiting).
+        // follows. One that can't be paid now (or the debts can't be
+        // listed) refuses the grant and every later enable, the change
+        // committing (it never keeps the journal waiting) and its caller
+        // told.
         if effect == Effect::FeedGrant(true) {
             match super::settle_debt(self.keeper, self.grants, self.io, key, self.now_ms) {
                 Ok(()) => {}
                 Err(super::Paid::Later) => {
                     return Err(ManifestError::World(WorldError::Skipped(Skip::Later)));
                 }
-                Err(_) => return Err(ManifestError::World(WorldError::Skipped(Skip::Undone))),
+                Err(_) => {
+                    return Err(ManifestError::World(WorldError::Refused(super::DEBT_WAITS)));
+                }
             }
         }
         let revoke = matches!(change, FeedChange::RevokeFeedAccess { .. });
@@ -653,6 +677,9 @@ impl manifests::World for World<'_> {
             Some(Err(ChangeError::Write(text))) => {
                 Err(ManifestError::World(WorldError::Write(text)))
             }
+            Some(Err(ChangeError::Unknown)) => Err(ManifestError::World(WorldError::Refused(
+                crate::machine::keeper::FEEDS_UNKNOWN,
+            ))),
         }
     }
 
@@ -666,6 +693,11 @@ impl manifests::World for World<'_> {
         self.keeper
             .settle(&mut |text: &str| io.write_feeds(text))
             .map_err(|error| WorldError::Write(JsString::from(error.to_string())))?;
+        // Written but not flushed is not on disk (Codex's fourth review of
+        // #704): the save waits for a flush, as `super::settle` does.
+        if self.keeper.unsettled() {
+            return Err(WorldError::Write(JsString::from(FEEDS_UNFLUSHED)));
+        }
         self.io.save_manifests(save).map_err(WorldError::Write)
     }
 
@@ -674,7 +706,10 @@ impl manifests::World for World<'_> {
     }
 
     fn full(error: &WorldError) -> bool {
-        matches!(error, WorldError::FeedsFull | WorldError::GrantsFull)
+        matches!(
+            error,
+            WorldError::FeedsFull | WorldError::GrantsFull | WorldError::Refused(_)
+        )
     }
 
     fn skipped(error: &WorldError) -> Option<Skip> {
@@ -686,5 +721,9 @@ impl manifests::World for World<'_> {
 
     fn can_replay(&self) -> bool {
         self.grants.can_replay()
+    }
+
+    fn reconnected(&self, key: &JsString) -> bool {
+        self.grants.reconnected(key)
     }
 }

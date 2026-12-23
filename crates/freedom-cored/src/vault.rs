@@ -153,6 +153,9 @@ pub enum Out {
     /// A user's change of a Swarm grant (design 0015, D17), for the swarm
     /// thread, which detaches what a permission manifest managed of it.
     SwarmChange(crate::approvals::SwarmChange),
+    /// A write left the Swarm grants' file behind memory (D17): the swarm
+    /// thread writes it again, though no change follows to wake it.
+    SwarmSettle,
     /// Request `id`'s Ledger signature (design 0016, L4), authorized, for
     /// the device lane: [`Vault::ledger_signed`] answers it once signed.
     Ledger(u64, Box<crate::signing::Device>),
@@ -2420,6 +2423,9 @@ impl Vault {
                 .into_iter()
                 .map(Out::SwarmChange),
         );
+        if self.approvals.take_swarm_behind() {
+            out.push(Out::SwarmSettle);
+        }
         // A dApp revoke or a deleted account: the phone payments' waiting
         // rules it names go.
         for narrowed in self.approvals.take_narrowed() {

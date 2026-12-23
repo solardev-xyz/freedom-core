@@ -317,6 +317,12 @@ impl SiteLedger {
         self.lock().waits = sites.into_iter().collect();
     }
 
+    /// How many admissions are held.
+    #[cfg(test)]
+    pub fn admissions(&self) -> usize {
+        self.lock().admitted.values().sum()
+    }
+
     /// How many sites' narrowings are kept.
     #[cfg(test)]
     pub fn narrowed_sites(&self) -> usize {
