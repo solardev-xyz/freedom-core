@@ -220,7 +220,8 @@ pub(crate) fn each_key_once(req: &Req, result: ResultText) -> Result<ResultText,
     let Some(text) = &result else {
         return Ok(result);
     };
-    if !matches!(text.json().as_bytes().first(), Some(b'{' | b'[')) {
+    let start = text.json().as_bytes().trim_ascii_start().first();
+    if !matches!(start, Some(b'{' | b'[')) {
         return Ok(result);
     }
     let Some((index, _index)) = indexed(req, text.json())? else {

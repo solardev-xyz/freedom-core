@@ -1567,20 +1567,18 @@ fn an_answer_has_each_key_once() {
     assert_eq!(agreed(plain, r#"[{"data":"0x1","n":100}]"#), plain);
 
     // The proven receipt is checked for its last hash as well.
-    let mut world = World::new(Bounds::default(), &[colibri_chain(&["colibri"])]);
-    let id = world.submit(read(1, "eth_getTransactionReceipt", r#"["0x01"]"#), None);
-    let (io, ..) = world.requests[0].clone();
-    world.answer(
-        io,
-        Answer::Colibri(ColibriReply::Result(
-            r#"{"transactionHash":"0x02","status":"0x1","transactionHash":"0x01","status":"0x0"}"#
-                .into(),
-        )),
-    );
-    assert_eq!(
-        result(world.reply(id)),
-        Some(r#"{"transactionHash":"0x01","status":"0x0"}"#)
-    );
+    let receipt =
+        r#"{"transactionHash":"0x02","status":"0x1","transactionHash":"0x01","status":"0x0"}"#;
+    for text in [receipt.to_owned(), format!(" \r\n\t{receipt}")] {
+        let mut world = World::new(Bounds::default(), &[colibri_chain(&["colibri"])]);
+        let id = world.submit(read(1, "eth_getTransactionReceipt", r#"["0x01"]"#), None);
+        let (io, ..) = world.requests[0].clone();
+        world.answer(io, Answer::Colibri(ColibriReply::Result(text)));
+        assert_eq!(
+            result(world.reply(id)),
+            Some(r#"{"transactionHash":"0x01","status":"0x0"}"#)
+        );
+    }
 }
 
 #[test]
