@@ -15,7 +15,7 @@
   - A job past its commit point can outlive its engine, where on desktop it dies with the process. It keeps the profile's gate until it is done, so two engines never write one profile.
 - **What it costs:** the engine shares its address space with the app's other code. See [Threat model](#threat-model).
 - **`host.lifecycle`** will tell the core that the app went to the background or came back. The core locks after 5 minutes away, the app's rule today.
-- **In steps:** the library comes first ([Steps](#steps)). What the text says of iOS builds, of `host.lifecycle` and of the Swift side holds once their steps are in.
+- **In steps:** the library comes first ([Steps](#steps)). What the text says of `host.lifecycle` and of the Swift side holds once their steps are in.
 
 ## Goals and non-goals
 
@@ -144,10 +144,13 @@ iOS stops the app's threads soon after it leaves the screen, and lets them run o
 
 ## iOS builds
 
-- **`fc-service`** is empty on iOS and Android today; the engine uses its gate and its confinement types. It is built for iOS. Its confinement reports `unavailable` there, and `Host::App` never asks for it.
+- **`fc-service`** was empty on iOS and Android. The engine uses its gate and its confinement types, so it is built for iOS. Its confinement reports `unavailable` there, and `Host::App` never asks for it. No crate is added: the ones it needs were in the app's tree already.
 - **The key-store helper** (`freedom-cored keystore`) answers `unavailable` on iOS, where no process runs it. The app answers `shell.keystore` itself.
 - **Android stays as it is** until an app needs it: nothing here depends on iOS alone.
-- **SQLite is compiled from source,** so the engine can't be checked for iOS on a Linux runner, as the logic crates are. A macOS job builds it, and runs the crate's tests in an iOS simulator.
+- **SQLite is compiled from source,** so the engine can't be checked for iOS on a Linux runner, as the logic crates are. A macOS job (`ios-engine`) lints it for a device and runs `scripts/ios-tests.sh`: the unit tests of `freedom-cored`, `fc-service` and `fc-store`, and `tests/embed.rs`, in a simulator.
+  - **Left out:** the process tests, which run the program, as no app does; and six unit tests that call `mkfifo`, which a simulator doesn't have. Both run on macOS.
+  - **A simulator's programs run on the Mac's own files and kernel.** Suspension, file protection and iOS's own kernel need a device, and so does linking a whole app, which is freedom-mobile-ffi's to build.
+  - **Run once by hand,** the process tests in a simulator pass but for those that need `mkfifo`, confinement, or the Mac's keychain helper.
 
 ## Tests
 
