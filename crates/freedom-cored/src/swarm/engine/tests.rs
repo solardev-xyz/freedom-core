@@ -53,6 +53,8 @@ struct Fake {
     /// The feed store's writes from this many made on fail, until
     /// cleared.
     fail_feeds_from: Option<usize>,
+    /// The feed store's writes land, their directory flush failing.
+    feeds_not_durable: bool,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
     /// The vault's asks, by tag.
@@ -137,7 +139,7 @@ impl Io for Fake {
     fn mine(&mut self, lane: u64, batch: fc_swarm_provider::mining::Batch) {
         self.batches.push((lane, batch));
     }
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
         let from = self
             .fail_feeds_from
             .is_some_and(|from| self.feed_texts.len() >= from);
@@ -145,7 +147,7 @@ impl Io for Fake {
             return Err(JsString::from("disk full"));
         }
         self.feed_texts.push(text.to_owned());
-        Ok(())
+        Ok(!self.feeds_not_durable)
     }
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
         use std::sync::atomic::Ordering;
@@ -1385,12 +1387,14 @@ impl GrantsWriter for ClaimWriter {
             return GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from("The Swarm grants could not be written")),
+                full: false,
             };
         }
         *store = next;
         GrantWritten {
             effect,
             error: None,
+            full: false,
         }
     }
 }
@@ -1553,10 +1557,12 @@ impl GrantsWriter for FileWriter {
             Ok(written) => GrantWritten {
                 effect: written.effect,
                 error: None,
+                full: false,
             },
             Err(_) => GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
+                full: false,
             },
         }
     }

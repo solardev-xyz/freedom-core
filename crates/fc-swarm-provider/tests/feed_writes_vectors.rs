@@ -401,13 +401,13 @@ impl<'k> Thread<'k> {
         self.uploads.clear();
     }
 
-    fn write_store(fail: bool) -> impl FnMut(&str) -> Result<(), JsString> {
+    fn write_store(fail: bool) -> impl FnMut(&str) -> Result<bool, JsString> {
         move |text: &str| {
             assert!(text.len() <= fc_swarm_provider::stores::feeds::MAX_HELD_BYTES);
             if fail {
                 Err(JsString::from("EIO: the write failed"))
             } else {
-                Ok(())
+                Ok(true)
             }
         }
     }
@@ -1906,7 +1906,7 @@ fn gate_the_change_waits() {
             thread.world.now,
             &mut |_: &str| {
                 wrote = true;
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(ran, Ran::Deferred, "{change:?}");

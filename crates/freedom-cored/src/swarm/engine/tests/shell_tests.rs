@@ -28,6 +28,7 @@ impl GrantsWriter for MemoryWriter {
         GrantWritten {
             effect: change(&mut store).effect,
             error: None,
+            full: false,
         }
     }
 }
@@ -1099,17 +1100,23 @@ impl GrantsWriter for FlakyWriter {
             return GrantWritten {
                 effect,
                 error: None,
+                full: false,
             };
         }
         let error = Some(JsString::from("The Swarm grants could not be written"));
         if effect == GrantEffect::Narrowing {
             *store = next;
             self.behind = true;
-            return GrantWritten { effect, error };
+            return GrantWritten {
+                effect,
+                error,
+                full: false,
+            };
         }
         GrantWritten {
             effect: GrantEffect::Unchanged,
             error,
+            full: false,
         }
     }
 
@@ -1297,6 +1304,96 @@ fn a_site_whose_change_waits_for_a_hold_refuses_its_next_widening() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
+/// Codex's second review of #704, the per-site drain, on the engine: two
+/// sites' switches each wait for their own site's hold. The second site's
+/// hold ends first: its switch is made, written and answered while the
+/// first's still waits for its own hold, whose end then makes it. So too
+/// when the second's write fails (answered with the error, the store
+/// unchanged) and when its caller was cancelled (the change made, answered
+/// once, as cancelled). Each op is answered once, no ticket or charge is
+/// left, and nothing is written but each change's own.
+#[test]
+fn a_holds_end_makes_its_sites_change_past_another_sites_waiting() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    for case in ["made", "failed", "cancelled"] {
+        let mut engine = moved(Bounds::default());
+        let mut io = Fake::default();
+        let (a, b) = (SITE_BZZ, "https://b.example");
+        let shared = engine.shared_mut();
+        shared.keeper = Keeper::new(site_feeds());
+        shared.keeper.hold(HoldId(1), JsString::from(a));
+        shared.keeper.hold(HoldId(2), JsString::from(b));
+        let ensure = |key: &str| {
+            format!(
+                r#"{{"op":"ensureAntWalletIdentity","key":{{"string":"{key}"}},"options":{{"object":[["activate",{{"boolean":true}}]]}}}}"#
+            )
+        };
+        for (id, key) in [(1, a), (2, b)] {
+            engine
+                .op(
+                    &mut io,
+                    0,
+                    id,
+                    ops::IDENTITIES,
+                    Some(&ensure(key)),
+                    ops::Caller::Shell,
+                )
+                .unwrap();
+        }
+        assert!(io.answers.is_empty(), "{case}");
+        assert_eq!(engine.shared_mut().keeper.deferred(), 2, "{case}");
+        let texts = io.feed_texts.len();
+        match case {
+            "failed" => io.fail_feeds = true,
+            "cancelled" => engine.cancel(&mut io, 0, 2).unwrap(),
+            _ => {}
+        }
+        let owners = |engine: &mut Engine, io: &mut Fake| {
+            while let Some((tag, ask)) = io.vaults.pop() {
+                let answer = match ask {
+                    VaultAsk::Owner(_) => VaultAnswer::Event(Event::Owner(Ok(Some([0x22; 20])))),
+                    VaultAsk::Accounts => VaultAnswer::Accounts(Ok(Vec::new())),
+                    other => panic!("{other:?}"),
+                };
+                engine.vaulted(io, 0, tag, answer).unwrap();
+            }
+        };
+        engine.release_hold(&mut io, HoldId(2));
+        engine.room(&mut io, 0).unwrap();
+        owners(&mut engine, &mut io);
+        io.fail_feeds = false;
+        let answered = |io: &Fake, id: u64| io.answers.iter().filter(|(i, _)| *i == id).count();
+        assert_eq!(answered(&io, 2), 1, "{case}: once");
+        assert_eq!(answered(&io, 1), 0, "{case}: a's still waits");
+        assert_eq!(engine.shared_mut().keeper.deferred(), 1, "{case}");
+        let made = case != "failed";
+        assert_eq!(io.feed_texts.len(), texts + usize::from(made), "{case}");
+        let b_active = engine
+            .shared_mut()
+            .keeper
+            .store()
+            .active_origin_identity(&JsString::from(b))
+            .is_some();
+        assert_eq!(b_active, made, "{case}");
+        match case {
+            "made" => assert!(result_of(io.answer_of(2)).contains("result"), "{case}"),
+            "failed" => assert!(result_of(io.answer_of(2)).contains("disk full"), "{case}"),
+            _ => {}
+        }
+        engine.release_hold(&mut io, HoldId(1));
+        engine.room(&mut io, 0).unwrap();
+        owners(&mut engine, &mut io);
+        assert_eq!(answered(&io, 1), 1, "{case}");
+        assert!(result_of(io.answer_of(1)).contains("result"), "{case}");
+        assert_eq!(io.feed_texts.len(), texts + usize::from(made) + 1, "{case}");
+        assert!(engine.tickets.is_empty(), "{case}: no ticket left");
+        for id in [1, 2] {
+            engine.written(&mut io, 0, id).unwrap();
+        }
+        assert_eq!((engine.memory_used(), engine.requests()), (0, 0), "{case}");
+    }
+}
+
 /// The chrome's manifest `disconnect` while a feed signature holds the site
 /// is made at once and answered: no hold defers its feed grant's revoke.
 /// The record, the connection and the feed grant go, and the hold's end
@@ -1369,9 +1466,6 @@ fn a_widening_waiting_on_a_hold_ends_busy_at_its_bound_and_makes_nothing() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
-/// A manifest asking for messaging.
-const MESSAGING_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Chat","description":"Chat on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"}}}}"#;
-
 /// `manifest` as the check's first file serves it: #1160's
 /// `swarm-manifest.json` takes `swarm-manifest/1`, so the check reads it at
 /// its first fetch and asks for no `freedom-manifest.json`. The consent's
@@ -1426,105 +1520,6 @@ fn decide_allow(engine: &mut Engine, io: &mut Fake, id: u64, token: &str) {
     let text = result_of(io.answer_of(id));
     assert!(text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
     engine.written(io, 0, id).unwrap();
-}
-
-/// D17 fails closed for a rule. The user allows a manifest's consent (its
-/// decision queued on the swarm thread), then turns the publish rule on and
-/// off again in the chrome; the event loop writes both at once, so the
-/// decision runs after them and turns the rule back on. In the reference
-/// the decision comes first, under the site's lock, and the user's off
-/// last. The rule's detach turns it off again on the grants, whatever the
-/// decision projected; the "on" before it, a widening, makes nothing.
-#[test]
-fn a_rules_detach_turns_the_rule_off_again_after_an_older_decision() {
-    use fc_swarm_provider::stores::manifests::{Capability, Projection};
-    let mut engine = moved(Bounds::default());
-    let mut io = Fake::default();
-    let _ = engine
-        .shared_mut()
-        .grants
-        .lock()
-        .unwrap()
-        .connect(SITE_BZZ, 1);
-    let token = consent_token(&mut engine, &mut io, MANIFEST);
-    let flag =
-        |engine: &mut Engine, on: bool| {
-            let _ = engine.shared_mut().grants.lock().unwrap().set_flag(
-                SITE_BZZ,
-                SwarmFlag::Publish,
-                on,
-            );
-        };
-    flag(&mut engine, true);
-    flag(&mut engine, false);
-    decide_allow(&mut engine, &mut io, 2, &token);
-    let publish = |engine: &mut Engine| {
-        engine
-            .shared_mut()
-            .grants
-            .lock()
-            .unwrap()
-            .flag(SITE_BZZ, SwarmFlag::Publish)
-    };
-    assert!(publish(&mut engine), "the decision turned it back on");
-    let rule = Projection::AutoApprove(Capability::Publish);
-    // The "on", a widening, then the "off".
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, false)
-        .unwrap();
-    assert!(publish(&mut engine));
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
-        .unwrap();
-    assert!(!publish(&mut engine), "the user's off stands");
-}
-
-/// The same for the messaging grant: the user grants it and revokes it
-/// while a decision allowed before runs after both and grants it again; the
-/// revoke's detach revokes it again, the messaging rule with it, as the
-/// reference's revoke after the decision does.
-#[test]
-fn a_messaging_revokes_detach_revokes_it_again_after_an_older_decision() {
-    use fc_swarm_provider::stores::manifests::Projection;
-    let mut engine = moved(Bounds::default());
-    let mut io = Fake::default();
-    let _ = engine
-        .shared_mut()
-        .grants
-        .lock()
-        .unwrap()
-        .connect(SITE_BZZ, 1);
-    let token = consent_token(&mut engine, &mut io, MESSAGING_MANIFEST);
-    {
-        let mut grants = engine.shared_mut().grants.lock().unwrap();
-        let _ = grants.grant_messaging(SITE_BZZ, 2);
-        let _ = grants.revoke_messaging(SITE_BZZ);
-    }
-    decide_allow(&mut engine, &mut io, 2, &token);
-    let messaging = |engine: &mut Engine| {
-        let grants = engine.shared_mut().grants.lock().unwrap();
-        (
-            grants.has_messaging(SITE_BZZ),
-            grants.flag(SITE_BZZ, SwarmFlag::Messaging),
-        )
-    };
-    assert_eq!(
-        messaging(&mut engine),
-        (true, true),
-        "the decision granted it"
-    );
-    let grant = Projection::MessagingGrant;
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, false)
-        .unwrap();
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, true)
-        .unwrap();
-    assert_eq!(
-        messaging(&mut engine),
-        (false, false),
-        "the user's revoke stands"
-    );
 }
 
 /// D17 and main's hang watchdog: `swarm.manifest`'s `get`, `decide`,
@@ -2145,6 +2140,7 @@ impl GrantsWriter for DiskWriter {
             return GrantWritten {
                 effect,
                 error: None,
+                full: false,
             };
         }
         if effect == GrantEffect::Narrowing {
@@ -2154,6 +2150,7 @@ impl GrantsWriter for DiskWriter {
         GrantWritten {
             effect,
             error: Some(JsString::from("The Swarm grants could not be written")),
+            full: false,
         }
     }
 

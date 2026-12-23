@@ -339,9 +339,10 @@ pub trait Io {
     /// thread running now; its answer comes to [`Engine::mined`].
     fn mine(&mut self, lane: u64, batch: Batch);
     /// `swarm-feeds.json`'s durable write of `text` (0013), which the
-    /// keeper makes before it keeps a change: `Err` with the text a caller
+    /// keeper makes before it keeps a change: whether it was flushed (the
+    /// text is in place either way), or `Err` with the text a caller
     /// reads.
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString>;
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString>;
     /// `swarm-manifest-grants.json`'s save.
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString>;
     /// `publish-history.sqlite`'s statements, in order.
@@ -410,6 +411,8 @@ pub struct GrantWritten {
     pub effect: GrantEffect,
     /// The write's failure, as the caller reads it.
     pub error: Option<JsString>,
+    /// The failure is the file's bound: the change never fits (D17).
+    pub full: bool,
 }
 
 /// What the swarm thread asks of the vault (design 0015, "SW-1 in the
@@ -595,13 +598,17 @@ pub struct Shared {
     /// leaves alone (D17): the loop's own once the grants have moved, read,
     /// and forgotten with a site's entry, under the grants' lock.
     pub connects: crate::grants::LoopConnects,
-    /// The site whose manifest journal waits, whose widening changes the
-    /// loop refuses until it is replayed (D17): the loop's own once the
-    /// grants have moved, read and set under the grants' lock.
-    pub journal: crate::grants::SiteJournal,
+    /// The ledger of the user's changes, and of the sites that take no
+    /// widening change while their journal or an identity change waits
+    /// (D17): the loop's own, read and set under the grants' lock.
+    pub ledger: crate::grants::SiteLedger,
     /// The sites a user's disconnect owes a feed-grant revoke (D17): the
-    /// loop's own once the grants have moved.
+    /// loop's own, read once the feed store has moved.
     pub owed: crate::grants::OwedRevokes,
+    /// Owed revokes the feed store couldn't take this run (its bound):
+    /// still owed, and withheld, but not tried again before the next
+    /// retry of the debts.
+    stuck: std::collections::BTreeSet<String>,
 }
 
 impl Shared {
@@ -618,8 +625,9 @@ impl Shared {
             tags: TagOwners::new(),
             grants_writer: None,
             connects: crate::grants::LoopConnects::default(),
-            journal: crate::grants::SiteJournal::default(),
+            ledger: crate::grants::SiteLedger::default(),
             owed: crate::grants::OwedRevokes::default(),
+            stuck: std::collections::BTreeSet::new(),
         }
     }
 
@@ -633,31 +641,75 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match self.manifests.journal_origin() {
-            Some(origin) => self.journal.journal(Journal::Read(origin)),
-            None if self.manifests.is_loaded() => self.journal.journal(Journal::None),
+            Some(origin) => self.ledger.journal(Journal::Read(origin), 0),
+            None if self.manifests.is_loaded() => self.ledger.journal(Journal::None, 0),
             None => {}
         }
     }
 
-    /// The sites a user's disconnect owed a feed-grant revoke whose feed
-    /// grant is off on disk owe nothing any more (D17).
-    fn pay_owed(&mut self) {
-        if self.keeper.behind() {
+    /// What the loop reads of the thread, and the thread of the loop, made
+    /// current under the grants' lock (D17): the feed access the owed
+    /// revokes withhold, and the sites a change of whose feed identity
+    /// waits for a hold.
+    pub fn sync(&mut self) {
+        let _locked = self
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.keeper.withhold(self.owed.withheld());
+        self.ledger.set_waits(self.keeper.waiting_sites());
+    }
+
+    /// The revokes the user's disconnects owe made, and the debts paid
+    /// whose feed grant is off on disk (D17): only while the thread writes
+    /// the feed store and knows it holds what the file does, and the file
+    /// is current and flushed. The revokes go in one write. One the feed
+    /// store can't take (its bound) stays owed, its feed access withheld,
+    /// and isn't tried again before the debts' next retry.
+    pub fn settle_owed(&mut self, io: &mut impl Io) {
+        if !self.stores_moved || !self.keeper.known() {
             return;
         }
-        let paid: Vec<String> = self
-            .owed
-            .owed()
+        let owed = self.owed.owed();
+        if owed.is_empty() {
+            return;
+        }
+        let granted: Vec<fc_swarm_provider::stores::feeds::FeedChange> = owed
+            .iter()
+            .filter(|site| !self.stuck.contains(*site))
+            .map(|site| JsString::from(site.as_str()))
+            .filter(|key| self.keeper.store().feed_granted_on_file(key))
+            .map(
+                |key| fc_swarm_provider::stores::feeds::FeedChange::RevokeFeedAccess {
+                    key,
+                    source: fc_swarm_provider::stores::feeds::Source::Manifest,
+                },
+            )
+            .collect();
+        if !granted.is_empty() {
+            let wall = io.wall_ms();
+            let mut durable = |text: &str| io.write_feeds(text);
+            let refused = self.keeper.apply_all_through(&granted, wall, &mut durable);
+            for change in refused {
+                if let Some(key) = change.key() {
+                    self.stuck.insert(key.as_str().to_owned());
+                }
+            }
+        }
+        if self.keeper.unsettled() {
+            return;
+        }
+        let paid: Vec<String> = owed
             .into_iter()
             .filter(|site| {
                 !self
                     .keeper
                     .store()
-                    .has_feed_grant(&JsString::from(site.as_str()))
+                    .feed_granted_on_file(&JsString::from(site.as_str()))
             })
             .collect();
         if !paid.is_empty() {
-            self.owed.paid(&paid);
+            self.owed.pay(&paid);
         }
     }
 }
@@ -673,12 +725,17 @@ struct StepWorld<'a> {
 }
 
 impl<'a> StepWorld<'a> {
+    /// The step's world, the feed access the owed revokes withhold read
+    /// under the same lock as the grants, so a connection the step reads
+    /// comes with the debt its disconnect recorded before it (D17).
     fn new(shared: &'a mut Shared, now: u64) -> Self {
+        let grants = shared
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        shared.keeper.withhold(shared.owed.withheld());
         StepWorld {
-            grants: shared
-                .grants
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            grants,
             feeds: shared.keeper.store(),
             budgets: &mut shared.budgets,
             tags: &mut shared.tags,
@@ -1219,8 +1276,12 @@ pub struct Engine {
     /// refused: when the thread replays it again, and how many times that
     /// has failed (D17).
     journal_due: Option<(Ms, u32)>,
+    /// An owed revoke's record waits to be written, removed or read again:
+    /// when the thread tries again, and how many times that has failed
+    /// (D17).
+    owed_due: Option<(Ms, u32)>,
     /// Something that can let a detach go happened since they were last
-    /// tried: one came, an op answered, a hold ended.
+    /// tried: one came, an op answered, a file was written.
     detach_due: bool,
     /// The mining lane.
     mining: Mining,
@@ -1289,6 +1350,7 @@ impl Engine {
             reread: None,
             reread_tries: 0,
             journal_due: None,
+            owed_due: None,
             detach_due: false,
             mining: Mining::new(),
             mine_queue: VecDeque::new(),
@@ -1806,7 +1868,7 @@ impl Engine {
                     self.ready
                         .push_back((id, ask_id, Event::Written(written(result))));
                 }
-                Some(Asker::Op(id)) => self.op_ready.push_back((id, OpInput::Changed(result))),
+                Some(Asker::Op(id)) => self.op_ready.push_back((id, result)),
                 #[cfg(feature = "testhooks")]
                 Some(Asker::Test(id)) => io.answer(id, changed(result)),
                 None => {}
@@ -1926,6 +1988,9 @@ impl Engine {
         if self.journal_due.is_some_and(|(due, _)| due <= now) {
             self.replay_journal(io, now);
         }
+        if self.owed_due.is_some_and(|(due, _)| due <= now) {
+            self.retry_owed(io, now);
+        }
         self.watchdog(now);
         self.drive(io, now)
     }
@@ -2003,6 +2068,7 @@ impl Engine {
             .chain(self.op_next_due())
             .chain(self.settle_due.map(|(due, _)| due))
             .chain(self.journal_due.map(|(due, _)| due))
+            .chain(self.owed_due.map(|(due, _)| due))
             .chain(self.reread)
             .chain(self.detach_backlog.then_some(0))
             .chain(self.mining.due())
@@ -2068,9 +2134,47 @@ impl Engine {
             {
                 continue;
             }
+            self.shared.settle_owed(io);
+            self.shared.sync();
             self.owe_settlement(now);
             self.owe_replay(now);
+            self.owe_owed(now);
             return Ok(());
+        }
+    }
+
+    /// The thread's start, its stores loaded (D17): the revokes the user's
+    /// disconnects still owe made, and what waits planned (a journal's
+    /// replay, a file's write, a debt's record), before any request comes.
+    pub fn begin(&mut self, io: &mut impl Io, now: Ms) {
+        self.shared.settle_owed(io);
+        self.shared.sync();
+        self.owe_settlement(now);
+        self.owe_replay(now);
+        self.owe_owed(now);
+    }
+
+    /// An owed revoke's record waits to be written, removed or read again,
+    /// with no retry planned: tried again 1 s from now (D17).
+    fn owe_owed(&mut self, now: Ms) {
+        if self.owed_due.is_none() && self.shared.owed.pending() {
+            self.owed_due = Some((now.saturating_add(store_ops::settle_after(1)), 1));
+        }
+    }
+
+    /// The owed revokes' records written, removed or read again, and the
+    /// revokes made (D17); while something still waits, tried again after
+    /// twice as long, at most a minute.
+    fn retry_owed(&mut self, io: &mut impl Io, now: Ms) {
+        let Some((_, tries)) = self.owed_due.take() else {
+            return;
+        };
+        let waits = self.shared.owed.retry();
+        self.shared.stuck.clear();
+        self.shared.settle_owed(io);
+        if waits {
+            let tries = tries.saturating_add(1);
+            self.owed_due = Some((now.saturating_add(store_ops::settle_after(tries)), tries));
         }
     }
 
@@ -2078,9 +2182,17 @@ impl Engine {
     /// 1 s from now (D17), as the loop refuses the site's widening changes
     /// until it is.
     fn owe_replay(&mut self, now: Ms) {
-        if self.journal_due.is_none() && self.shared.journal.waits() {
+        if self.journal_due.is_none() && self.replays() && self.shared.ledger.journal_waits() {
             self.journal_due = Some((now.saturating_add(store_ops::settle_after(1)), 1));
         }
+    }
+
+    /// Whether the thread replays a waiting journal itself: only once it
+    /// writes both the manifest store and the Swarm grants a journal's
+    /// projections change (D2, D3), so a replay never commits away what
+    /// it couldn't make.
+    fn replays(&self) -> bool {
+        self.shared.stores_moved && self.shared.grants_writer.is_some()
     }
 
     /// The waiting manifest journal replayed (D17); while that fails,
@@ -2089,13 +2201,15 @@ impl Engine {
         let Some((_, tries)) = self.journal_due.take() else {
             return;
         };
+        if !self.replays() {
+            return;
+        }
         let mut changed = Vec::new();
         store_ops::replay_with(&mut self.shared, io, &mut changed);
         for key in changed {
             io.changed(key.as_str());
         }
-        if !self.shared.journal.waits() {
-            self.shared.pay_owed();
+        if !self.shared.ledger.journal_waits() {
             return;
         }
         let tries = tries.saturating_add(1);
@@ -2105,29 +2219,6 @@ impl Engine {
             serde_json::json!({ "retry_ms": wait }),
         );
         self.journal_due = Some((now.saturating_add(wait), tries));
-    }
-
-    /// The owed feed-grant revokes of a user's disconnects a crash left
-    /// (D17), made as the thread starts: each a narrowing, which stands in
-    /// memory if its write fails, its file written later.
-    pub fn revoke_owed(&mut self, io: &mut impl Io) {
-        let wall = io.wall_ms();
-        for site in self.shared.owed.owed() {
-            let key = JsString::from(site.as_str());
-            if !self.shared.keeper.store().has_feed_grant(&key) {
-                continue;
-            }
-            let revoke = fc_swarm_provider::stores::feeds::FeedChange::RevokeFeedAccess {
-                key,
-                source: fc_swarm_provider::stores::feeds::Source::Manifest,
-            };
-            let mut durable = |text: &str| io.write_feeds(text);
-            let _ = self
-                .shared
-                .keeper
-                .apply_through(&revoke, wall, &mut durable);
-        }
-        self.shared.pay_owed();
     }
 
     /// A file a failed write left behind memory (the feed store's, the
@@ -2142,7 +2233,7 @@ impl Engine {
             .grants_writer
             .as_ref()
             .is_some_and(|writer| writer.behind());
-        if self.shared.keeper.behind() || writer {
+        if self.shared.keeper.unsettled() || writer {
             self.settle_due = Some((now.saturating_add(store_ops::settle_after(1)), 1));
         }
     }
@@ -2158,10 +2249,9 @@ impl Engine {
         };
         let mut changed = Vec::new();
         let written = store_ops::settle_with(&mut self.shared, io, &mut changed);
-        if written {
+        if written && !self.shared.keeper.unsettled() {
             // A detach whose take-back waited for it goes on (D17).
             self.detach_due |= self.detaches.iter().any(|detach| detach.settling);
-            self.shared.pay_owed();
             return;
         }
         let tries = tries.saturating_add(1);

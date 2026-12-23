@@ -50,8 +50,11 @@ pub mod manifest;
 pub use crate::machine::AskId;
 use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Keeper, STORE_FULL_MESSAGE, Ticket};
+use crate::stores::feeds::{FeedChange, Source};
 use crate::stores::history::{Row, Statement};
-use crate::stores::manifests::{Capability, Effect, Journal, ManifestStore, Projection, Save};
+use crate::stores::manifests::{
+    Capability, Effect, Journal, ManifestStore, Projection, Save, Skip,
+};
 use crate::stores::{StoreError, Thrown};
 use crate::value::Value;
 
@@ -163,8 +166,9 @@ pub trait Grants {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// One of a projection's grant effects ([`Effect::Connect`],
     /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`],
-    /// [`Effect::Storage`]), written durably as main's own change; the write's text if it fails.
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString>;
+    /// [`Effect::Storage`]), written durably as main's own change; why it
+    /// wasn't made if it wasn't ([`GrantRefusal`]).
+    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), GrantRefusal>;
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
     /// in memory alone); the write's text if it fails. The manifest store
@@ -176,16 +180,44 @@ pub trait Grants {
     fn settle(&mut self) -> Result<(), JsString> {
         Ok(())
     }
-    /// Whether site `origin`'s manifest journal is replayed whole
-    /// ([`crate::stores::manifests::Reads::replay_whole`]; `own`: this
-    /// process saved it). `true` by default.
-    fn replay_whole(&self, _origin: &JsString, _own: bool) -> bool {
-        true
+    /// Whether a manifest decision's enable of `projection` for site `key`
+    /// that the feed store makes (the feed grant, the identity) is made,
+    /// or left undone and why (design 0015, D17: a user's narrowing of it
+    /// came after the decision, the decision's order isn't known, the site
+    /// waits). Made by default.
+    fn admits(&self, _key: &JsString, _projection: Projection) -> Option<Skip> {
+        None
     }
     /// A user's narrowing of site `key` made on the swarm thread (its feed
-    /// grant's revoke, through `swarm.identities`), noted as the event loop
-    /// notes its own. Nothing by default.
+    /// grant's revoke, through `swarm.identities`), numbered as the event
+    /// loop numbers its own. Nothing by default.
     fn narrowing(&mut self, _key: &JsString) {}
+    /// Whether site `key` owes a revoke of its feed grant, or holds a paid
+    /// one's record still (design 0015, D17): its feed access is granted
+    /// again only once that is made and its record gone ([`Grants::pay`]).
+    /// `false` by default.
+    fn owes(&self, _key: &JsString) -> bool {
+        false
+    }
+    /// Site `key`'s debt paid: its feed grant is off in the feed store on
+    /// disk, or about to be granted again on top of that. Whether its
+    /// record is gone. `true` by default.
+    fn pay(&mut self, _key: &JsString) -> bool {
+        true
+    }
+    /// Site `key`'s feed grant owes a revoke its store can't take (its
+    /// bound): recorded durably, its feed access withheld until it is
+    /// made. Whether it is on disk. `false` by default.
+    fn owe_feed(&mut self, _key: &JsString) -> bool {
+        false
+    }
+    /// Whether a waiting journal may be replayed now: the daemon replays one
+    /// only while it writes the Swarm grants its projections change, so a
+    /// replay never commits away what it couldn't make (design 0015, D17).
+    /// `true` by default.
+    fn can_replay(&self) -> bool {
+        true
+    }
     /// Whether site `key` is unsettled: its manifest journal waits, or may
     /// (a save that failed left the store unread), so it takes no change of
     /// a user's that widens until the journal is replayed (design 0015,
@@ -199,11 +231,24 @@ pub trait Grants {
     fn journal(&mut self, _journal: Journal<'_>) {}
 }
 
+/// Why a grant effect wasn't made ([`Grants::apply`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantRefusal {
+    /// Its write failed: the text.
+    Write(JsString),
+    /// The grants' file can't take it (its bound): it never will.
+    Full,
+    /// An enable left undone ([`Skip`]).
+    Skipped(Skip),
+}
+
 /// The stores' files, their randomness and the history's database: the
 /// swarm thread's, each synchronous.
 pub trait Io {
-    /// `swarm-feeds.json`'s text, written durably (0013).
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString>;
+    /// `swarm-feeds.json`'s text, written: whether durably (a directory
+    /// flush that failed leaves the text in place, which may not survive
+    /// power loss); its error's text if it wasn't (0013).
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString>;
     /// `swarm-manifest-grants.json`'s bytes, `None` when there is none.
     fn read_manifests(&mut self) -> Option<Vec<u8>>;
     /// Its `.bak` copy's, read only when the file can't be.
@@ -354,6 +399,17 @@ impl Op {
             Run::Identities(run) => run.narrows(),
             Run::Manifest(run) => run.disconnects(),
             Run::History(_) => false,
+        }
+    }
+
+    /// Whether it is a manifest decision that may turn grants on (a
+    /// `check`, a `decide`, a `use-individual`): the daemon numbers it as
+    /// it comes, and checks each enable it makes against the user's
+    /// narrowings since (design 0015, D17).
+    pub fn decides(&self) -> bool {
+        match &self.run {
+            Run::Manifest(run) => run.decides(),
+            Run::Identities(_) | Run::History(_) => false,
         }
     }
 
@@ -527,6 +583,45 @@ pub fn settle(stores: &mut Stores<'_>) -> bool {
         .settle(&mut |text: &str| io.write_feeds(text))
         .is_ok();
     feeds & stores.grants.settle().is_ok()
+}
+
+/// What a feed grant answers while a revoke its site owes can't be made
+/// first (design 0015, D17).
+pub const DEBT_WAITS: &str = "This site's last Swarm disconnect isn't written yet; try again";
+
+/// The revoke of site `key`'s feed grant a user's disconnect owes, made
+/// before its feed access is granted again (design 0015, D17): the grant
+/// off, durably, in a feed store known to be what the file holds, then the
+/// debt's record gone ([`Grants::pay`]), so a crash leaves neither the old
+/// grant nor a record that would take back the new one. Nothing for a site
+/// that owes none; what to answer if it can't be made.
+pub(crate) fn settle_debt(
+    keeper: &mut Keeper,
+    grants: &mut dyn Grants,
+    io: &mut dyn Io,
+    key: &JsString,
+    now_ms: u64,
+) -> Result<(), JsString> {
+    if !grants.owes(key) {
+        return Ok(());
+    }
+    let waits = || JsString::from(DEBT_WAITS);
+    let mut write = |text: &str| io.write_feeds(text);
+    if keeper.store().feed_granted_on_file(key) {
+        let revoke = FeedChange::RevokeFeedAccess {
+            key: key.clone(),
+            source: Source::Manifest,
+        };
+        keeper
+            .apply_through(&revoke, now_ms, &mut write)
+            .map_err(|_| waits())?;
+    } else {
+        keeper.settle(&mut write).map_err(|_| waits())?;
+    }
+    if !keeper.known() || keeper.unsettled() || !grants.pay(key) {
+        return Err(waits());
+    }
+    Ok(())
 }
 
 /// What [`detach`] did.

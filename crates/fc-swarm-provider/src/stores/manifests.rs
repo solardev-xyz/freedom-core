@@ -13,10 +13,11 @@
 //! grants (0012) or the feed store, then the record committed and the
 //! journal cleared. A journal left by a crash or a failed step is replayed
 //! before the next change ([`ManifestStore::recover_pending`]), and never
-//! replaced by another; its operations leave what the daemon reports the
-//! the daemon replays one this process didn't save, or one a user's
-//! narrowing came after, for its narrowings alone ([`Reads::replay_whole`],
-//! design 0015's D17). Each write
+//! replaced by another. Its removals are always made; an enable the world
+//! leaves undone ([`World::skipped`]: in the daemon, one a user's later
+//! narrowing of the projection came after, one of a journal this process
+//! didn't save, or one its store can't take, design 0015's D17) is
+//! skipped, and the record let go of it where nothing else will. Each write
 //! copies the file as it stands to `.bak` first ([`Save::backup`]), unless
 //! the store was read from that backup.
 //!
@@ -341,14 +342,19 @@ pub trait Reads {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// The feed store, as it stands.
     fn feeds(&self) -> &FeedStore;
-    /// Whether site `origin`'s journal is replayed whole, or for its
-    /// narrowings alone ([`ManifestStore::recover_pending`]); `own`: this
-    /// process saved it. The daemon replays whole only its own, and only
-    /// while no user narrowed the site since (design 0015, D17). `true` by
-    /// default: the reference replays every journal whole.
-    fn replay_whole(&self, _origin: &JsString, _own: bool) -> bool {
-        true
-    }
+}
+
+/// An enable the world leaves undone ([`World::skipped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// A user's narrowing of the projection came after the decision: in
+    /// the reference's order it comes last, and its detach lets the record
+    /// go of the projection, so the record keeps it.
+    Later,
+    /// It isn't made (its store can't take it, the decision's order isn't
+    /// known, its site waits): the record lets go of it, and the
+    /// capabilities that own it, so a later check asks again.
+    Undone,
 }
 
 /// Where a manifest change's effects go: the store's file, and each
@@ -366,10 +372,15 @@ pub trait World: Reads {
     /// one waits (design 0015, D17). Nothing by default.
     fn journal(&mut self, _journal: Journal<'_>) {}
     /// Whether `error`, an effect's, is the world's store passing its
-    /// bound: a replay that meets it makes the journal's narrowings alone
-    /// ([`ManifestStore::recover_pending`]). `false` by default.
+    /// bound: an enable that meets it is skipped, and so is every later
+    /// enable of the change, its removals all made. `false` by default.
     fn full(_error: &Self::Error) -> bool {
         false
+    }
+    /// Whether `error`, an enable's, leaves it undone and why: the change
+    /// goes on. `None` by default: the reference makes every enable.
+    fn skipped(_error: &Self::Error) -> Option<Skip> {
+        None
     }
 }
 
@@ -380,10 +391,13 @@ pub enum Journal<'a> {
     Decided(&'a JsString),
     /// Read from the file for the site.
     Read(&'a JsString),
+    /// About to be replayed for the site; `own`: this process saved it
+    /// (the daemon turns nothing on for one it didn't, design 0015, D17).
+    Replay { origin: &'a JsString, own: bool },
     /// None: committed and saved, or the file read holds none.
     None,
-    /// The site's journal, replayed for its narrowings alone because its
-    /// widenings don't fit their store: they are dropped.
+    /// The site's change, made with an enable its store can't take: that
+    /// one and every later enable dropped, its removals made.
     Dropped(&'a JsString),
 }
 
@@ -833,14 +847,20 @@ impl ManifestStore {
             return Err(error);
         }
         self.decided = Some(pending);
-        for operation in operations {
-            apply_operation(world, origin, *operation)?;
-        }
+        let mut record = record;
+        let full = apply_operations(world, origin, operations, &mut record)?;
         self.commit(origin, record)?;
         self.save(world)?;
         self.decided = None;
+        if full.is_some() {
+            world.journal(Journal::Dropped(origin));
+        }
         world.journal(Journal::None);
-        Ok(())
+        // Made but for what its store couldn't take, which the caller hears.
+        match full {
+            Some(error) => Err(ManifestError::World(error)),
+            None => Ok(()),
+        }
     }
 
     /// The record in place of the journal: set, or removed for `None`.
@@ -863,9 +883,9 @@ impl ManifestStore {
     /// `recoverPending()`: a journal left by a crash or a failed step,
     /// replayed (`replayPending`). The core reads the Swarm grants itself,
     /// so they are always loaded (the reference waits until main has read
-    /// them). One the world doesn't replay whole ([`Reads::replay_whole`])
-    /// makes its narrowings alone, and so does the rest of one whose
-    /// widening doesn't fit its store ([`World::full`]).
+    /// them). The world hears whether this process saved it
+    /// ([`Journal::Replay`]), and leaves undone the enables it won't make
+    /// ([`World::skipped`], [`World::full`]); every removal is made.
     pub fn recover_pending<W: World>(
         &mut self,
         world: &mut W,
@@ -897,35 +917,19 @@ impl ManifestStore {
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
         }
-        // D17: the daemon's site took no change of a user's that widens
-        // while the journal waited, but it took narrowings, and a journal
-        // this process didn't save (one from a run that crashed, or an older
-        // one a failed save left on file) can't know what came after it. So
-        // unless it is the process's own and no user narrowed the site
-        // since, it gives nothing back: its narrowings alone are made.
+        // D17: a journal this process didn't save (one from a run that
+        // crashed, or an older one a failed save left on file) can't know
+        // what came after it, so the daemon turns nothing on for it.
         let own = self.decided.as_ref() == Some(&pending);
-        if !world.replay_whole(&origin, own) {
-            operations.retain(|op| !op.enabled);
-        }
-        let mut dropped = false;
-        for operation in operations {
-            if dropped && operation.enabled {
-                continue;
-            }
-            match apply_operation(world, &origin, operation) {
-                // Its store can't take what it gives (a full feed store), so
-                // it never will: its narrowings alone are made, and it stops
-                // keeping every other change waiting behind it.
-                Err(ManifestError::World(error)) if operation.enabled && W::full(&error) => {
-                    dropped = true;
-                }
-                other => other?,
-            }
-        }
+        world.journal(Journal::Replay {
+            origin: &origin,
+            own,
+        });
+        let full = apply_operations(world, &origin, &operations, &mut record)?;
         self.commit(&origin, record)?;
         self.save(world)?;
         self.decided = None;
-        if dropped {
+        if full.is_some() {
             world.journal(Journal::Dropped(&origin));
         }
         world.journal(Journal::None);
@@ -1691,7 +1695,9 @@ fn add_managed_capability(
 fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> bool {
     match projection {
         Projection::Connection => reads.connected(key),
-        Projection::FeedGrant => reads.feeds().has_feed_grant(key),
+        // What the file holds, withheld or not (design 0015, D17): a
+        // take-back revokes a grant a debt withholds.
+        Projection::FeedGrant => reads.feeds().feed_granted_on_file(key),
         Projection::Identity => reads.feeds().has_identity_mode(key),
         Projection::MessagingGrant => reads.messaging(key),
         Projection::StorageGrant => reads.storage(key),
@@ -1762,6 +1768,70 @@ fn apply_operation<W: World>(
     match effect_of(&*world, key, operation) {
         Some(effect) => world.apply(key, effect),
         None => Ok(()),
+    }
+}
+
+/// A change's operations, applied in their order: every removal made, and
+/// an enable the world leaves undone skipped, the record (`record`, the
+/// one the change commits) let go of it unless a later narrowing will
+/// ([`Skip`]). An enable its store can't take ([`World::full`]) skips every
+/// later enable too, and is answered: the error.
+fn apply_operations<W: World>(
+    world: &mut W,
+    key: &JsString,
+    operations: &[Operation],
+    record: &mut Option<JsValue>,
+) -> Result<Option<W::Error>, ManifestError<W::Error>> {
+    let mut full = None;
+    for operation in operations {
+        if operation.enabled && full.is_some() {
+            let_go(record, operation.projection);
+            continue;
+        }
+        match apply_operation(world, key, *operation) {
+            Ok(()) => {}
+            Err(ManifestError::World(error)) if operation.enabled && W::full(&error) => {
+                let_go(record, operation.projection);
+                full = Some(error);
+            }
+            Err(ManifestError::World(error)) if operation.enabled => match W::skipped(&error) {
+                Some(Skip::Later) => {}
+                Some(Skip::Undone) => let_go(record, operation.projection),
+                None => return Err(ManifestError::World(error)),
+            },
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(full)
+}
+
+/// The record lets go of `projection`, an enable left undone: no longer
+/// managed, and the capabilities that owned it no longer acknowledged, so
+/// a later check asks for them again rather than answer the manifest
+/// ready with the grant off.
+fn let_go(record: &mut Option<JsValue>, projection: Projection) {
+    let Some(record) = record.as_mut() else {
+        return;
+    };
+    let key = JsString::from(projection.key());
+    let owners: Vec<JsString> = record
+        .get("managed")
+        .and_then(|managed| get(managed, &key))
+        .and_then(JsValue::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|owner| match owner {
+            JsValue::String(owner) => Some(owner.clone()),
+            _ => None,
+        })
+        .collect();
+    if let Some(managed) = managed_mut(record) {
+        remove(managed, &key);
+    }
+    if let Some(acknowledged) = record.get_mut("acknowledged") {
+        for owner in owners {
+            remove(acknowledged, &owner);
+        }
     }
 }
 
@@ -2610,62 +2680,87 @@ mod tests {
         assert!(!world.files[FILE_NAME].contains("pending"));
     }
 
-    /// D17: a journal the world doesn't replay whole (`Reads::replay_whole`
-    /// false, as the daemon answers for one this process didn't save) is
-    /// replayed for its narrowings alone, its record committed as it
-    /// stands; one this process saved is told `own`.
+    /// D17: the world hears a journal is about to be replayed, and whether
+    /// this process saved it (`Journal::Replay`). One that leaves the
+    /// enables of a journal it didn't save undone (as the daemon does,
+    /// `Skip::Undone`) gets its removals alone made, and the record the
+    /// replay commits lets go of each enable it skipped, and of the
+    /// capability that owned it, so a later check asks for it again.
     #[test]
-    fn an_unwatched_journal_is_replayed_for_its_narrowings_alone() {
-        struct Unwatched(TestWorld);
-        impl Reads for Unwatched {
+    fn a_journal_whose_enables_the_world_skips_lets_go_of_them() {
+        struct Skipping {
+            world: TestWorld,
+            replays: Vec<bool>,
+        }
+        impl Reads for Skipping {
             fn connected(&self, key: &JsString) -> bool {
-                self.0.connected(key)
+                self.world.connected(key)
             }
             fn messaging(&self, key: &JsString) -> bool {
-                self.0.messaging(key)
+                self.world.messaging(key)
             }
             fn storage(&self, key: &JsString) -> bool {
-                self.0.storage(key)
+                self.world.storage(key)
             }
             fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
-                self.0.auto_approve(key, capability)
+                self.world.auto_approve(key, capability)
             }
             fn feeds(&self) -> &FeedStore {
-                self.0.feeds()
-            }
-            fn replay_whole(&self, _origin: &JsString, own: bool) -> bool {
-                assert!(!own, "read from the file");
-                false
+                self.world.feeds()
             }
         }
-        impl World for Unwatched {
+        impl World for Skipping {
             type Error = &'static str;
             fn apply(
                 &mut self,
                 key: &JsString,
                 effect: Effect,
             ) -> Result<(), ManifestError<&'static str>> {
-                self.0.apply(key, effect)
+                let enables = matches!(
+                    effect,
+                    Effect::Connect
+                        | Effect::Flag { enabled: true, .. }
+                        | Effect::Messaging(true)
+                        | Effect::Storage(true)
+                        | Effect::FeedGrant(true)
+                        | Effect::CreateIdentity
+                );
+                if enables && self.replays.last() == Some(&false) {
+                    return Err(ManifestError::World("skipped"));
+                }
+                self.world.apply(key, effect)
             }
             fn save(&mut self, save: &Save) -> Result<(), &'static str> {
-                self.0.save(save)
+                self.world.save(save)
+            }
+            fn journal(&mut self, journal: Journal<'_>) {
+                if let Journal::Replay { own, .. } = journal {
+                    self.replays.push(own);
+                }
+            }
+            fn skipped(error: &&'static str) -> Option<Skip> {
+                (*error == "skipped").then_some(Skip::Undone)
             }
         }
-        let mut world = Unwatched(TestWorld::default());
+        let mut world = Skipping {
+            world: TestWorld::default(),
+            replays: Vec::new(),
+        };
         world
-            .0
+            .world
             .connected
             .insert(SITE.to_owned(), (true, vec![Capability::Publish]));
-        world.0.files.insert(
+        world.world.files.insert(
             FILE_NAME,
             format!(
-                r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE}","record":{{"managed":{{}},"acknowledged":{{}},"revision":2}},"operations":[{{"projection":"autoApprove.messaging","enabled":true}},{{"projection":"messagingGrant","enabled":false}},{{"projection":"autoApprove.publish","enabled":false}}]}}}}"#
+                r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE}","record":{{"managed":{{"autoApprove.messaging":["messaging"]}},"acknowledged":{{"messaging":{{"decision":"managed","source":"sheet","decidedAt":1}},"publish":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":2}},"operations":[{{"projection":"autoApprove.messaging","enabled":true}},{{"projection":"messagingGrant","enabled":false}},{{"projection":"autoApprove.publish","enabled":false}}]}}}}"#
             ),
         );
-        let mut store = loaded(&world.0);
+        let mut store = loaded(&world.world);
         let record = store.get_record(&site(), &mut world).unwrap();
+        assert_eq!(world.replays, [false], "read from the file");
         assert_eq!(
-            world.0.effects,
+            world.world.effects,
             [
                 Effect::Messaging(false),
                 Effect::Flag {
@@ -2676,7 +2771,11 @@ mod tests {
             "the rule turned on isn't"
         );
         assert_eq!(record.get("revision"), Some(&JsValue::Number(2.0)));
-        assert!(!world.0.files[FILE_NAME].contains("pending"));
+        assert_eq!(record.get("managed").unwrap().stringify(), "{}");
+        let acknowledged = record.get("acknowledged").unwrap();
+        assert!(acknowledged.get("messaging").is_none(), "asked for again");
+        assert!(acknowledged.get("publish").is_some());
+        assert!(!world.world.files[FILE_NAME].contains("pending"));
     }
 
     #[test]

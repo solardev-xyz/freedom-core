@@ -55,7 +55,7 @@ use std::path::{Path, PathBuf};
 
 use fc_json::JsString;
 use fc_store::file::{Read, read_file, write_file};
-use fc_store::fsx;
+use fc_store::fsx::{self, Done};
 use fc_swarm_provider::stores::feeds::{self, FeedStore, LoadWrite, backup_name};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Row, Statement};
 use fc_swarm_provider::stores::manifests::{self, ManifestStore, Save};
@@ -104,6 +104,8 @@ pub struct Files {
 /// What [`Files::load`] read.
 pub struct Loaded {
     pub feeds: FeedStore,
+    /// The feed store is what its file holds ([`load_feeds_known`]).
+    pub feeds_known: bool,
     pub manifests: ManifestStore,
     pub files: Files,
 }
@@ -113,7 +115,7 @@ impl Files {
     /// clock `now_ms` (`Date.now()` for a v1 migration's grants and the
     /// history's sweep).
     pub fn load(place: Place, now_ms: u64) -> Loaded {
-        let feeds = load_feeds(&place.root, now_ms);
+        let (feeds, feeds_known) = load_feeds_known(&place.root, now_ms);
         let manifests = load_manifests(&place.root);
         let mut history = History {
             path: place.root.join(history::FILE_NAME),
@@ -125,6 +127,7 @@ impl Files {
         let _ = history.conn(now_ms);
         Loaded {
             feeds,
+            feeds_known,
             manifests,
             files: Files {
                 root: place.root,
@@ -133,14 +136,15 @@ impl Files {
         }
     }
 
-    /// `swarm-feeds.json`'s durable write of `text` (the keeper's write).
-    pub fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
+    /// `swarm-feeds.json`'s durable write of `text` (the keeper's write):
+    /// whether its directory flush succeeded, the text in place either way.
+    pub fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
         write_file(
             &self.root.join(feeds::FILE_NAME),
             text.as_bytes(),
             &GrantWrite(FEEDS_HOOKS),
         )
-        .map(drop)
+        .map(|done| done == Done::Durable)
         .map_err(|e| {
             crate::log::error(
                 "swarm: cannot write swarm-feeds.json",
@@ -452,11 +456,22 @@ fn taken(root: &Path) -> impl Fn(&str) -> bool + '_ {
 }
 
 /// `loadFeeds()` over `root`'s `swarm-feeds.json` ([module docs](self)).
+#[cfg(any(test, feature = "testhooks"))]
 pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
+    load_feeds_known(root, now_ms).0
+}
+
+/// [`load_feeds`], and whether the store is what the file holds (design
+/// 0015, D17): it loaded, or there was none, or the file it can't use is
+/// gone (renamed aside) or holds nothing a store could (doesn't parse).
+/// Not where a file that may hold grants stays in place: one that can't
+/// be read whose rename aside failed, or a v1 file whose migration's write
+/// failed. Only a known store is evidence a grant is off.
+pub fn load_feeds_known(root: &Path, now_ms: u64) -> (FeedStore, bool) {
     let path = root.join(feeds::FILE_NAME);
     let hooks = GrantWrite(FEEDS_HOOKS);
     let bytes = match read_file(&path, feeds::MAX_HELD_BYTES + 1) {
-        Read::Missing => return FeedStore::empty(),
+        Read::Missing => return (FeedStore::empty(), true),
         Read::Bytes(bytes) => bytes,
         // Not a regular file the user owns, or past the bound by more than
         // a byte: it can't be copied, so it is renamed aside under the name
@@ -471,11 +486,12 @@ pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
                 "swarm: swarm-feeds.json is unreadable; kept aside, the store starts empty",
                 serde_json::json!({ "moved": moved }),
             );
-            return FeedStore::empty();
+            return (FeedStore::empty(), moved);
         }
     };
     let loaded = FeedStore::load(Some(&bytes), now_ms, taken(root));
     let mut store = loaded.store;
+    let mut known = true;
     for write in loaded.writes {
         match write {
             // `fs.copyFileSync(file, backup)`: the bytes read, copied.
@@ -497,11 +513,12 @@ pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
                         serde_json::json!({}),
                     );
                     store = FeedStore::empty();
+                    known = false;
                 }
             }
         }
     }
-    store
+    (store, known)
 }
 
 /// `loadStore()` over `root`'s `swarm-manifest-grants.json`, its `.bak` where

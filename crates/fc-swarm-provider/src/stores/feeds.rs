@@ -187,6 +187,24 @@ pub trait Owners {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FeedStore {
     root: JsValue,
+    /// The sites whose feed access is withheld, whatever their entry says
+    /// ([`FeedStore::withhold`]); not part of the file.
+    withheld: Withheld,
+}
+
+/// The sites whose feed access the daemon withholds (design 0015, D17: a
+/// revoke a user's disconnect still owes them, or every site while those
+/// debts can't be read).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Withheld {
+    pub all: bool,
+    pub sites: std::collections::BTreeSet<String>,
+}
+
+impl Withheld {
+    fn holds(&self, key: &JsString) -> bool {
+        self.all || self.sites.contains(key.as_str())
+    }
 }
 
 impl Default for FeedStore {
@@ -235,13 +253,29 @@ enum Parsed {
 }
 
 impl FeedStore {
+    /// The store over a file's root, nothing withheld.
+    fn of(root: JsValue) -> Self {
+        FeedStore {
+            root,
+            withheld: Withheld::default(),
+        }
+    }
+
+    /// The sites whose feed access is withheld from now on: they read as
+    /// having no feed grant ([`FeedStore::has_feed_grant`], the identity
+    /// states), whatever their entry says, which the file keeps
+    /// ([`FeedStore::feed_granted_on_file`]).
+    pub fn withhold(&mut self, withheld: Withheld) {
+        self.withheld = withheld;
+    }
+
     /// `createEmptyStore()`.
     pub fn empty() -> Self {
         let mut root = object();
         root.set("version", JsValue::Number(CURRENT_VERSION));
         root.set("nextPublisherKeyIndex", JsValue::Number(0.0));
         root.set("origins", object());
-        FeedStore { root }
+        FeedStore::of(root)
     }
 
     /// `loadFeeds()` over the file's bytes (`None` when there is no file).
@@ -259,12 +293,12 @@ impl FeedStore {
         };
         match parse_store(bytes, now_ms) {
             Ok(Parsed::V2(root)) => Loaded {
-                store: FeedStore { root },
+                store: FeedStore::of(root),
                 writes: Vec::new(),
             },
             Ok(Parsed::V1(root)) => match file_text(&root, MAX_FILE_BYTES) {
                 Ok(text) => Loaded {
-                    store: FeedStore { root },
+                    store: FeedStore::of(root),
                     writes: vec![backup("v1-backup"), LoadWrite::Write(text)],
                 },
                 // `saveFeeds` threw inside the load: kept aside again, as
@@ -350,7 +384,7 @@ impl FeedStore {
                 out.set("identityCount", count_of(entry.get("identities")));
                 out.set(
                     "feedGranted",
-                    JsValue::Bool(truthy(entry.get("feedGranted"))),
+                    JsValue::Bool(!self.withheld.holds(origin) && truthy(entry.get("feedGranted"))),
                 );
                 out.set("grantedAt", or_falsy(entry.get("grantedAt"), JsValue::Null));
                 out.set("feedCount", count_of(entry.get("feeds")));
@@ -384,10 +418,7 @@ impl FeedStore {
             state.set(name, entry.get(name).cloned().unwrap_or(JsValue::Undefined));
         }
         state.set("identities", JsValue::Array(identities));
-        state.set(
-            "feedGranted",
-            JsValue::Bool(truthy(entry.get("feedGranted"))),
-        );
+        state.set("feedGranted", JsValue::Bool(self.has_feed_grant(key)));
         state.set("grantedAt", or_falsy(entry.get("grantedAt"), JsValue::Null));
         state.set("feedCount", count_of(entry.get("feeds")));
         Ok(Some(state))
@@ -530,8 +561,15 @@ impl FeedStore {
         })
     }
 
-    /// `hasFeedGrant(key)`.
+    /// `hasFeedGrant(key)`, false while its feed access is withheld
+    /// ([`FeedStore::withhold`]).
     pub fn has_feed_grant(&self, key: &JsString) -> bool {
+        !self.withheld.holds(key) && self.feed_granted_on_file(key)
+    }
+
+    /// Whether the site's entry holds its feed grant, withheld or not: what
+    /// a revoke takes back.
+    pub fn feed_granted_on_file(&self, key: &JsString) -> bool {
         self.entry(key)
             .is_some_and(|entry| truthy(entry.get("feedGranted")))
     }
@@ -1116,7 +1154,7 @@ impl FeedStore {
             Ok(())
         });
         let ((), text) = match made {
-            Err(StoreError::Full) if !granted && !self.has_feed_grant(key) => {
+            Err(StoreError::Full) if !granted && !self.feed_granted_on_file(key) => {
                 return Ok(Changed {
                     value: (),
                     write: None,

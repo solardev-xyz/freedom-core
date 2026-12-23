@@ -39,13 +39,18 @@
 //!   already handed to the keeper is still made, its answer dropped.
 //! - **An unsettled site** (D17): while a change of a site's feed identity
 //!   waits for a hold, or its manifest journal waits to be replayed, the
-//!   site takes no change of a user's that widens (the loop's, and
-//!   `swarm.identities`'): it is refused, to try again, rather than
-//!   queued, so none is reordered. A narrowing is never refused, and a
-//!   journal a user's narrowing came after is replayed for its narrowings
-//!   alone. The thread replays a waiting journal before such a change of
+//!   site takes no change of a user's that widens (the loop's, a manifest
+//!   decision's and `swarm.identities`'): it is refused, to try again,
+//!   rather than queued, so none is reordered. A narrowing is never
+//!   refused. The thread replays a waiting journal before such a change of
 //!   its own, and 1 s after it is left, doubling to a minute while it
-//!   fails ([`Engine::replay_journal`]).
+//!   fails ([`Engine::replay_journal`]), once it writes the Swarm grants.
+//! - **A decision's enables** (D17): a manifest op that may turn grants on
+//!   is numbered in the ledger as it comes ([`OpSlot::admitted`]), and each
+//!   enable it makes, or its journal's replay makes, is checked under the
+//!   grants' lock, in the step that writes it, against the user's
+//!   narrowings of that projection numbered since: one that came later
+//!   wins ([`crate::grants::SiteLedger::admits`]).
 //! - **A user's Swarm grant change** (D17), which the event loop writes
 //!   and then tells the thread ([`Engine::grant_changed`]), detaches the
 //!   projection from the site's manifest record as the reference's
@@ -54,9 +59,8 @@
 //!   It keeps its place among the site's `swarm.manifest` ops, as the
 //!   reference's per-site lock and its store's one queue of changes order
 //!   them: it waits for the site's ops that came before it (a check whose
-//!   fetch is out holds the record it read, and its decision would put the
-//!   projection back), and the site's ops that come after it wait for it
-//!   ([`OpPhase::Blocked`]). Its grant writes leave alone the site's
+//!   fetch is out may still decide on the site's record), and the site's
+//!   ops that come after it wait for it ([`OpPhase::Blocked`]). Its grant writes leave alone the site's
 //!   connection the loop made after the change (a page's connect that came
 //!   next), as the reference's detach, run inside the change, comes before
 //!   it ([`crate::grants::LoopConnects`]).
@@ -68,7 +72,9 @@ use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
 /// in the core"): well inside main's 15 s hang watchdog for the immediate
 /// `swarm.identities` and `swarm.manifest`.
 pub const HOLD_WAIT_MS: Ms = 10_000;
-use fc_swarm_provider::stores::manifests::{Effect as Projected, Projection};
+use crate::grants::{Admit, Narrowing, Unsettled};
+use fc_swarm_provider::ops::GrantRefusal;
+use fc_swarm_provider::stores::manifests::{Effect as Projected, Projection, Skip};
 
 /// `shell.swarm_manifest`'s body at most: the manifest's 8 KiB and a byte,
 /// so the check sees one past its bound (`permission-manifests.js:20`).
@@ -81,12 +87,9 @@ const MANIFEST_B64: usize = MANIFEST_MOST.div_ceil(3) * 4;
 /// reassembled (`b64(m) + 16 KiB`), the base64 text and the decoded bytes.
 pub const MANIFEST_CHARGE: usize = MANIFEST_MOST + 2 * MANIFEST_B64 + ENVELOPE;
 
-/// What the engine hands an op back.
-#[derive(Debug)]
-pub(super) enum OpInput {
-    /// Its change, which SW-1's hold deferred, made or refused.
-    Changed(Result<ChangeAnswer, ChangeError>),
-}
+/// What the engine hands an op back: its change, which SW-1's hold
+/// deferred, made or refused.
+pub(super) type OpInput = Result<ChangeAnswer, ChangeError>;
 
 /// A store op the engine holds, until it has answered and nothing of it is
 /// open.
@@ -113,6 +116,9 @@ pub(super) struct OpSlot {
     /// The sites whose Swarm grant a projection widened or narrowed, for
     /// `approval.changed` after the answer.
     changed: Vec<JsString>,
+    /// A decision's number in the ledger as it came (D17): every enable it
+    /// makes is checked against the user's narrowings numbered after it.
+    admitted: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,10 +256,12 @@ impl Engine {
         }
         self.next_ticket += 1;
         let ticket = Ticket(self.next_ticket);
+        let op = Op::new(call, ticket);
+        let admitted = op.decides().then(|| self.shared.ledger.admit());
         self.ops.insert(
             id,
             OpSlot {
-                op: Op::new(call, ticket),
+                op,
                 gated,
                 phase: OpPhase::Waiting,
                 arrived: now,
@@ -268,6 +276,7 @@ impl Engine {
                 asks: BTreeMap::new(),
                 waiting: None,
                 changed: Vec::new(),
+                admitted,
             },
         );
         if gated {
@@ -335,9 +344,11 @@ impl Engine {
             op,
             changed,
             inserted,
+            admitted,
             ..
         } = op;
-        let step = with_stores(shared, io, changed, inserted, None, |stores| {
+        let admitted = admitted.unwrap_or_else(|| shared.ledger.seq());
+        let step = with_stores(shared, io, changed, inserted, admitted, None, |stores| {
             op.start(stores)
         });
         self.op_step(io, now, id, step);
@@ -363,10 +374,12 @@ impl Engine {
             op,
             changed,
             inserted,
+            admitted,
             ..
         } = op;
-        let step = with_stores(shared, io, changed, inserted, None, |stores| match input {
-            OpInput::Changed(answer) => op.changed(answer, stores),
+        let admitted = admitted.unwrap_or_else(|| shared.ledger.seq());
+        let step = with_stores(shared, io, changed, inserted, admitted, None, |stores| {
+            op.changed(input, stores)
         });
         self.op_step(io, now, id, step);
         Ok(())
@@ -600,9 +613,11 @@ impl Engine {
             op,
             changed,
             inserted,
+            admitted,
             ..
         } = op;
-        let step = with_stores(shared, io, changed, inserted, None, |stores| {
+        let admitted = admitted.unwrap_or_else(|| shared.ledger.seq());
+        let step = with_stores(shared, io, changed, inserted, admitted, None, |stores| {
             op.answer(ask_id, event, stores)
         });
         self.op_step(io, now, id, step);
@@ -700,6 +715,9 @@ impl Engine {
         let Some(op) = self.ops.remove(&id) else {
             return;
         };
+        if let Some(admitted) = op.admitted {
+            self.shared.ledger.release(admitted);
+        }
         if op.base == 0 {
             return;
         }
@@ -762,10 +780,6 @@ impl Engine {
         let Some(op) = self.ops.get(&id) else {
             return;
         };
-        if op.waiting != Some(Waiting::Change) {
-            self.op_cancel(io, id, protocol_busy());
-            return;
-        }
         let ticket = op.op.ticket();
         if self.shared.keeper.take_deferred(ticket).is_some() {
             self.tickets.remove(&ticket);
@@ -824,12 +838,12 @@ impl Engine {
     /// D17: the event loop wrote a user's change of site `key`'s Swarm
     /// grant (a revoke, a rule, the messaging grant), and the manifest
     /// store detaches `projection` from the site's record once the site's
-    /// `swarm.manifest` ops that came before it have answered and SW-1's
-    /// hold defers nothing it makes ([module docs](self)). Its grant
-    /// writes leave alone a site the loop connected after its connect
-    /// numbered `since`, as the reference's detach, run inside the user's
-    /// change, comes before that connect. Nothing is answered. Before the
-    /// stores move, main holds the manifest store.
+    /// `swarm.manifest` ops that came before it have answered ([module
+    /// docs](self)). Its grant writes leave alone a site the loop connected
+    /// after `since`, the ledger's number when the change stood, as the
+    /// reference's detach, run inside the user's change, comes before that
+    /// connect. Nothing is answered. Before the stores move, main holds the
+    /// manifest store.
     pub fn grant_changed(
         &mut self,
         io: &mut impl Io,
@@ -921,11 +935,13 @@ impl Engine {
                 break;
             }
             let mut changed = Vec::new();
+            let now_seq = self.shared.ledger.seq();
             let step = with_stores(
                 &mut self.shared,
                 io,
                 &mut changed,
                 &mut None,
+                now_seq,
                 Some((&detach.key, detach.since)),
                 |stores| detach_step(stores, &detach),
             );
@@ -995,11 +1011,6 @@ impl Engine {
             }
             self.detaches.remove(at);
             moved = true;
-            // A disconnect's revoke of the site's feed grant is on disk now
-            // (its take-back settled first): it is owed no more.
-            if detach.projection == Projection::Connection {
-                self.shared.pay_owed();
-            }
         }
         let mut blocked: Vec<(u64, u64)> = self
             .ops
@@ -1087,17 +1098,22 @@ fn thrown_value(thrown: &fc_swarm_provider::stores::Thrown) -> Value {
 
 /// Runs `f` with the swarm thread's stores, at the wall clock; the sites
 /// whose Swarm grant a projection widened or narrowed are noted in
-/// `changed`, and a history row inserted in `inserted`. `detach`: a user's
-/// change's detach, its site and the number of the loop's last connect
-/// when the change stood (D17).
+/// `changed`, and a history row inserted in `inserted`. `admitted`: the
+/// ledger's number the running decision came at (D17). `detach`: a user's
+/// change's detach, its site and the ledger's number when the change stood
+/// (D17). The feed access the owed revokes withhold, and the sites whose
+/// identity change waits, are made current before and after, under the
+/// grants' lock.
 fn with_stores<R>(
     shared: &mut Shared,
     io: &mut impl Io,
     changed: &mut Vec<JsString>,
     inserted: &mut Option<i64>,
+    admitted: u64,
     detach: Option<(&JsString, u64)>,
     f: impl FnOnce(&mut ops::Stores<'_>) -> R,
 ) -> R {
+    shared.sync();
     let now_ms = io.wall_ms();
     let mut grants = GrantsWorld {
         grants: &shared.grants,
@@ -1105,8 +1121,11 @@ fn with_stores<R>(
         changed,
         now_ms,
         connects: &shared.connects,
-        journal: &shared.journal,
+        ledger: &shared.ledger,
+        owed: &shared.owed,
         detach,
+        admitted,
+        decided: Some(admitted),
     };
     let mut files = OpIo { io, inserted };
     let mut stores = ops::Stores {
@@ -1116,7 +1135,9 @@ fn with_stores<R>(
         grants: &mut grants,
         io: &mut files,
     };
-    f(&mut stores)
+    let made = f(&mut stores);
+    shared.sync();
+    made
 }
 
 /// Where one try of a detach got to.
@@ -1162,7 +1183,8 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
 /// The waiting manifest journal replayed ([`Engine::replay_journal`],
 /// D17).
 pub(super) fn replay_with(shared: &mut Shared, io: &mut impl Io, changed: &mut Vec<JsString>) {
-    with_stores(shared, io, changed, &mut None, None, |stores| {
+    let now = shared.ledger.seq();
+    with_stores(shared, io, changed, &mut None, now, None, |stores| {
         ops::recover(stores);
     });
 }
@@ -1174,7 +1196,8 @@ pub(super) fn settle_with(
     io: &mut impl Io,
     changed: &mut Vec<JsString>,
 ) -> bool {
-    with_stores(shared, io, changed, &mut None, None, ops::settle)
+    let now = shared.ledger.seq();
+    with_stores(shared, io, changed, &mut None, now, None, ops::settle)
 }
 
 /// The Swarm grants as a manifest's projections read and write them (D2).
@@ -1186,11 +1209,19 @@ struct GrantsWorld<'a> {
     /// The loop's numbered connects (D17): a disconnect here forgets the
     /// site's number with its entry.
     connects: &'a crate::grants::LoopConnects,
-    /// The site whose manifest journal waits (D17).
-    journal: &'a crate::grants::SiteJournal,
-    /// In a user's change's detach (D17): its site, and the number of the
-    /// loop's last connect when the change stood.
+    /// The ledger of the user's changes (D17).
+    ledger: &'a crate::grants::SiteLedger,
+    /// The owed revokes of the user's disconnects (D17).
+    owed: &'a crate::grants::OwedRevokes,
+    /// In a user's change's detach (D17): its site, and the ledger's
+    /// number when the change stood.
     detach: Option<(&'a JsString, u64)>,
+    /// The ledger's number the running decision came at (D17).
+    admitted: u64,
+    /// The number the decision whose enables are made now came at: the
+    /// running one's, or a journal's being replayed (`None`: one this
+    /// process didn't save, whose order isn't known).
+    decided: Option<u64>,
 }
 
 impl GrantsWorld<'_> {
@@ -1198,6 +1229,26 @@ impl GrantsWorld<'_> {
         self.grants
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The projection a grant effect turns on, if it turns one on.
+fn enabled(effect: Projected) -> Option<Projection> {
+    match effect {
+        Projected::Connect => Some(Projection::Connection),
+        Projected::Flag {
+            capability,
+            enabled: true,
+        } => Some(Projection::AutoApprove(capability)),
+        Projected::Messaging(true) => Some(Projection::MessagingGrant),
+        Projected::Storage(true) => Some(Projection::StorageGrant),
+        Projected::FeedGrant(true) => Some(Projection::FeedGrant),
+        Projected::CreateIdentity => Some(Projection::Identity),
+        Projected::Disconnect
+        | Projected::Flag { enabled: false, .. }
+        | Projected::Messaging(false)
+        | Projected::Storage(false)
+        | Projected::FeedGrant(false) => None,
     }
 }
 
@@ -1225,20 +1276,26 @@ impl ops::Grants for GrantsWorld<'_> {
     /// `swarm-permissions.js`'s change with `source: 'manifest'`, written
     /// as main's own (design 0012): a connection for a site without one,
     /// a disconnect, a rule, the messaging grant, the storage grant (its
-    /// batch claims kept either way).
-    fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), JsString> {
+    /// batch claims kept either way). An enable is checked against the
+    /// ledger in the same step as its write, under the store's lock
+    /// (D17): left undone where a user's narrowing of it came after the
+    /// decision, the decision's order isn't known, or the site waits.
+    fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), GrantRefusal> {
         let Some(writer) = self.writer.as_deref_mut() else {
             // The door lets no manifest op in before the grants move.
-            return Err(JsString::from("Internal error"));
+            return Err(GrantRefusal::Write(JsString::from("Internal error")));
         };
         let site = key.as_str();
         let now = self.now_ms;
-        let (connects, detach) = (self.connects, self.detach);
+        let (connects, detach, ledger, decided) =
+            (self.connects, self.detach, self.ledger, self.decided);
         let project = |store: &mut SwarmStore| -> GrantEffect {
             match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
                 Projected::Connect => store.connect(site, now).effect,
-                // The site's number goes with its entry.
+                // The site's number goes with its entry: a narrowing, which
+                // stands once made, its write failed or not, and which the
+                // file keeps room for (D17).
                 Projected::Disconnect => {
                     let applied = store.revoke(site);
                     if applied.value {
@@ -1258,7 +1315,25 @@ impl ops::Grants for GrantsWorld<'_> {
                 Projected::FeedGrant(_) | Projected::CreateIdentity => GrantEffect::Unchanged,
             }
         };
+        let mut skipped = None;
         let mut change = |store: &mut SwarmStore| -> Applied<()> {
+            let unchanged = Applied {
+                value: (),
+                effect: GrantEffect::Unchanged,
+            };
+            if let Some(projection) = enabled(effect) {
+                match ledger.admits(site, projection, decided) {
+                    Admit::Yes => {}
+                    Admit::Later => {
+                        skipped = Some(Skip::Later);
+                        return unchanged;
+                    }
+                    Admit::Not => {
+                        skipped = Some(Skip::Undone);
+                        return unchanged;
+                    }
+                }
+            }
             // D17: the reference's detach runs inside the user's change, so
             // the site's connection the loop made after it (a page's
             // connect that came next) stands, and nothing is widened on it.
@@ -1271,26 +1346,15 @@ impl ops::Grants for GrantsWorld<'_> {
             // gone (#689).
             let fresh = detach
                 .is_some_and(|(own, since)| own.as_str() == site && connects.after(site, since));
-            if !fresh {
-                return Applied {
-                    value: (),
-                    effect: project(store),
-                };
+            if fresh && matches!(effect, Projected::Disconnect) {
+                return unchanged;
             }
-            if matches!(effect, Projected::Disconnect) {
-                return Applied {
-                    value: (),
-                    effect: GrantEffect::Unchanged,
-                };
-            }
-            // Only a narrowing, as the store itself classes the change.
             let mut next = store.clone();
             let made = project(&mut next);
-            if made != GrantEffect::Narrowing {
-                return Applied {
-                    value: (),
-                    effect: GrantEffect::Unchanged,
-                };
+            // Only a narrowing on a later connection, as the store itself
+            // classes the change.
+            if fresh && made != GrantEffect::Narrowing {
+                return unchanged;
             }
             *store = next;
             Applied {
@@ -1305,8 +1369,12 @@ impl ops::Grants for GrantsWorld<'_> {
         ) {
             self.changed.push(key.clone());
         }
+        if let Some(skip) = skipped {
+            return Err(GrantRefusal::Skipped(skip));
+        }
         match written.error {
-            Some(text) => Err(text),
+            Some(_) if written.full => Err(GrantRefusal::Full),
+            Some(text) => Err(GrantRefusal::Write(text)),
             None => Ok(()),
         }
     }
@@ -1322,24 +1390,62 @@ impl ops::Grants for GrantsWorld<'_> {
         }
     }
 
-    fn replay_whole(&self, origin: &JsString, own: bool) -> bool {
+    fn admits(&self, key: &JsString, projection: Projection) -> Option<Skip> {
         let _locked = self.store();
-        own && !self.journal.narrowed(origin.as_str())
+        match self.ledger.admits(key.as_str(), projection, self.decided) {
+            Admit::Yes => None,
+            Admit::Later => Some(Skip::Later),
+            Admit::Not => Some(Skip::Undone),
+        }
     }
 
     fn narrowing(&mut self, key: &JsString) {
         let _locked = self.store();
-        self.journal.narrowing(key.as_str());
+        self.ledger
+            .note(key.as_str(), Narrowing::Of(&[Projection::FeedGrant]));
     }
 
     fn unsettled(&self, key: &JsString) -> bool {
         let _locked = self.store();
-        self.journal.unsettled(key.as_str())
+        self.ledger.unsettled(key.as_str()) == Some(Unsettled::Journal)
+    }
+
+    /// Only while the thread writes the Swarm grants (D2): a journal's
+    /// replay before then would commit away projections it couldn't make.
+    fn can_replay(&self) -> bool {
+        self.writer.is_some()
+    }
+
+    fn owes(&self, key: &JsString) -> bool {
+        self.owed.owes(key.as_str())
+    }
+
+    fn pay(&mut self, key: &JsString) -> bool {
+        self.owed.pay_one(key.as_str())
+    }
+
+    fn owe_feed(&mut self, key: &JsString) -> bool {
+        self.owed.owe_feed(key.as_str())
     }
 
     fn journal(&mut self, journal: fc_swarm_provider::stores::manifests::Journal<'_>) {
-        let _locked = self.store();
-        self.journal.journal(journal);
+        use fc_swarm_provider::stores::manifests::Journal;
+        let locked = self
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let decided = match journal {
+            Journal::Decided(_) => Some(Some(self.admitted)),
+            Journal::Replay { origin, own } => {
+                Some(own.then(|| self.ledger.decided(origin.as_str())).flatten())
+            }
+            Journal::Read(_) | Journal::None | Journal::Dropped(_) => None,
+        };
+        self.ledger.journal(journal, self.admitted);
+        drop(locked);
+        if let Some(decided) = decided {
+            self.decided = decided;
+        }
     }
 }
 
@@ -1362,7 +1468,7 @@ struct OpIo<'a, I: Io> {
 }
 
 impl<I: Io> ops::Io for OpIo<'_, I> {
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
         self.io.write_feeds(text)
     }
 

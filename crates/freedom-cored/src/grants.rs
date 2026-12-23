@@ -58,10 +58,12 @@
 //! which the detach's disconnect finds already made). So are the loop's
 //! connects ([`LoopConnects`]): the swarm thread runs a user's change's
 //! detach after the loop has answered the change, and maybe a page's
-//! connect after it, which the detach leaves (D17); the site whose
-//! manifest journal waits, whose widening changes the loop refuses until it
-//! is replayed ([`SiteJournal`], D17); and the sites whose feed grant a
-//! user's disconnect still owes a revoke ([`OwedRevokes`], D17).
+//! connect after it, which the detach leaves (D17); the ledger of the
+//! user's changes, each numbered, against which a manifest decision's
+//! enables are checked, and of the sites that take no widening change
+//! while their journal or an identity change waits ([`SiteLedger`], D17);
+//! and the sites whose feed grant a user's disconnect still owes a revoke
+//! ([`OwedRevokes`], D17).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -74,19 +76,33 @@ use fc_approval::stores::{
     Refused, STORAGE_CLAIMS_FILE, StoreKind, SwarmStore, Unreadable,
 };
 
+use crate::testhooks::GrantWrite;
 use fc_store::file::{Read, read_file, set_aside, write_file};
 use fc_store::fsx::{self, Done};
-use fc_swarm_provider::stores::manifests::Journal;
 
-use crate::testhooks::GrantWrite;
+mod ledger;
+mod owed;
+
+pub use ledger::{Admit, Narrowing, SiteLedger, Unsettled};
+#[cfg(test)]
+pub use owed::OWED_REVOKES_DIR;
+pub use owed::OwedRevokes;
 
 /// A store kept in one of the four files.
 pub trait StoreFile: Clone + Default {
     const KIND: StoreKind;
+    /// The most its file may hold, read.
+    const READ_BOUND: usize = MAX_FILE_BYTES;
     /// The store as its file's bytes give it (`wall_s`: x402's caps expire
     /// on the wall clock as they load).
     fn from_bytes(bytes: &[u8], wall_s: u64) -> Result<Self, Unreadable>;
     fn file_text(&self) -> Result<String, Refused>;
+    /// The file's text after a change that had `effect`: within the bound
+    /// for every change but the Swarm store's narrowings, which keep room
+    /// past it (design 0015, D17).
+    fn file_text_after(&self, _effect: Effect) -> Result<String, Refused> {
+        self.file_text()
+    }
     /// The store in memory: borrowed, or a copy taken under the shared
     /// Swarm store's lock.
     fn slot(grants: &Grants) -> Cow<'_, Self>;
@@ -125,11 +141,15 @@ impl StoreFile for DappStore {
 
 impl StoreFile for SwarmStore {
     const KIND: StoreKind = StoreKind::Swarm;
+    const READ_BOUND: usize = fc_approval::stores::MAX_HELD_SWARM_BYTES;
     fn from_bytes(bytes: &[u8], _wall_s: u64) -> Result<Self, Unreadable> {
         SwarmStore::load(bytes)
     }
     fn file_text(&self) -> Result<String, Refused> {
         self.text()
+    }
+    fn file_text_after(&self, effect: Effect) -> Result<String, Refused> {
+        self.text_after(effect)
     }
     fn slot(grants: &Grants) -> Cow<'_, Self> {
         Cow::Owned(grants.swarm().clone())
@@ -237,21 +257,21 @@ pub enum WriteFailure {
     /// as it was. `applied`: the change is active in memory all the same
     /// (a narrowing), and the store's next write carries it.
     Io { applied: bool },
-    /// A widening of a Swarm site whose manifest journal waits (D17,
-    /// [`SiteJournal`]): refused, nothing changed, to try again once the
-    /// journal is replayed.
-    Unsettled,
+    /// A widening of an unsettled Swarm site (D17, [`SiteLedger`]): its
+    /// manifest journal, or a change of its feed identity, waits. Refused,
+    /// nothing changed, to try again once that ends.
+    Unsettled(Unsettled),
 }
 
 /// How a change of a site's Swarm grants reaches (D17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
-    /// It turns something on: refused while the site is unsettled.
+    /// It turns something on (an ACT share too): refused while the site is
+    /// unsettled.
     Widens,
-    /// It only takes access away: never refused, and noted.
-    Narrows,
-    /// No projection a manifest manages (an ACT share).
-    Neither,
+    /// It only takes access away, as it says: never refused, and numbered
+    /// in the ledger as it stands.
+    Narrows(Narrowing),
 }
 
 /// A change made.
@@ -283,8 +303,6 @@ pub struct SwarmFile {
     pub path: PathBuf,
     behind: Arc<AtomicBool>,
     pub connects: LoopConnects,
-    pub journal: SiteJournal,
-    pub owed: OwedRevokes,
 }
 
 /// The event loop's connects in the shared Swarm store (design 0015, D17):
@@ -300,9 +318,10 @@ pub struct SwarmFile {
 /// the change, and once the site's earlier `swarm.manifest` ops have
 /// answered: by then the loop may have written a page's connect that came
 /// after the change, which the detach's disconnect would take back. So a
-/// user's change carries the number of the loop's last connect when it
-/// stood ([`Grants::swarm_connected`]), and its detach leaves alone a site
-/// the loop connected after it ([`LoopConnects::after`]).
+/// user's change carries the ledger's number when it stood
+/// ([`Grants::swarm_connected`]), each connect is numbered there too
+/// ([`SiteLedger::note`]), and the detach leaves alone a site the loop
+/// connected after it ([`LoopConnects::after`]).
 ///
 /// A site's number goes with its entry, whichever writer removes it (the
 /// loop's revoke, a projection's or a detach's disconnect on the swarm
@@ -347,220 +366,6 @@ impl LoopConnects {
     }
 }
 
-/// The site whose manifest journal waits (design 0015, D17), shared by the
-/// event loop and the swarm thread, each reading and setting it under the
-/// Swarm store's lock, so a change and the journal's state are one step to
-/// the other thread.
-///
-/// A manifest transaction saves a journal of its operations before it
-/// applies them, and one a failed write or a crash leaves is replayed
-/// before the next manifest change. While a site's journal waits (or may:
-/// a save that failed left the store unread), the site is unsettled: the
-/// loop refuses every change of its grants that widens, to try again once
-/// the swarm thread has replayed the journal, so none comes between the
-/// journal and its replay, as none does in the reference's order (the
-/// site's lock). A narrowing is never refused: it is made, and noted, and
-/// the journal's replay then makes its narrowings alone, as it does for a
-/// journal this run didn't save.
-#[derive(Debug, Clone, Default)]
-pub struct SiteJournal(Arc<Mutex<Pending>>);
-
-#[derive(Debug, Default)]
-struct Pending {
-    /// The site whose journal waits, or may.
-    site: Option<String>,
-    /// A user narrowed it since the journal was decided.
-    narrowed: bool,
-}
-
-impl SiteJournal {
-    /// The manifest store's journal decided, read, gone or cut to its
-    /// narrowings.
-    pub fn journal(&self, journal: Journal<'_>) {
-        let mut pending = self.lock();
-        match journal {
-            Journal::Decided(site) => {
-                pending.site = Some(site.as_str().to_owned());
-                pending.narrowed = false;
-            }
-            Journal::Read(site) => {
-                if pending.site.as_deref() != Some(site.as_str()) {
-                    pending.narrowed = false;
-                }
-                pending.site = Some(site.as_str().to_owned());
-            }
-            Journal::None => {
-                pending.site = None;
-                pending.narrowed = false;
-            }
-            Journal::Dropped(site) => crate::log::warn(
-                "a waiting Swarm manifest journal's widening doesn't fit its store: its narrowings alone are made",
-                serde_json::json!({ "site_bytes": site.as_str().len() }),
-            ),
-        }
-    }
-
-    /// Whether a site's journal waits.
-    pub fn waits(&self) -> bool {
-        self.lock().site.is_some()
-    }
-
-    /// Whether site `key`'s journal waits: it takes no change that widens.
-    /// Under the Swarm store's lock.
-    pub fn unsettled(&self, key: &str) -> bool {
-        self.lock().site.as_deref() == Some(key)
-    }
-
-    /// A user narrowed site `key`'s grants. Under the Swarm store's lock.
-    pub fn narrowing(&self, key: &str) {
-        let mut pending = self.lock();
-        if pending.site.as_deref() == Some(key) {
-            pending.narrowed = true;
-        }
-    }
-
-    /// Whether a user narrowed site `key` since its journal was decided.
-    /// Under the Swarm store's lock.
-    pub fn narrowed(&self, key: &str) -> bool {
-        let pending = self.lock();
-        pending.narrowed && pending.site.as_deref() == Some(key)
-    }
-
-    /// A poisoned lock still holds a whole state: each is set in one step.
-    fn lock(&self) -> MutexGuard<'_, Pending> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-/// `swarm-feed-revokes.json` beside `swarm-permissions.json`: the sites a
-/// user's disconnect owes a feed-grant revoke (design 0015, D17). The loop
-/// writes a site in durably before the disconnect's own write; the swarm
-/// thread takes it out once the site's feed grant is off on disk (the
-/// disconnect's detach takes it back); at the start, the thread makes each
-/// revoke still owed. The feed grant lives in another file than the
-/// connection, so without it a crash between the disconnect and its detach
-/// would leave the feed grant on beside a connection the page made again.
-#[derive(Debug, Clone, Default)]
-pub struct OwedRevokes(Arc<Mutex<Owed>>);
-
-/// The file's name.
-pub const OWED_REVOKES_FILE: &str = "swarm-feed-revokes.json";
-
-/// The file's bound, at most.
-const MAX_OWED_BYTES: usize = 1024 * 1024;
-
-#[derive(Debug, Default)]
-struct Owed {
-    path: Option<PathBuf>,
-    sites: Vec<String>,
-    /// The file is behind memory: its last write failed.
-    behind: bool,
-}
-
-impl OwedRevokes {
-    /// The file under `root`, read into the shared sites: missing, none;
-    /// one that can't be read is renamed aside, and none is owed.
-    fn load(&self, root: &Path) {
-        *self.lock() = Owed::load(root);
-    }
-}
-
-impl Owed {
-    fn load(root: &Path) -> Owed {
-        let path = root.join(OWED_REVOKES_FILE);
-        let sites = match read_file(&path, MAX_OWED_BYTES) {
-            Read::Missing => Vec::new(),
-            Read::Bytes(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .and_then(|file| {
-                    file.get("sites")?
-                        .as_array()?
-                        .iter()
-                        .map(|site| site.as_str().map(str::to_owned))
-                        .collect::<Option<Vec<String>>>()
-                })
-                .unwrap_or_else(|| {
-                    let renamed = set_aside(root, OWED_REVOKES_FILE);
-                    crate::log::warn(
-                        "the owed feed revokes can't be read: renamed aside",
-                        serde_json::json!({ "renamed": renamed.is_ok() }),
-                    );
-                    Vec::new()
-                }),
-            Read::Unreadable | Read::Failed(_) => {
-                let renamed = set_aside(root, OWED_REVOKES_FILE);
-                crate::log::warn(
-                    "the owed feed revokes can't be read: renamed aside",
-                    serde_json::json!({ "renamed": renamed.is_ok() }),
-                );
-                Vec::new()
-            }
-        };
-        Owed {
-            path: Some(path),
-            sites,
-            behind: false,
-        }
-    }
-}
-
-impl OwedRevokes {
-    /// Site `key`'s feed grant owed a revoke, written before the
-    /// disconnect's own write. A failed write leaves it owed in memory, and
-    /// the next write carries it.
-    pub fn owe(&self, key: &str) {
-        let mut owed = self.lock();
-        if !owed.sites.iter().any(|site| site == key) {
-            owed.sites.push(key.to_owned());
-            owed.write();
-        }
-    }
-
-    /// The sites owed a revoke.
-    pub fn owed(&self) -> Vec<String> {
-        self.lock().sites.clone()
-    }
-
-    /// The sites in `paid` owe nothing any more: their feed grant is off on
-    /// disk.
-    pub fn paid(&self, paid: &[String]) {
-        let mut owed = self.lock();
-        let before = owed.sites.len();
-        owed.sites.retain(|site| !paid.contains(site));
-        if owed.sites.len() != before || owed.behind {
-            owed.write();
-        }
-    }
-
-    /// A poisoned lock still holds whole sites: each is set in one step.
-    fn lock(&self) -> MutexGuard<'_, Owed> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl Owed {
-    /// The file written as memory holds it (an empty list once none is
-    /// owed).
-    fn write(&mut self) {
-        let Some(path) = self.path.as_ref() else {
-            return;
-        };
-        let text = serde_json::json!({ "version": 1, "sites": self.sites }).to_string();
-        let written = write_file(path, text.as_bytes(), &GrantWrite("swarm_owed")).is_ok();
-        self.behind = !written;
-        if !written {
-            crate::log::error(
-                "the owed feed revokes could not be written",
-                serde_json::json!({ "owed": self.sites.len() }),
-            );
-        }
-    }
-}
-
 /// The four stores and where they live.
 #[derive(Default)]
 pub struct Grants {
@@ -576,12 +381,10 @@ pub struct Grants {
     /// The Swarm store's file is behind memory, shared with the swarm
     /// thread ([`SwarmFile`]).
     swarm_behind: Arc<AtomicBool>,
-    /// The number of the loop's last Swarm connect (D17).
-    swarm_connected: u64,
     /// Shared with the swarm thread ([`SwarmFile`]).
     swarm_connects: LoopConnects,
     /// Shared with the swarm thread ([`SwarmFile`]).
-    swarm_journal: SiteJournal,
+    swarm_ledger: SiteLedger,
     /// Shared with the swarm thread ([`SwarmFile`]).
     swarm_owed: OwedRevokes,
     radicle: RadicleStore,
@@ -611,19 +414,28 @@ impl Grants {
             path: self.path(StoreKind::Swarm)?,
             behind: Arc::clone(&self.swarm_behind),
             connects: self.swarm_connects.clone(),
-            journal: self.swarm_journal.clone(),
-            owed: self.swarm_owed.clone(),
         })
     }
 
-    /// The number of the loop's last Swarm connect, which a user's change
-    /// carries to its detach (D17, [`LoopConnects`]).
+    /// The ledger's last number, which a user's change carries to its
+    /// detach (D17, [`LoopConnects`]).
     pub fn swarm_connected(&self) -> u64 {
-        self.swarm_connected
+        self.swarm_ledger.seq()
     }
 
-    /// The loop's numbered Swarm connects, for its revoke to forget a site's
-    /// number as it removes the site's entry, under the store's lock.
+    /// The hello named `swarm_stores` in `store_moved`: the swarm thread
+    /// writes the feed store, so the debts a user's disconnect owes it are
+    /// read now, and the loop records new ones while it writes the Swarm
+    /// grants too (D17, [`OwedRevokes`]).
+    pub fn configure_feed_owner(&mut self) {
+        if let Some(root) = self.root.clone() {
+            let records = self.moved(StoreKind::Swarm);
+            self.swarm_owed.load(&root, records);
+        }
+    }
+
+    /// The loop's numbered Swarm connects.
+    #[cfg(test)]
     pub fn swarm_connects(&self) -> &LoopConnects {
         &self.swarm_connects
     }
@@ -632,6 +444,12 @@ impl Grants {
     /// [`OwedRevokes`]).
     pub fn swarm_owed(&self) -> &OwedRevokes {
         &self.swarm_owed
+    }
+
+    /// What the swarm thread shares with the loop whether or not the Swarm
+    /// grants have moved (D17): the ledger, and the owed revokes.
+    pub fn swarm_shared(&self) -> (SiteLedger, OwedRevokes) {
+        (self.swarm_ledger.clone(), self.swarm_owed.clone())
     }
 
     /// The shared Swarm store, locked. A poisoned lock still holds a whole
@@ -666,9 +484,6 @@ impl Grants {
             *swarm = store;
             // None of the loop's connects stands in a store just loaded.
             self.swarm_connects.lock().clear();
-            if let Some(root) = self.root.as_ref() {
-                self.swarm_owed.load(root);
-            }
         }
         if self.moved(StoreKind::Radicle) {
             self.radicle = self.load_moved::<RadicleStore>(wall_s);
@@ -697,7 +512,7 @@ impl Grants {
                 serde_json::json!({ "store": S::KIND.name(), "kind": e.kind().to_string() }),
             );
         }
-        let loaded = match read_file(&path, MAX_FILE_BYTES) {
+        let loaded = match read_file(&path, S::READ_BOUND) {
             Read::Missing => return S::default(),
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
             Read::Unreadable | Read::Failed(_) => None,
@@ -724,7 +539,7 @@ impl Grants {
         let Some(path) = self.path(S::KIND) else {
             return Cow::Owned(S::default());
         };
-        let store = match read_file(&path, MAX_FILE_BYTES) {
+        let store = match read_file(&path, S::READ_BOUND) {
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).unwrap_or_default(),
             Read::Missing | Read::Unreadable | Read::Failed(_) => S::default(),
         };
@@ -738,7 +553,7 @@ impl Grants {
         &mut self,
         change: impl FnOnce(&mut S) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
-        self.write_change(change, false, || false, || {})
+        self.write_change(change, false, || None, |_| {})
     }
 
     /// Site `key`'s connect in the Swarm store, which the event loop writes
@@ -753,37 +568,46 @@ impl Grants {
         key: &str,
         now_ms: u64,
     ) -> Result<Written<fc_json::JsValue>, WriteFailure> {
-        self.swarm_connected += 1;
-        let number = self.swarm_connected;
         let connects = self.swarm_connects.clone();
-        let journal = self.swarm_journal.clone();
+        let ledger = self.swarm_ledger.clone();
         self.write_change(
             |store: &mut SwarmStore| store.connect(key, now_ms),
             false,
-            || journal.unsettled(key),
-            || connects.connected(key, number),
+            || ledger.unsettled(key),
+            |_| {
+                let number = ledger.note(key, Narrowing::Entry);
+                connects.connected(key, number);
+            },
         )
     }
 
     /// A change of site `key`'s Swarm grants on the loop that `reach`es as
-    /// it says (D17, [`SiteJournal`]): as [`Grants::write`], but a widening
-    /// is refused ([`WriteFailure::Unsettled`]) while the site's manifest
-    /// journal waits, and a narrowing that stands in memory is noted, each
-    /// under the store's lock.
+    /// it says (D17, [`SiteLedger`]): as [`Grants::write`], but a widening
+    /// is refused ([`WriteFailure::Unsettled`]) while the site is
+    /// unsettled, and a narrowing that stands in memory is numbered in the
+    /// ledger, a disconnect's taking the site's connect number with its
+    /// entry, each under the store's lock.
     pub fn write_swarm<T>(
         &mut self,
         key: &str,
         reach: Reach,
         change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
-        let journal = self.swarm_journal.clone();
+        let ledger = self.swarm_ledger.clone();
+        let connects = self.swarm_connects.clone();
         self.write_change(
             change,
             false,
-            || reach == Reach::Widens && journal.unsettled(key),
-            || {
-                if reach == Reach::Narrows {
-                    journal.narrowing(key);
+            || match reach {
+                Reach::Widens => ledger.unsettled(key),
+                Reach::Narrows(_) => None,
+            },
+            |effect| {
+                if let (Reach::Narrows(narrowing), Effect::Narrowing) = (reach, effect) {
+                    ledger.note(key, narrowing);
+                    if narrowing == Narrowing::All {
+                        connects.forget(key);
+                    }
                 }
             },
         )
@@ -799,19 +623,19 @@ impl Grants {
         &mut self,
         change: impl FnOnce(&mut S) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
-        self.write_change(change, true, || false, || {})
+        self.write_change(change, true, || None, |_| {})
     }
 
     /// The write itself; `refused`, asked under the store's lock first,
     /// refuses it ([`WriteFailure::Unsettled`]); `in_place` runs under the
-    /// lock once the change stands in memory: written, one that changed
-    /// nothing, or a narrowing whose write failed.
+    /// lock once the change stands in memory (written, one that changed
+    /// nothing, or a narrowing whose write failed), with its effect.
     fn write_change<S: StoreFile, T>(
         &mut self,
         change: impl FnOnce(&mut S) -> Applied<T>,
         through: bool,
-        refused: impl FnOnce() -> bool,
-        in_place: impl FnOnce(),
+        refused: impl FnOnce() -> Option<Unsettled>,
+        in_place: impl FnOnce(Effect),
     ) -> Result<Written<T>, WriteFailure> {
         if !self.moved(S::KIND) {
             return Err(WriteFailure::NotMoved);
@@ -826,8 +650,8 @@ impl Grants {
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
         let (result, file) = S::locked(self, |slot| {
-            if refused() {
-                return (Err(WriteFailure::Unsettled), File::Unchanged);
+            if let Some(unsettled) = refused() {
+                return (Err(WriteFailure::Unsettled(unsettled)), File::Unchanged);
             }
             if let Some(dir) = path.parent() {
                 S::refresh_claims(slot, dir);
@@ -835,12 +659,22 @@ impl Grants {
             let behind = shared
                 .as_ref()
                 .map_or(own, |behind| behind.load(Ordering::SeqCst));
-            let (result, file) = write_slot(slot, &path, change, through && behind);
+            let mut effect = Effect::Unchanged;
+            let (result, file) = write_slot(
+                slot,
+                &path,
+                |next: &mut S| {
+                    let applied = change(next);
+                    effect = applied.effect;
+                    applied
+                },
+                through && behind,
+            );
             if let Some(behind) = &shared {
                 file.mark(behind);
             }
             if result.is_ok() || matches!(file, File::Behind) {
-                in_place();
+                in_place(effect);
             }
             (result, file)
         });
@@ -946,7 +780,7 @@ fn write_slot<S: StoreFile, T>(
         };
         return (Ok(written), File::Unchanged);
     }
-    let text = match next.file_text() {
+    let text = match next.file_text_after(applied.effect) {
         Ok(text) => text,
         Err(refused) => return (Err(WriteFailure::Bounds(refused)), File::Unchanged),
     };
@@ -1318,5 +1152,57 @@ mod tests {
         std::fs::remove_dir_all(&file.path).unwrap();
         grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
         assert_eq!(connects.len(), 0);
+    }
+
+    /// D17 (Codex's second review of #704, finding 7): a
+    /// `swarm-permissions.json` of exactly 4 MiB, its publish rule on. The
+    /// loop's rule off adds a byte, and is written now (it used to be
+    /// refused, leaving the rule on); the next start reads the file it
+    /// leaves. A widening at the bound is still refused, and changes
+    /// nothing.
+    #[test]
+    fn a_rule_off_at_the_permission_files_bound_is_written() {
+        use fc_approval::stores::SwarmFlag;
+        let dir = tempfile::tempdir().unwrap();
+        let file = |pad: usize| {
+            format!(
+                r#"{{"{SITE}":{{"origin":"{SITE}","autoApprove":{{"publish":true,"feeds":true,"signing":true,"messaging":true,"storage":true}},"pad":"{}"}}}}"#,
+                "x".repeat(pad)
+            )
+        };
+        let probe = SwarmStore::load(file(0).as_bytes())
+            .unwrap()
+            .text()
+            .unwrap()
+            .len();
+        let text = SwarmStore::load(file(MAX_FILE_BYTES - probe).as_bytes())
+            .unwrap()
+            .text()
+            .unwrap();
+        assert_eq!(text.len(), MAX_FILE_BYTES);
+        std::fs::write(dir.path().join("swarm-permissions.json"), &text).unwrap();
+        let mut grants = swarm_grants(dir.path());
+        let off = Reach::Narrows(Narrowing::Of(&[]));
+        grants
+            .write_swarm(SITE, off, |store| {
+                store.set_flag(SITE, SwarmFlag::Publish, false)
+            })
+            .unwrap();
+        let written = std::fs::read(dir.path().join("swarm-permissions.json")).unwrap();
+        assert_eq!(written.len(), MAX_FILE_BYTES + 1);
+        let again = swarm_grants(dir.path());
+        let store = again.view::<SwarmStore>(0);
+        assert!(
+            !store.flag(SITE, SwarmFlag::Publish),
+            "the next start reads it off"
+        );
+        assert!(store.flag(SITE, SwarmFlag::Signing));
+        let refused =
+            grants.write_swarm(SITE, Reach::Widens, |store| store.grant_messaging(SITE, 1));
+        assert!(
+            matches!(refused, Err(WriteFailure::Bounds(_))),
+            "{refused:?}"
+        );
+        assert!(!grants.view::<SwarmStore>(0).has_messaging(SITE));
     }
 }

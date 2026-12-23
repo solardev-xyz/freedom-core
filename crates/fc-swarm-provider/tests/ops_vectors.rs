@@ -44,8 +44,8 @@ use fc_json::{JsString, JsValue};
 use fc_swarm_provider::machine::SignKey;
 use fc_swarm_provider::machine::keeper::{HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::ops::{
-    self, Call, Caller, Detached, Event, Fetch, Grants, Io, Need, Op, Outcome, Refused, Step,
-    Stores, Waiting,
+    self, Call, Caller, Detached, Event, Fetch, GrantRefusal, Grants, Io, Need, Op, Outcome,
+    Refused, Step, Stores, Waiting,
 };
 use fc_swarm_provider::site_keys::SiteKey;
 use fc_swarm_provider::stores::Thrown;
@@ -442,7 +442,7 @@ impl Grants for GrantMirror {
             == Some(&JsValue::Bool(true))
     }
 
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString> {
+    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), GrantRefusal> {
         let record = self.of(key).cloned();
         match effect {
             Effect::Connect => {
@@ -544,13 +544,13 @@ impl Disk {
 }
 
 impl Io for Disk {
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
         if self.fail == Some(feeds::FILE_NAME) {
             return Err(JsString::from("ENOSPC: no space left on device, write"));
         }
         self.dir
             .insert(feeds::FILE_NAME.to_owned(), text.to_owned());
-        Ok(())
+        Ok(true)
     }
 
     fn read_manifests(&mut self) -> Option<Vec<u8>> {
@@ -1900,7 +1900,7 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
         fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
             self.0.auto_approve(key, capability)
         }
-        fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString> {
+        fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), GrantRefusal> {
             self.0.apply(key, effect)
         }
         fn settle(&mut self) -> Result<(), JsString> {
@@ -3012,7 +3012,7 @@ fn main_s_history_ops_refuse_and_fail() {
     // A write that fails: its text, thrown.
     struct Failing;
     impl Io for Failing {
-        fn write_feeds(&mut self, _: &str) -> Result<(), JsString> {
+        fn write_feeds(&mut self, _: &str) -> Result<bool, JsString> {
             unreachable!()
         }
         fn read_manifests(&mut self) -> Option<Vec<u8>> {

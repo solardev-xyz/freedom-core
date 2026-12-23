@@ -37,7 +37,11 @@
 //! copy kept only once the write succeeded. The write is synchronous on the
 //! swarm thread (0001's `fsx::replace`), so no machine step ever sees a
 //! change that isn't on disk, and none lands between a re-check and its
-//! hold.
+//! hold. Two exceptions: a narrowing made sure of ([`Keeper::apply_through`])
+//! stands in memory even when its write fails, the file behind until a
+//! write succeeds; and a write whose directory flush failed is in place but
+//! may not survive power loss, so it is written again until one is durable
+//! ([`Keeper::durable`]).
 
 use std::collections::VecDeque;
 
@@ -122,16 +126,70 @@ pub struct Keeper {
     /// failed stands in memory alone ([`Keeper::apply_through`]), until a
     /// write succeeds.
     behind: bool,
+    /// The file's last write was flushed (or none was made).
+    durable: bool,
+    /// The store is known to be what the file holds: it loaded, or there
+    /// was none, or the keeper has written it durably since.
+    known: bool,
 }
 
 impl Keeper {
     pub fn new(store: FeedStore) -> Keeper {
+        Keeper::with_evidence(store, true)
+    }
+
+    /// The store as it loaded; `known`: it is what the file holds (it
+    /// parsed, or there was none), not a load that left the file where it
+    /// is (a read whose rename aside failed, a migration whose write
+    /// failed).
+    pub fn with_evidence(store: FeedStore, known: bool) -> Keeper {
         Keeper {
             store,
             holds: Vec::new(),
             deferred: VecDeque::new(),
             behind: false,
+            durable: true,
+            known,
         }
+    }
+
+    /// Whether the store is what the file holds ([`Keeper::with_evidence`]):
+    /// only then does a grant it reads off say the file holds it off.
+    pub fn known(&self) -> bool {
+        self.known
+    }
+
+    /// Whether the file's last write was flushed: until one is, it may not
+    /// survive power loss.
+    pub fn durable(&self) -> bool {
+        self.durable
+    }
+
+    /// The sites whose feed access is withheld from now on
+    /// ([`FeedStore::withhold`]).
+    pub fn withhold(&mut self, withheld: crate::stores::feeds::Withheld) {
+        self.store.withhold(withheld);
+    }
+
+    /// The sites a deferred change waits for, each once.
+    pub fn waiting_sites(&self) -> Vec<String> {
+        let mut sites: Vec<String> = self
+            .deferred
+            .iter()
+            .filter_map(|(_, change)| change.key())
+            .map(|key| key.as_str().to_owned())
+            .collect();
+        sites.sort();
+        sites.dedup();
+        sites
+    }
+
+    /// A write's outcome taken in: the file holds memory's store, flushed
+    /// or not.
+    fn written(&mut self, durable: bool) {
+        self.behind = false;
+        self.durable = durable;
+        self.known |= durable;
     }
 
     /// The store as it stands: what every request reads.
@@ -165,6 +223,20 @@ impl Keeper {
             .any(|(_, change)| change.key() == Some(key))
     }
 
+    /// Makes `change` now unless a hold would defer it (`None`): a change
+    /// no caller waits for, as a manifest's projections are.
+    pub fn apply_now(
+        &mut self,
+        change: &FeedChange,
+        now_ms: u64,
+        write: &mut impl FnMut(&str) -> Result<bool, JsString>,
+    ) -> Option<Result<ChangeAnswer, ChangeError>> {
+        if self.defers(change) {
+            return None;
+        }
+        Some(self.apply(change, now_ms, write))
+    }
+
     /// Makes `change` now, or defers it while a hold could see it. `write`
     /// is the durable write of the store's text.
     pub fn change(
@@ -172,7 +244,7 @@ impl Keeper {
         ticket: Ticket,
         change: FeedChange,
         now_ms: u64,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+        write: &mut impl FnMut(&str) -> Result<bool, JsString>,
     ) -> Ran {
         if self.defers(&change) {
             self.deferred.push_back((ticket, change));
@@ -198,19 +270,19 @@ impl Keeper {
         &mut self,
         change: &FeedChange,
         now_ms: u64,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+        write: &mut impl FnMut(&str) -> Result<bool, JsString>,
     ) -> Result<ChangeAnswer, ChangeError> {
         let mut next = self.store.clone();
         let changed = change.apply(&mut next, now_ms)?;
         let written = match &changed.write {
-            Some(text) => write(text).map_err(ChangeError::Write),
-            None => Ok(()),
+            Some(text) => write(text).map(Some).map_err(ChangeError::Write),
+            None => Ok(None),
         };
         self.store = next;
         match written {
-            Ok(()) => {
-                if changed.write.is_some() {
-                    self.behind = false;
+            Ok(durable) => {
+                if let Some(durable) = durable {
+                    self.written(durable);
                 }
                 Ok(ChangeAnswer {
                     value: changed.value,
@@ -224,24 +296,61 @@ impl Keeper {
         }
     }
 
+    /// `changes`, narrowings (revokes of feed grants) made sure of together
+    /// (design 0015, D17): each made on one copy, the copy written once,
+    /// and kept even if the write fails, as [`Keeper::apply_through`]'s.
+    /// The changes the store refuses (its bound, its own refusal) are left
+    /// out, and returned.
+    pub fn apply_all_through(
+        &mut self,
+        changes: &[FeedChange],
+        now_ms: u64,
+        write: &mut impl FnMut(&str) -> Result<bool, JsString>,
+    ) -> Vec<FeedChange> {
+        let mut next = self.store.clone();
+        let mut refused = Vec::new();
+        let mut text = None;
+        for change in changes {
+            match change.apply(&mut next, now_ms) {
+                Ok(changed) => text = changed.write.or(text),
+                Err(_) => refused.push(change.clone()),
+            }
+        }
+        self.store = next;
+        if let Some(text) = text {
+            match write(&text) {
+                Ok(durable) => self.written(durable),
+                Err(_) => self.behind = true,
+            }
+        }
+        refused
+    }
+
     /// The file written as memory holds it, where a narrowing's failed
-    /// write left it behind; nothing while it is current.
+    /// write left it behind, or a write's flush failed; nothing while it is
+    /// current and flushed. A write in place whose flush fails again is no
+    /// error: the file holds memory's store.
     pub fn settle(
         &mut self,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+        write: &mut impl FnMut(&str) -> Result<bool, JsString>,
     ) -> Result<(), ChangeError> {
-        if !self.behind {
+        if !self.behind && self.durable {
             return Ok(());
         }
         let text = self.store.text().map_err(ChangeError::Store)?;
-        write(&text).map_err(ChangeError::Write)?;
-        self.behind = false;
+        let durable = write(&text).map_err(ChangeError::Write)?;
+        self.written(durable);
         Ok(())
     }
 
     /// Whether the file is behind memory ([`Keeper::apply_through`]).
     pub fn behind(&self) -> bool {
         self.behind
+    }
+
+    /// Whether a write is owed: the file behind memory, or not flushed.
+    pub fn unsettled(&self) -> bool {
+        self.behind || !self.durable
     }
 
     /// Starts a hold on `key`, for the signature the thread now waits for.
@@ -266,7 +375,7 @@ impl Keeper {
         &mut self,
         id: HoldId,
         now_ms: u64,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+        write: &mut impl FnMut(&str) -> Result<bool, JsString>,
     ) -> Vec<(Ticket, Result<ChangeAnswer, ChangeError>)> {
         self.holds.retain(|hold| hold.id != id);
         let mut answers = Vec::new();
@@ -292,14 +401,14 @@ impl Keeper {
         &mut self,
         change: &FeedChange,
         now_ms: u64,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
+        write: &mut impl FnMut(&str) -> Result<bool, JsString>,
     ) -> Result<ChangeAnswer, ChangeError> {
         let mut next = self.store.clone();
         let changed = change.apply(&mut next, now_ms)?;
         if let Some(text) = &changed.write {
-            write(text).map_err(ChangeError::Write)?;
+            let durable = write(text).map_err(ChangeError::Write)?;
             // The whole store written: whatever was behind is on disk.
-            self.behind = false;
+            self.written(durable);
         }
         self.store = next;
         Ok(ChangeAnswer {
@@ -376,8 +485,8 @@ mod tests {
         ))
     }
 
-    fn ok(_: &str) -> Result<(), JsString> {
-        Ok(())
+    fn ok(_: &str) -> Result<bool, JsString> {
+        Ok(true)
     }
 
     fn js(text: &str) -> JsValue {
@@ -599,7 +708,7 @@ mod tests {
         let mut written = Vec::new();
         k.settle(&mut |text: &str| {
             written.push(text.to_owned());
-            Ok(())
+            Ok(true)
         })
         .unwrap();
         assert!(!k.behind());
@@ -636,7 +745,7 @@ mod tests {
         };
         let Ran::Applied(Err(err)) = k.change(Ticket(2), refused, NOW, &mut |_: &str| {
             wrote = true;
-            Ok(())
+            Ok(true)
         }) else {
             panic!("refused")
         };

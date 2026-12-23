@@ -2551,8 +2551,14 @@ impl Core {
         let Some(start) = self.dweb_start.take() else {
             return Flow::Exit(Exit::Internal);
         };
+        // The feed store moves with `swarm_stores`: the revokes the user's
+        // disconnects owe it are read now (D17).
+        if swarm_stores.is_some() {
+            self.vault.configure_feed_owner();
+        }
         let swarm_start = {
             let (grants, grants_file) = self.vault.swarm_grants();
+            let (ledger, owed) = self.vault.swarm_shared();
             swarm::Spawn {
                 out: start.out.clone(),
                 events: start.events.clone(),
@@ -2564,6 +2570,8 @@ impl Core {
                 grants_file,
                 bindings: self.connects.bindings(),
                 stores: swarm_stores,
+                ledger,
+                owed,
             }
         };
         match dweb::spawn(start.out, start.events, Arc::clone(&self.requests)) {

@@ -49,7 +49,10 @@ pub use claims::{Corrupt, Parked, STORAGE_CLAIMS_FILE, StorageClaims};
 pub use dapp::{DappStore, LIMITED_FIELD, RULE_TTL_MS, SigningRule, TransactionRule};
 pub use fc_json::{JsString, JsValue, ToPrimitiveError};
 pub use radicle::{RadicleFlag, RadicleStore};
-pub use swarm::{ClaimsWrite, StorageBatch, SwarmFlag, SwarmStore, act_publisher};
+pub use swarm::{
+    ClaimsWrite, ENTRY_NARROWING_ROOM, MAX_HELD_SWARM_BYTES, NARROWING_ROOM, StorageBatch,
+    SwarmFlag, SwarmStore, act_publisher,
+};
 
 use crate::js;
 
@@ -184,7 +187,12 @@ impl<T> Applied<T> {
 /// (`JSON.parse(fs.readFileSync(file, 'utf-8'))`) within
 /// [`MAX_FILE_BYTES`].
 fn parse(bytes: &[u8]) -> Result<JsValue, Unreadable> {
-    if bytes.len() > MAX_FILE_BYTES {
+    parse_within(bytes, MAX_FILE_BYTES)
+}
+
+/// [`parse`] within `bound` bytes.
+fn parse_within(bytes: &[u8], bound: usize) -> Result<JsValue, Unreadable> {
+    if bytes.len() > bound {
         return Err(Unreadable::TooLarge);
     }
     // Node decodes as the WHATWG decoder does: each maximal invalid
@@ -200,7 +208,12 @@ fn parse(bytes: &[u8]) -> Result<JsValue, Unreadable> {
 /// A site-keyed file (dApp, Swarm, Radicle): every entry an object, at most
 /// [`MAX_KEYS`] of them.
 fn parse_sites(bytes: &[u8]) -> Result<JsValue, Unreadable> {
-    let map = parse(bytes)?;
+    parse_sites_within(bytes, MAX_FILE_BYTES)
+}
+
+/// [`parse_sites`] within `bound` bytes.
+fn parse_sites_within(bytes: &[u8], bound: usize) -> Result<JsValue, Unreadable> {
+    let map = parse_within(bytes, bound)?;
     if props(&map).len() > MAX_KEYS {
         return Err(Unreadable::TooManyKeys);
     }
@@ -215,11 +228,16 @@ fn parse_sites(bytes: &[u8]) -> Result<JsValue, Unreadable> {
 
 /// The file's text, within [`MAX_KEYS`] and [`MAX_FILE_BYTES`].
 fn text_of(map: &JsValue) -> Result<String, Refused> {
+    text_within(map, MAX_FILE_BYTES)
+}
+
+/// The file's text, within [`MAX_KEYS`] and `bound` bytes.
+fn text_within(map: &JsValue, bound: usize) -> Result<String, Refused> {
     if props(map).len() > MAX_KEYS {
         return Err(Refused::TooManyKeys);
     }
     let text = map.stringify_pretty();
-    if text.len() > MAX_FILE_BYTES {
+    if text.len() > bound {
         return Err(Refused::TooLarge);
     }
     Ok(text)

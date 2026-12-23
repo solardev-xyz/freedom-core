@@ -1609,6 +1609,18 @@ impl Vault {
         self.approvals.swarm_grants()
     }
 
+    /// The ledger of the user's Swarm changes and the revokes their
+    /// disconnects owe, which the swarm thread shares (D17).
+    pub fn swarm_shared(&self) -> (crate::grants::SiteLedger, crate::grants::OwedRevokes) {
+        self.approvals.swarm_shared()
+    }
+
+    /// The hello moved the Swarm stores: the swarm thread writes the feed
+    /// store (D17, [`crate::grants::Grants::configure_feed_owner`]).
+    pub fn configure_feed_owner(&mut self) {
+        self.approvals.configure_feed_owner();
+    }
+
     /// A page's approved connect (design 0012, APR-5c): whether the grant
     /// was written, and its `approval.changed`, to send after the reply.
     pub fn eip1193_connect(&mut self, key: &str, account: u32, chain_id: u64) -> (bool, Vec<Out>) {

@@ -1,0 +1,417 @@
+//! D17's ledger of a site's Swarm permission state (design 0015): what the
+//! event loop and the swarm thread need of each other's changes to keep the
+//! reference's order, shared by both and read and set under the Swarm
+//! store's lock (always taken first), so a change and what it records are
+//! one step to the other thread.
+//!
+//! - **Every user change is numbered** ([`SiteLedger::note`]): the loop's
+//!   connects and narrowings, and the swarm thread's feed-grant revokes.
+//!   A manifest decision carries the number it was admitted at
+//!   ([`SiteLedger::admit`]), and each projection it turns on is checked,
+//!   under the same lock as the write that would make it, against the
+//!   narrowings of that projection numbered after it
+//!   ([`SiteLedger::admits`]): one that came later wins, as it would in
+//!   the reference's order (the site's lock), and the decision's enable is
+//!   left undone, whether the decision runs now or its journal is replayed
+//!   later. A journal this process didn't save carries no number, and
+//!   turns nothing on.
+//! - **A site is unsettled** ([`SiteLedger::unsettled`]) while its manifest
+//!   journal waits, or a change of its feed identity waits for SW-1's hold:
+//!   it takes no change of a user's that widens, so nothing that widens
+//!   comes between what waits and its end.
+//!
+//! The narrowings are kept only while a decision admitted before them may
+//! still run ([`SiteLedger::release`]), at most [`MAX_NARROWED_SITES`]
+//! sites: past that, every site counts as narrowed at the latest number,
+//! which turns off every decision admitted before it (it fails closed).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use fc_swarm_provider::stores::manifests::{Journal, Projection};
+
+/// The most sites whose narrowings are kept at once.
+pub const MAX_NARROWED_SITES: usize = 4096;
+
+/// What a user's change of a site takes away ([`SiteLedger::note`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Narrowing {
+    /// Everything: a disconnect (the connection, every rule and grant, and
+    /// the feed grant, which the disconnect owes a revoke).
+    All,
+    /// Every rule and grant of the entry, the connection and the feed grant
+    /// aside: a connect, which replaces the entry with one that turns none
+    /// on.
+    Entry,
+    /// These projections: a rule turned off, a grant revoked (with its
+    /// rule).
+    Of(&'static [Projection]),
+    /// Nothing a manifest manages (an ACT share).
+    None,
+}
+
+/// Why a site takes no change that widens ([`SiteLedger::unsettled`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsettled {
+    /// Its manifest journal waits to be replayed.
+    Journal,
+    /// A change of its feed identity waits for SW-1's hold.
+    Waits,
+}
+
+/// Whether a decision's enable of a projection is made
+/// ([`SiteLedger::admits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admit {
+    /// Made.
+    Yes,
+    /// A user's narrowing of it came after the decision: left undone, as in
+    /// the reference's order the narrowing comes last (its detach lets the
+    /// record go of it).
+    Later,
+    /// Left undone, and the record let go of it: the decision's order isn't
+    /// known (a journal this process didn't save), or the site waits.
+    Not,
+}
+
+/// The ledger, shared ([module docs](self)).
+#[derive(Debug, Clone, Default)]
+pub struct SiteLedger(Arc<Mutex<Ledger>>);
+
+#[derive(Debug, Default)]
+struct Ledger {
+    /// The last change's number.
+    seq: u64,
+    /// Per site, its narrowings' numbers, while a decision may need them.
+    narrowed: HashMap<String, Narrowed>,
+    /// Every site counts as narrowed at this number (the sites overflowed).
+    floor: u64,
+    /// The numbers of the decisions that may still run: the manifest ops
+    /// running, and the waiting journal's, each counted.
+    admitted: BTreeMap<u64, usize>,
+    /// The waiting manifest journal.
+    pending: Option<Pending>,
+    /// The sites a change of whose feed identity waits for SW-1's hold.
+    waits: BTreeSet<String>,
+}
+
+#[derive(Debug)]
+struct Pending {
+    site: String,
+    /// The number its decision was admitted at; `None` when not known.
+    decided: Option<u64>,
+}
+
+#[derive(Debug, Default)]
+struct Narrowed {
+    all: u64,
+    entry: u64,
+    projections: Vec<(Projection, u64)>,
+}
+
+impl Narrowed {
+    /// The last narrowing that took `projection` away.
+    fn of(&self, projection: Projection) -> u64 {
+        let entry = match projection {
+            Projection::Connection | Projection::FeedGrant | Projection::Identity => 0,
+            Projection::MessagingGrant | Projection::StorageGrant | Projection::AutoApprove(_) => {
+                self.entry
+            }
+        };
+        let own = self
+            .projections
+            .iter()
+            .filter(|(p, _)| *p == projection)
+            .map(|(_, n)| *n)
+            .max()
+            .unwrap_or(0);
+        self.all.max(entry).max(own)
+    }
+}
+
+impl SiteLedger {
+    /// The last change's number: what a user's change carries to its
+    /// detach (D17, [`super::LoopConnects`]).
+    pub fn seq(&self) -> u64 {
+        self.lock().seq
+    }
+
+    /// A user's change of site `key`, which takes `narrowing` away,
+    /// numbered: its number. Under the Swarm store's lock, as the change
+    /// stands.
+    pub fn note(&self, key: &str, narrowing: Narrowing) -> u64 {
+        let mut ledger = self.lock();
+        ledger.seq += 1;
+        let seq = ledger.seq;
+        if narrowing == Narrowing::None || ledger.admitted.is_empty() {
+            return seq;
+        }
+        if !ledger.narrowed.contains_key(key) && ledger.narrowed.len() >= MAX_NARROWED_SITES {
+            ledger.narrowed.clear();
+            ledger.floor = seq;
+            return seq;
+        }
+        let narrowed = ledger.narrowed.entry(key.to_owned()).or_default();
+        match narrowing {
+            Narrowing::All => narrowed.all = seq,
+            Narrowing::Entry => narrowed.entry = seq,
+            Narrowing::Of(projections) => {
+                for projection in projections {
+                    match narrowed
+                        .projections
+                        .iter_mut()
+                        .find(|(p, _)| p == projection)
+                    {
+                        Some(slot) => slot.1 = seq,
+                        None => narrowed.projections.push((*projection, seq)),
+                    }
+                }
+            }
+            Narrowing::None => {}
+        }
+        seq
+    }
+
+    /// A manifest decision admitted now: its number, kept until
+    /// [`SiteLedger::release`].
+    pub fn admit(&self) -> u64 {
+        let mut ledger = self.lock();
+        let seq = ledger.seq;
+        *ledger.admitted.entry(seq).or_default() += 1;
+        seq
+    }
+
+    /// The decision admitted at `seq` has run.
+    pub fn release(&self, seq: u64) {
+        let mut ledger = self.lock();
+        ledger.unadmit(seq);
+    }
+
+    /// Whether a decision admitted at `decided` (`None`: not known) turns
+    /// `projection` on for site `key`. Under the Swarm store's lock, in the
+    /// step that writes it.
+    pub fn admits(&self, key: &str, projection: Projection, decided: Option<u64>) -> Admit {
+        let ledger = self.lock();
+        let Some(decided) = decided else {
+            return Admit::Not;
+        };
+        if ledger.waits.contains(key) {
+            return Admit::Not;
+        }
+        let narrowed = ledger.narrowed.get(key).map_or(0, |n| n.of(projection));
+        if ledger.floor > decided || narrowed > decided {
+            return Admit::Later;
+        }
+        Admit::Yes
+    }
+
+    /// Why site `key` takes no change that widens, if it doesn't. Under the
+    /// Swarm store's lock.
+    pub fn unsettled(&self, key: &str) -> Option<Unsettled> {
+        let ledger = self.lock();
+        if ledger.pending.as_ref().is_some_and(|p| p.site == key) {
+            return Some(Unsettled::Journal);
+        }
+        ledger.waits.contains(key).then_some(Unsettled::Waits)
+    }
+
+    /// Whether a manifest journal waits.
+    pub fn journal_waits(&self) -> bool {
+        self.lock().pending.is_some()
+    }
+
+    /// The number the waiting journal of site `key` was decided at, if it
+    /// is this process's and known.
+    pub fn decided(&self, key: &str) -> Option<u64> {
+        let ledger = self.lock();
+        ledger
+            .pending
+            .as_ref()
+            .filter(|p| p.site == key)
+            .and_then(|p| p.decided)
+    }
+
+    /// The manifest store's journal: decided (by the decision admitted at
+    /// `admitted`), read, gone or cut. Under the Swarm store's lock.
+    pub fn journal(&self, journal: Journal<'_>, admitted: u64) {
+        let mut ledger = self.lock();
+        match journal {
+            Journal::Decided(site) => {
+                ledger.end_pending();
+                *ledger.admitted.entry(admitted).or_default() += 1;
+                ledger.pending = Some(Pending {
+                    site: site.as_str().to_owned(),
+                    decided: Some(admitted),
+                });
+            }
+            Journal::Read(site) => {
+                if ledger
+                    .pending
+                    .as_ref()
+                    .is_some_and(|p| p.site == site.as_str())
+                {
+                    return;
+                }
+                ledger.end_pending();
+                ledger.pending = Some(Pending {
+                    site: site.as_str().to_owned(),
+                    decided: None,
+                });
+            }
+            Journal::None => ledger.end_pending(),
+            Journal::Replay { .. } => {}
+            Journal::Dropped(site) => crate::log::warn(
+                "a waiting Swarm manifest journal's widening doesn't fit its store: its narrowings alone are made",
+                serde_json::json!({ "site_bytes": site.as_str().len() }),
+            ),
+        }
+    }
+
+    /// The sites a change of whose feed identity waits for SW-1's hold, as
+    /// the keeper holds them now. Under the Swarm store's lock.
+    pub fn set_waits(&self, sites: impl IntoIterator<Item = String>) {
+        self.lock().waits = sites.into_iter().collect();
+    }
+
+    /// How many sites' narrowings are kept.
+    #[cfg(test)]
+    pub fn narrowed_sites(&self) -> usize {
+        self.lock().narrowed.len()
+    }
+
+    /// A poisoned lock still holds a whole ledger: each change is made in
+    /// one step under it.
+    fn lock(&self) -> MutexGuard<'_, Ledger> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Ledger {
+    /// The waiting journal gone: its decision no longer runs.
+    fn end_pending(&mut self) {
+        if let Some(decided) = self.pending.take().and_then(|p| p.decided) {
+            self.unadmit(decided);
+        }
+    }
+
+    /// One decision admitted at `seq` has run: the narrowings no decision
+    /// that may still run came before go.
+    fn unadmit(&mut self, seq: u64) {
+        if let Some(count) = self.admitted.get_mut(&seq) {
+            *count -= 1;
+            if *count == 0 {
+                self.admitted.remove(&seq);
+            }
+        }
+        match self.admitted.keys().next().copied() {
+            None => {
+                self.narrowed.clear();
+                self.floor = 0;
+            }
+            Some(oldest) => {
+                self.narrowed.retain(|_, n| {
+                    n.all > oldest
+                        || n.entry > oldest
+                        || n.projections.iter().any(|(_, seq)| *seq > oldest)
+                });
+                if self.floor <= oldest {
+                    self.floor = 0;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fc_swarm_provider::stores::manifests::Capability;
+
+    const PUBLISH: Projection = Projection::AutoApprove(Capability::Publish);
+
+    /// A narrowing that comes after a decision turns its enable of that
+    /// projection off, and of no other; one before it doesn't; a decision
+    /// not known turns nothing on; a site that waits turns nothing on.
+    #[test]
+    fn a_narrowing_after_a_decision_turns_its_enable_off() {
+        let ledger = SiteLedger::default();
+        ledger.note("a", Narrowing::Of(&[PUBLISH]));
+        let decided = ledger.admit();
+        assert_eq!(ledger.admits("a", PUBLISH, Some(decided)), Admit::Yes);
+        ledger.note("a", Narrowing::Of(&[PUBLISH]));
+        assert_eq!(ledger.admits("a", PUBLISH, Some(decided)), Admit::Later);
+        assert_eq!(
+            ledger.admits("a", Projection::MessagingGrant, Some(decided)),
+            Admit::Yes
+        );
+        assert_eq!(ledger.admits("b", PUBLISH, Some(decided)), Admit::Yes);
+        assert_eq!(ledger.admits("a", PUBLISH, None), Admit::Not);
+        ledger.note("b", Narrowing::All);
+        assert_eq!(
+            ledger.admits("b", Projection::Connection, Some(decided)),
+            Admit::Later
+        );
+        ledger.note("c", Narrowing::Entry);
+        assert_eq!(ledger.admits("c", PUBLISH, Some(decided)), Admit::Later);
+        assert_eq!(
+            ledger.admits("c", Projection::Connection, Some(decided)),
+            Admit::Yes
+        );
+        ledger.set_waits(["d".to_owned()]);
+        assert_eq!(ledger.admits("d", PUBLISH, Some(decided)), Admit::Not);
+        assert_eq!(ledger.unsettled("d"), Some(Unsettled::Waits));
+    }
+
+    /// The narrowings are kept only while a decision admitted before them
+    /// may run (a running op, or the waiting journal), and none is kept
+    /// while none may.
+    #[test]
+    fn narrowings_are_kept_only_while_a_decision_may_need_them() {
+        let ledger = SiteLedger::default();
+        ledger.note("a", Narrowing::All);
+        assert_eq!(ledger.narrowed_sites(), 0, "no decision runs");
+        let first = ledger.admit();
+        ledger.note("a", Narrowing::All);
+        let second = ledger.admit();
+        ledger.note("b", Narrowing::All);
+        assert_eq!(ledger.narrowed_sites(), 2);
+        ledger.release(first);
+        assert_eq!(ledger.narrowed_sites(), 1, "only b's came after the second");
+        // The second's journal waits: its number stays admitted.
+        let site = fc_json::JsString::from("x");
+        ledger.journal(Journal::Decided(&site), second);
+        ledger.release(second);
+        assert_eq!(ledger.narrowed_sites(), 1);
+        assert_eq!(ledger.decided("x"), Some(second));
+        assert_eq!(ledger.unsettled("x"), Some(Unsettled::Journal));
+        ledger.journal(Journal::None, 0);
+        assert_eq!(ledger.narrowed_sites(), 0);
+        assert_eq!(ledger.unsettled("x"), None);
+    }
+
+    /// Past [`MAX_NARROWED_SITES`] sites, every site counts as narrowed at
+    /// the latest number: every decision admitted before it turns nothing
+    /// on, and later ones do.
+    #[test]
+    fn too_many_narrowed_sites_turn_every_earlier_decision_off() {
+        let ledger = SiteLedger::default();
+        let decided = ledger.admit();
+        for n in 0..MAX_NARROWED_SITES {
+            ledger.note(&format!("s{n}"), Narrowing::Of(&[PUBLISH]));
+        }
+        assert_eq!(ledger.narrowed_sites(), MAX_NARROWED_SITES);
+        ledger.note("one more", Narrowing::Of(&[PUBLISH]));
+        assert_eq!(ledger.narrowed_sites(), 0);
+        assert_eq!(
+            ledger.admits("other", Projection::Connection, Some(decided)),
+            Admit::Later
+        );
+        let later = ledger.admit();
+        assert_eq!(
+            ledger.admits("other", Projection::Connection, Some(later)),
+            Admit::Yes
+        );
+    }
+}

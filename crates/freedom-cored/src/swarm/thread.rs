@@ -318,6 +318,10 @@ pub struct Spawn {
     /// Where the Swarm stores are, once the hello named `swarm_stores` in
     /// `store_moved` (D3); `None` before.
     pub stores: Option<Place>,
+    /// The ledger of the user's Swarm changes, and the revokes their
+    /// disconnects owe, shared with the event loop (D17).
+    pub ledger: crate::grants::SiteLedger,
+    pub owed: crate::grants::OwedRevokes,
 }
 
 /// Starts the swarm thread. It writes to `out`, sends its requests through
@@ -344,6 +348,8 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
         grants_file,
         bindings,
         stores,
+        ledger,
+        owed,
     } = start;
     let watchdog = Watchdog::new(Arc::clone(&link), stall);
     let grants_moved = grants_file.is_some();
@@ -376,22 +382,27 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 lane: None,
             };
             let mut shared = Shared::new(grants, bindings);
+            // The ledger and the owed revokes are the loop's (D17), the
+            // grants moved or not.
+            shared.ledger = ledger;
+            shared.owed = owed;
             if let Some(file) = grants_file {
                 shared.connects = file.connects.clone();
-                shared.journal = file.journal.clone();
-                shared.owed = file.owed.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
             if let Some(place) = stores {
                 let loaded = Files::load(place, wire.wall_ms());
-                shared.keeper = fc_swarm_provider::machine::keeper::Keeper::new(loaded.feeds);
+                shared.keeper = fc_swarm_provider::machine::keeper::Keeper::with_evidence(
+                    loaded.feeds,
+                    loaded.feeds_known,
+                );
                 shared.manifests = loaded.manifests;
                 shared.stores_moved = true;
                 wire.files = Some(loaded.files);
             }
-            // The user's changes since the hello, noted for a journal the
-            // manifest store holds, or for none (D17).
+            // The site whose journal the manifest store holds takes no
+            // widening change until it is replayed (D17).
             shared.manifests_read();
             let mut thread = Thread {
                 engine: Engine::new(
@@ -409,8 +420,10 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 skew: Skew::default(),
             };
             // A user's disconnect a crash cut short still owes the site's
-            // feed grant a revoke (D17).
-            thread.engine.revoke_owed(&mut thread.wire);
+            // feed grant a revoke, and what waits is planned before any
+            // request comes (D17).
+            let now = thread.now();
+            thread.engine.begin(&mut thread.wire, now);
             let event = match run(&rx, thread) {
                 Stop::Protocol(category) => Event::ProtocolError(category),
                 Stop::Writer => Event::WriterFailed,
@@ -1506,7 +1519,7 @@ impl Io for Wire {
         }
     }
 
-    fn write_feeds(&mut self, text: &str) -> Result<(), fc_json::JsString> {
+    fn write_feeds(&mut self, text: &str) -> Result<bool, fc_json::JsString> {
         self.files_mut()?.write_feeds(text)
     }
 
@@ -1638,20 +1651,27 @@ impl GrantsWriter for GrantsFile {
             Ok(written) => GrantWritten {
                 effect: written.effect,
                 error: None,
+                full: false,
             },
             // A narrowing stands in memory all the same, as the event
             // loop's does.
             Err(WriteFailure::Io { applied }) => GrantWritten {
                 effect: if applied { effect } else { Effect::Unchanged },
                 error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                full: false,
+            },
+            // Past the file's bound: an enable it never takes (D17).
+            Err(WriteFailure::Bounds(_)) => GrantWritten {
+                effect: Effect::Unchanged,
+                error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                full: true,
             },
             // The thread's own writes are never refused as unsettled.
-            Err(WriteFailure::Bounds(_) | WriteFailure::NotMoved | WriteFailure::Unsettled) => {
-                GrantWritten {
-                    effect: Effect::Unchanged,
-                    error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
-                }
-            }
+            Err(WriteFailure::NotMoved | WriteFailure::Unsettled(_)) => GrantWritten {
+                effect: Effect::Unchanged,
+                error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                full: false,
+            },
         }
     }
 

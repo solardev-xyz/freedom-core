@@ -21,8 +21,8 @@ use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::stores::manifests::Capability;
 
 /// The swarm thread's writer of the Swarm grants over their file, whose
-/// writes are refused while `refused` is set, changing nothing, as one past
-/// the file's bound is.
+/// writes fail while `refused` is set, changing nothing, as one whose
+/// temp file can't be written does.
 struct Refusing {
     file: GrantsFile,
     refused: Arc<AtomicBool>,
@@ -38,6 +38,7 @@ impl GrantsWriter for Refusing {
             return GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from("The Swarm grants could not be written")),
+                full: false,
             };
         }
         self.file.write(grants, change)
@@ -52,12 +53,59 @@ impl GrantsWriter for Refusing {
     }
 }
 
+/// What the swarm thread shares of the event loop's Swarm grants: their
+/// handle, their file, and the ledger and the owed revokes (D17).
+type Parts = (
+    Arc<Mutex<SwarmStore>>,
+    crate::grants::SwarmFile,
+    (crate::grants::SiteLedger, crate::grants::OwedRevokes),
+);
+
+/// `grants`' parts, its feed store moved too.
+fn parts_of(grants: &mut Grants) -> Parts {
+    grants.configure_feed_owner();
+    (
+        grants.swarm_handle(),
+        grants.swarm_file().unwrap(),
+        grants.swarm_shared(),
+    )
+}
+
+/// A writer of the swarm thread's grants that runs `before` once, just
+/// before its next write: the event loop's change that comes between the
+/// thread's decision to write and its write.
+struct Interleaving {
+    inner: Box<dyn GrantsWriter>,
+    before: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl GrantsWriter for Interleaving {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        if let Some(before) = self.before.take() {
+            before();
+        }
+        self.inner.write(grants, change)
+    }
+
+    fn settle(&mut self, grants: &Mutex<SwarmStore>) -> Option<JsString> {
+        self.inner.settle(grants)
+    }
+
+    fn behind(&self) -> bool {
+        self.inner.behind()
+    }
+}
+
 /// An engine whose stores have moved, over the event loop's Swarm grants
-/// (`handle`, whose file `file` they write), its feed store `feeds` and its
-/// manifest store read from `records`, as the swarm thread starts.
+/// (`grants`' handle, whose file they write, and the ledger and owed
+/// revokes it shares), its feed store `feeds` and its manifest store read
+/// from `records`, as the swarm thread starts.
 fn engine_over(
-    handle: Arc<Mutex<SwarmStore>>,
-    file: crate::grants::SwarmFile,
+    (handle, file, (ledger, owed)): Parts,
     records: &str,
     feeds: FeedStore,
     refused: &Arc<AtomicBool>,
@@ -65,8 +113,8 @@ fn engine_over(
     let mut shared = Shared::new(handle, Bindings::default());
     shared.stores_moved = true;
     shared.connects = file.connects.clone();
-    shared.journal = file.journal.clone();
-    shared.owed = file.owed.clone();
+    shared.ledger = ledger;
+    shared.owed = owed;
     shared.grants_writer = Some(Box::new(Refusing {
         file: GrantsFile { file },
         refused: Arc::clone(refused),
@@ -93,13 +141,20 @@ struct World {
 
 impl World {
     fn new(records: &str, feeds: FeedStore) -> World {
+        World::in_dir(tempfile::tempdir().unwrap(), records, feeds)
+    }
+
+    /// As [`World::new`], over the files already in `dir`.
+    fn in_dir(dir: tempfile::TempDir, records: &str, feeds: FeedStore) -> World {
         let mut vault = crate::vault::tests::unlocked();
-        let dir = tempfile::tempdir().unwrap();
         vault.configure_grants(dir.path().to_owned(), vec![StoreKind::Swarm]);
         let refused = Arc::new(AtomicBool::new(false));
-        // The vault's own grants, which the engine shares (D2).
+        // The vault's own grants, which the engine shares (D2), its feed
+        // store moved too.
+        vault.configure_feed_owner();
         let (handle, file) = vault.swarm_grants();
-        let engine = engine_over(handle, file.unwrap(), records, feeds, &refused);
+        let parts = (handle, file.unwrap(), vault.swarm_shared());
+        let engine = engine_over(parts, records, feeds, &refused);
         World {
             vault,
             engine,
@@ -141,19 +196,77 @@ impl World {
     /// `method` through the vault, refused because the site's manifest
     /// journal waits (D17): `busy`, to try again.
     fn refused(&mut self, method: &str, params: &serde_json::Value, context: &Context) {
+        self.refused_for(method, params, context, "manifest_journal");
+    }
+
+    /// `method` through the vault, refused `busy` for `reason`: the site
+    /// is unsettled (D17).
+    fn refused_for(
+        &mut self,
+        method: &str,
+        params: &serde_json::Value,
+        context: &Context,
+        reason: &str,
+    ) {
         let out = self
             .vault
             .request(1, method, Some(&params.to_string()), context);
         let refused = out.iter().any(|out| match out {
             Out::Send(payload) => {
                 let sent: serde_json::Value = serde_json::from_slice(payload).unwrap();
-                sent["error"]["code"] == "busy"
-                    && sent["error"]["data"]["reason"] == "manifest_journal"
+                sent["error"]["code"] == "busy" && sent["error"]["data"]["reason"] == reason
             }
             _ => false,
         });
-        assert!(refused, "{method} {params}: refused");
+        assert!(refused, "{method} {params}: refused for {reason}");
         assert!(!out.iter().any(|out| matches!(out, Out::SwarmChange(_))));
+    }
+
+    /// The loop's own revoke of `site`'s publish rule, made, as the event
+    /// loop makes it, by the next write of the swarm thread's grants: what
+    /// a user's change that comes between a decision and its write does
+    /// (D17).
+    fn publish_off_before_the_next_thread_write(&mut self, site: &'static str) {
+        self.offs_before_the_next_thread_write(site, false);
+    }
+
+    /// The loop's own revokes of `site`'s publish rule, and with
+    /// `messaging` of its messaging grant (and rule), made as the event
+    /// loop makes them by the next write of the swarm thread's grants.
+    fn offs_before_the_next_thread_write(&mut self, site: &'static str, messaging: bool) {
+        use fc_swarm_provider::stores::manifests::Projection;
+        let (handle, file) = self.vault.swarm_grants();
+        let (file, (ledger, _)) = (file.unwrap(), self.vault.swarm_shared());
+        let before = move || {
+            let _ = crate::grants::write_swarm(&handle, &file, |store| {
+                store.set_flag(site, SwarmFlag::Publish, false)
+            });
+            let _locked = handle.lock().unwrap();
+            ledger.note(
+                site,
+                crate::grants::Narrowing::Of(&[Projection::AutoApprove(Capability::Publish)]),
+            );
+            drop(_locked);
+            if messaging {
+                let _ = crate::grants::write_swarm(&handle, &file, |store| {
+                    store.revoke_messaging(site)
+                });
+                let _locked = handle.lock().unwrap();
+                ledger.note(
+                    site,
+                    crate::grants::Narrowing::Of(&[
+                        Projection::MessagingGrant,
+                        Projection::AutoApprove(Capability::Messaging),
+                    ]),
+                );
+            }
+        };
+        let shared = self.engine.shared_mut();
+        let inner = shared.grants_writer.take().unwrap();
+        shared.grants_writer = Some(Box::new(Interleaving {
+            inner,
+            before: Some(Box::new(before)),
+        }));
     }
 
     /// The loop's changes, sent to the swarm thread as `serve` sends them.
@@ -370,49 +483,57 @@ fn a_widening_waits_while_its_sites_journal_waits() {
     }
 }
 
-/// D17's unsettled site: a narrowing is never refused. While a decision's
-/// journal waits (a publish manifest allowed, its rule's write refused),
-/// the user turns another rule off; the journal, which a user's narrowing
-/// came after, is replayed for its narrowings alone, so the older decision
-/// turns nothing on: it fails closed, and the user can allow it again.
+/// D17's ledger (Codex's second review of #704, finding 1): a narrowing is
+/// never refused, and an enable is checked against the narrowings of its
+/// own projection. While a publish manifest's journal waits (its rule's
+/// write refused), the user turns a rule off; at the replay, the decision's
+/// publish rule is turned on unless the user's narrowing was of that rule,
+/// as in the reference's order (the decision, then the user's change).
 #[test]
-fn a_journal_a_narrowing_came_after_gives_nothing_back() {
-    let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
-    let site = page(SITE_BZZ);
-    world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &site,
-    );
-    world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "flag", "flag": "signing" })),
-        &site,
-    );
-    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
-    world.refused.store(true, Ordering::SeqCst);
-    let decide = format!(
-        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
-    );
-    world.manifest_op(2, &decide, ops::Caller::Shell);
-    world.refused.store(false, Ordering::SeqCst);
-    assert!(world.journal_waits());
-    let changes = world.approve(
-        "approval.revoke",
-        &revoke(SITE_BZZ, serde_json::json!({ "flag": "signing" })),
-        &Context::chrome(),
-    );
-    let text = world.manifest_op(3, &get_params("https://b.example"), ops::Caller::Shell);
-    assert_eq!(text, r#"{"result_typed":{"null":true}}"#);
-    assert!(!world.journal_waits());
-    world.send(changes);
-    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
-        assert!(store.entry(SITE_BZZ).is_some(), "in {read}");
-        assert!(!store.flag(SITE_BZZ, SwarmFlag::Signing), "in {read}");
-        assert!(
-            !store.flag(SITE_BZZ, SwarmFlag::Publish),
-            "nothing back, in {read}"
+fn a_replayed_enable_yields_only_to_a_later_narrowing_of_its_projection() {
+    for (off, publish) in [("signing", true), ("publish", false)] {
+        let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+        let site = page(SITE_BZZ);
+        world.approve(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "connect" })),
+            &site,
         );
+        world.approve(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "flag", "flag": "signing" })),
+            &site,
+        );
+        let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+        world.refused.store(true, Ordering::SeqCst);
+        let decide = format!(
+            r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+        );
+        world.manifest_op(2, &decide, ops::Caller::Shell);
+        world.refused.store(false, Ordering::SeqCst);
+        assert!(world.journal_waits());
+        let changes = world.approve(
+            "approval.revoke",
+            &revoke(SITE_BZZ, serde_json::json!({ "flag": off })),
+            &Context::chrome(),
+        );
+        let text = world.manifest_op(3, &get_params("https://b.example"), ops::Caller::Shell);
+        assert_eq!(text, r#"{"result_typed":{"null":true}}"#);
+        assert!(!world.journal_waits());
+        world.send(changes);
+        for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+            assert!(store.entry(SITE_BZZ).is_some(), "{off}, in {read}");
+            assert_eq!(
+                store.flag(SITE_BZZ, SwarmFlag::Signing),
+                off != "signing",
+                "{off} off, in {read}"
+            );
+            assert_eq!(
+                store.flag(SITE_BZZ, SwarmFlag::Publish),
+                publish,
+                "{off} off, in {read}"
+            );
+        }
     }
 }
 
@@ -547,8 +668,7 @@ fn a_disconnects_journal_replayed_at_the_next_start_leaves_a_later_connect() {
     let mut grants = Grants::new();
     grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
     let refused = Arc::new(AtomicBool::new(false));
-    let (handle, file) = (grants.swarm_handle(), grants.swarm_file().unwrap());
-    let mut restarted = engine_over(handle, file, &journal, feeds, &refused);
+    let mut restarted = engine_over(parts_of(&mut grants), &journal, feeds, &refused);
     let mut io = Fake {
         reads_saves: true,
         ..Fake::default()
@@ -664,8 +784,12 @@ fn a_journal_left_by_a_crash_gives_back_nothing_the_user_took_away() {
     let mut grants = Grants::new();
     grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
     let refused = Arc::new(AtomicBool::new(false));
-    let (handle, file) = (grants.swarm_handle(), grants.swarm_file().unwrap());
-    let mut restarted = engine_over(handle, file, &journal, FeedStore::empty(), &refused);
+    let mut restarted = engine_over(
+        parts_of(&mut grants),
+        &journal,
+        FeedStore::empty(),
+        &refused,
+    );
     let mut io = Fake {
         reads_saves: true,
         ..Fake::default()
@@ -1136,21 +1260,30 @@ fn finding_5_no_narrowing_is_made_again() {
     assert!(!durable_feeds(&world.io, &two_identities()).has_feed_grant(&key));
 }
 
-/// The owed revoke's file, as the next start reads it.
+/// The owed revokes on disk, as the next start reads them: each debt's
+/// file's site.
 fn owed_on_disk(world: &World) -> Vec<String> {
-    let path = world.dir.path().join(crate::grants::OWED_REVOKES_FILE);
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            let file: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            file["sites"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|site| site.as_str().unwrap().to_owned())
-                .collect()
-        }
-        Err(_) => Vec::new(),
-    }
+    owed_in(world.dir.path())
+}
+
+/// The owed revokes under `root`.
+fn owed_in(root: &std::path::Path) -> Vec<String> {
+    let dir = root.join(crate::grants::OWED_REVOKES_DIR);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut sites: Vec<String> = entries
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .map(|path| {
+            let file: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(file["version"], 1);
+            file["site"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    sites.sort();
+    sites
 }
 
 /// The next start over `world`'s files, the feed store `feeds` as its file
@@ -1160,16 +1293,14 @@ fn restart(world: &World, feeds: FeedStore) -> (Engine, Fake, Grants) {
     let mut grants = Grants::new();
     grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
     let refused = Arc::new(AtomicBool::new(false));
-    let (handle, file) = (grants.swarm_handle(), grants.swarm_file().unwrap());
     let mut engine = engine_over(
-        handle,
-        file,
+        parts_of(&mut grants),
         r#"{"version":1,"records":{}}"#,
         feeds,
         &refused,
     );
     let mut io = Fake::default();
-    engine.revoke_owed(&mut io);
+    engine.begin(&mut io, 0);
     (engine, io, grants)
 }
 
@@ -1192,6 +1323,7 @@ fn finding_7_a_disconnects_owed_feed_revoke_survives_a_crash() {
     world.approve("approval.grant", &connect, &site);
     let mut grants = Grants::new();
     grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
+    grants.configure_feed_owner();
     grants.swarm_owed().owe(SITE_BZZ);
     assert_eq!(owed_on_disk(&world), [SITE_BZZ]);
     let (mut engine, io, _) = restart(&world, site_feeds());
@@ -1227,6 +1359,7 @@ fn finding_7_a_disconnects_owed_feed_revoke_survives_a_crash() {
     assert!(!feeds.has_feed_grant(&key));
     let mut grants = Grants::new();
     grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
+    grants.configure_feed_owner();
     grants.swarm_owed().owe(SITE_BZZ);
     let (_, io, _) = restart(&world, feeds.clone());
     assert!(io.feed_texts.is_empty(), "nothing to revoke");
@@ -1240,12 +1373,15 @@ fn finding_7_a_disconnects_owed_feed_revoke_survives_a_crash() {
     assert!(io.feed_texts.is_empty());
 }
 
-/// The persistent size failure: a feeds manifest allowed for a site with no
-/// identity, in a feed store at its bound, so its journal's identity can't
-/// be made and the journal waits. Another site's disconnect replays it: its
-/// widening doesn't fit, so its narrowings alone are made and its widenings
-/// dropped (logged), and the disconnect goes through, rather than fail
-/// behind it as every other manifest change did.
+/// The persistent size failure (Codex's second review of #704, finding 7,
+/// for the feed store): a first-contact feeds manifest allowed for a site
+/// with no identity, in a feed store at its bound, its connection's write
+/// failing, so its journal waits with an identity it can never make.
+/// Another site's disconnect replays it: the connection is made, the
+/// enables that don't fit are skipped (logged), and the disconnect goes
+/// through, rather than fail behind it as every other manifest change did.
+/// The record lets go of what it skipped, so the same manifest asks for
+/// consent again; the connection the allow made stands.
 #[test]
 fn a_journal_whose_widening_doesnt_fit_stops_blocking_others() {
     use fc_swarm_provider::stores::feeds::MAX_FILE_BYTES;
@@ -1266,27 +1402,24 @@ fn a_journal_whose_widening_doesnt_fit_stops_blocking_others() {
     let probe = store_of(0).text().unwrap().len();
     let full = store_of(MAX_FILE_BYTES - probe);
     let mut world = World::new(r#"{"version":1,"records":{}}"#, full);
-    for key in [SITE_BZZ, b] {
-        world.approve(
-            "approval.grant",
-            &grant(serde_json::json!({ "op": "connect" })),
-            &page(key),
-        );
-    }
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(b),
+    );
     let token = consent_token(&mut world.engine, &mut world.io, FEEDS_MANIFEST);
     let decide = format!(
         r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
     );
+    world.refused.store(true, Ordering::SeqCst);
     let text = world.manifest_op(2, &decide, ops::Caller::Shell);
-    assert!(text.contains("store_full"), "{text}");
+    world.refused.store(false, Ordering::SeqCst);
+    assert!(text.contains("could not be written"), "{text}");
     assert!(world.journal_waits());
     let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{b}"}}}}"#);
     let text = world.manifest_op(3, &disconnect, ops::Caller::Chrome);
     assert_eq!(text, r#"{"result_typed":{"boolean":true}}"#);
-    assert!(
-        !world.journal_waits(),
-        "its narrowings made, its widenings dropped"
-    );
+    assert!(!world.journal_waits(), "replayed, what doesn't fit skipped");
     assert!(world.memory().entry(b).is_none());
     assert!(
         !world
@@ -1296,10 +1429,24 @@ fn a_journal_whose_widening_doesnt_fit_stops_blocking_others() {
             .store()
             .has_feed_grant(&JsString::from(b))
     );
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert!(
+            store.entry(SITE_BZZ).is_some(),
+            "the allow's connection, in {read}"
+        );
+        assert!(
+            !store.flag(SITE_BZZ, SwarmFlag::Feeds),
+            "nothing more, in {read}"
+        );
+    }
+    let saved = world.io.manifest_saves.last().unwrap();
+    let doc: serde_json::Value = serde_json::from_str(saved).unwrap();
+    let record = &doc["records"][SITE_BZZ];
     assert!(
-        !world.memory().flag(SITE_BZZ, SwarmFlag::Feeds),
-        "nothing given"
+        record["acknowledged"].get("feeds").is_none(),
+        "asked for again: {record}"
     );
+    assert!(record["managed"].get("identity").is_none(), "{record}");
 }
 
 /// Codex's "a detach can suppress a different site's journal": A's
@@ -1338,4 +1485,908 @@ fn a_detach_leaves_only_its_own_sites_later_connection() {
         assert!(store.entry(b).is_none(), "B disconnected, in {read}");
         assert!(store.entry(SITE_BZZ).is_none(), "A too, in {read}");
     }
+}
+
+// --- Codex's second review of #704 (7565d86) ----------------------------------
+
+/// `decide` `allow` of `token` for `SITE_BZZ`, its text.
+fn decide_params(token: &str) -> String {
+    format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    )
+}
+
+/// Codex's second review, finding 1: an allow's journal is saved and its
+/// publish rule written, and only the commit fails, so this process's own
+/// journal waits. The replay decides to write the rule; the user's off
+/// comes between that and the write (the event loop's revoke, answered as
+/// written); the write is checked against it under the same lock, and
+/// leaves the rule off. Memory and the file the next start reads both hold
+/// it off, before the user's change reaches the swarm thread: no detach
+/// repairs it, as none ran.
+#[test]
+fn second_1_a_replay_never_writes_an_older_grant_over_a_later_off() {
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+    world.io.fail_saves_from = Some(world.io.manifest_saves.len() + 1);
+    let text = world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    world.io.fail_saves_from = None;
+    assert!(text.contains("ENOSPC"), "{text}");
+    assert!(world.journal_waits());
+    assert!(
+        world.file().flag(SITE_BZZ, SwarmFlag::Publish),
+        "written before the commit"
+    );
+    // The user turned it off once already: back on by the decision's write.
+    world.publish_off_before_the_next_thread_write(SITE_BZZ);
+    let text = world.manifest_op(3, &get_params("https://b.example"), ops::Caller::Shell);
+    assert_eq!(text, r#"{"result_typed":{"null":true}}"#);
+    assert!(!world.journal_waits(), "replayed and committed");
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert!(store.entry(SITE_BZZ).is_some(), "in {read}");
+        assert!(
+            !store.flag(SITE_BZZ, SwarmFlag::Publish),
+            "the user's off, in {read}"
+        );
+    }
+}
+
+/// Codex's second review, finding 1, as a decision runs: a decision
+/// admitted on the swarm thread (`decide` of a publish-and-messaging
+/// manifest), and the user's publish rule off and messaging revoke in the
+/// loop before its first write, as a decision queued behind other work
+/// meets them. Each enable is checked against them in the step that would
+/// write it: neither is turned back on, in memory or in the file, before
+/// the user's changes reach the swarm thread, as in the reference's order
+/// the decision comes first and the user's changes last.
+#[test]
+fn second_1_an_older_decision_turns_nothing_back_on() {
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+    let site = page(SITE_BZZ);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    let token = consent_token(&mut world.engine, &mut world.io, CHAT_MANIFEST);
+    world.offs_before_the_next_thread_write(SITE_BZZ, true);
+    let text = world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    assert!(text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert!(store.entry(SITE_BZZ).is_some(), "in {read}");
+        assert!(!store.flag(SITE_BZZ, SwarmFlag::Publish), "in {read}");
+        assert!(!store.has_messaging(SITE_BZZ), "in {read}");
+        assert!(!store.flag(SITE_BZZ, SwarmFlag::Messaging), "in {read}");
+    }
+}
+
+/// Codex's second review, finding 1, a first contact: an allow connects a
+/// site and only its commit fails, so its journal waits; the user
+/// disconnects the site. The replay never connects it again: the
+/// disconnect came after the decision. The site stays disconnected in
+/// memory and in the file, before the user's change reaches the swarm
+/// thread.
+#[test]
+fn second_1_a_replay_never_reconnects_a_site_the_user_disconnected() {
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+    world.io.fail_saves_from = Some(world.io.manifest_saves.len() + 1);
+    let text = world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    world.io.fail_saves_from = None;
+    assert!(text.contains("ENOSPC"), "{text}");
+    assert!(
+        world.file().entry(SITE_BZZ).is_some(),
+        "connected before the commit"
+    );
+    let changes = world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    assert_eq!(changes.len(), 1);
+    let text = world.manifest_op(3, &get_params("https://b.example"), ops::Caller::Shell);
+    assert_eq!(text, r#"{"result_typed":{"null":true}}"#);
+    assert!(!world.journal_waits());
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert!(store.entry(SITE_BZZ).is_none(), "in {read}");
+    }
+    world.send(changes);
+    assert!(world.memory().entry(SITE_BZZ).is_none());
+}
+
+/// Codex's second review, finding 2: while a switch of a site's identity
+/// waits for SW-1's hold, the event loop refuses the site's widenings
+/// (`busy`, `feed_identity`: a page's rule, connect and messaging grant,
+/// main's connect), and a fresh consent's `decide` is refused `busy`; the
+/// chrome's feed revoke goes on, and its later grant again by the decision
+/// never happens. Once the hold ends, the switch is made and the site takes
+/// widenings again. A hold with no deferred change refuses nothing.
+#[test]
+fn second_2_a_waiting_identity_change_refuses_the_sites_widenings() {
+    use fc_swarm_provider::machine::keeper::HoldId;
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, two_identities());
+    let site = page(SITE_BZZ);
+    let key = JsString::from(SITE_BZZ);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    world
+        .engine
+        .shared_mut()
+        .keeper
+        .hold(HoldId(7), key.clone());
+    world.engine.shared_mut().sync();
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "flag", "flag": "signing" })),
+        &site,
+    );
+    let switch = format!(
+        r#"{{"op":"activateIdentity","key":{{"string":"{SITE_BZZ}"}},"identity_id":{{"string":"app-scoped:0"}}}}"#
+    );
+    world
+        .engine
+        .op(
+            &mut world.io,
+            0,
+            3,
+            ops::IDENTITIES,
+            Some(&switch),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert_eq!(world.engine.shared_mut().keeper.deferred(), 1);
+    let shell_connect = grant(serde_json::json!({ "op": "connect", "key": SITE_BZZ }));
+    for (params, context) in [
+        (
+            grant(serde_json::json!({ "op": "flag", "flag": "publish" })),
+            site.clone(),
+        ),
+        (grant(serde_json::json!({ "op": "connect" })), site.clone()),
+        (
+            grant(serde_json::json!({ "op": "messaging" })),
+            site.clone(),
+        ),
+        (shell_connect, Context::shell()),
+    ] {
+        world.refused_for("approval.grant", &params, &context, "feed_identity");
+    }
+    let revoke_feeds =
+        format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    let text = identities_op(&mut world, 4, &revoke_feeds, ops::Caller::Chrome);
+    assert_eq!(text, r#"{"result_typed":{"boolean":true}}"#);
+    let token = consent_token(&mut world.engine, &mut world.io, FEEDS_MANIFEST);
+    let text = world.manifest_op(5, &decide_params(&token), ops::Caller::Shell);
+    assert!(text.contains(r#"["code",{"string":"busy"}]"#), "{text}");
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&key)
+    );
+    world.engine.release_hold(&mut world.io, HoldId(7));
+    world.engine.room(&mut world.io, 0).unwrap();
+    while let Some((tag, ask)) = world.io.vaults.pop() {
+        let answer = match ask {
+            VaultAsk::Owner(_) => VaultAnswer::Event(Event::Owner(Ok(Some([0x22; 20])))),
+            VaultAsk::Accounts => VaultAnswer::Accounts(Ok(Vec::new())),
+            other => panic!("{other:?}"),
+        };
+        world.engine.vaulted(&mut world.io, 0, tag, answer).unwrap();
+    }
+    assert!(result_of(world.io.answer_of(3)).contains("result"));
+    assert_eq!(world.engine.shared_mut().keeper.deferred(), 0);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "flag", "flag": "publish" })),
+        &site,
+    );
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&key)
+    );
+}
+
+/// Codex's second review, finding 2's ACT: a page's ACT share widens, so
+/// while the site's manifest journal waits it is refused, as its other
+/// widenings are; it is made once the journal is replayed.
+#[test]
+fn second_2_an_act_share_waits_while_its_sites_journal_waits() {
+    const G_X: &str = "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
+    let act = grant(serde_json::json!({ "op": "act", "publisher": format!("02{G_X}") }));
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+    let site = page(SITE_BZZ);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+    world.refused.store(true, Ordering::SeqCst);
+    world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    world.refused.store(false, Ordering::SeqCst);
+    assert!(world.journal_waits());
+    world.refused("approval.grant", &act, &site);
+    world.manifest_op(3, &get_params("https://b.example"), ops::Caller::Shell);
+    assert!(!world.journal_waits());
+    world.approve("approval.grant", &act, &site);
+    assert!(world.memory().has_act(SITE_BZZ, &format!("02{G_X}")));
+}
+
+/// Codex's second review, finding 3: a user's disconnect of a site whose
+/// detach waits behind the site's check, its fetch out, and the page
+/// connects the site again. The old feed grant gives no access on the new
+/// connection: the disconnect's owed revoke withholds it at once, and the
+/// swarm thread makes it as soon as it hears of the change, in memory and
+/// in the file, before the check ends and the detach runs.
+#[test]
+fn second_3_an_owed_revoke_withholds_feed_access_before_its_detach() {
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds());
+    let site = page(SITE_BZZ);
+    let key = JsString::from(SITE_BZZ);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    world.check_out(5);
+    let changes = world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    assert_eq!(owed_on_disk(&world), [SITE_BZZ]);
+    world.engine.shared_mut().sync();
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&key),
+        "withheld at once"
+    );
+    world.send(changes);
+    assert_eq!(world.engine.detaches.len(), 1, "waits for the check");
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    let has = format!(r#"{{"op":"hasFeedGrant","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    let text = identities_op(&mut world, 6, &has, ops::Caller::Shell);
+    assert_eq!(text, r#"{"result_typed":{"boolean":false}}"#);
+    let keeper = &world.engine.shared_mut().keeper;
+    assert!(!keeper.store().feed_granted_on_file(&key), "revoked");
+    assert!(!durable_feeds(&world.io, &site_feeds()).feed_granted_on_file(&key));
+    assert!(owed_on_disk(&world).is_empty(), "paid");
+    world.engine.cancel(&mut world.io, 0, 5).unwrap();
+    assert!(world.engine.detaches.is_empty());
+    assert!(
+        world.memory().entry(SITE_BZZ).is_some(),
+        "the page's connection"
+    );
+}
+
+/// Codex's second review, finding 3: the debt is recorded from the entry
+/// the disconnect removes, under the store's lock, whoever made it: a
+/// connection a manifest's first contact made on the swarm thread, which
+/// the loop never saw, owes its feed revoke too. A crash before the detach
+/// leaves it on disk, and the next start makes it.
+#[test]
+fn second_3_a_manifest_made_connection_owes_its_feed_revoke() {
+    let key = JsString::from(SITE_BZZ);
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds());
+    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+    let text = world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    assert!(text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
+    assert!(
+        world.memory().entry(SITE_BZZ).is_some(),
+        "the manifest's connection"
+    );
+    let changes = world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    assert_eq!(changes.len(), 1);
+    assert_eq!(owed_on_disk(&world), [SITE_BZZ]);
+    let (mut engine, io, _) = restart(&world, site_feeds());
+    assert!(
+        !engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key)
+    );
+    assert!(!durable_feeds(&io, &site_feeds()).feed_granted_on_file(&key));
+    assert!(owed_on_disk(&world).is_empty());
+}
+
+/// An engine over `grants` whose stores are as given: the feed store
+/// `feeds` (`known`: what its file holds), the manifest store `records`;
+/// `moved`: the thread writes the Swarm grants. Its start made.
+fn started(grants: &mut Grants, feeds: FeedStore, known: bool, moved: bool) -> (Engine, Fake) {
+    let refused = Arc::new(AtomicBool::new(false));
+    let mut engine = engine_over(
+        parts_of(grants),
+        r#"{"version":1,"records":{}}"#,
+        feeds,
+        &refused,
+    );
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::with_evidence(shared.keeper.store().clone(), known);
+    if !moved {
+        shared.grants_writer = None;
+    }
+    let mut io = Fake::default();
+    engine.begin(&mut io, 0);
+    (engine, io)
+}
+
+/// Codex's second review, finding 4: only the feed store's owner pays a
+/// debt, and only on evidence. A disconnect's debt left by a crash; then
+/// a start that moves the grants but not the feed store: the thread holds
+/// no feed store, so the debt stays on disk, and the loop's disconnects
+/// record none (main writes the feed store). A start that moves the feed
+/// store but loads it without knowing it is the file's (a load that left
+/// the file where it is) pays nothing either. A start that moves the feed
+/// store, the grants moved or not, revokes it, and pays it.
+#[test]
+fn second_4_a_debt_is_paid_only_by_the_feed_stores_owner_on_evidence() {
+    let key = JsString::from(SITE_BZZ);
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    assert_eq!(owed_on_disk(&world), [SITE_BZZ]);
+    let root = world.dir.path().to_owned();
+    // The grants moved, the feed store not: nothing owed is read or paid,
+    // and nothing new is recorded.
+    let mut grants = Grants::new();
+    grants.configure(root.clone(), vec![StoreKind::Swarm], 0);
+    let shared = grants.swarm_shared();
+    let mut engine = engine_over(
+        (grants.swarm_handle(), grants.swarm_file().unwrap(), shared),
+        r#"{"version":1,"records":{}}"#,
+        FeedStore::empty(),
+        &Arc::new(AtomicBool::new(false)),
+    );
+    engine.shared_mut().stores_moved = false;
+    engine.begin(&mut Fake::default(), 0);
+    assert_eq!(owed_in(&root), [SITE_BZZ], "left on disk");
+    grants.connect_swarm("https://b.example", 1).unwrap();
+    grants
+        .write_swarm(
+            "https://b.example",
+            crate::grants::Reach::Narrows(crate::grants::Narrowing::All),
+            |s| s.revoke("https://b.example"),
+        )
+        .unwrap();
+    assert_eq!(
+        owed_in(&root),
+        [SITE_BZZ],
+        "none recorded for main's feed store"
+    );
+    // The feed store moved, its load not known to be the file's.
+    let mut grants = Grants::new();
+    grants.configure(root.clone(), vec![StoreKind::Swarm], 0);
+    let (mut engine, io) = started(&mut grants, site_feeds(), false, true);
+    assert!(io.feed_texts.is_empty(), "nothing revoked on no evidence");
+    assert_eq!(owed_in(&root), [SITE_BZZ]);
+    assert!(
+        !engine.shared_mut().keeper.store().has_feed_grant(&key),
+        "still withheld"
+    );
+    // The feed store moved and known, the grants not moved: revoked, paid.
+    let mut grants = Grants::new();
+    grants.configure(root.clone(), Vec::new(), 0);
+    grants.configure_feed_owner();
+    let refused = Arc::new(AtomicBool::new(false));
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    (shared.ledger, shared.owed) = grants.swarm_shared();
+    shared.keeper = Keeper::new(site_feeds());
+    let _ = refused;
+    let mut engine = Engine::new(Bounds::default(), shared, false);
+    let mut io = Fake::default();
+    engine.begin(&mut io, 0);
+    assert!(!durable_feeds(&io, &site_feeds()).feed_granted_on_file(&key));
+    assert!(owed_in(&root).is_empty(), "paid");
+}
+
+/// Codex's second review, finding 4: a feed store whose v1 file's
+/// migration can't be written loads empty, the file left where it is: not
+/// known to be the file's, so no debt is paid on it.
+#[cfg(unix)]
+#[test]
+fn second_4_a_migration_that_cant_be_written_is_no_evidence() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let v1 = format!(
+        r#"{{"version":1,"origins":{{"{SITE_BZZ}":{{"identityMode":"bee-wallet","feedGranted":true,"feeds":{{}}}}}}}}"#
+    );
+    std::fs::write(dir.path().join("swarm-feeds.json"), v1).unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    let (store, known) = crate::swarm::stores::load_feeds_known(dir.path(), 0);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!known);
+    assert!(!store.feed_granted_on_file(&JsString::from(SITE_BZZ)));
+    let (store, known) = crate::swarm::stores::load_feeds_known(dir.path(), 0);
+    assert!(known);
+    assert!(
+        store.feed_granted_on_file(&JsString::from(SITE_BZZ)),
+        "the healthy start's"
+    );
+}
+
+/// Codex's second review, finding 5: a disconnect whose debt can't be
+/// written is made all the same, and its caller hears its persistence is
+/// incomplete (`storage`, `applied: true`); the debt is owed in memory, the
+/// site's feed access withheld. While the revoke can't be written either,
+/// the retry writes the debt once it can. A debt paid whose record can't
+/// be removed is stale: the user's grant again waits for its removal
+/// (`storage`), and once it is removed the grant is made, and stands
+/// across a restart.
+#[test]
+fn second_5_a_debt_that_isnt_durable_waits_for_its_write() {
+    let key = JsString::from(SITE_BZZ);
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds());
+    let site = page(SITE_BZZ);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    let (_, owed) = world.vault.swarm_shared();
+    owed.fail(true, false, false);
+    world.io.fail_feeds = true;
+    let out = world.vault.request(
+        1,
+        "approval.revoke",
+        Some(&revoke(SITE_BZZ, serde_json::json!("grant")).to_string()),
+        &Context::chrome(),
+    );
+    let mut changes = Vec::new();
+    let mut error = None;
+    for out in out {
+        match out {
+            Out::Send(payload) => {
+                let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                if sent.get("error").is_some() {
+                    error = Some(sent);
+                }
+            }
+            Out::SwarmChange(change) => changes.push(change),
+            _ => {}
+        }
+    }
+    let error = error.unwrap();
+    assert_eq!(error["error"]["code"], "storage", "{error}");
+    assert_eq!(error["error"]["data"]["applied"], true);
+    assert_eq!(error["error"]["data"]["reason"], "feed_revoke_owed");
+    assert!(world.memory().entry(SITE_BZZ).is_none(), "disconnected");
+    assert!(owed_on_disk(&world).is_empty(), "not on disk");
+    world.send(changes);
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&key),
+        "withheld, and revoked in memory"
+    );
+    assert!(owed_on_disk(&world).is_empty());
+    // The retry writes the debt once it can; the revoke's write still fails.
+    owed.fail(false, false, false);
+    let due = world.engine.next_due().unwrap();
+    world.engine.tick(&mut world.io, due).unwrap();
+    assert_eq!(owed_on_disk(&world), [SITE_BZZ], "on disk now");
+    // The revoke written, the debt paid, its record's removal failing.
+    owed.fail(false, false, true);
+    world.io.fail_feeds = false;
+    while owed_on_disk(&world).len() == 1 && world.engine.shared_mut().keeper.unsettled() {
+        let due = world.engine.next_due().unwrap();
+        world.engine.tick(&mut world.io, due).unwrap();
+    }
+    assert!(!durable_feeds(&world.io, &site_feeds()).feed_granted_on_file(&key));
+    assert_eq!(owed_on_disk(&world), [SITE_BZZ], "stale");
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    let grant_feeds = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    let text = identities_op(&mut world, 7, &grant_feeds, ops::Caller::Shell);
+    assert!(text.contains(r#"["code",{"string":"storage"}]"#), "{text}");
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key)
+    );
+    owed.fail(false, false, false);
+    let text = identities_op(&mut world, 8, &grant_feeds, ops::Caller::Shell);
+    assert!(text.contains("result"), "{text}");
+    assert!(owed_on_disk(&world).is_empty());
+    let feeds = durable_feeds(&world.io, &site_feeds());
+    assert!(feeds.feed_granted_on_file(&key));
+    let (mut engine, io, _) = restart(&world, feeds);
+    assert!(
+        engine.shared_mut().keeper.store().has_feed_grant(&key),
+        "stands"
+    );
+    assert!(io.feed_texts.is_empty());
+}
+
+/// Codex's second review, finding 5: a feed write whose directory flush
+/// fails is in place but not durable: no debt is paid on it, and the
+/// thread writes the store again until a write is durable, then pays.
+#[test]
+fn second_5_a_feed_write_that_isnt_durable_pays_nothing() {
+    let key = JsString::from(SITE_BZZ);
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    world.io.feeds_not_durable = true;
+    let changes = world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    world.send(changes);
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key)
+    );
+    assert_eq!(
+        owed_on_disk(&world),
+        [SITE_BZZ],
+        "not paid on a write that may not last"
+    );
+    let due = world.engine.next_due().unwrap();
+    world.io.feeds_not_durable = false;
+    world.engine.tick(&mut world.io, due).unwrap();
+    assert!(owed_on_disk(&world).is_empty(), "paid once durable");
+}
+
+/// Codex's second review, finding 6: a start whose manifest store holds a
+/// journal this process can replay plans its replay before any request
+/// comes: 1 s later, the journal is replayed, and the site takes widenings
+/// again. One whose first owed revoke's feed write fails plans the write.
+#[test]
+fn second_6_a_start_plans_what_waits_before_any_request() {
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+    world.refused.store(true, Ordering::SeqCst);
+    world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    world.refused.store(false, Ordering::SeqCst);
+    let journal = world.io.manifest_saves.last().unwrap().clone();
+    assert!(journal.contains(r#""pending""#));
+    let mut grants = Grants::new();
+    grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
+    let refused = Arc::new(AtomicBool::new(false));
+    let mut engine = engine_over(
+        parts_of(&mut grants),
+        &journal,
+        FeedStore::empty(),
+        &refused,
+    );
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let rule = |grants: &mut Grants| {
+        grants.write_swarm(SITE_BZZ, crate::grants::Reach::Widens, |s| {
+            s.set_flag(SITE_BZZ, SwarmFlag::Signing, true)
+        })
+    };
+    assert!(matches!(
+        rule(&mut grants),
+        Err(crate::grants::WriteFailure::Unsettled(_))
+    ));
+    engine.begin(&mut io, 0);
+    assert_eq!(engine.next_due(), Some(1_000), "planned before any request");
+    engine.tick(&mut io, 1_000).unwrap();
+    assert!(!io.manifest_saves.last().unwrap().contains(r#""pending""#));
+    assert!(rule(&mut grants).is_ok(), "widens again");
+    // A debt whose revoke's write fails at the start: written 1 s later.
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    let mut grants = Grants::new();
+    grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
+    let mut engine = engine_over(
+        parts_of(&mut grants),
+        r#"{"version":1,"records":{}}"#,
+        site_feeds(),
+        &refused,
+    );
+    let mut io = Fake {
+        fail_feeds: true,
+        ..Fake::default()
+    };
+    engine.begin(&mut io, 0);
+    assert_eq!(engine.next_due(), Some(1_000));
+    io.fail_feeds = false;
+    engine.tick(&mut io, 1_000).unwrap();
+    assert!(!durable_feeds(&io, &site_feeds()).feed_granted_on_file(&JsString::from(SITE_BZZ)));
+    assert!(owed_on_disk(&world).is_empty());
+}
+
+/// Codex's second review, finding 6, the other way: a thread that doesn't
+/// write the Swarm grants never replays a journal (its projections write
+/// them): no replay is planned, a change that would replay it first is
+/// refused `storage`, and the journal stays, not committed away.
+#[test]
+fn second_6_a_thread_without_the_grants_never_replays() {
+    let records = format!(
+        r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE_BZZ}","record":null,"operations":[{{"projection":"feedGrant","enabled":false}},{{"projection":"connection","enabled":false}}]}}}}"#
+    );
+    let mut grants = Grants::new();
+    let dir = tempfile::tempdir().unwrap();
+    grants.configure(dir.path().to_owned(), vec![StoreKind::Swarm], 0);
+    let refused = Arc::new(AtomicBool::new(false));
+    let mut engine = engine_over(parts_of(&mut grants), &records, two_identities(), &refused);
+    engine.shared_mut().grants_writer = None;
+    let mut io = Fake::default();
+    engine.begin(&mut io, 0);
+    assert_eq!(engine.next_due(), None, "no replay planned");
+    let switch = format!(
+        r#"{{"op":"activateIdentity","key":{{"string":"{SITE_BZZ}"}},"identity_id":{{"string":"app-scoped:0"}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::IDENTITIES,
+            Some(&switch),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let text = result_of(io.answer_of(1));
+    assert!(text.contains(r#"["code",{"string":"storage"}]"#), "{text}");
+    assert!(io.manifest_saves.is_empty(), "nothing committed");
+    assert!(engine.shared_mut().manifests.journal_origin().is_some());
+}
+
+/// `swarm-permissions.json` of `n` connected sites `s0.example` and on.
+fn permissions_of(n: usize) -> String {
+    let mut entries = serde_json::Map::new();
+    for i in 0..n {
+        let site = format!("https://s{i}.example");
+        entries.insert(
+            site.clone(),
+            serde_json::json!({ "origin": site, "connectedAt": 1, "lastUsed": 1,
+                "autoApprove": { "publish": false, "feeds": false, "signing": false, "messaging": false, "storage": false } }),
+        );
+    }
+    serde_json::to_string_pretty(&serde_json::Value::Object(entries)).unwrap()
+}
+
+/// Codex's second review, finding 7: the Swarm grants hold their 4,096
+/// sites. A first contact's allow for another site waits (its first write
+/// failing), its connect the file can never take. Another site's
+/// disconnect replays it: the connect, and every later enable, skipped,
+/// its record letting go of them; the disconnect goes through, on disk.
+/// Once there is room, the same manifest asks for consent again.
+#[test]
+fn second_7_a_full_permission_file_blocks_no_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("swarm-permissions.json"),
+        permissions_of(4096),
+    )
+    .unwrap();
+    let mut world = World::in_dir(dir, r#"{"version":1,"records":{}}"#, FeedStore::empty());
+    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+    world.refused.store(true, Ordering::SeqCst);
+    world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    world.refused.store(false, Ordering::SeqCst);
+    assert!(world.journal_waits());
+    let disconnect = r#"{"op":"disconnect","origin":{"string":"https://s0.example"}}"#;
+    let text = world.manifest_op(3, disconnect, ops::Caller::Chrome);
+    assert_eq!(text, r#"{"result_typed":{"boolean":true}}"#);
+    assert!(!world.journal_waits());
+    assert!(
+        world.file().entry("https://s0.example").is_none(),
+        "on disk"
+    );
+    assert!(world.file().entry(SITE_BZZ).is_none());
+    let saved: serde_json::Value =
+        serde_json::from_str(world.io.manifest_saves.last().unwrap()).unwrap();
+    assert!(
+        saved["records"][SITE_BZZ]["acknowledged"]
+            .get("publish")
+            .is_none()
+    );
+    world
+        .engine
+        .op(
+            &mut world.io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = world.io.last();
+    let text = world.fetched(4, fetch, Some(MANIFEST));
+    assert!(
+        text.contains(r#"["kind",{"string":"consent"}]"#),
+        "asked again: {text}"
+    );
+}
+
+/// Codex's second review, "compound removal": a manifest that manages the
+/// messaging grant alone (its rule the user's): its removal journals the
+/// grant's revoke, which turns the rule off with it. While it waits, the
+/// page's grant again is refused; once replayed, the grant and its rule are
+/// off, and the page's grant again leaves the rule off, as in the
+/// reference's order.
+#[test]
+fn second_a_grant_only_removal_turns_its_rule_off_and_a_regrant_leaves_it() {
+    let record = r#"{"managed":{"messagingGrant":["messaging"]},"acknowledged":{"messaging":{"decision":"managed","source":"sheet","decidedAt":1}},"detached":{"connection":true},"revision":1}"#;
+    let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{record}}}}}"#);
+    let mut world = World::new(&records, FeedStore::empty());
+    let site = page(SITE_BZZ);
+    let messaging = grant(serde_json::json!({ "op": "messaging" }));
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &site,
+    );
+    world.approve("approval.grant", &messaging, &site);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "flag", "flag": "messaging" })),
+        &site,
+    );
+    world.refused.store(true, Ordering::SeqCst);
+    let fetch = world.check_out(1);
+    world.fetched(1, fetch, Some(MANIFEST));
+    world.refused.store(false, Ordering::SeqCst);
+    assert!(world.journal_waits());
+    world.refused("approval.grant", &messaging, &site);
+    world.manifest_op(2, &get_params("https://b.example"), ops::Caller::Shell);
+    assert!(!world.journal_waits());
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert!(!store.has_messaging(SITE_BZZ), "in {read}");
+        assert!(
+            !store.flag(SITE_BZZ, SwarmFlag::Messaging),
+            "the rule with it, in {read}"
+        );
+    }
+    world.approve("approval.grant", &messaging, &site);
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert!(store.has_messaging(SITE_BZZ), "in {read}");
+        assert!(
+            !store.flag(SITE_BZZ, SwarmFlag::Messaging),
+            "off still, in {read}"
+        );
+    }
+}
+
+/// Codex's second review, "returning checks": a check whose fetch is out
+/// while the site's record goes (the chrome's manifest disconnect) answers
+/// as a check of a site with none (an eager one's first-contact consent),
+/// and writes the old record back nowhere.
+#[test]
+fn second_a_returning_check_of_a_vanished_record_answers_as_none() {
+    let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
+    let mut world = World::new(&records, site_feeds());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    let fetch = world.check_out(1);
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    let text = world.manifest_op(2, &disconnect, ops::Caller::Chrome);
+    assert_eq!(text, r#"{"result_typed":{"boolean":true}}"#);
+    let text = world.fetched(1, fetch, Some(MANIFEST));
+    assert!(
+        text.contains(r#"["isUpdate",{"boolean":false}]"#),
+        "a first contact: {text}"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_str(world.io.manifest_saves.last().unwrap()).unwrap();
+    let record = &saved["records"][SITE_BZZ];
+    assert!(
+        record["managed"]
+            .as_object()
+            .is_none_or(|managed| managed.is_empty()),
+        "the old record not written back: {record}"
+    );
+}
+
+/// Codex's second review, finding 1, for the feed store: a feeds allow's
+/// journal waits (its feed grant written, only its commit failing), and
+/// the user revokes the site's feed access through `swarm.identities`. The
+/// replay's feed grant is checked against that revoke, numbered after the
+/// decision, and left undone: the grant stays off, in memory and on disk.
+#[test]
+fn second_1_a_replay_never_regrants_feed_access_the_user_revoked() {
+    let key = JsString::from(SITE_BZZ);
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds_granted(false));
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    let token = consent_token(&mut world.engine, &mut world.io, FEEDS_MANIFEST);
+    world.io.fail_saves_from = Some(world.io.manifest_saves.len() + 1);
+    let text = world.manifest_op(2, &decide_params(&token), ops::Caller::Shell);
+    world.io.fail_saves_from = None;
+    assert!(text.contains("ENOSPC"), "{text}");
+    assert!(
+        world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&key),
+        "granted"
+    );
+    let revoke_feeds =
+        format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    let text = identities_op(&mut world, 3, &revoke_feeds, ops::Caller::Chrome);
+    assert_eq!(text, r#"{"result_typed":{"boolean":true}}"#);
+    let text = world.manifest_op(4, &get_params("https://b.example"), ops::Caller::Shell);
+    assert_eq!(text, r#"{"result_typed":{"null":true}}"#);
+    assert!(!world.journal_waits());
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key)
+    );
+    assert!(!durable_feeds(&world.io, &site_feeds_granted(false)).feed_granted_on_file(&key));
 }

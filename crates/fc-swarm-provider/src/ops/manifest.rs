@@ -36,19 +36,29 @@
 //!
 //! **SW-1's hold** defers no change a manifest makes: its feed grant's
 //! revoke goes on through a hold, and the identity it may create is for a
-//! site with none, which no signature holds.
+//! site with none, which no signature holds. A `decide` or `use-individual`
+//! for a site a change of whose feed identity waits for a hold is refused
+//! `busy` (design 0015, D17: the site takes no widening meanwhile).
+//!
+//! **A decision's enables** go as the daemon lets them (design 0015, D17):
+//! one a user's later narrowing came after, or of a journal this process
+//! didn't save, is left undone ([`Grants::admits`], [`Grants::apply`]),
+//! and a feed grant of a site that owes a disconnect's revoke is made only
+//! once that revoke is ([`super::settle_debt`]). A feed revoke its store
+//! can't take is owed durably instead ([`Grants::owe_feed`]), so a removal
+//! never fails for size.
 
 use fc_json::{JsString, JsValue};
 
 use super::{
-    Cx, Event, Fetch, Grants, Io, Members, Need, Outcome, Refused, STORE_FULL, Step, Stores,
-    Waiting, invalid,
+    Cx, Event, Fetch, GrantRefusal, Grants, Io, Members, Need, Outcome, Refused, STORE_FULL, Step,
+    Stores, Waiting, invalid,
 };
-use crate::machine::keeper::{ChangeError, Keeper, Ran, STORE_FULL_MESSAGE, Ticket};
+use crate::machine::keeper::{ChangeError, Keeper, STORE_FULL_MESSAGE};
 use crate::stores::feeds::{FeedChange, FeedStore, Source};
 use crate::stores::manifests::{
     self, CheckStep, Effect, Fetched, Journal, ManifestError, ManifestFetch, ManifestStore, Owner,
-    Projection, Unreadable,
+    Projection, Skip, Unreadable,
 };
 use crate::stores::{StoreError, Thrown};
 use crate::value::Value;
@@ -56,6 +66,10 @@ use crate::value::Value;
 /// What a write past the manifest store's bound throws (design 0015,
 /// Budgets: `store_full`).
 pub const MANIFESTS_FULL_MESSAGE: &str = "Swarm manifest store is full";
+
+/// What an enable the Swarm grants' file can't take throws (its bound:
+/// `store_full`).
+pub const GRANTS_FULL_MESSAGE: &str = "Swarm permission store is full";
 
 /// A `swarm.manifest` op.
 #[derive(Debug, Clone, PartialEq)]
@@ -160,18 +174,13 @@ pub(crate) struct Run {
 #[derive(Debug, Clone)]
 enum Phase {
     Start,
-    /// Its checks passed.
-    Ready,
     /// A check waits for main's fetch of one of the manifest's files.
     Fetching {
         ask: super::AskId,
         fetch: ManifestFetch,
     },
-    /// A check has its manifest.
-    Fetched {
-        fetch: ManifestFetch,
-        fetched: Fetch,
-    },
+    /// Answered, or past the point of asking.
+    Done,
 }
 
 /// What an op made before any fetch.
@@ -227,7 +236,13 @@ impl Run {
                 return done(Ok(refused));
             }
         }
-        self.phase = Phase::Ready;
+        // D17: a site a change of whose feed identity waits for a hold
+        // takes no decision that may widen it until that change ends.
+        if let Op::Decide { key, .. } | Op::UseIndividual { origin: key, .. } = &self.op
+            && stores.keeper.waits(key)
+        {
+            return done(Err(Thrown::coded(super::identities::SITE_WAITS, "busy")));
+        }
         self.ready(cx, stores)
     }
 
@@ -261,11 +276,18 @@ impl Run {
             };
             return Step::Asks(vec![ask]);
         }
-        self.phase = Phase::Fetched {
-            fetch: fetch.clone(),
-            fetched,
+        let Phase::Fetching { fetch, .. } = std::mem::replace(&mut self.phase, Phase::Done) else {
+            return Step::Ended;
         };
-        self.concluded(stores)
+        concluded(fetch, &fetched, stores)
+    }
+
+    /// Whether it is a decision that may turn grants on.
+    pub(crate) fn decides(&self) -> bool {
+        matches!(
+            self.op,
+            Op::Check { .. } | Op::Decide { .. } | Op::UseIndividual { .. }
+        )
     }
 
     /// Whether it is the chrome's `disconnect`, which only takes access
@@ -276,6 +298,7 @@ impl Run {
 
     /// The op, its checks passed.
     fn ready(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
+        self.phase = Phase::Done;
         if let Err(thrown) = ensure_loaded(stores) {
             return Step::Done(Outcome::Thrown(thrown));
         }
@@ -294,33 +317,24 @@ impl Run {
             Err(error) => done(Err(thrown(error))),
         }
     }
+}
 
-    /// A check's decision on the manifest main fetched.
-    fn concluded(&mut self, stores: &mut Stores<'_>) -> Step {
-        let Phase::Fetched { fetch, fetched } = &self.phase else {
-            return Step::Ended;
-        };
-        if let Err(thrown) = ensure_loaded(stores) {
-            return Step::Done(Outcome::Thrown(thrown));
-        }
-        let now_ms = stores.now_ms;
-        let Some(random) = stores.io.random() else {
-            return done(Err(Thrown::error("Internal error")));
-        };
-        let (store, mut world) = split(stores);
-        match store.check_fetched(
-            fetch.clone(),
-            fetched_of(fetched),
-            &mut world,
-            now_ms,
-            || random,
-        ) {
-            Ok(CheckStep::Done(value)) => done(Ok(value)),
-            // Never: `answer` asked for the next file where the lookup
-            // went on, and this answer is the one that ends it.
-            Ok(CheckStep::Fetch(_)) => done(Err(Thrown::error("Internal error"))),
-            Err(error) => done(Err(thrown(error))),
-        }
+/// A check's decision on the manifest main fetched.
+fn concluded(fetch: ManifestFetch, fetched: &Fetch, stores: &mut Stores<'_>) -> Step {
+    if let Err(thrown) = ensure_loaded(stores) {
+        return Step::Done(Outcome::Thrown(thrown));
+    }
+    let now_ms = stores.now_ms;
+    let Some(random) = stores.io.random() else {
+        return done(Err(Thrown::error("Internal error")));
+    };
+    let (store, mut world) = split(stores);
+    match store.check_fetched(fetch, fetched_of(fetched), &mut world, now_ms, || random) {
+        Ok(CheckStep::Done(value)) => done(Ok(value)),
+        // Never: `answer` asked for the next file where the lookup went
+        // on, and this answer is the one that ends it.
+        Ok(CheckStep::Fetch(_)) => done(Err(Thrown::error("Internal error"))),
+        Err(error) => done(Err(thrown(error))),
     }
 }
 
@@ -407,7 +421,7 @@ pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projec
 /// A pending journal replayed and committed ([`super::recover`]):
 /// whether it stands, or there was none.
 pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
-    ensure_loaded(stores).is_ok() && {
+    stores.grants.can_replay() && ensure_loaded(stores).is_ok() && {
         let (store, mut world) = split(stores);
         store.recover_pending(&mut world).is_ok()
     }
@@ -445,6 +459,10 @@ pub(crate) enum WorldError {
     Write(JsString),
     /// The feed store would pass its bound.
     FeedsFull,
+    /// The Swarm grants' file would pass its bound.
+    GrantsFull,
+    /// An enable left undone (D17, [`Skip`]).
+    Skipped(Skip),
     /// SW-1's hold would defer the feed-store change, which no manifest's
     /// can be (module docs): never made.
     Held,
@@ -460,7 +478,12 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
         ManifestError::World(WorldError::FeedsFull) => {
             Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL)
         }
-        ManifestError::World(WorldError::Held) => Thrown::error("Internal error"),
+        ManifestError::World(WorldError::GrantsFull) => {
+            Thrown::coded(GRANTS_FULL_MESSAGE, STORE_FULL)
+        }
+        ManifestError::World(WorldError::Skipped(_) | WorldError::Held) => {
+            Thrown::error("Internal error")
+        }
     }
 }
 
@@ -535,10 +558,6 @@ impl manifests::Reads for World<'_> {
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
     }
-
-    fn replay_whole(&self, origin: &JsString, own: bool) -> bool {
-        self.grants.replay_whole(origin, own)
-    }
 }
 
 impl manifests::World for World<'_> {
@@ -546,46 +565,58 @@ impl manifests::World for World<'_> {
 
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
         let Some(change) = feed_change(key, effect) else {
-            return self
-                .grants
-                .apply(key, effect)
-                .map_err(|text| ManifestError::World(WorldError::Write(text)));
+            return self.grants.apply(key, effect).map_err(|refusal| {
+                ManifestError::World(match refusal {
+                    GrantRefusal::Write(text) => WorldError::Write(text),
+                    GrantRefusal::Full => WorldError::GrantsFull,
+                    GrantRefusal::Skipped(skip) => WorldError::Skipped(skip),
+                })
+            });
         };
-        if self.stands && matches!(change, FeedChange::RevokeFeedAccess { .. }) {
-            let io = &mut *self.io;
-            let mut write = |text: &str| io.write_feeds(text);
-            return match self.keeper.apply_through(&change, self.now_ms, &mut write) {
-                Ok(_) => Ok(()),
-                Err(ChangeError::Store(StoreError::Thrown(thrown))) => {
-                    Err(ManifestError::Thrown(thrown))
-                }
-                Err(ChangeError::Store(StoreError::Full)) => {
-                    Err(ManifestError::World(WorldError::FeedsFull))
-                }
-                Err(ChangeError::Write(text)) => Err(ManifestError::World(WorldError::Write(text))),
-            };
+        // D17: an enable the feed store makes, as the decision's order lets
+        // it; a feed grant only once a revoke the site owes is made.
+        let enables = match effect {
+            Effect::FeedGrant(true) => Some(Projection::FeedGrant),
+            Effect::CreateIdentity => Some(Projection::Identity),
+            _ => None,
+        };
+        if let Some(projection) = enables
+            && let Some(skip) = self.grants.admits(key, projection)
+        {
+            return Err(ManifestError::World(WorldError::Skipped(skip)));
         }
-        if self.keeper.defers(&change) {
-            return Err(ManifestError::World(WorldError::Held));
+        if effect == Effect::FeedGrant(true) {
+            super::settle_debt(self.keeper, self.grants, self.io, key, self.now_ms)
+                .map_err(|text| ManifestError::World(WorldError::Write(text)))?;
         }
+        let revoke = matches!(change, FeedChange::RevokeFeedAccess { .. });
         let io = &mut *self.io;
         let mut write = |text: &str| io.write_feeds(text);
-        // Not deferred, so made now: the ticket names no caller.
-        match self
-            .keeper
-            .change(Ticket(u64::MAX), change, self.now_ms, &mut write)
-        {
-            Ran::Applied(Ok(_)) => Ok(()),
-            Ran::Applied(Err(ChangeError::Store(StoreError::Thrown(thrown)))) => {
+        let made = if self.stands && revoke {
+            Some(self.keeper.apply_through(&change, self.now_ms, &mut write))
+        } else {
+            self.keeper.apply_now(&change, self.now_ms, &mut write)
+        };
+        match made {
+            None => Err(ManifestError::World(WorldError::Held)),
+            Some(Ok(_)) => Ok(()),
+            // A revoke its store can't take (a hand-made file in a shorter
+            // form): owed durably instead, the site's feed access withheld
+            // until it is made, so a removal never fails for size.
+            Some(Err(ChangeError::Store(StoreError::Full)))
+                if revoke && self.grants.owe_feed(key) =>
+            {
+                Ok(())
+            }
+            Some(Err(ChangeError::Store(StoreError::Thrown(thrown)))) => {
                 Err(ManifestError::Thrown(thrown))
             }
-            Ran::Applied(Err(ChangeError::Store(StoreError::Full))) => {
+            Some(Err(ChangeError::Store(StoreError::Full))) => {
                 Err(ManifestError::World(WorldError::FeedsFull))
             }
-            Ran::Applied(Err(ChangeError::Write(text))) => {
+            Some(Err(ChangeError::Write(text))) => {
                 Err(ManifestError::World(WorldError::Write(text)))
             }
-            Ran::Deferred => Err(ManifestError::World(WorldError::Held)),
         }
     }
 
@@ -607,6 +638,13 @@ impl manifests::World for World<'_> {
     }
 
     fn full(error: &WorldError) -> bool {
-        *error == WorldError::FeedsFull
+        matches!(error, WorldError::FeedsFull | WorldError::GrantsFull)
+    }
+
+    fn skipped(error: &WorldError) -> Option<Skip> {
+        match error {
+            WorldError::Skipped(skip) => Some(*skip),
+            _ => None,
+        }
     }
 }

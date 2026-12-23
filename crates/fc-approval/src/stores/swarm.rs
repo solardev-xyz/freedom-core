@@ -30,10 +30,27 @@
 
 use super::claims::Parked;
 use super::{
-    Applied, Effect, JsString, JsValue, Refused, ToPrimitiveError, Unreadable, assign, number,
-    object, parse_sites, props, records_by_last_used, remove, set_auto_approve, text_of, truthy,
+    Applied, Effect, JsString, JsValue, MAX_FILE_BYTES, MAX_KEYS, Refused, ToPrimitiveError,
+    Unreadable, assign, number, object, parse_sites_within, props, records_by_last_used, remove,
+    set_auto_approve, text_of, text_within, truthy,
 };
 use crate::js;
+
+/// The most any narrowings can add to one site's entry in the file
+/// (design 0015, Budgets): they only turn its rules off, and remove its
+/// grants or its entry, so at most they fill its `autoApprove` with every
+/// rule's `false` (the whole default object where it has none). A test
+/// holds the largest such growth under this.
+pub const ENTRY_NARROWING_ROOM: usize = 160;
+
+/// The room `swarm-permissions.json` keeps past [`MAX_FILE_BYTES`] for
+/// narrowings, every site's at most: a narrowing is never refused for size
+/// (design 0015, D17), so a user can always take access away.
+pub const NARROWING_ROOM: usize = MAX_KEYS * ENTRY_NARROWING_ROOM;
+
+/// The most `swarm-permissions.json` may hold: [`MAX_FILE_BYTES`] for every
+/// change but a narrowing, and [`NARROWING_ROOM`] more for those.
+pub const MAX_HELD_SWARM_BYTES: usize = MAX_FILE_BYTES + NARROWING_ROOM;
 
 /// A Swarm rule ("Always allow" for one kind of request).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -200,6 +217,45 @@ fn default_auto_approve() -> JsValue {
     rules
 }
 
+/// The room every site's later narrowings can take in the file
+/// ([`entry_room`]).
+fn narrowing_room(entries: &JsValue) -> usize {
+    props(entries)
+        .iter()
+        .map(|(_, entry)| entry_room(entry))
+        .sum()
+}
+
+/// The most narrowings can add to `entry`'s text in the file: its
+/// `autoApprove` with every rule turned off that grows by it (the default
+/// object where it has none that is truthy, as `setAutoApprove` puts it),
+/// against the entry as it is. A narrowing's other changes only remove (a
+/// grant, an ACT share, the entry), and a storage revoke's `{ batches }`
+/// is no longer than the `{ grantedAt, batches }` it replaces. Each line of
+/// an entry sits two spaces deeper in the file than in its own text.
+fn entry_room(entry: &JsValue) -> usize {
+    let mut most = entry.clone();
+    if !truthy(entry.get("autoApprove")) {
+        assign(&mut most, "autoApprove", default_auto_approve());
+    } else if let Some(rules) = most.get_mut("autoApprove") {
+        for flag in SwarmFlag::ALL {
+            let mut off = rules.clone();
+            off.set(flag.name(), JsValue::Bool(false));
+            if in_file_len(&off) > in_file_len(rules) {
+                *rules = off;
+            }
+        }
+    }
+    in_file_len(&most).saturating_sub(in_file_len(entry))
+}
+
+/// A value's length as the file holds it at an entry's depth: its own
+/// pretty text, and two spaces for each line after the first.
+fn in_file_len(value: &JsValue) -> usize {
+    let text = value.stringify_pretty();
+    text.len() + 2 * text.matches('\n').count()
+}
+
 /// The Swarm store: `swarm-permissions.json`'s entries, and the parked
 /// claims of `swarm-storage-claims.json`.
 #[derive(Debug, Clone)]
@@ -235,10 +291,18 @@ impl SwarmStore {
     }
 
     /// The entries from `swarm-permissions.json`'s bytes, with no parked
-    /// claims ([`SwarmStore::set_parked`] gives them).
+    /// claims ([`SwarmStore::set_parked`] gives them). The file may hold up
+    /// to [`MAX_HELD_SWARM_BYTES`], as narrowings leave it, but only while
+    /// its text as the core writes it, and the room every later narrowing
+    /// can take, fit that: past it, a narrowing could be refused, so the
+    /// file is read as one past the bound ([`Unreadable::TooLarge`]).
     pub fn load(bytes: &[u8]) -> Result<Self, Unreadable> {
+        let entries = parse_sites_within(bytes, MAX_HELD_SWARM_BYTES)?;
+        if entries.stringify_pretty().len() + narrowing_room(&entries) > MAX_HELD_SWARM_BYTES {
+            return Err(Unreadable::TooLarge);
+        }
         Ok(SwarmStore {
-            entries: parse_sites(bytes)?,
+            entries,
             ..SwarmStore::default()
         })
     }
@@ -272,6 +336,33 @@ impl SwarmStore {
 
     pub fn text(&self) -> Result<String, Refused> {
         text_of(&self.entries)
+    }
+
+    /// The file's text after a change that had `effect` (design 0015,
+    /// D17): within [`MAX_FILE_BYTES`] for a widening; within
+    /// [`MAX_HELD_SWARM_BYTES`] for a narrowing, which is never refused for
+    /// size, as every store within the bounds keeps the room every
+    /// narrowing can take, and for memory written again as it stands; and
+    /// for a neutral change (a last use) within the first, or within the
+    /// second with that room.
+    pub fn text_after(&self, effect: Effect) -> Result<String, Refused> {
+        match effect {
+            Effect::Widening => text_of(&self.entries),
+            // Memory as it stands, written again where an earlier write
+            // failed: within the bounds already.
+            Effect::Narrowing | Effect::Unchanged => {
+                text_within(&self.entries, MAX_HELD_SWARM_BYTES)
+            }
+            Effect::Neutral => {
+                let text = text_within(&self.entries, MAX_HELD_SWARM_BYTES)?;
+                if text.len() > MAX_FILE_BYTES
+                    && text.len() + narrowing_room(&self.entries) > MAX_HELD_SWARM_BYTES
+                {
+                    return Err(Refused::TooLarge);
+                }
+                Ok(text)
+            }
+        }
     }
 
     /// The key's entry (`getPermission`): the site is connected.
@@ -673,5 +764,145 @@ impl SwarmStore {
             assign(rules, SwarmFlag::Messaging.name(), JsValue::Bool(false));
         }
         Applied::new(true, Effect::Narrowing)
+    }
+}
+
+#[cfg(test)]
+mod narrowing_room_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A store of one site, `entry`'s text as its entry, whatever its size.
+    fn store_of(entry: &str) -> SwarmStore {
+        SwarmStore {
+            entries: parse_sites_within(
+                format!(r#"{{"https://a.example":{entry}}}"#).as_bytes(),
+                usize::MAX,
+            )
+            .unwrap(),
+            ..SwarmStore::default()
+        }
+    }
+
+    const KEY: &str = "https://a.example";
+
+    /// Every narrowing of the site, one after another.
+    fn narrow_all(store: &mut SwarmStore) {
+        for flag in SwarmFlag::ALL {
+            store.set_flag(KEY, flag, false);
+        }
+        store.revoke_messaging(KEY);
+        store.revoke_storage(KEY);
+    }
+
+    /// Design 0015, D17 (Codex's second review of #704): the room an entry
+    /// keeps covers whatever narrowings make of it, for the shapes that
+    /// grow most (no rules at all, a falsy `autoApprove`, an empty one,
+    /// one-character values), and stays under [`ENTRY_NARROWING_ROOM`];
+    /// each narrowing's growth comes out of the room, so the text and the
+    /// room together never grow.
+    #[test]
+    fn the_narrowing_room_covers_every_entry_s_narrowings() {
+        let entries = [
+            r#"{"origin":"https://a.example","connectedAt":1,"lastUsed":1}"#,
+            r#"{"origin":"https://a.example","autoApprove":0}"#,
+            r#"{"origin":"https://a.example","autoApprove":{}}"#,
+            r#"{"autoApprove":{"publish":1,"feeds":0,"signing":true}}"#,
+            r#"{"autoApprove":{"publish":true},"messaging":1,"storage":{"grantedAt":1}}"#,
+            r#"{"autoApprove":{"publish":"on"},"messaging":{"grantedAt":1}}"#,
+        ];
+        for entry in entries {
+            let mut store = store_of(entry);
+            let room = narrowing_room(&store.entries);
+            assert!(room <= ENTRY_NARROWING_ROOM, "{entry}: {room}");
+            let before = store.text_after(Effect::Narrowing).unwrap().len();
+            let mut steps = store.clone();
+            for flag in SwarmFlag::ALL {
+                steps.set_flag(KEY, flag, false);
+                let text = steps.text_after(Effect::Narrowing).unwrap().len();
+                assert!(text <= before + room, "{entry}");
+                assert!(
+                    text + narrowing_room(&steps.entries) <= before + room,
+                    "{entry}: the text and the room never grow"
+                );
+            }
+            narrow_all(&mut store);
+            let after = store.text_after(Effect::Narrowing).unwrap().len();
+            assert!(
+                after <= before + room,
+                "{entry}: {before} + {room} < {after}"
+            );
+        }
+    }
+
+    /// A store whose text is `MAX_FILE_BYTES - short` bytes, its rules on.
+    fn padded(short: usize) -> SwarmStore {
+        let entry = |pad: usize| {
+            format!(
+                r#"{{"origin":"https://a.example","autoApprove":{{"publish":true,"feeds":true,"signing":true,"messaging":true,"storage":true}},"pad":"{}"}}"#,
+                "x".repeat(pad)
+            )
+        };
+        let probe = store_of(&entry(0)).text().unwrap().len();
+        let store = store_of(&entry(MAX_FILE_BYTES - short - probe));
+        assert_eq!(store.text().unwrap().len(), MAX_FILE_BYTES - short);
+        store
+    }
+
+    /// Codex's second review of #704, finding 7: a file of exactly
+    /// `MAX_FILE_BYTES`, a rule on. Turning it off adds a byte, which used
+    /// to be refused, leaving the rule on; a narrowing is written now, and
+    /// the file it leaves loads again. A widening at the bound is still
+    /// refused.
+    #[test]
+    fn a_rule_off_at_the_bound_is_written() {
+        let mut store = padded(0);
+        let changed = store.set_flag(KEY, SwarmFlag::Publish, false);
+        assert_eq!(changed.effect, Effect::Narrowing);
+        let text = store.text_after(Effect::Narrowing).unwrap();
+        assert_eq!(text.len(), MAX_FILE_BYTES + 1);
+        assert!(store.text_after(Effect::Widening).is_err());
+        let loaded = SwarmStore::load(text.as_bytes()).unwrap();
+        assert!(!loaded.flag(KEY, SwarmFlag::Publish));
+        assert!(loaded.flag(KEY, SwarmFlag::Signing));
+        // Every other rule off, one by one, each written and loaded again.
+        let mut store = loaded;
+        for flag in SwarmFlag::ALL {
+            store.set_flag(KEY, flag, false);
+            let text = store.text_after(Effect::Narrowing).unwrap();
+            assert!(SwarmStore::load(text.as_bytes()).is_ok(), "{flag:?}");
+        }
+    }
+
+    /// A file past `MAX_FILE_BYTES` loads while its text and its room fit
+    /// `MAX_HELD_SWARM_BYTES`, and is read as one past the bound when they
+    /// don't; one past that bound never loads.
+    #[test]
+    fn a_file_past_the_bound_loads_while_its_room_fits() {
+        let entry = |pad: usize| {
+            format!(
+                r#"{{"autoApprove":{{"publish":false}},"pad":"{}"}}"#,
+                "x".repeat(pad)
+            )
+        };
+        let probe = store_of(&entry(0));
+        let room = narrowing_room(&probe.entries);
+        assert!(room > 0);
+        let base = probe.text().unwrap().len();
+        let fits = store_of(&entry(MAX_HELD_SWARM_BYTES - room - base))
+            .text_after(Effect::Narrowing)
+            .unwrap();
+        assert_eq!(fits.len() + room, MAX_HELD_SWARM_BYTES);
+        assert!(SwarmStore::load(fits.as_bytes()).is_ok());
+        let over = store_of(&entry(MAX_HELD_SWARM_BYTES - room - base + 1))
+            .text_after(Effect::Narrowing)
+            .unwrap();
+        assert!(matches!(
+            SwarmStore::load(over.as_bytes()),
+            Err(Unreadable::TooLarge)
+        ));
+        let past = vec![b' '; MAX_HELD_SWARM_BYTES + 1];
+        assert!(matches!(SwarmStore::load(&past), Err(Unreadable::TooLarge)));
     }
 }

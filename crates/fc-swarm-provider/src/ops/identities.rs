@@ -69,7 +69,7 @@ use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Ran};
 use crate::site_keys::SiteKey;
 use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
-use crate::stores::{Thrown, spread};
+use crate::stores::{StoreError, Thrown, spread};
 use crate::value::Value;
 
 /// What a user's change of a site's feed identity or grant reads while
@@ -531,6 +531,13 @@ impl Run {
             if let Some(refused) = unsettled(&change, stores) {
                 return Step::Done(Outcome::Thrown(refused));
             }
+            // D17: a feed grant only once a revoke the site owes is made.
+            if let FeedChange::GrantFeedAccess { key, .. } = &change
+                && let Err(text) =
+                    super::settle_debt(stores.keeper, stores.grants, stores.io, key, stores.now_ms)
+            {
+                return Step::Done(Outcome::Thrown(Thrown::coded(text.as_str(), "storage")));
+            }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
             return match stores
@@ -568,6 +575,18 @@ impl Run {
     ) -> Step {
         let answer = match answer {
             Ok(answer) => answer,
+            // A revoke its store can't take (a hand-made file in a shorter
+            // form): owed durably instead, the site's feed access withheld
+            // until it is made (D17), so the user can always take it away.
+            Err(ChangeError::Store(StoreError::Full))
+                if self.narrows()
+                    && self.op.key().is_some_and(|key| stores.grants.owe_feed(key)) =>
+            {
+                ChangeAnswer {
+                    value: JsValue::Undefined,
+                    detach: Some(crate::stores::manifests::Projection::FeedGrant),
+                }
+            }
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
         // The user's revoke, noted as it stands, before the detach replays
