@@ -716,8 +716,9 @@ fn write_raw_wallets(root: &Path, raw: &str) {
     std::fs::write(&path, text).unwrap();
 }
 
-/// `0` and `-0` are one index, as signing reads it: the first record there
-/// signs, in either order, and every answer says the index is shared.
+/// `0` and `-0` are one index, as signing reads it: every answer says the
+/// index is shared, in either order, and nothing signs there (design 0013,
+/// "The expected signer"), where signing once took the first record.
 #[test]
 fn zero_and_minus_zero_are_one_index() {
     let root = tempfile::tempdir().unwrap();
@@ -754,7 +755,13 @@ fn zero_and_minus_zero_are_one_index() {
         assert_eq!(by["status"], "ambiguous", "{raw}: {by}");
         let shadowed = resolve(&mut core, &mut id, json!({ "address": other }));
         assert_ne!(shadowed["status"], "ok", "{raw}: {shadowed}");
-        assert_eq!(signed_by(&mut core, &mut id, 0).unwrap(), signer, "{raw}");
+        let refused = signed_by(&mut core, &mut id, 0).unwrap_err();
+        assert_eq!(refused["code"], "invalid_argument", "{raw}: {refused}");
+        assert_eq!(
+            refused["data"],
+            json!({ "code": "ACCOUNT_INDEX_SHARED" }),
+            "{raw}"
+        );
     }
 }
 

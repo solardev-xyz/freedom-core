@@ -4,7 +4,7 @@
 //! and `phone-payments.json`.
 //!
 //! - **`phone.job { account, address, method, payload, authorization?,
-//!   target }`:** `method` is `message`, `typed_data` or `transaction`, and
+//!   target, expect? }`:** `method` is `message`, `typed_data` or `transaction`, and
 //!   `payload` is `sign.message`'s, `sign.typed_data`'s or
 //!   `sign.transaction`'s params without the key (a transaction's nonce
 //!   optional, as the phone picks its own). The authorization is checked as
@@ -15,8 +15,10 @@
 //!   (`remote`) and `address` its address, agreeing when ethers'
 //!   `getAddress` gives both the same, or the job is refused
 //!   (`invalid_argument`) before anything is spent; so is an address past
-//!   20 bytes, which no phone signs for. A
-//!   payment's slot, and its site's bound, are checked before the
+//!   20 bytes, which no phone signs for. `expect: { address, kind }`, and
+//!   the address a token the core minted binds, must be the phone
+//!   account's, or `signer_changed` (design 0013, "The expected signer").
+//!   A payment's slot, and its site's bound, are checked before the
 //!   authorization is spent. The reply is `{ job, expires_in_ms, request: {
 //!   method, params } }`, the JSON-RPC request to relay.
 //! - **`phone.sent { job, sender }`** → `{}`, and **`phone.result { job,
@@ -629,7 +631,7 @@ impl Phone {
         let fields = object(
             params,
             &["account", "address", "method", "payload", "target"],
-            &["authorization"],
+            &["authorization", "expect"],
         )?;
         // A payment's answer is recorded in the file: where the OS failed
         // its read, it is read again first, and the job refused while it
@@ -651,6 +653,27 @@ impl Phone {
         // gives it.
         let address = fc_wallet_state::normalize_address(string(fields, "address")?)
             .ok_or_else(|| invalid("address: expected an address"))?;
+        // The expected signer (design 0013, "The expected signer"): a
+        // phone, the account as `accounts.resolve` resolves it (main's word
+        // before the handoff), at its record's address, before any job
+        // opens. No key is derived for a phone, so no vault state is read:
+        // a record of another kind is that, whether the vault is locked or
+        // not. An address past 20 bytes is refused below.
+        if let Some(expect) = crate::accounts::Expect::of(fields)?
+            && let Some(bytes) = fc_wallet_state::normalized_bytes(&address)
+        {
+            let route = crate::accounts::Route::Device {
+                kind: crate::accounts::SignerKind::Phone,
+                address: bytes,
+            };
+            crate::accounts::expected(
+                approvals.account_records(),
+                None,
+                u64::from(account),
+                &route,
+                &expect,
+            )?;
+        }
         // The phone account's own record, once `vault_meta` is moved (G20);
         // main's word before.
         match approvals.recorded(account)? {
@@ -667,6 +690,15 @@ impl Phone {
         // past 2^160) has no phone to sign, as the reference's would fail.
         let address = fc_wallet_state::normalized_bytes(&address)
             .ok_or_else(|| invalid("address: not an address of 20 bytes"))?;
+        // A token the core minted for the account its prompt showed binds
+        // that address: the phone signs as it, or nothing (design 0013,
+        // "The expected signer").
+        if approvals
+            .token_signer(fields.get("authorization"))
+            .is_some_and(|bound| bound != address)
+        {
+            return Err(crate::accounts::signer_changed(u64::from(account)));
+        }
         let target = web_contents(fields, "target")?;
         let payload = &fields["payload"];
         let site = page.map(|page| page.origin.clone());

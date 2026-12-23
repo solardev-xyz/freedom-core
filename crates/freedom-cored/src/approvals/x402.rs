@@ -631,7 +631,7 @@ impl Approvals {
         let fields = object(
             params,
             &["account", "detection", "requirements", "authorization"],
-            &["accept_index", "grant", "device", "now_s"],
+            &["accept_index", "grant", "device", "now_s", "expect"],
         )?;
         if !self.grants.moved(StoreKind::X402) {
             return Err(not_moved(StoreKind::X402));
@@ -644,6 +644,38 @@ impl Approvals {
             .get("now_s")
             .map(|value| main_clock(value, device.as_ref(), wall_s))
             .transpose()?;
+        // The expected signer (design 0013, "The expected signer"): the
+        // account that pays, by the route this request takes (the vault's
+        // key, or the device it names), resolved as `accounts.resolve`
+        // resolves it and its address the key's or the record's (main's
+        // word on a device before the handoff), before anything is spent
+        // or charged. A device address past 20 bytes pays nothing either
+        // way, refused below.
+        if let Some(expect) = crate::accounts::Expect::of(fields)? {
+            let route = match &device {
+                None => Some(crate::accounts::Route::Vault),
+                Some((kind, address)) => {
+                    fc_wallet_state::normalized_bytes(address).map(|address| {
+                        crate::accounts::Route::Device {
+                            kind: match kind {
+                                DeviceKind::Ledger => crate::accounts::SignerKind::Ledger,
+                                DeviceKind::Phone => crate::accounts::SignerKind::Phone,
+                            },
+                            address,
+                        }
+                    })
+                }
+            };
+            if let Some(route) = route {
+                crate::accounts::expected(
+                    self.account_records(),
+                    Some(state),
+                    u64::from(account),
+                    &route,
+                    &expect,
+                )?;
+            }
+        }
         // The account's own record, once `vault_meta` is moved (G20):
         // checked before anything is spent or charged. The vault pays only
         // for its own accounts (G20b): a mnemonic record in the hardware

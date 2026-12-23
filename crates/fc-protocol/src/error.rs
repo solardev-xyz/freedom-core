@@ -25,6 +25,14 @@ pub enum ErrorCode {
     /// `core.hello`'s `grant_moved` (design 0012, "The files"): nothing
     /// changed, and `data.store` names the store.
     NotMoved,
+    /// The account the core would sign or pay as isn't the one the caller
+    /// expected (`expect: { address, kind }`, or the address a token the
+    /// core minted binds), or its index names no one account the core
+    /// signs as: more than one record, none, or one it never signs as
+    /// (design 0013, "The expected signer"). Nothing was signed, spent or
+    /// charged. `data` is `{ index }`, the account's index, and nothing
+    /// else of any account.
+    SignerChanged,
     WeakPassword,
     Storage,
     NodeIdentityCorrupt,
@@ -194,6 +202,20 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ErrorCode>("device_failed".into()).ok(),
             Some(ErrorCode::DeviceFailed)
+        );
+    }
+
+    #[test]
+    fn signer_changed_on_the_wire() {
+        // Design 0013, "The expected signer": the account isn't the one
+        // expected, `data: { index }`.
+        assert_eq!(
+            serde_json::to_value(ErrorCode::SignerChanged).ok(),
+            Some(serde_json::Value::from("signer_changed"))
+        );
+        assert_eq!(
+            serde_json::from_value::<ErrorCode>("signer_changed".into()).ok(),
+            Some(ErrorCode::SignerChanged)
         );
     }
 

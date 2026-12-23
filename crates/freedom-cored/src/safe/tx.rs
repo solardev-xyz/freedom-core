@@ -254,9 +254,12 @@ pub fn vault_signatures(
 /// the owner at wallet index `index` whose record's address is `address`,
 /// checked as every owner's is against the record's `owners`: `vault_locked`
 /// while the vault is locked; the records' refusal of a key the vault
-/// doesn't sign for; and `internal` for a key that can't be derived, whose
-/// address isn't the record's, or whose signature doesn't check. The key is
-/// derived alone and wiped when dropped.
+/// doesn't sign for, an index more than one record names among them;
+/// `signer_changed` for a key whose address isn't the record's (design
+/// 0013, "The expected signer"): the Safe knows the owner by that address,
+/// so no other key signs as it; and `internal` for a key that can't be
+/// derived, or whose signature doesn't check. The key is derived alone and
+/// wiped when dropped.
 pub fn vault_signature(
     state: &VaultState,
     records: &Records,
@@ -268,14 +271,14 @@ pub fn vault_signature(
     if !state.is_unlocked() {
         return Err(crate::vault::locked());
     }
-    let index = u32::try_from(index).map_err(|_| crate::vault::internal())?;
+    let at = u32::try_from(index).map_err(|_| crate::vault::internal())?;
     let key = records
-        .vault_key(index)?
+        .vault_key(at)?
         .derive(state)
         .map_err(crate::vault::locked_or_internal)?;
     let key = key.signing_key();
     if address_of(key) != *address {
-        return Err(crate::vault::internal());
+        return Err(crate::accounts::signer_changed(index));
     }
     let signature = sign_digest(key, hash).map_err(|_| crate::vault::internal())?;
     OwnerSignature::check(hash, &signature, address, owners).map_err(|_| crate::vault::internal())

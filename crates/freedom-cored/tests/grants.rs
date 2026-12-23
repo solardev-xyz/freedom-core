@@ -994,7 +994,9 @@ fn failed_writes_follow_the_rule() {
 /// `sign.transaction` spends an `intent-replace` with `{ token, intent: { id
 /// } }`: the token's account, the intent's id and the transaction (its
 /// nonce, payment and fees) must be the signed ones. Each bound field
-/// changed refuses; the right one signs.
+/// changed refuses; the right one signs. Another account's key is refused
+/// before the token is judged: its address isn't the intent's sender
+/// (`signer_changed`, design 0013's "The expected signer").
 #[test]
 fn an_intent_replace_signs_its_intent_again() {
     let root = tempfile::tempdir().unwrap();
@@ -1064,10 +1066,15 @@ fn an_intent_replace_signs_its_intent_again() {
             tx.clone(),
             json!({ "token": token, "intent": intent }),
         );
-        assert_eq!(
-            reply["error"]["data"]["reason"], "mismatch",
-            "{key} {tx} {intent}: {reply}"
-        );
+        if key == 0 {
+            assert_eq!(
+                reply["error"]["data"]["reason"], "mismatch",
+                "{key} {tx} {intent}: {reply}"
+            );
+        } else {
+            assert_eq!(reply["error"]["code"], "signer_changed", "{reply}");
+            assert_eq!(reply["error"]["data"], json!({ "index": key }), "{reply}");
+        }
     }
     // Without its intent, or minted without an account, it signs nothing.
     let token = mint(&mut core, &mut id, Some(0));

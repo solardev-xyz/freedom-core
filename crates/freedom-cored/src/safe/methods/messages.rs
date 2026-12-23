@@ -496,11 +496,13 @@ impl Safes {
         let p = params
             .as_object()
             .filter(|p| {
-                p.keys()
-                    .all(|k| ["safe", "request", "display", "authorization"].contains(&k.as_str()))
+                p.keys().all(|k| {
+                    ["safe", "request", "display", "authorization", "expect"].contains(&k.as_str())
+                })
             })
             .ok_or_else(invalid)?;
         let index = index_of(p, "safe")?;
+        expected_safe(p, index, records, ctx)?;
         let request = p
             .get("request")
             .and_then(Value::as_object)
@@ -678,9 +680,10 @@ impl Safes {
         records: &Records,
         ctx: &mut Ctx,
     ) -> Result<Vec<Out>, ErrorBody> {
-        let board = board_members(raw, &["safe", "session", "owner", "target"])?;
+        let board = board_members(raw, &["safe", "session", "owner", "target", "expect"])?;
         let p = &board.params;
         let index = index_of(p, "safe")?;
+        expected_safe(p, index, records, ctx)?;
         let presented = presented(board.session)?;
         let owner = match p.get("owner") {
             None | Some(Value::Null) => None,

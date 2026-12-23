@@ -119,6 +119,9 @@ struct Entry {
     remember: bool,
     /// An `intent-replace`'s sender.
     sender: Option<String>,
+    /// The address of the account the minter showed for it, where it bound
+    /// one ([`Tokens::bind_signer`]): the signer every spend expects.
+    signer: Option<[u8; 20]>,
 }
 
 /// The outstanding tokens, oldest first.
@@ -198,6 +201,7 @@ impl Tokens {
             expires_at_ms,
             remember: binding.remember(),
             sender: binding.sender().map(str::to_owned),
+            signer: None,
         });
         Ok(Issued {
             token: Token(token),
@@ -303,6 +307,29 @@ impl Tokens {
             Kind::IntentReplace => entry.sender.as_deref(),
             _ => None,
         }
+    }
+
+    /// Binds `signer`, the address of the account the minter showed for
+    /// it, to the outstanding token `token` (design 0013, "The expected
+    /// signer"): whatever spends it signs or pays as that address, or not
+    /// at all, which the spender checks ([`Tokens::signer`]). The binding
+    /// isn't part of the request's digest, so it changes no spend's
+    /// comparison. Whether `token` was outstanding.
+    pub fn bind_signer(&mut self, token: &Token, signer: [u8; 20]) -> bool {
+        match self.position(&token.0) {
+            Some(index) => {
+                self.entries[index].signer = Some(signer);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The signer an outstanding token binds ([`Tokens::bind_signer`]),
+    /// without spending it: the spender compares it with the account it
+    /// would sign or pay as before the spend.
+    pub fn signer(&self, token: &str) -> Option<[u8; 20]> {
+        self.entries[self.presented(token)?].signer
     }
 
     fn presented(&self, token: &str) -> Option<usize> {
@@ -442,6 +469,32 @@ mod tests {
         // The RNG's first 32 bytes, in lowercase hex.
         let expected: String = (0..32u8).map(|i| format!("{i:02x}")).collect();
         assert_eq!(*first, expected);
+    }
+
+    /// A bound signer is read without spending the token, only while it is
+    /// outstanding, and changes nothing a spend compares.
+    #[test]
+    fn a_bound_signer_is_read_and_spent_with_the_token() {
+        let payload = json!({ "tx": tx() });
+        let account = json!(0);
+        let send = request(Kind::ExecutorSend, &account, &payload, None);
+        let mut store = Tokens::new(LIMITS);
+        let mut source = rng();
+        let bound = store.issue(&send, 0, &mut source).unwrap();
+        let plain = store.issue(&send, 0, &mut source).unwrap();
+        assert!(store.bind_signer(&bound.token, [0x11; 20]));
+        let (bound, plain) = (bound.token.to_text(), plain.token.to_text());
+        assert_eq!(store.signer(&bound), Some([0x11; 20]));
+        assert_eq!(store.signer(&bound), Some([0x11; 20]));
+        assert_eq!(store.signer(&plain), None);
+        assert_eq!(store.signer("00"), None);
+        assert!(store.spend(&bound, &send, 0).is_ok());
+        assert_eq!(store.signer(&bound), None);
+        assert!(store.spend(&plain, &send, 0).is_ok());
+        // A token no longer outstanding binds nothing.
+        let gone = store.issue(&send, 0, &mut source).unwrap();
+        store.discard(&gone.token.to_text());
+        assert!(!store.bind_signer(&gone.token, [0x22; 20]));
     }
 
     /// A token is spent only by the caller kind that minted it, and burnt
