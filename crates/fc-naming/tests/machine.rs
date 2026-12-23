@@ -280,6 +280,14 @@ fn a_disagreement_about_the_block_is_named() {
     );
     assert!(error.message.contains("2 of 4 responses, need ≥3"));
     assert_eq!(error.block_disagreement, None);
+    // Enough of them agree but for the case: the text's rule fails the
+    // anchor, but nobody contradicts that many.
+    let error = lookup(
+        &["quorum"],
+        [Some("aa"), Some("aa"), Some("AA"), Some("bb")],
+    );
+    assert!(error.message.contains("2 of 4 responses, need ≥3"));
+    assert_eq!(error.block_disagreement, None);
     let another = [Some("aa"), Some("aa"), Some("-bb"), Some("-bb")];
     assert_eq!(lookup(&["quorum"], another).block_disagreement, None);
     let another = [Some("aa"), Some("AA"), Some("bb"), Some("-cc")];

@@ -200,7 +200,9 @@ pub(crate) async fn pinned_block(ctx: &Ctx) -> Result<Option<(i64, String)>, Thr
 /// The endpoints that contradict each other about block `target`, of which
 /// `needed` had to agree. An endpoint that answered for another block says
 /// nothing about this one, and a hash is the same in either hex case.
-/// `None` when they don't: too few answers alone are no disagreement.
+/// `None` when they don't, or when enough agree by that measure, which is
+/// not the reference's: it compares the text. Too few answers alone are no
+/// disagreement.
 fn disagreement(
     hashes: &[(Endpoint, (String, i64))],
     target: i64,
@@ -214,11 +216,12 @@ fn disagreement(
         }
     }
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    (given.len() > 1).then(|| BlockDisagreement {
-        largest: given.iter().map(|(_, count)| *count).max().unwrap_or(0),
+    let split = BlockDisagreement {
+        largest: given.iter().map(|(_, count)| *count).max()?,
         answered: given.iter().map(|(_, count)| *count).sum(),
         needed: needed.ceil() as usize,
-    })
+    };
+    (given.len() > 1 && split.largest < split.needed).then_some(split)
 }
 
 /// `fetchSingleSourceAnchor`: head and block under one deadline.
