@@ -9,7 +9,7 @@ use std::task::Poll;
 
 use super::config::{ms, number_text, slice_end};
 use super::ctx::{Req, started};
-use super::error::{FailureKind, Fallback, Origin, Prop, QuorumMiss, Thrown};
+use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
 use super::exchange::{ResultText, digest, exchange};
 use super::logs::{Keeper, LogRange};
 use super::read::SourceResult;
@@ -132,8 +132,10 @@ async fn round(
     // A contract that reverts is an answer of a call (deviation
     // `revert-agreement`). One endpoint's word settles none (m = 1): that
     // stays a failure, and the others are heard.
-    let reverts_count = chain.quorum_verifies() && CALL_OBJECT_METHODS.contains(&method);
+    let is_call = CALL_OBJECT_METHODS.contains(&method);
+    let reverts_count = is_call && chain.quorum_verifies();
     let mut reverts: Vec<Reverts> = Vec::new();
+    // What the caller is told where no member runs its call.
     let mut refusal: Option<(usize, Thrown)> = None;
     let mut fulfilled: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
@@ -196,6 +198,7 @@ async fn round(
             match settled {
                 Ok(value) => {
                     answered[i] = true;
+                    refusal = None;
                     fulfilled.push(urls[i].clone());
                     let digest = match digest(req, &value) {
                         Ok(digest) => digest,
@@ -244,7 +247,9 @@ async fn round(
                         answered[i] = true;
                     }
                     errors.push(kind);
-                    if error.origin == Origin::Node
+                    if is_call
+                        && fulfilled.is_empty()
+                        && error.is_node_refusal()
                         && error.bytes() <= REFUSAL_BYTES
                         && refusal.as_ref().is_none_or(|(at, _)| *at < i)
                     {
@@ -400,9 +405,7 @@ async fn round(
             error.quorum = Some(Rc::new(QuorumMiss {
                 unanswered,
                 attempted: urls,
-                refusal: refusal
-                    .filter(|_| fallback.is_none())
-                    .map(|(_, error)| error),
+                refusal: RefCell::new(refusal.map(|(_, error)| error)),
                 fallback,
                 serves_span: false,
             }));
@@ -618,7 +621,7 @@ async fn scan(
                 unanswered,
                 attempted: queried,
                 fallback,
-                refusal: None,
+                refusal: RefCell::default(),
                 serves_span: !to_direct,
             }));
         }

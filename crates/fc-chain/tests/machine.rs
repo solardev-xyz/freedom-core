@@ -3903,11 +3903,62 @@ fn what_the_members_said_is_the_error_when_nobody_answers() {
     let answers = vec![ok("\"0x01\""), poor(), ok("\"0x02\"")];
     let (text, _) = thrown(&["quorum"], &["a", "b", "c"], answers);
     assert!(text.starts_with("All chain sources failed"), "{text}");
-    // Nor is it one that would fill the request's memory.
-    let long = "x".repeat(1_100);
-    let answers = vec![node_error(-32000, &long), down(), down()];
-    let (text, _) = thrown(every, &["a", "b", "c"], answers);
+    let answers = vec![poor(), ok("\"0x01\""), poor()];
+    let (text, _) = thrown(&["quorum"], &["a", "b", "c"], answers);
     assert!(text.starts_with("All chain sources failed"), "{text}");
+    // Nor is it one that would fill the request's memory, that says nothing,
+    // or that is one endpoint's word for what the contract did.
+    let long = "x".repeat(1_100);
+    let broken = || Answer::Rpc {
+        status: 200,
+        body: exact(r#"{"jsonrpc":"2.0","id":1,"error":true}"#.to_owned()),
+    };
+    for (other, code) in [
+        (node_error(-32000, &long), "none"),
+        (broken(), "none"),
+        (node_error(3, "execution reverted"), "none"),
+    ] {
+        let answers = vec![down(), down(), other];
+        let (text, seen) = thrown(every, &["a", "b", "c"], answers);
+        assert!(text.starts_with("All chain sources failed"), "{text}");
+        assert_eq!(seen, code);
+    }
+    for other in [broken(), node_error(3, "execution reverted")] {
+        let answers = vec![poor(), poor(), other];
+        assert_eq!(
+            thrown(every, &["a", "b", "c"], answers),
+            said(POOR, "-32000")
+        );
+    }
+}
+
+/// Only a call has a reason that is about the call. A receipt's wait would
+/// take one endpoint's "method not found" for the end of it.
+#[test]
+fn what_the_members_said_of_another_read_stays_the_report() {
+    for (method, params) in [
+        ("eth_getTransactionReceipt", r#"["0xabc"]"#),
+        ("eth_getBalance", r#"["0xabc","latest"]"#),
+    ] {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c"],
+                ("3", "2", "5000"),
+            )],
+        );
+        let id = world.submit(read(1, method, params), None);
+        for at in 0..3 {
+            let io = world.rpcs()[at].0;
+            world.answer(io, node_error(-32601, "the method does not exist"));
+        }
+        match &world.reply(id).result {
+            Err(ChainError::Thrown(thrown)) => assert_eq!(thrown.code(), None, "{method}"),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 #[test]
