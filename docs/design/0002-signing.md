@@ -174,7 +174,7 @@ ethers accepts each input below; the core refuses it. Each is a `deviation` vect
 | `bool` given `"false"`, `"0"`, `1`, or another non-boolean | encodes truthiness, so `"false"` signs as **true** | only JSON `true` / `false` |
 | `bool` field missing or `null` | encodes **false** | error, like every other missing field |
 | quantity string with whitespace, `+`, `0b`/`0o`, or a lone `-` (which ethers reads as 0) | JS `BigInt()` accepts it | only `[-]digits` or `[-]0x hex` |
-| a type or field name that isn't an identifier (`[A-Za-z_$][A-Za-z0-9_$]*`, ≤ 256 characters) | any string, so a name containing `(`, `,` or a space can make two different type sets print the same `encodeType` | error |
+| a field name that isn't an identifier (`[A-Za-z_$][A-Za-z0-9_$]*`, ≤ 256 characters), or a type name that isn't one that may also hold `:` after its first character ([A `:` in a type's name](#amendment-a--in-a-types-name-2026-12-23)) | any string, so a name containing `(`, `,` or a space can make two different type sets print the same `encodeType` | error |
 | a type named like a primitive (`bool`, `uint256`, `bytes32`, even `uint7`) | as the primary type, encoded with the primitive's encoder: a struct `bool` hashes as true | error |
 | a struct value that isn't an object: `null`, a string, or missing, for a struct with no fields | reads no fields, so anything passes | error: a struct value must be an object |
 | inputs past the [limits](#limits) | no limits; its subtype walk is exponential on diamond-shaped type graphs | error |
@@ -599,6 +599,20 @@ Ant's site-scoped stamping keys (freedom-hq/ant#349) aren't in v0.5.80; they wou
 - `fc-swarm-provider`'s `sign_in` tests: the SWIP message built and read back; every vector's message read and built back byte for byte; web origins; the nonce; `Date.parse`'s reading of main's pattern; and 25 texts that aren't a storage sign-in (another statement, chain, version or resource; a second resource; a URI with a path or for another host; http on a public host; a lowercase or misspelled address; milliseconds or an offset in `Issued At`; an impossible expiry; `Not Before`; a trailing newline; CRLF; 32 bytes).
 - `fc-approval`'s `a_page_s_storage_sign_in_needs_its_storage_grant`: the floor's cases.
 - `freedom-cored`'s `the_bee_wallet_signs_only_its_storage_sign_in_for_the_page`: the vault's checks in order, with the vectors' signatures; `a_sign_in_goes_to_the_vault_with_its_page` (the engine); and `sixty_four_sign_ins_near_a_frame_never_pass_the_pool`, with `fc-swarm-provider`'s `a_sign_in_reserves_its_room_before_its_message` and `sign_in_memory` (the allocator: the room counted with nothing allocated, the message built in one allocation of exactly it): the message's memory (0015's [the swarm thread's memory](0015-window-swarm.md#the-swarm-threads-memory)).
+
+## Amendment: a `:` in a type's name (2026-12-23)
+
+**Status:** proposed.
+
+**Why.** Hyperliquid's user-signed actions name their primary type with a `:`: `HyperliquidTransaction:Withdraw`, `HyperliquidTransaction:UsdSend` and others. The identifier rule refused them, so no account of the core could sign one, while ethers and MetaMask sign them.
+
+**The rule.** A type's name is `[A-Za-z_$][A-Za-z0-9_$:]*`, at most 256 characters. A field's name is an identifier, as before. Nothing else about types changes: the primitives' names, `EIP712Domain` and `__proto__` stay refused.
+
+**Why it is safe.** The identifier rule exists so that two sets of types can't print the same `encodeType`. That text delimits names with `(`, `)`, `,` and a space, and a field's type ends at its first `[`. A `:` is none of them, and it is still refused in a field's name, where nobody needs it.
+
+**A Ledger** is sent the name as it is: one ASCII byte per character, as 0016's `name-ascii` needs. Main's own encoder for a Ledger (freedom-browser's `typed-data-subset.js`) copies the identifier rule and must take this one, a step after the core release that has it. Until then it refuses such a name before the device, as today.
+
+**Tests.** `signing.json`: a Hyperliquid withdrawal, and a type with a `:` referenced alone and in an array, signed as ethers signs them (parity); a `:` in a field's name and one that starts a type's name, refused (`names-identifiers`).
 
 ## Open questions
 
